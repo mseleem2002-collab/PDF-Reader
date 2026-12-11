@@ -41,11 +41,13 @@ const TOP_SAFE_PAD = 64;
 
 interface ChatPopupProps {
   thread: HighlightThread;
+  overlappingThreads?: HighlightThread[];
   contextPreview: ThreadContextSnapshot | null;
   anchor: AnchorBox | null;
   settings: AppSettings;
   isDocked: boolean;
   onToggleDock: () => void;
+  onSwitchThread?: (threadId: string) => void;
   onClose: () => void;
   onDeleteThread: (threadId: string) => void;
   onSendMessage: (
@@ -110,11 +112,13 @@ function formatTime(ts: number): string {
 
 export const ChatPopup: React.FC<ChatPopupProps> = ({
   thread,
+  overlappingThreads,
   contextPreview,
   anchor,
   settings,
   isDocked,
   onToggleDock,
+  onSwitchThread,
   onClose,
   onDeleteThread,
   onSendMessage,
@@ -285,7 +289,7 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
   const popupHeight = Math.min(POPUP_HEIGHT, typeof window !== 'undefined' ? window.innerHeight - TOP_SAFE_PAD - VIEWPORT_PAD : POPUP_HEIGHT);
 
   const containerClasses = isMobile
-    ? 'animate-sheet-in fixed inset-x-0 bottom-0 z-50 flex max-h-[82vh] flex-col rounded-t-2xl border-t border-[var(--border-subtle)] bg-[var(--bg-surface)] shadow-[var(--shadow-popup)]'
+    ? 'animate-sheet-in fixed inset-x-0 bottom-0 z-50 flex max-h-[82dvh] flex-col rounded-t-2xl border-t border-[var(--border-subtle)] bg-[var(--bg-surface)] pb-[env(safe-area-inset-bottom,0px)] shadow-[var(--shadow-popup)]'
     : isDocked
       ? 'flex h-full w-[420px] shrink-0 flex-col border-l border-[var(--border-subtle)] bg-[var(--bg-surface)]'
       : 'animate-popup-in fixed z-50 flex flex-col overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] shadow-[var(--shadow-popup)]';
@@ -409,6 +413,51 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
             </button>
           </div>
         </div>
+
+        {/* Overlap Switcher Bar when click/tap hit 2+ overlapping/nested highlights */}
+        {overlappingThreads && overlappingThreads.length >= 2 && onSwitchThread && (
+          <div
+            id="popup-overlap-switcher"
+            className="flex items-center gap-1.5 overflow-x-auto border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3.5 py-1.5"
+          >
+            <span className="shrink-0 text-[10.5px] font-semibold text-[var(--text-muted)]">
+              Overlapping ({overlappingThreads.length}):
+            </span>
+            <div className="flex items-center gap-1">
+              {overlappingThreads.map((item) => {
+                const isCurrent = item.id === thread.id;
+                const rawLabel =
+                  item.type === 'box'
+                    ? `Region p.${item.pageNumber}`
+                    : item.selectedText || `Highlight p.${item.pageNumber}`;
+                const label =
+                  rawLabel.length > 26 ? `${rawLabel.slice(0, 26).trim()}…` : rawLabel;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    data-overlap-chip={item.id}
+                    aria-pressed={isCurrent}
+                    onClick={() => onSwitchThread(item.id)}
+                    title={rawLabel}
+                    className={`inline-flex max-w-[175px] shrink-0 items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium transition-colors ${
+                      isCurrent
+                        ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
+                        : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]'
+                    }`}
+                  >
+                    <span className="truncate">{label}</span>
+                    {item.messages.length > 0 && (
+                      <span className="shrink-0 font-mono-code text-[10px] opacity-75">
+                        ·{item.messages.length}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
 
         {/* Collapsible Context Inspector Preview */}
         {isContextOpen && (contextPreview ?? thread.contextSnapshot) && (() => {

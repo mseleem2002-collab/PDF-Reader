@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { MessageSquare, Sparkles } from 'lucide-react';
 import { pdfjsLib, cropCanvasRegion, getThreadBoundingBox, type PDFDocumentProxy } from '../lib/pdf';
 import type { HighlightThread, NormalizedRect, SelectionMode } from '../types';
@@ -23,7 +23,11 @@ interface PdfPageProps {
   threads: HighlightThread[];
   activeThreadId: string | null;
   onPageMeasured: (pageNumber: number, width: number, height: number) => void;
-  onOpenThread: (thread: HighlightThread, anchor: AnchorBox) => void;
+  onOpenThread: (
+    thread: HighlightThread,
+    anchor: AnchorBox,
+    overlappingThreads?: HighlightThread[]
+  ) => void;
   onCreateBoxThread: (
     pageNumber: number,
     box: NormalizedRect,
@@ -38,6 +42,58 @@ interface DraftBox {
   startY: number;
   currX: number;
   currY: number;
+}
+
+function getThreadRects(thread: HighlightThread): NormalizedRect[] {
+  if (thread.type === 'box' && thread.box) return [thread.box];
+  return thread.rects;
+}
+
+function computeThreadArea(thread: HighlightThread): number {
+  const rects = getThreadRects(thread);
+  if (rects.length === 0) return 1;
+  const total = rects.reduce((sum, r) => sum + r.width * r.height, 0);
+  return Math.max(0.000001, total);
+}
+
+function rectsIntersect(a: NormalizedRect, b: NormalizedRect): boolean {
+  return (
+    a.x < b.x + b.width &&
+    a.x + a.width > b.x &&
+    a.y < b.y + b.height &&
+    a.y + a.height > b.y
+  );
+}
+
+function threadsOverlap(a: HighlightThread, b: HighlightThread): boolean {
+  const ra = getThreadRects(a);
+  const rb = getThreadRects(b);
+  for (const r1 of ra) {
+    for (const r2 of rb) {
+      if (rectsIntersect(r1, r2)) return true;
+    }
+  }
+  return false;
+}
+
+function pointHitsThread(
+  thread: HighlightThread,
+  nx: number,
+  ny: number,
+  tolX: number,
+  tolY: number
+): boolean {
+  for (const r of getThreadRects(thread)) {
+    if (
+      nx >= r.x - tolX &&
+      nx <= r.x + r.width + tolX &&
+      ny >= r.y - tolY &&
+      ny <= r.y + r.height + tolY
+    ) {
+      return true;
+    }
+  }
+  return false;
 }
 
 export const PdfPage: React.FC<PdfPageProps> = React.memo(
@@ -64,6 +120,34 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
 
     const displayWidth = Math.max(1, Math.round(baseWidth * scale));
     const displayHeight = Math.max(1, Math.round(baseHeight * scale));
+
+    // Precompute render order (largest area first -> smallest nested highlight paints on top)
+    // and identify overlapping/nested threads for subtle visual distinction.
+    const { sortedForRender, overlappingIds, areaById } = useMemo(() => {
+      const areaMap = new Map<string, number>();
+      for (const t of threads) {
+        areaMap.set(t.id, computeThreadArea(t));
+      }
+
+      const overlapSet = new Set<string>();
+      for (let i = 0; i < threads.length; i++) {
+        for (let j = i + 1; j < threads.length; j++) {
+          if (threadsOverlap(threads[i], threads[j])) {
+            overlapSet.add(threads[i].id);
+            overlapSet.add(threads[j].id);
+          }
+        }
+      }
+
+      // Largest area first, oldest first on ties -> smaller/newer nested highlights paint on top
+      const ordered = [...threads].sort((a, b) => {
+        const diff = (areaMap.get(b.id) ?? 0) - (areaMap.get(a.id) ?? 0);
+        if (Math.abs(diff) > 1e-7) return diff;
+        return a.createdAt - b.createdAt;
+      });
+
+      return { sortedForRender: ordered, overlappingIds: overlapSet, areaById: areaMap };
+    }, [threads]);
 
     useEffect(() => {
       registerPageElement(pageNumber, containerRef.current);
@@ -141,7 +225,10 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
             await textLayerInstance.render();
           }
         } catch (err: unknown) {
-          const name = err && typeof err === 'object' && 'name' in err ? (err as { name?: string }).name : '';
+          const name =
+            err && typeof err === 'object' && 'name' in err
+              ? (err as { name?: string }).name
+              : '';
           if (name !== 'RenderingCancelledException' && !cancelled) {
             console.error(`Failed rendering PDF page ${pageNumber}:`, err);
           }
@@ -189,17 +276,72 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
       };
     };
 
-    const handleHighlightClick = (e: React.MouseEvent, thread: HighlightThread) => {
-      // Do not hijack active drag text selections
+    // Page-level hit-testing (Text mode only) so highlight overlays stay pointer-events: none
+    // and users can freely select text inside any existing highlight.
+    const handlePageClick = (e: React.MouseEvent<HTMLDivElement>) => {
+      if (selectionMode !== 'text' || threads.length === 0) return;
+
+      // Ignore clicks on message-count badges (they handle their own clicks directly)
+      const target = e.target as HTMLElement | null;
+      if (target?.closest('[data-thread-badge]')) return;
+
+      // Ignore clicks when text is actively selected so sub-phrase selection never hijacks into popup
       const sel = window.getSelection();
-      if (sel && sel.toString().trim().length > 0) {
+      if (sel && !sel.isCollapsed && sel.toString().trim().length > 0) {
+        return;
+      }
+
+      const el = containerRef.current;
+      if (!el) return;
+      const pr = el.getBoundingClientRect();
+      if (pr.width <= 0 || pr.height <= 0) return;
+
+      const nx = (e.clientX - pr.left) / pr.width;
+      const ny = (e.clientY - pr.top) / pr.height;
+      const tolX = 4 / pr.width;
+      const tolY = 4 / pr.height;
+
+      const matches = threads.filter((t) => pointHitsThread(t, nx, ny, tolX, tolY));
+      if (matches.length === 0) return;
+
+      // Sort by smallest total highlight area first; tie-break by most recently created
+      matches.sort((a, b) => {
+        const diff = (areaById.get(a.id) ?? 1) - (areaById.get(b.id) ?? 1);
+        if (Math.abs(diff) > 1e-7) return diff;
+        return b.createdAt - a.createdAt;
+      });
+
+      const primary = matches[0];
+      const bbox = getThreadBoundingBox(primary.rects, primary.box);
+      if (bbox) {
+        onOpenThread(primary, computeAnchorFromNormalized(bbox), matches);
+      }
+    };
+
+    const handleBadgeClick = (e: React.MouseEvent, thread: HighlightThread) => {
+      const sel = window.getSelection();
+      if (sel && !sel.isCollapsed && sel.toString().trim().length > 0) {
         return;
       }
       e.stopPropagation();
       const bbox = getThreadBoundingBox(thread.rects, thread.box);
-      if (bbox) {
-        onOpenThread(thread, computeAnchorFromNormalized(bbox));
-      }
+      if (!bbox) return;
+
+      // Include any overlapping threads alongside the clicked badge's thread (clicked thread first)
+      const overlapping = threads
+        .filter((t) => t.id === thread.id || threadsOverlap(thread, t))
+        .sort((a, b) => {
+          if (a.id === thread.id) return -1;
+          if (b.id === thread.id) return 1;
+          const diff = (areaById.get(a.id) ?? 1) - (areaById.get(b.id) ?? 1);
+          return Math.abs(diff) > 1e-7 ? diff : b.createdAt - a.createdAt;
+        });
+
+      onOpenThread(
+        thread,
+        computeAnchorFromNormalized(bbox),
+        overlapping.length > 1 ? overlapping : undefined
+      );
     };
 
     // Box / Region Selection Pointer Handlers
@@ -266,6 +408,7 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
       <div
         ref={containerRef}
         data-page-number={pageNumber}
+        onClick={handlePageClick}
         className={`pdf-page-container relative mx-auto mb-5 select-none overflow-hidden rounded-[4px] bg-white shadow-[0_2px_12px_rgba(15,23,42,0.10)] ring-1 ring-black/8 dark:shadow-[0_4px_20px_rgba(0,0,0,0.45)] dark:ring-white/10 ${
           selectionMode === 'box' ? 'box-mode-active' : ''
         }`}
@@ -295,10 +438,11 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
           style={{ '--total-scale-factor': scale } as React.CSSProperties}
         />
 
-        {/* Saved Highlights & Boxes Overlay (Zoom-invariant 0..1 CSS percentages) */}
+        {/* Saved Highlights & Boxes Overlay (pointer-events-none so nested selection works freely!) */}
         <div className="pointer-events-none absolute inset-0 z-20">
-          {threads.map((thread) => {
+          {sortedForRender.map((thread) => {
             const isActive = thread.id === activeThreadId;
+            const isOverlapping = overlappingIds.has(thread.id);
             const bbox = getThreadBoundingBox(thread.rects, thread.box);
             const msgCount = thread.messages.length;
 
@@ -308,19 +452,9 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
                   thread.rects.map((r, idx) => (
                     <div
                       key={`${thread.id}-r-${idx}`}
-                      role="button"
-                      tabIndex={0}
-                      aria-label={`Open highlight thread on page ${pageNumber} (${msgCount} messages)`}
                       data-thread-id={thread.id}
-                      onClick={(e) => handleHighlightClick(e, thread)}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter' || e.key === ' ') {
-                          e.preventDefault();
-                          const b = getThreadBoundingBox(thread.rects, thread.box);
-                          if (b) onOpenThread(thread, computeAnchorFromNormalized(b));
-                        }
-                      }}
-                      className="pointer-events-auto absolute cursor-pointer rounded-[2px] transition-colors duration-150"
+                      data-overlapping={isOverlapping ? 'true' : undefined}
+                      className="pointer-events-none absolute rounded-[2px] transition-colors duration-150"
                       style={{
                         left: `${r.x * 100}%`,
                         top: `${r.y * 100}%`,
@@ -330,25 +464,21 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
                           ? 'var(--highlight-bg-active)'
                           : 'var(--highlight-bg)',
                         mixBlendMode: 'multiply',
-                        boxShadow: isActive ? '0 0 0 1.5px rgba(15, 118, 110, 0.7)' : 'none',
+                        borderBottom: isActive
+                          ? '2px solid rgba(15, 118, 110, 0.95)'
+                          : isOverlapping
+                            ? '2px solid rgba(15, 118, 110, 0.55)'
+                            : 'none',
+                        boxShadow: isActive ? '0 0 0 1.5px rgba(15, 118, 110, 0.75)' : 'none',
                       }}
                     />
                   ))}
 
                 {thread.type === 'box' && thread.box && (
                   <div
-                    role="button"
-                    tabIndex={0}
-                    aria-label={`Open region note on page ${pageNumber} (${msgCount} messages)`}
                     data-thread-id={thread.id}
-                    onClick={(e) => handleHighlightClick(e, thread)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter' || e.key === ' ') {
-                        e.preventDefault();
-                        if (thread.box) onOpenThread(thread, computeAnchorFromNormalized(thread.box));
-                      }
-                    }}
-                    className="pointer-events-auto absolute cursor-pointer rounded-[4px] border-2 transition-all duration-150"
+                    data-overlapping={isOverlapping ? 'true' : undefined}
+                    className="pointer-events-none absolute rounded-[4px] border-2 transition-all duration-150"
                     style={{
                       left: `${thread.box.x * 100}%`,
                       top: `${thread.box.y * 100}%`,
@@ -357,11 +487,12 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
                       backgroundColor: isActive ? 'var(--box-bg-active)' : 'var(--box-bg)',
                       borderColor: 'var(--box-border)',
                       borderStyle: isActive ? 'solid' : 'dashed',
+                      boxShadow: isActive ? '0 0 0 1.5px rgba(15, 118, 110, 0.55)' : 'none',
                     }}
                   />
                 )}
 
-                {/* Subtle message count badge anchored at top-right of highlight/box */}
+                {/* Subtle clickable message count badge anchored at top-right of highlight/box */}
                 {bbox && (
                   <button
                     type="button"
@@ -371,7 +502,7 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
                         ? `Open conversation (${msgCount} message${msgCount === 1 ? '' : 's'})`
                         : 'Open Gemini note'
                     }
-                    onClick={(e) => handleHighlightClick(e, thread)}
+                    onClick={(e) => handleBadgeClick(e, thread)}
                     className={`pointer-events-auto absolute z-30 flex items-center gap-0.5 rounded-full px-1.5 py-0.5 text-[10px] font-semibold leading-none shadow-sm transition-transform hover:scale-110 ${
                       isActive
                         ? 'bg-[#0f766e] text-white ring-2 ring-white dark:ring-neutral-900'

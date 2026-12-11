@@ -118,11 +118,15 @@ export function App() {
 
   const [threads, setThreads] = useState<HighlightThread[]>([]);
   const [activeThreadId, setActiveThreadId] = useState<string | null>(null);
+  const [overlappingThreadIds, setOverlappingThreadIds] = useState<string[]>([]);
   const [popupAnchor, setPopupAnchor] = useState<AnchorBox | null>(null);
   const [isPopupDocked, setIsPopupDocked] = useState(false);
   const [isSidebarOpen, setIsSidebarOpen] = useState(false);
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
+  const [isCompactToolbar, setIsCompactToolbar] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? window.innerWidth < 1100 : false
+  );
 
   const viewerRef = useRef<PdfViewerHandle | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -131,6 +135,21 @@ export function App() {
   const pdfContextCacheRef = useRef<PdfContextCache>(createPdfContextCache());
   const toastTimerRef = useRef<number | null>(null);
   const activeLoadingTaskRef = useRef<ReturnType<typeof pdfjsLib.getDocument> | null>(null);
+
+  // Move Topic pill into a dedicated full-width sub-bar below 1100px (tablet / iPad / mobile)
+  useEffect(() => {
+    const mq =
+      typeof window.matchMedia === 'function' ? window.matchMedia('(max-width: 1099px)') : null;
+    const syncBreakpoint = () => {
+      setIsCompactToolbar(window.innerWidth < 1100);
+    };
+    mq?.addEventListener('change', syncBreakpoint);
+    window.addEventListener('resize', syncBreakpoint);
+    return () => {
+      mq?.removeEventListener('change', syncBreakpoint);
+      window.removeEventListener('resize', syncBreakpoint);
+    };
+  }, []);
 
   const showToast = useCallback((message: string) => {
     setToast(message);
@@ -263,6 +282,7 @@ export function App() {
       setPdfLoadError(null);
       setStorageWarning(null);
       setActiveThreadId(null);
+      setOverlappingThreadIds([]);
       setPopupAnchor(null);
 
       try {
@@ -327,6 +347,7 @@ export function App() {
       setPdfLoadError(null);
       setStorageWarning(null);
       setActiveThreadId(null);
+      setOverlappingThreadIds([]);
       setPopupAnchor(null);
 
       try {
@@ -416,6 +437,7 @@ export function App() {
       if (pdfState?.fingerprint === fingerprint && deleteThreads) {
         setThreads([]);
         setActiveThreadId(null);
+        setOverlappingThreadIds([]);
         setPopupAnchor(null);
       }
       await refreshSavedPdfs();
@@ -473,6 +495,14 @@ export function App() {
     [threads, activeThreadId]
   );
 
+  const overlappingThreads = useMemo(() => {
+    if (overlappingThreadIds.length < 2) return [];
+    const byId = new Map(threads.map((t) => [t.id, t]));
+    return overlappingThreadIds
+      .map((id) => byId.get(id))
+      .filter((t): t is HighlightThread => Boolean(t));
+  }, [overlappingThreadIds, threads]);
+
   const handleCreateTextThread = useCallback(
     async (
       pageNumber: number,
@@ -498,6 +528,7 @@ export function App() {
       };
       setThreads((prev) => [...prev, newThread]);
       setActiveThreadId(newThread.id);
+      setOverlappingThreadIds([]);
       setPopupAnchor(anchor);
       await dbSaveThread(newThread);
       void refreshSavedPdfs();
@@ -530,6 +561,7 @@ export function App() {
       };
       setThreads((prev) => [...prev, newThread]);
       setActiveThreadId(newThread.id);
+      setOverlappingThreadIds([]);
       setPopupAnchor(anchor);
       await dbSaveThread(newThread);
       void refreshSavedPdfs();
@@ -537,14 +569,21 @@ export function App() {
     [pdfState, refreshSavedPdfs]
   );
 
-  const handleOpenThread = useCallback((thread: HighlightThread, anchor: AnchorBox) => {
-    setActiveThreadId(thread.id);
-    setPopupAnchor(anchor);
-  }, []);
+  const handleOpenThread = useCallback(
+    (thread: HighlightThread, anchor: AnchorBox, overlapping?: HighlightThread[]) => {
+      setActiveThreadId(thread.id);
+      setPopupAnchor(anchor);
+      setOverlappingThreadIds(
+        overlapping && overlapping.length >= 2 ? overlapping.map((t) => t.id) : []
+      );
+    },
+    []
+  );
 
   const handleSelectThreadFromSidebar = useCallback((thread: HighlightThread) => {
     viewerRef.current?.scrollToPage(thread.pageNumber);
     setActiveThreadId(thread.id);
+    setOverlappingThreadIds([]);
     // Compute anchor after scroll settles
     window.setTimeout(() => {
       const anchor = viewerRef.current?.getAnchorForThread(thread) ?? null;
@@ -558,8 +597,10 @@ export function App() {
   const handleDeleteThread = useCallback(
     async (threadId: string) => {
       setThreads((prev) => prev.filter((t) => t.id !== threadId));
+      setOverlappingThreadIds((prev) => prev.filter((id) => id !== threadId));
       if (activeThreadId === threadId) {
         setActiveThreadId(null);
+        setOverlappingThreadIds([]);
         setPopupAnchor(null);
       }
       await dbDeleteThread(threadId);
@@ -752,6 +793,146 @@ export function App() {
     }));
   };
 
+  const renderTopicPill = (variant: 'inline' | 'subbar') => {
+    if (!pdfState) return null;
+    const displayTopic =
+      pinnedTopic || detectedTopic?.topic || pdfState.name.replace(/\.pdf$/i, '');
+
+    return (
+      <div
+        className={
+          variant === 'inline'
+            ? 'relative min-w-0 max-w-[240px] flex-1 xl:max-w-[280px]'
+            : 'relative min-w-0 max-w-full flex-1'
+        }
+      >
+        <button
+          type="button"
+          id="toolbar-topic-pill"
+          onClick={() => {
+            const current = pinnedTopic || detectedTopic?.topic || '';
+            setTopicDraft(current);
+            setIsEditingTopic((v) => !v);
+          }}
+          title={
+            pinnedTopic
+              ? `Pinned topic: ${pinnedTopic} (Click to edit or reset)`
+              : `Auto-detected topic: ${detectedTopic?.topic || pdfState.name} (Click to override/pin)`
+          }
+          className={`group inline-flex max-w-full items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs transition-colors ${
+            pinnedTopic
+              ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
+              : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]'
+          }`}
+        >
+          {pinnedTopic ? (
+            <Pin className="h-3 w-3 shrink-0" />
+          ) : (
+            <Pencil className="h-2.5 w-2.5 shrink-0 opacity-60 transition-opacity group-hover:opacity-100" />
+          )}
+          <span className="truncate">
+            <span className="font-medium opacity-75">Topic:</span>{' '}
+            <span className="font-medium text-[var(--text-primary)]">{displayTopic}</span>
+          </span>
+        </button>
+
+        {isEditingTopic && (
+          <>
+            <div
+              className="fixed inset-0 z-40"
+              onClick={() => setIsEditingTopic(false)}
+              aria-hidden="true"
+            />
+            <form
+              id="topic-editor-popover"
+              onSubmit={(e) => {
+                e.preventDefault();
+                const trimmed = topicDraft.trim();
+                if (trimmed) {
+                  setPinnedTopic(trimmed);
+                  showToast(`Pinned lesson topic: "${trimmed}"`);
+                } else {
+                  setPinnedTopic(null);
+                  showToast('Reverted to auto-detected lesson topic.');
+                }
+                setIsEditingTopic(false);
+              }}
+              className="animate-popup-in absolute top-full left-0 z-50 mt-2 w-72 max-w-[calc(100vw-24px)] rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3 shadow-xl"
+            >
+              <div className="mb-1.5 flex items-center justify-between gap-2">
+                <label
+                  htmlFor="topic-override-input"
+                  className="text-[11px] font-semibold text-[var(--text-primary)]"
+                >
+                  Lesson / Topic Context
+                </label>
+                <span className="rounded bg-[var(--bg-subtle)] px-1.5 py-0.5 text-[10px] text-[var(--text-muted)]">
+                  {pinnedTopic
+                    ? 'Pinned'
+                    : detectedTopic?.source === 'outline'
+                      ? 'From TOC'
+                      : detectedTopic?.source === 'heading'
+                        ? 'From Heading'
+                        : 'Filename'}
+                </span>
+              </div>
+              <input
+                id="topic-override-input"
+                type="text"
+                autoFocus
+                value={topicDraft}
+                onChange={(e) => setTopicDraft(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Escape') setIsEditingTopic(false);
+                }}
+                placeholder="e.g. Cytotoxic Agents"
+                className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-subtle)] px-2.5 py-1.5 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none"
+              />
+              <p className="mt-1.5 text-[10.5px] leading-snug text-[var(--text-muted)]">
+                Pin a custom topic for this reading session when a PDF has unclear headings.
+              </p>
+              <div className="mt-2.5 flex items-center justify-between gap-2">
+                {pinnedTopic ? (
+                  <button
+                    type="button"
+                    id="topic-reset-auto-btn"
+                    onClick={() => {
+                      setPinnedTopic(null);
+                      setIsEditingTopic(false);
+                      showToast('Reverted to auto-detected lesson topic.');
+                    }}
+                    className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]"
+                  >
+                    <RotateCcw className="h-3 w-3" />
+                    Use Auto
+                  </button>
+                ) : (
+                  <span />
+                )}
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setIsEditingTopic(false)}
+                    className="rounded-md px-2 py-1 text-[11px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)]"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    id="topic-save-btn"
+                    className="rounded-md bg-[#0f766e] px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-[#0d645d]"
+                  >
+                    Pin Topic
+                  </button>
+                </div>
+              </div>
+            </form>
+          </>
+        )}
+      </div>
+    );
+  };
+
   return (
     <div className="flex h-full flex-col overflow-hidden bg-[var(--bg-canvas)] text-[var(--text-primary)]">
       {/* Hidden Global PDF File Input */}
@@ -785,389 +966,273 @@ export function App() {
         }}
       />
 
-      {/* Top Reading Toolbar */}
-      <header className="relative z-40 flex h-13 shrink-0 items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 sm:px-4">
-        {/* Left: Brand + Library + Saved Threads Toggle + Open PDF */}
-        <div className="flex min-w-0 items-center gap-1.5 sm:gap-2">
-          <div className="flex items-center gap-2">
-            <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-[#0f766e] text-white">
-              <BookOpen className="h-4 w-4" />
-            </span>
-            <span className="font-serif-brand hidden text-lg font-semibold tracking-tight text-[var(--text-primary)] sm:inline">
-              MarginMD
-            </span>
-          </div>
-
-          <div className="hidden h-5 w-px bg-[var(--border-subtle)] sm:block" />
-
-          <button
-            type="button"
-            id="open-library-btn"
-            onClick={() => {
-              void refreshSavedPdfs();
-              setIsLibraryOpen(true);
-            }}
-            title="Saved PDFs Library"
-            className={`inline-flex items-center gap-1.5 rounded-lg px-2 py-1.5 text-xs font-medium transition-colors sm:px-2.5 ${
-              isLibraryOpen
-                ? 'bg-[var(--accent-soft)] text-[var(--accent)]'
-                : 'text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]'
-            }`}
-          >
-            <BookMarked className="h-3.5 w-3.5" />
-            <span className="hidden md:inline">Library</span>
-            {savedPdfs.length > 0 && (
-              <span className="rounded-full bg-[var(--bg-subtle)] px-1.5 py-0.5 font-mono-code text-[10px] font-semibold text-[var(--text-primary)]">
-                {savedPdfs.length}
+      {/* Top Reading Toolbar + Compact (< 1100px) Secondary Topic Sub-bar */}
+      <div className="relative z-40 shrink-0">
+        <header className="flex h-13 items-center justify-between gap-1.5 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 sm:gap-2 sm:px-4">
+          {/* Left: Brand + Library + Saved Threads + Inline Desktop Topic Pill (>= 1100px) */}
+          <div className="flex min-w-0 flex-1 items-center gap-1.5 sm:gap-2">
+            <div className="flex shrink-0 items-center gap-2">
+              <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-[#0f766e] text-white">
+                <BookOpen className="h-4 w-4" />
               </span>
-            )}
-          </button>
+              <span className="font-serif-brand hidden text-lg font-semibold tracking-tight text-[var(--text-primary)] xl:inline">
+                MarginMD
+              </span>
+            </div>
 
-          {pdfState && (
-            <>
-              <button
-                type="button"
-                id="toggle-sidebar-btn"
-                onClick={() => setIsSidebarOpen((v) => !v)}
-                title="Saved Threads sidebar"
-                className={`inline-flex items-center gap-1.5 rounded-lg px-2 py-1.5 text-xs font-medium transition-colors sm:px-2.5 ${
-                  isSidebarOpen
-                    ? 'bg-[var(--accent-soft)] text-[var(--accent)]'
-                    : 'text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]'
-                }`}
-              >
-                <MessageSquareText className="h-3.5 w-3.5" />
-                <span className="hidden lg:inline">Threads</span>
+            <div className="hidden h-5 w-px shrink-0 bg-[var(--border-subtle)] sm:block" />
+
+            <button
+              type="button"
+              id="open-library-btn"
+              onClick={() => {
+                void refreshSavedPdfs();
+                setIsLibraryOpen(true);
+              }}
+              title="Saved PDFs Library"
+              className={`inline-flex shrink-0 items-center gap-1.5 rounded-lg px-2 py-1.5 text-xs font-medium whitespace-nowrap transition-colors sm:px-2.5 ${
+                isLibraryOpen
+                  ? 'bg-[var(--accent-soft)] text-[var(--accent)]'
+                  : 'text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]'
+              }`}
+            >
+              <BookMarked className="h-3.5 w-3.5 shrink-0" />
+              <span className="hidden xl:inline">Library</span>
+              {savedPdfs.length > 0 && (
                 <span className="rounded-full bg-[var(--bg-subtle)] px-1.5 py-0.5 font-mono-code text-[10px] font-semibold text-[var(--text-primary)]">
-                  {threads.length}
+                  {savedPdfs.length}
                 </span>
-              </button>
+              )}
+            </button>
 
-              {/* Compact Topic / Lesson Pill (click to override/pin for session) */}
-              <div className="relative hidden md:block">
+            {pdfState && (
+              <>
                 <button
                   type="button"
-                  id="toolbar-topic-pill"
-                  onClick={() => {
-                    const current = pinnedTopic || detectedTopic?.topic || '';
-                    setTopicDraft(current);
-                    setIsEditingTopic((v) => !v);
-                  }}
-                  title={
-                    pinnedTopic
-                      ? `Pinned topic: ${pinnedTopic} (Click to edit or reset)`
-                      : `Auto-detected topic: ${detectedTopic?.topic || pdfState.name} (Click to override/pin)`
-                  }
-                  className={`group inline-flex max-w-[165px] items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs transition-colors xl:max-w-[200px] ${
-                    pinnedTopic
-                      ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
-                      : 'border-[var(--border-subtle)] bg-[var(--bg-subtle)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]'
+                  id="toggle-sidebar-btn"
+                  onClick={() => setIsSidebarOpen((v) => !v)}
+                  title="Saved Threads sidebar"
+                  className={`inline-flex shrink-0 items-center gap-1.5 rounded-lg px-2 py-1.5 text-xs font-medium whitespace-nowrap transition-colors sm:px-2.5 ${
+                    isSidebarOpen
+                      ? 'bg-[var(--accent-soft)] text-[var(--accent)]'
+                      : 'text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]'
                   }`}
                 >
-                  {pinnedTopic ? (
-                    <Pin className="h-3 w-3 shrink-0" />
-                  ) : (
-                    <Pencil className="h-2.5 w-2.5 shrink-0 opacity-60 transition-opacity group-hover:opacity-100" />
-                  )}
-                  <span className="truncate">
-                    <span className="font-medium opacity-75">Topic:</span>{' '}
-                    <span className="font-medium text-[var(--text-primary)]">
-                      {pinnedTopic || detectedTopic?.topic || pdfState.name.replace(/\.pdf$/i, '')}
-                    </span>
+                  <MessageSquareText className="h-3.5 w-3.5 shrink-0" />
+                  <span className="hidden lg:inline">Threads</span>
+                  <span className="rounded-full bg-[var(--bg-subtle)] px-1.5 py-0.5 font-mono-code text-[10px] font-semibold text-[var(--text-primary)]">
+                    {threads.length}
                   </span>
                 </button>
 
-                {isEditingTopic && (
-                  <>
-                    <div
-                      className="fixed inset-0 z-40"
-                      onClick={() => setIsEditingTopic(false)}
-                      aria-hidden="true"
-                    />
-                    <form
-                      id="topic-editor-popover"
-                      onSubmit={(e) => {
-                        e.preventDefault();
-                        const trimmed = topicDraft.trim();
-                        if (trimmed) {
-                          setPinnedTopic(trimmed);
-                          showToast(`Pinned lesson topic: "${trimmed}"`);
-                        } else {
-                          setPinnedTopic(null);
-                          showToast('Reverted to auto-detected lesson topic.');
-                        }
-                        setIsEditingTopic(false);
-                      }}
-                      className="animate-popup-in absolute top-full left-0 z-50 mt-2 w-72 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3 shadow-xl"
-                    >
-                      <div className="mb-1.5 flex items-center justify-between gap-2">
-                        <label
-                          htmlFor="topic-override-input"
-                          className="text-[11px] font-semibold text-[var(--text-primary)]"
-                        >
-                          Lesson / Topic Context
-                        </label>
-                        <span className="rounded bg-[var(--bg-subtle)] px-1.5 py-0.5 text-[10px] text-[var(--text-muted)]">
-                          {pinnedTopic
-                            ? 'Pinned'
-                            : detectedTopic?.source === 'outline'
-                              ? 'From TOC'
-                              : detectedTopic?.source === 'heading'
-                                ? 'From Heading'
-                                : 'Filename'}
-                        </span>
-                      </div>
-                      <input
-                        id="topic-override-input"
-                        type="text"
-                        autoFocus
-                        value={topicDraft}
-                        onChange={(e) => setTopicDraft(e.target.value)}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Escape') setIsEditingTopic(false);
-                        }}
-                        placeholder="e.g. Cytotoxic Agents"
-                        className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-subtle)] px-2.5 py-1.5 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none"
-                      />
-                      <p className="mt-1.5 text-[10.5px] leading-snug text-[var(--text-muted)]">
-                        Pin a custom topic for this reading session when a PDF has unclear headings.
-                      </p>
-                      <div className="mt-2.5 flex items-center justify-between gap-2">
-                        {pinnedTopic ? (
-                          <button
-                            type="button"
-                            id="topic-reset-auto-btn"
-                            onClick={() => {
-                              setPinnedTopic(null);
-                              setIsEditingTopic(false);
-                              showToast('Reverted to auto-detected lesson topic.');
-                            }}
-                            className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]"
-                          >
-                            <RotateCcw className="h-3 w-3" />
-                            Use Auto
-                          </button>
-                        ) : (
-                          <span />
-                        )}
-                        <div className="flex items-center gap-1.5">
-                          <button
-                            type="button"
-                            onClick={() => setIsEditingTopic(false)}
-                            className="rounded-md px-2 py-1 text-[11px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)]"
-                          >
-                            Cancel
-                          </button>
-                          <button
-                            type="submit"
-                            id="topic-save-btn"
-                            className="rounded-md bg-[#0f766e] px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-[#0d645d]"
-                          >
-                            Pin Topic
-                          </button>
-                        </div>
-                      </div>
-                    </form>
-                  </>
-                )}
+                {/* Inline Topic Pill on wide desktop (>= 1100px) */}
+                {!isCompactToolbar && renderTopicPill('inline')}
+              </>
+            )}
+          </div>
+
+          {/* Center: Page Controls + Zoom + Selection Mode */}
+          {pdfState && (
+            <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
+              {/* Page Nav & Jump-to-Page */}
+              <div className="flex shrink-0 items-center gap-0.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)] p-0.5">
+                <button
+                  type="button"
+                  id="prev-page-btn"
+                  disabled={currentPage <= 1}
+                  onClick={() => viewerRef.current?.scrollToPage(currentPage - 1)}
+                  className="shrink-0 rounded-md p-1 text-[var(--text-secondary)] hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)] disabled:opacity-35"
+                  aria-label="Previous page"
+                >
+                  <ChevronLeft className="h-3.5 w-3.5" />
+                </button>
+                <form onSubmit={handleJumpSubmit} className="flex shrink-0 items-center gap-1 px-1">
+                  <input
+                    id="jump-to-page-input"
+                    type="text"
+                    inputMode="numeric"
+                    aria-label="Jump to page"
+                    value={pageInput}
+                    onChange={(e) => setPageInputDraft(e.target.value)}
+                    onBlur={handleJumpSubmit}
+                    className="w-11 rounded bg-[var(--bg-surface)] py-0.5 text-center font-mono-code text-xs text-[var(--text-primary)] ring-1 ring-[var(--border-subtle)] focus:ring-[var(--accent)] focus:outline-none"
+                  />
+                  <span className="whitespace-nowrap font-mono-code text-[11px] text-[var(--text-muted)]">
+                    / {pdfState.numPages}
+                  </span>
+                </form>
+                <button
+                  type="button"
+                  id="next-page-btn"
+                  disabled={currentPage >= pdfState.numPages}
+                  onClick={() => viewerRef.current?.scrollToPage(currentPage + 1)}
+                  className="shrink-0 rounded-md p-1 text-[var(--text-secondary)] hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)] disabled:opacity-35"
+                  aria-label="Next page"
+                >
+                  <ChevronRight className="h-3.5 w-3.5" />
+                </button>
               </div>
 
+              {/* Zoom Controls */}
+              <div className="hidden shrink-0 items-center gap-0.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)] p-0.5 sm:flex">
+                <button
+                  type="button"
+                  id="zoom-out-btn"
+                  onClick={handleZoomOut}
+                  title="Zoom out"
+                  className="shrink-0 rounded-md p-1 text-[var(--text-secondary)] hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)]"
+                >
+                  <ZoomOut className="h-3.5 w-3.5" />
+                </button>
+                <span
+                  id="zoom-level-readout"
+                  className="min-w-[42px] shrink-0 text-center font-mono-code text-[11px] text-[var(--text-primary)]"
+                >
+                  {Math.round(scale * 100)}%
+                </span>
+                <button
+                  type="button"
+                  id="zoom-in-btn"
+                  onClick={handleZoomIn}
+                  title="Zoom in"
+                  className="shrink-0 rounded-md p-1 text-[var(--text-secondary)] hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)]"
+                >
+                  <ZoomIn className="h-3.5 w-3.5" />
+                </button>
+                <button
+                  type="button"
+                  id="zoom-fit-width-btn"
+                  onClick={() => setFitWidthMode(true)}
+                  title="Fit page to viewport width"
+                  className={`ml-0.5 inline-flex shrink-0 items-center gap-0.5 whitespace-nowrap rounded-md px-1.5 py-0.5 text-[11px] font-medium transition-colors ${
+                    fitWidthMode
+                      ? 'bg-[var(--bg-surface)] text-[var(--accent)] shadow-xs'
+                      : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                  }`}
+                >
+                  <Maximize2 className="h-3 w-3 shrink-0" />
+                  <span className="hidden md:inline">Fit</span>
+                </button>
+              </div>
+
+              {/* Selection Mode Toggle: Text Highlight vs Box / Region Crop */}
+              <div
+                role="group"
+                aria-label="Selection Mode"
+                className="flex shrink-0 items-center rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)] p-0.5"
+              >
+                <button
+                  type="button"
+                  id="mode-text-btn"
+                  onClick={() => setSelectionMode('text')}
+                  title="Text Highlight Mode: select text to Ask Gemini"
+                  className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md px-2 py-1 text-xs font-medium transition-colors ${
+                    selectionMode === 'text'
+                      ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-xs'
+                      : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                  }`}
+                >
+                  <Highlighter className="h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
+                  <span className="hidden lg:inline">Highlight</span>
+                </button>
+                <button
+                  type="button"
+                  id="mode-box-btn"
+                  onClick={() => setSelectionMode('box')}
+                  title="Box / Region Mode: drag a rectangle over any diagram, table, or scan"
+                  className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md px-2 py-1 text-xs font-medium transition-colors ${
+                    selectionMode === 'box'
+                      ? 'bg-[#0f766e] text-white shadow-xs'
+                      : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                  }`}
+                >
+                  <SquareDashedMousePointer className="h-3.5 w-3.5 shrink-0" />
+                  <span className="hidden lg:inline">Box Crop</span>
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Right: Open PDF + Export/Import + Theme + Settings */}
+          <div className="flex shrink-0 items-center gap-1">
+            {pdfState && (
               <button
                 type="button"
                 id="toolbar-open-pdf-btn"
                 onClick={() => fileInputRef.current?.click()}
                 title={`Current file: ${pdfState.name} (Click to open another PDF)`}
-                className="hidden rounded-lg p-1.5 text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)] xl:inline-flex"
+                className="shrink-0 rounded-lg p-1.5 text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]"
               >
-                <FileUp className="h-4 w-4 shrink-0" />
+                <FileUp className="h-4 w-4" />
               </button>
-            </>
-          )}
-        </div>
-
-        {/* Center: Page Controls + Zoom + Selection Mode */}
-        {pdfState && (
-          <div className="flex items-center gap-1.5 sm:gap-2.5">
-            {/* Page Nav & Jump-to-Page */}
-            <div className="flex items-center gap-0.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)] p-0.5">
-              <button
-                type="button"
-                id="prev-page-btn"
-                disabled={currentPage <= 1}
-                onClick={() => viewerRef.current?.scrollToPage(currentPage - 1)}
-                className="rounded-md p-1 text-[var(--text-secondary)] hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)] disabled:opacity-35"
-                aria-label="Previous page"
-              >
-                <ChevronLeft className="h-3.5 w-3.5" />
-              </button>
-              <form onSubmit={handleJumpSubmit} className="flex items-center gap-1 px-1">
-                <input
-                  id="jump-to-page-input"
-                  type="text"
-                  inputMode="numeric"
-                  aria-label="Jump to page"
-                  value={pageInput}
-                  onChange={(e) => setPageInputDraft(e.target.value)}
-                  onBlur={handleJumpSubmit}
-                  className="w-9 rounded bg-[var(--bg-surface)] py-0.5 text-center font-mono-code text-xs text-[var(--text-primary)] ring-1 ring-[var(--border-subtle)] focus:ring-[var(--accent)] focus:outline-none"
-                />
-                <span className="whitespace-nowrap font-mono-code text-[11px] text-[var(--text-muted)]">
-                  / {pdfState.numPages}
-                </span>
-              </form>
-              <button
-                type="button"
-                id="next-page-btn"
-                disabled={currentPage >= pdfState.numPages}
-                onClick={() => viewerRef.current?.scrollToPage(currentPage + 1)}
-                className="rounded-md p-1 text-[var(--text-secondary)] hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)] disabled:opacity-35"
-                aria-label="Next page"
-              >
-                <ChevronRight className="h-3.5 w-3.5" />
-              </button>
-            </div>
-
-            {/* Zoom Controls */}
-            <div className="hidden items-center gap-0.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)] p-0.5 sm:flex">
-              <button
-                type="button"
-                id="zoom-out-btn"
-                onClick={handleZoomOut}
-                title="Zoom out"
-                className="rounded-md p-1 text-[var(--text-secondary)] hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)]"
-              >
-                <ZoomOut className="h-3.5 w-3.5" />
-              </button>
-              <span
-                id="zoom-level-readout"
-                className="min-w-[44px] text-center font-mono-code text-[11px] text-[var(--text-primary)]"
-              >
-                {Math.round(scale * 100)}%
-              </span>
-              <button
-                type="button"
-                id="zoom-in-btn"
-                onClick={handleZoomIn}
-                title="Zoom in"
-                className="rounded-md p-1 text-[var(--text-secondary)] hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)]"
-              >
-                <ZoomIn className="h-3.5 w-3.5" />
-              </button>
-              <button
-                type="button"
-                id="zoom-fit-width-btn"
-                onClick={() => setFitWidthMode(true)}
-                title="Fit page to viewport width"
-                className={`ml-0.5 inline-flex shrink-0 items-center gap-0.5 whitespace-nowrap rounded-md px-1.5 py-0.5 text-[11px] font-medium transition-colors ${
-                  fitWidthMode
-                    ? 'bg-[var(--bg-surface)] text-[var(--accent)] shadow-xs'
-                    : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-                }`}
-              >
-                <Maximize2 className="h-3 w-3 shrink-0" />
-                <span className="hidden md:inline">Fit</span>
-              </button>
-            </div>
-
-            {/* Selection Mode Toggle: Text Highlight vs Box / Region Crop */}
-            <div
-              role="group"
-              aria-label="Selection Mode"
-              className="flex shrink-0 items-center rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)] p-0.5"
-            >
-              <button
-                type="button"
-                id="mode-text-btn"
-                onClick={() => setSelectionMode('text')}
-                title="Text Highlight Mode: select text to Ask Gemini"
-                className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md px-2 py-1 text-xs font-medium transition-colors ${
-                  selectionMode === 'text'
-                    ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-xs'
-                    : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-                }`}
-              >
-                <Highlighter className="h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
-                <span className="hidden md:inline">Highlight</span>
-              </button>
-              <button
-                type="button"
-                id="mode-box-btn"
-                onClick={() => setSelectionMode('box')}
-                title="Box / Region Mode: drag a rectangle over any diagram, table, or scan"
-                className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md px-2 py-1 text-xs font-medium transition-colors ${
-                  selectionMode === 'box'
-                    ? 'bg-[#0f766e] text-white shadow-xs'
-                    : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-                }`}
-              >
-                <SquareDashedMousePointer className="h-3.5 w-3.5 shrink-0" />
-                <span className="hidden md:inline">Box Crop</span>
-              </button>
-            </div>
-          </div>
-        )}
-
-        {/* Right: Quick Export/Import + Theme + Settings */}
-        <div className="flex items-center gap-1">
-          {pdfState && (
+            )}
             <button
               type="button"
-              onClick={() => fileInputRef.current?.click()}
-              title="Open another local PDF"
-              className="rounded-lg p-1.5 text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)] xl:hidden"
+              id="toolbar-export-btn"
+              onClick={() => void handleExportBackup()}
+              title="Export All Threads (.json)"
+              className="hidden shrink-0 rounded-lg p-1.5 text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)] sm:inline-flex"
             >
-              <FileUp className="h-4 w-4" />
+              <Download className="h-4 w-4" />
             </button>
-          )}
-          <button
-            type="button"
-            id="toolbar-export-btn"
-            onClick={() => void handleExportBackup()}
-            title="Export All Threads (.json)"
-            className="hidden rounded-lg p-1.5 text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)] sm:inline-flex"
+            <button
+              type="button"
+              id="toolbar-import-btn"
+              onClick={() => toolbarImportRef.current?.click()}
+              title="Import / Merge Threads (.json)"
+              className="hidden shrink-0 rounded-lg p-1.5 text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)] sm:inline-flex"
+            >
+              <Upload className="h-4 w-4" />
+            </button>
+            <button
+              type="button"
+              id="theme-toggle-btn"
+              onClick={toggleTheme}
+              title={
+                settings.theme === 'dark'
+                  ? 'Switch to light reading theme'
+                  : 'Switch to dark reading theme'
+              }
+              className="shrink-0 rounded-lg p-1.5 text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]"
+            >
+              {settings.theme === 'dark' ? (
+                <Sun className="h-4 w-4" />
+              ) : (
+                <Moon className="h-4 w-4" />
+              )}
+            </button>
+            <button
+              type="button"
+              id="open-settings-btn"
+              onClick={() => setIsSettingsOpen(true)}
+              title="Gemini API Key, Model & Backup Settings"
+              className="relative inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-2 py-1.5 text-xs font-medium whitespace-nowrap text-[var(--text-primary)] transition-colors hover:border-[var(--accent)] lg:px-2.5"
+            >
+              <Settings className="h-3.5 w-3.5 shrink-0" />
+              <span className="hidden lg:inline">Settings</span>
+              {!settings.apiKey.trim() && (
+                <span
+                  className="h-2 w-2 shrink-0 rounded-full bg-amber-500"
+                  title="Add Gemini API key in Settings"
+                />
+              )}
+            </button>
+          </div>
+        </header>
+
+        {/* Secondary slim Topic Sub-Bar on iPad / Tablet / Mobile (< 1100px) */}
+        {pdfState && isCompactToolbar && (
+          <div
+            id="toolbar-topic-subbar"
+            className="flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-3 py-1.5"
           >
-            <Download className="h-4 w-4" />
-          </button>
-          <button
-            type="button"
-            id="toolbar-import-btn"
-            onClick={() => toolbarImportRef.current?.click()}
-            title="Import / Merge Threads (.json)"
-            className="hidden rounded-lg p-1.5 text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)] sm:inline-flex"
-          >
-            <Upload className="h-4 w-4" />
-          </button>
-          <button
-            type="button"
-            id="theme-toggle-btn"
-            onClick={toggleTheme}
-            title={settings.theme === 'dark' ? 'Switch to light reading theme' : 'Switch to dark reading theme'}
-            className="rounded-lg p-1.5 text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]"
-          >
-            {settings.theme === 'dark' ? (
-              <Sun className="h-4 w-4" />
-            ) : (
-              <Moon className="h-4 w-4" />
-            )}
-          </button>
-          <button
-            type="button"
-            id="open-settings-btn"
-            onClick={() => setIsSettingsOpen(true)}
-            title="Gemini API Key, Model & Backup Settings"
-            className="relative inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-2.5 py-1.5 text-xs font-medium text-[var(--text-primary)] transition-colors hover:border-[var(--accent)]"
-          >
-            <Settings className="h-3.5 w-3.5" />
-            <span className="hidden sm:inline">Settings</span>
-            {!settings.apiKey.trim() && (
-              <span
-                className="h-2 w-2 rounded-full bg-amber-500"
-                title="Add Gemini API key in Settings"
-              />
-            )}
-          </button>
-        </div>
-      </header>
+            {renderTopicPill('subbar')}
+            <span className="hidden max-w-[200px] shrink-0 truncate text-[11px] text-[var(--text-muted)] sm:inline">
+              {pdfState.name}
+            </span>
+          </div>
+        )}
+      </div>
 
       {/* Non-blocking Storage Quota Warning Banner */}
       {storageWarning && (
@@ -1350,13 +1415,16 @@ export function App() {
           <ChatPopup
             key={activeThread.id}
             thread={activeThread}
+            overlappingThreads={overlappingThreads}
             contextPreview={activeContextPreview}
             anchor={popupAnchor}
             settings={settings}
             isDocked={isPopupDocked}
             onToggleDock={() => setIsPopupDocked((v) => !v)}
+            onSwitchThread={(threadId) => setActiveThreadId(threadId)}
             onClose={() => {
               setActiveThreadId(null);
+              setOverlappingThreadIds([]);
               setPopupAnchor(null);
             }}
             onDeleteThread={(id) => void handleDeleteThread(id)}
