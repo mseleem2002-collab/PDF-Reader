@@ -1,11 +1,14 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
+  BookMarked,
   BookOpen,
   ChevronLeft,
   ChevronRight,
   Download,
   FileUp,
   Highlighter,
+  Loader2,
   Maximize2,
   MessageSquareText,
   Moon,
@@ -13,20 +16,29 @@ import {
   SquareDashedMousePointer,
   Sun,
   Upload,
+  X,
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
 import { ChatPopup } from './components/ChatPopup';
+import { LibraryModal, SavedPdfList } from './components/LibraryModal';
 import type { AnchorBox } from './components/PdfPage';
 import { PdfViewer, type PdfViewerHandle } from './components/PdfViewer';
 import { SettingsModal } from './components/SettingsModal';
 import { ThreadsSidebar } from './components/ThreadsSidebar';
 import {
+  deleteStoredPdf,
   deleteThread as dbDeleteThread,
   exportAllThreadsJson,
+  getLastOpenedPdfFingerprint,
+  getStoredPdf,
   getThreadsForPdf,
   importAndMergeThreads,
+  listSavedPdfs,
+  savePdfRecord,
   saveThread as dbSaveThread,
+  setLastOpenedPdfFingerprint,
+  updatePdfReadingState,
 } from './lib/db';
 import { computePdfFingerprint } from './lib/fingerprint';
 import { sendHighlightMessage } from './lib/gemini';
@@ -44,6 +56,7 @@ import type {
   HighlightThread,
   ImportSummary,
   NormalizedRect,
+  SavedPdfSummary,
   SelectionMode,
 } from './types';
 
@@ -57,6 +70,7 @@ interface LoadedPdfState {
   fingerprint: string;
   name: string;
   numPages: number;
+  initialPage: number;
   defaultPageSize: { width: number; height: number };
 }
 
@@ -64,8 +78,13 @@ export function App() {
   const [settings, setSettings] = useState<AppSettings>(() => loadSettings());
   const [pdfState, setPdfState] = useState<LoadedPdfState | null>(null);
   const [isLoadingPdf, setIsLoadingPdf] = useState(false);
+  const [isRestoringPdf, setIsRestoringPdf] = useState(() => Boolean(getLastOpenedPdfFingerprint()));
   const [pdfLoadError, setPdfLoadError] = useState<string | null>(null);
+  const [storageWarning, setStorageWarning] = useState<string | null>(null);
   const [isDraggingFile, setIsDraggingFile] = useState(false);
+
+  const [savedPdfs, setSavedPdfs] = useState<SavedPdfSummary[]>([]);
+  const [isLibraryOpen, setIsLibraryOpen] = useState(false);
 
   const [currentPage, setCurrentPage] = useState(1);
   const [pageInputDraft, setPageInputDraft] = useState<string | null>(null);
@@ -95,6 +114,15 @@ export function App() {
     toastTimerRef.current = window.setTimeout(() => setToast(null), 3800);
   }, []);
 
+  const refreshSavedPdfs = useCallback(async () => {
+    try {
+      const list = await listSavedPdfs();
+      setSavedPdfs(list);
+    } catch {
+      // Ignore transient IndexedDB read errors
+    }
+  }, []);
+
   // Apply light/dark theme class on <html>
   useEffect(() => {
     const root = document.documentElement;
@@ -120,6 +148,74 @@ export function App() {
 
   const pageInput = pageInputDraft ?? String(currentPage);
 
+  const mountPdfDocument = useCallback(
+    async (params: {
+      buffer: ArrayBuffer;
+      fingerprint: string;
+      name: string;
+      restorePage?: number;
+      restoreZoom?: number | null;
+      showReconnectToast?: boolean;
+    }) => {
+      const {
+        buffer,
+        fingerprint,
+        name,
+        restorePage = 1,
+        restoreZoom = null,
+        showReconnectToast = true,
+      } = params;
+
+      // Cleanly release any previous PDF document before loading the new one
+      if (activeLoadingTaskRef.current) {
+        try {
+          await activeLoadingTaskRef.current.destroy();
+        } catch {
+          // ignore teardown errors from prior document
+        }
+        activeLoadingTaskRef.current = null;
+      }
+
+      const { doc, loadingTask } = await loadPdfDocument(new Uint8Array(buffer));
+      activeLoadingTaskRef.current = loadingTask;
+
+      const firstPage = await doc.getPage(1);
+      const vp = firstPage.getViewport({ scale: 1 });
+      const clampedPage = Math.max(1, Math.min(doc.numPages, Math.floor(restorePage) || 1));
+
+      setPdfState({
+        doc,
+        loadingTask,
+        fingerprint,
+        name,
+        numPages: doc.numPages,
+        initialPage: clampedPage,
+        defaultPageSize: { width: vp.width, height: vp.height },
+      });
+
+      pageTextCacheRef.current = new Map();
+      setCurrentPage(clampedPage);
+      setPageInputDraft(null);
+      if (typeof restoreZoom === 'number' && Number.isFinite(restoreZoom)) {
+        setFitWidthMode(false);
+        setManualScale(Math.max(MIN_SCALE, Math.min(MAX_SCALE, restoreZoom)));
+      } else {
+        setFitWidthMode(true);
+      }
+
+      const savedThreads = await getThreadsForPdf(fingerprint);
+      setThreads(savedThreads);
+      if (showReconnectToast && savedThreads.length > 0) {
+        showToast(
+          `Reconnected ${savedThreads.length} saved highlight thread${
+            savedThreads.length === 1 ? '' : 's'
+          } for this PDF.`
+        );
+      }
+    },
+    [showToast]
+  );
+
   const openPdfFile = useCallback(
     async (file: File) => {
       if (!file) return;
@@ -130,6 +226,7 @@ export function App() {
 
       setIsLoadingPdf(true);
       setPdfLoadError(null);
+      setStorageWarning(null);
       setActiveThreadId(null);
       setPopupAnchor(null);
 
@@ -139,43 +236,40 @@ export function App() {
           file.arrayBuffer(),
         ]);
 
-        // Cleanly release any previous PDF document before initializing the new worker
-        if (activeLoadingTaskRef.current) {
-          try {
-            await activeLoadingTaskRef.current.destroy();
-          } catch {
-            // ignore teardown errors from prior document
-          }
-          activeLoadingTaskRef.current = null;
-        }
+        // Preserve saved reading position if this exact PDF was already cached
+        const existingRecord = await getStoredPdf(fingerprint);
+        const now = Date.now();
+        const restorePage = existingRecord?.lastPage ?? 1;
+        const restoreZoom = existingRecord?.lastZoom ?? null;
 
-        const { doc, loadingTask } = await loadPdfDocument(new Uint8Array(buffer));
-        activeLoadingTaskRef.current = loadingTask;
-
-        const firstPage = await doc.getPage(1);
-        const vp = firstPage.getViewport({ scale: 1 });
-
-        setPdfState({
-          doc,
-          loadingTask,
+        await mountPdfDocument({
+          buffer,
           fingerprint,
           name: file.name,
-          numPages: doc.numPages,
-          defaultPageSize: { width: vp.width, height: vp.height },
+          restorePage,
+          restoreZoom,
+          showReconnectToast: true,
         });
 
-        pageTextCacheRef.current = new Map();
-        setCurrentPage(1);
-        setPageInputDraft(null);
-        setFitWidthMode(true);
+        const saveResult = await savePdfRecord({
+          pdfFingerprint: fingerprint,
+          name: file.name,
+          size: file.size,
+          blob: buffer.slice(0),
+          lastPage: restorePage,
+          lastZoom: restoreZoom,
+          lastOpenedAt: now,
+          createdAt: existingRecord?.createdAt ?? now,
+        });
 
-        const savedThreads = await getThreadsForPdf(fingerprint);
-        setThreads(savedThreads);
-        if (savedThreads.length > 0) {
-          showToast(
-            `Reconnected ${savedThreads.length} saved highlight thread${
-              savedThreads.length === 1 ? '' : 's'
-            } for this PDF.`
+        if (saveResult.saved) {
+          setLastOpenedPdfFingerprint(fingerprint);
+          await refreshSavedPdfs();
+        } else {
+          setStorageWarning(
+            saveResult.quotaExceeded
+              ? `"${file.name}" exceeds browser storage limits and could not be cached locally. You can keep reading this session (your highlights & chats still save normally), or free space in the Library.`
+              : `Could not cache "${file.name}" locally (${saveResult.message}). Highlights & chats still save normally.`
           );
         }
       } catch (err) {
@@ -189,7 +283,114 @@ export function App() {
         setIsLoadingPdf(false);
       }
     },
-    [showToast]
+    [mountPdfDocument, refreshSavedPdfs]
+  );
+
+  const openSavedPdfByFingerprint = useCallback(
+    async (fingerprint: string, options?: { silent?: boolean }) => {
+      setIsLoadingPdf(true);
+      setPdfLoadError(null);
+      setStorageWarning(null);
+      setActiveThreadId(null);
+      setPopupAnchor(null);
+
+      try {
+        const record = await getStoredPdf(fingerprint);
+        if (!record) {
+          if (getLastOpenedPdfFingerprint() === fingerprint) {
+            setLastOpenedPdfFingerprint(null);
+          }
+          if (!options?.silent) {
+            showToast('Cached PDF was not found in browser storage.');
+          }
+          await refreshSavedPdfs();
+          return;
+        }
+
+        const buffer =
+          record.blob instanceof ArrayBuffer
+            ? record.blob.slice(0)
+            : await record.blob.arrayBuffer();
+        await mountPdfDocument({
+          buffer,
+          fingerprint: record.pdfFingerprint,
+          name: record.name,
+          restorePage: record.lastPage,
+          restoreZoom: record.lastZoom,
+          showReconnectToast: !options?.silent,
+        });
+
+        setLastOpenedPdfFingerprint(record.pdfFingerprint);
+        await updatePdfReadingState(record.pdfFingerprint, { lastOpenedAt: Date.now() });
+        await refreshSavedPdfs();
+      } catch (err) {
+        console.error('Error restoring cached PDF:', err);
+        if (!options?.silent) {
+          setPdfLoadError(
+            err instanceof Error
+              ? `Failed to open saved PDF: ${err.message}`
+              : 'Failed to open saved PDF from library.'
+          );
+        }
+      } finally {
+        setIsLoadingPdf(false);
+      }
+    },
+    [mountPdfDocument, refreshSavedPdfs, showToast]
+  );
+
+  // Startup: populate Saved Library and auto-restore lastOpenedPdfFingerprint from IndexedDB
+  useEffect(() => {
+    let cancelled = false;
+    async function initLibraryAndRestore() {
+      await refreshSavedPdfs();
+      const lastFp = getLastOpenedPdfFingerprint();
+      if (!lastFp || cancelled) {
+        if (!cancelled) setIsRestoringPdf(false);
+        return;
+      }
+      try {
+        await openSavedPdfByFingerprint(lastFp, { silent: true });
+      } finally {
+        if (!cancelled) setIsRestoringPdf(false);
+      }
+    }
+    void initLibraryAndRestore();
+    return () => {
+      cancelled = true;
+    };
+  }, [refreshSavedPdfs, openSavedPdfByFingerprint]);
+
+  // Debounced persistence of current reading page and zoom level for the open PDF
+  useEffect(() => {
+    if (!pdfState) return;
+    const fp = pdfState.fingerprint;
+    const nextZoom = fitWidthMode ? null : manualScale;
+    const timer = window.setTimeout(() => {
+      void updatePdfReadingState(fp, {
+        lastPage: currentPage,
+        lastZoom: nextZoom,
+      });
+    }, 250);
+    return () => window.clearTimeout(timer);
+  }, [pdfState, currentPage, fitWidthMode, manualScale]);
+
+  const handleDeleteSavedPdf = useCallback(
+    async (fingerprint: string, deleteThreads: boolean) => {
+      await deleteStoredPdf(fingerprint, { deleteThreads });
+      if (pdfState?.fingerprint === fingerprint && deleteThreads) {
+        setThreads([]);
+        setActiveThreadId(null);
+        setPopupAnchor(null);
+      }
+      await refreshSavedPdfs();
+      showToast(
+        deleteThreads
+          ? 'Removed cached PDF and its saved threads.'
+          : 'Removed cached PDF to free space (saved highlights kept).'
+      );
+    },
+    [pdfState, refreshSavedPdfs, showToast]
   );
 
   // Global drag-and-drop PDF support
@@ -264,8 +465,9 @@ export function App() {
       setActiveThreadId(newThread.id);
       setPopupAnchor(anchor);
       await dbSaveThread(newThread);
+      void refreshSavedPdfs();
     },
-    [pdfState]
+    [pdfState, refreshSavedPdfs]
   );
 
   const handleCreateBoxThread = useCallback(
@@ -295,8 +497,9 @@ export function App() {
       setActiveThreadId(newThread.id);
       setPopupAnchor(anchor);
       await dbSaveThread(newThread);
+      void refreshSavedPdfs();
     },
-    [pdfState]
+    [pdfState, refreshSavedPdfs]
   );
 
   const handleOpenThread = useCallback((thread: HighlightThread, anchor: AnchorBox) => {
@@ -325,9 +528,10 @@ export function App() {
         setPopupAnchor(null);
       }
       await dbDeleteThread(threadId);
+      void refreshSavedPdfs();
       showToast('Highlight thread deleted.');
     },
-    [activeThreadId, showToast]
+    [activeThreadId, refreshSavedPdfs, showToast]
   );
 
   // Lazy cached single-page plain text extractor (strictly current page only, <= 8000 chars)
@@ -425,12 +629,13 @@ export function App() {
         const refreshed = await getThreadsForPdf(pdfState.fingerprint);
         setThreads(refreshed);
       }
+      void refreshSavedPdfs();
       showToast(
         `Backup merged: ${summary.added} new, ${summary.merged} updated, ${summary.unchanged} unchanged.`
       );
       return summary;
     },
-    [pdfState, showToast]
+    [pdfState, refreshSavedPdfs, showToast]
   );
 
   const handleJumpSubmit = (e: React.FormEvent) => {
@@ -505,8 +710,8 @@ export function App() {
 
       {/* Top Reading Toolbar */}
       <header className="z-30 flex h-13 shrink-0 items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 sm:px-4">
-        {/* Left: Brand + Open PDF + Saved Threads Toggle */}
-        <div className="flex min-w-0 items-center gap-2">
+        {/* Left: Brand + Library + Saved Threads Toggle + Open PDF */}
+        <div className="flex min-w-0 items-center gap-1.5 sm:gap-2">
           <div className="flex items-center gap-2">
             <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-[#0f766e] text-white">
               <BookOpen className="h-4 w-4" />
@@ -516,15 +721,39 @@ export function App() {
             </span>
           </div>
 
+          <div className="hidden h-5 w-px bg-[var(--border-subtle)] sm:block" />
+
+          <button
+            type="button"
+            id="open-library-btn"
+            onClick={() => {
+              void refreshSavedPdfs();
+              setIsLibraryOpen(true);
+            }}
+            title="Saved PDFs Library"
+            className={`inline-flex items-center gap-1.5 rounded-lg px-2 py-1.5 text-xs font-medium transition-colors sm:px-2.5 ${
+              isLibraryOpen
+                ? 'bg-[var(--accent-soft)] text-[var(--accent)]'
+                : 'text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]'
+            }`}
+          >
+            <BookMarked className="h-3.5 w-3.5" />
+            <span className="hidden md:inline">Library</span>
+            {savedPdfs.length > 0 && (
+              <span className="rounded-full bg-[var(--bg-subtle)] px-1.5 py-0.5 font-mono-code text-[10px] font-semibold text-[var(--text-primary)]">
+                {savedPdfs.length}
+              </span>
+            )}
+          </button>
+
           {pdfState && (
             <>
-              <div className="hidden h-5 w-px bg-[var(--border-subtle)] sm:block" />
               <button
                 type="button"
                 id="toggle-sidebar-btn"
                 onClick={() => setIsSidebarOpen((v) => !v)}
                 title="Saved Threads sidebar"
-                className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors ${
+                className={`inline-flex items-center gap-1.5 rounded-lg px-2 py-1.5 text-xs font-medium transition-colors sm:px-2.5 ${
                   isSidebarOpen
                     ? 'bg-[var(--accent-soft)] text-[var(--accent)]'
                     : 'text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]'
@@ -542,7 +771,7 @@ export function App() {
                 id="toolbar-open-pdf-btn"
                 onClick={() => fileInputRef.current?.click()}
                 title={`Current file: ${pdfState.name} (Click to open another PDF)`}
-                className="hidden max-w-[160px] items-center gap-1.5 truncate rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-2.5 py-1 text-xs text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] xl:inline-flex"
+                className="hidden max-w-[155px] items-center gap-1.5 truncate rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-2.5 py-1 text-xs text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] xl:inline-flex"
               >
                 <FileUp className="h-3.5 w-3.5 shrink-0" />
                 <span className="truncate">{pdfState.name}</span>
@@ -735,6 +964,41 @@ export function App() {
         </div>
       </header>
 
+      {/* Non-blocking Storage Quota Warning Banner */}
+      {storageWarning && (
+        <div
+          id="storage-quota-banner"
+          role="status"
+          className="z-20 flex flex-wrap items-center justify-between gap-2 border-b border-amber-300/80 bg-amber-50 px-4 py-2 text-xs text-amber-950 dark:border-amber-700/60 dark:bg-amber-950/50 dark:text-amber-100"
+        >
+          <div className="flex min-w-0 items-center gap-2">
+            <AlertTriangle className="h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
+            <span className="leading-snug">{storageWarning}</span>
+          </div>
+          <div className="flex shrink-0 items-center gap-2">
+            <button
+              type="button"
+              id="storage-banner-library-btn"
+              onClick={() => {
+                void refreshSavedPdfs();
+                setIsLibraryOpen(true);
+              }}
+              className="rounded-md bg-amber-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-amber-700"
+            >
+              Manage Library
+            </button>
+            <button
+              type="button"
+              onClick={() => setStorageWarning(null)}
+              aria-label="Dismiss storage notice"
+              className="rounded p-0.5 opacity-70 hover:opacity-100"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Main Workspace Area */}
       <main className="relative flex min-h-0 flex-1 overflow-hidden">
         {/* Saved Threads Sidebar */}
@@ -750,13 +1014,14 @@ export function App() {
           />
         )}
 
-        {/* PDF Canvas or Clean Empty Opening Screen */}
+        {/* PDF Canvas or Clean Empty Opening Screen + Saved Library */}
         {pdfState ? (
           <PdfViewer
             key={pdfState.fingerprint}
             ref={viewerRef}
             pdfDoc={pdfState.doc}
             scale={scale}
+            initialPage={pdfState.initialPage}
             selectionMode={selectionMode}
             threads={threads}
             activeThreadId={activeThreadId}
@@ -771,68 +1036,106 @@ export function App() {
             }
             onOpenThread={handleOpenThread}
           />
+        ) : isRestoringPdf ? (
+          <div className="flex flex-1 flex-col items-center justify-center gap-3 p-6">
+            <Loader2 className="h-7 w-7 animate-spin text-[var(--accent)]" />
+            <p className="text-sm font-medium text-[var(--text-secondary)]">
+              Restoring your last PDF from browser storage…
+            </p>
+          </div>
         ) : (
-          <div className="flex flex-1 flex-col items-center justify-center p-6">
-            <div className="w-full max-w-lg rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-8 text-center shadow-sm">
-              <div className="mx-auto mb-4 flex h-12 w-12 items-center justify-center rounded-xl bg-[var(--accent-soft)] text-[var(--accent)]">
-                <BookOpen className="h-6 w-6" />
-              </div>
-              <h1 className="font-serif-brand text-2xl font-semibold tracking-tight text-[var(--text-primary)]">
-                Local PDF Study Reader
-              </h1>
-              <p className="mt-2 text-sm leading-relaxed text-[var(--text-secondary)]">
-                Open any local textbook or guideline PDF. Highlight text or drag a box over diagrams
-                to start persistent Gemini tutor conversations saved directly in your browser.
-              </p>
+          <div className="flex-1 overflow-y-auto px-4 py-8 sm:px-6">
+            <div className="mx-auto flex w-full max-w-xl flex-col gap-5">
+              <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-7 text-center shadow-sm sm:p-8">
+                <div className="mx-auto mb-4 flex h-12 w-12 items-center justify-center rounded-xl bg-[var(--accent-soft)] text-[var(--accent)]">
+                  <BookOpen className="h-6 w-6" />
+                </div>
+                <h1 className="font-serif-brand text-2xl font-semibold tracking-tight text-[var(--text-primary)]">
+                  Local PDF Study Reader
+                </h1>
+                <p className="mt-2 text-sm leading-relaxed text-[var(--text-secondary)]">
+                  Open any local textbook or guideline PDF. Highlight text or drag a box over
+                  diagrams to start persistent Gemini tutor conversations saved directly in your
+                  browser.
+                </p>
 
-              <div
-                onClick={() => fileInputRef.current?.click()}
-                role="button"
-                tabIndex={0}
-                id="dropzone-open-pdf-btn"
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' || e.key === ' ') {
-                    e.preventDefault();
-                    fileInputRef.current?.click();
-                  }
-                }}
-                className="mt-6 cursor-pointer rounded-xl border-2 border-dashed border-[var(--border-strong)] bg-[var(--bg-subtle)] px-6 py-8 transition-colors hover:border-[var(--accent)] hover:bg-[var(--accent-soft)]/40"
-              >
-                <FileUp className="mx-auto h-7 w-7 text-[var(--accent)]" />
-                <p className="mt-2.5 text-sm font-semibold text-[var(--text-primary)]">
-                  {isLoadingPdf ? 'Opening PDF…' : 'Choose a PDF or drag & drop it here'}
-                </p>
-                <p className="mt-1 text-xs text-[var(--text-muted)]">
-                  Files stay 100% on your device. Re-opening the same PDF automatically reconnects
-                  saved highlights.
-                </p>
+                <div
+                  onClick={() => fileInputRef.current?.click()}
+                  role="button"
+                  tabIndex={0}
+                  id="dropzone-open-pdf-btn"
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      fileInputRef.current?.click();
+                    }
+                  }}
+                  className="mt-6 cursor-pointer rounded-xl border-2 border-dashed border-[var(--border-strong)] bg-[var(--bg-subtle)] px-6 py-7 transition-colors hover:border-[var(--accent)] hover:bg-[var(--accent-soft)]/40"
+                >
+                  <FileUp className="mx-auto h-7 w-7 text-[var(--accent)]" />
+                  <p className="mt-2.5 text-sm font-semibold text-[var(--text-primary)]">
+                    {isLoadingPdf ? 'Opening PDF…' : 'Choose a PDF or drag & drop it here'}
+                  </p>
+                  <p className="mt-1 text-xs text-[var(--text-muted)]">
+                    Cached privately in IndexedDB so your PDF reopens automatically at your exact
+                    page after reload.
+                  </p>
+                </div>
+
+                {pdfLoadError && (
+                  <p className="mt-3 rounded-lg bg-red-50 px-3 py-2 text-xs text-red-700 dark:bg-red-950/40 dark:text-red-300">
+                    {pdfLoadError}
+                  </p>
+                )}
+
+                <div className="mt-5 flex flex-wrap items-center justify-center gap-3 text-xs text-[var(--text-muted)]">
+                  <button
+                    type="button"
+                    onClick={() => setIsSettingsOpen(true)}
+                    className="font-medium text-[var(--accent)] underline underline-offset-2 hover:opacity-80"
+                  >
+                    {settings.apiKey.trim()
+                      ? 'Gemini API Key Configured'
+                      : 'Configure Gemini API Key'}
+                  </button>
+                  <span>·</span>
+                  <button
+                    type="button"
+                    onClick={() => toolbarImportRef.current?.click()}
+                    className="font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                  >
+                    Import Backup (.json)
+                  </button>
+                </div>
               </div>
 
-              {pdfLoadError && (
-                <p className="mt-3 rounded-lg bg-red-50 px-3 py-2 text-xs text-red-700 dark:bg-red-950/40 dark:text-red-300">
-                  {pdfLoadError}
-                </p>
+              {/* Saved PDFs / Library List on Home Screen */}
+              {savedPdfs.length > 0 && (
+                <section
+                  id="home-library-section"
+                  aria-label="Saved PDFs Library"
+                  className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5 shadow-sm"
+                >
+                  <div className="mb-3 flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <BookMarked className="h-4 w-4 text-[var(--accent)]" />
+                      <h2 className="text-sm font-semibold text-[var(--text-primary)]">
+                        Saved PDFs
+                      </h2>
+                    </div>
+                    <span className="text-[11px] text-[var(--text-muted)]">
+                      {savedPdfs.length} stored locally
+                    </span>
+                  </div>
+                  <SavedPdfList
+                    pdfs={savedPdfs}
+                    activeFingerprint={null}
+                    isLoadingPdf={isLoadingPdf}
+                    onOpenSavedPdf={(fp) => void openSavedPdfByFingerprint(fp)}
+                    onDeleteSavedPdf={handleDeleteSavedPdf}
+                  />
+                </section>
               )}
-
-              <div className="mt-6 flex flex-wrap items-center justify-center gap-3 text-xs text-[var(--text-muted)]">
-                <button
-                  type="button"
-                  onClick={() => setIsSettingsOpen(true)}
-                  className="font-medium text-[var(--accent)] underline underline-offset-2 hover:opacity-80"
-                >
-                  {settings.apiKey.trim()
-                    ? 'Gemini API Key Configured'
-                    : 'Configure Gemini API Key'}
-                </button>
-                <span>·</span>
-                <button
-                  type="button"
-                  onClick={() => toolbarImportRef.current?.click()}
-                  className="font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-                >
-                  Import Backup (.json)
-                </button>
-              </div>
             </div>
           </div>
         )}
@@ -880,6 +1183,18 @@ export function App() {
           {toast}
         </div>
       )}
+
+      {/* Saved PDFs Library Modal */}
+      <LibraryModal
+        isOpen={isLibraryOpen}
+        pdfs={savedPdfs}
+        activeFingerprint={pdfState?.fingerprint ?? null}
+        isLoadingPdf={isLoadingPdf}
+        onClose={() => setIsLibraryOpen(false)}
+        onOpenSavedPdf={(fp) => void openSavedPdfByFingerprint(fp)}
+        onDeleteSavedPdf={handleDeleteSavedPdf}
+        onUploadNewPdf={() => fileInputRef.current?.click()}
+      />
 
       {/* Settings Modal */}
       <SettingsModal

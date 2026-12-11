@@ -26,6 +26,7 @@ interface PendingTextSelection {
 interface PdfViewerProps {
   pdfDoc: PDFDocumentProxy;
   scale: number;
+  initialPage?: number;
   selectionMode: SelectionMode;
   threads: HighlightThread[];
   activeThreadId: string | null;
@@ -52,6 +53,7 @@ export const PdfViewer = React.forwardRef<PdfViewerHandle, PdfViewerProps>(
     {
       pdfDoc,
       scale,
+      initialPage = 1,
       selectionMode,
       threads,
       activeThreadId,
@@ -66,10 +68,21 @@ export const PdfViewer = React.forwardRef<PdfViewerHandle, PdfViewerProps>(
   ) => {
     const scrollContainerRef = useRef<HTMLDivElement | null>(null);
     const pageElementsRef = useRef<Map<number, HTMLDivElement>>(new Map());
+    const userScrolledRef = useRef(false);
+    const initialRestoreTargetRef = useRef<number>(
+      Math.max(1, Math.min(pdfDoc.numPages, Math.floor(initialPage) || 1))
+    );
     const [pageSizes, setPageSizes] = useState<Map<number, { width: number; height: number }>>(
       () => new Map()
     );
-    const [visiblePages, setVisiblePages] = useState<Set<number>>(() => new Set([1, 2, 3]));
+    const [visiblePages, setVisiblePages] = useState<Set<number>>(() => {
+      const target = Math.max(1, Math.min(pdfDoc.numPages, Math.floor(initialPage) || 1));
+      const pages = new Set<number>();
+      for (let p = Math.max(1, target - 1); p <= Math.min(pdfDoc.numPages, target + 1); p++) {
+        pages.add(p);
+      }
+      return pages;
+    });
     const [pendingSelection, setPendingSelection] = useState<PendingTextSelection | null>(null);
 
     const numPages = pdfDoc.numPages;
@@ -184,6 +197,10 @@ export const PdfViewer = React.forwardRef<PdfViewerHandle, PdfViewerProps>(
       const container = scrollContainerRef.current;
       if (!container) return;
 
+      const markUserScrolled = () => {
+        userScrolledRef.current = true;
+      };
+
       let rafId = 0;
       const onScroll = () => {
         setPendingSelection(null);
@@ -193,14 +210,29 @@ export const PdfViewer = React.forwardRef<PdfViewerHandle, PdfViewerProps>(
         });
       };
 
-      // Initial calculation
-      const initId = requestAnimationFrame(() => updateVisibilityAndCurrentPage());
+      // Snap cleanly to restored initialPage before calculating visible pages (even if Fit Width updates scale right after mount)
+      const initId = requestAnimationFrame(() => {
+        const target = initialRestoreTargetRef.current;
+        if (!userScrolledRef.current && target > 1) {
+          const pageEl = pageElementsRef.current.get(target);
+          if (pageEl) {
+            container.scrollTop = Math.max(0, pageEl.offsetTop - 20);
+          }
+        }
+        updateVisibilityAndCurrentPage();
+      });
 
+      container.addEventListener('wheel', markUserScrolled, { passive: true });
+      container.addEventListener('touchstart', markUserScrolled, { passive: true });
+      container.addEventListener('pointerdown', markUserScrolled, { passive: true });
       container.addEventListener('scroll', onScroll, { passive: true });
       window.addEventListener('resize', onScroll, { passive: true });
       return () => {
         cancelAnimationFrame(initId);
         if (rafId) cancelAnimationFrame(rafId);
+        container.removeEventListener('wheel', markUserScrolled);
+        container.removeEventListener('touchstart', markUserScrolled);
+        container.removeEventListener('pointerdown', markUserScrolled);
         container.removeEventListener('scroll', onScroll);
         window.removeEventListener('resize', onScroll);
       };
@@ -210,6 +242,7 @@ export const PdfViewer = React.forwardRef<PdfViewerHandle, PdfViewerProps>(
       ref,
       () => ({
         scrollToPage(pageNumber: number) {
+          userScrolledRef.current = true;
           const clamped = Math.max(1, Math.min(numPages, pageNumber));
           const pageEl = pageElementsRef.current.get(clamped);
           if (pageEl && scrollContainerRef.current) {

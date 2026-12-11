@@ -1,8 +1,15 @@
 import { openDB, type DBSchema, type IDBPDatabase } from 'idb';
-import type { ChatMessage, HighlightThread, ImportSummary } from '../types';
+import type {
+  ChatMessage,
+  HighlightThread,
+  ImportSummary,
+  SavedPdfSummary,
+  StoredPdfRecord,
+} from '../types';
 
 const DB_NAME = 'pdf-study-reader-db';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
+const LAST_OPENED_PDF_KEY = 'marginmd_last_opened_pdf_fingerprint_v1';
 
 interface StudyReaderDB extends DBSchema {
   threads: {
@@ -14,9 +21,17 @@ interface StudyReaderDB extends DBSchema {
       'by-updated': number;
     };
   };
+  pdfs: {
+    key: string;
+    value: StoredPdfRecord;
+    indexes: {
+      'by-last-opened': number;
+    };
+  };
 }
 
 let dbPromise: Promise<IDBPDatabase<StudyReaderDB>> | null = null;
+let storagePersistRequested = false;
 
 function getDb(): Promise<IDBPDatabase<StudyReaderDB>> {
   if (!dbPromise) {
@@ -28,10 +43,170 @@ function getDb(): Promise<IDBPDatabase<StudyReaderDB>> {
           store.createIndex('by-pdf-page', ['pdfFingerprint', 'pageNumber']);
           store.createIndex('by-updated', 'updatedAt');
         }
+        if (!db.objectStoreNames.contains('pdfs')) {
+          const pdfStore = db.createObjectStore('pdfs', { keyPath: 'pdfFingerprint' });
+          pdfStore.createIndex('by-last-opened', 'lastOpenedAt');
+        }
       },
     });
   }
   return dbPromise;
+}
+
+/**
+ * Silently asks the browser for persistent storage on first PDF save
+ * so cached medical textbooks are less likely to be evicted under storage pressure.
+ */
+function requestPersistentStorageSilently(): void {
+  if (storagePersistRequested) return;
+  storagePersistRequested = true;
+  try {
+    void navigator.storage?.persist?.().catch(() => {
+      // Ignore browser rejections or unsupported environments silently
+    });
+  } catch {
+    // Ignore silently
+  }
+}
+
+function isQuotaExceededError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const e = err as { name?: string; code?: number; message?: string };
+  if (
+    e.name === 'QuotaExceededError' ||
+    e.name === 'NS_ERROR_DOM_QUOTA_REACHED' ||
+    e.code === 22 ||
+    e.code === 1014
+  ) {
+    return true;
+  }
+  return typeof e.message === 'string' && e.message.toLowerCase().includes('quota');
+}
+
+export function getLastOpenedPdfFingerprint(): string | null {
+  try {
+    const val = localStorage.getItem(LAST_OPENED_PDF_KEY);
+    return val && val.trim() ? val.trim() : null;
+  } catch {
+    return null;
+  }
+}
+
+export function setLastOpenedPdfFingerprint(fingerprint: string | null): void {
+  try {
+    if (fingerprint) {
+      localStorage.setItem(LAST_OPENED_PDF_KEY, fingerprint);
+    } else {
+      localStorage.removeItem(LAST_OPENED_PDF_KEY);
+    }
+  } catch {
+    // Ignore localStorage quota/privacy mode errors
+  }
+}
+
+export type SavePdfResult =
+  | { saved: true }
+  | { saved: false; quotaExceeded: boolean; message: string };
+
+export async function savePdfRecord(record: StoredPdfRecord): Promise<SavePdfResult> {
+  requestPersistentStorageSilently();
+  try {
+    const db = await getDb();
+    await db.put('pdfs', record);
+    return { saved: true };
+  } catch (err) {
+    const quotaExceeded = isQuotaExceededError(err);
+    const message =
+      err instanceof Error ? err.message : 'Unable to store PDF in browser IndexedDB.';
+    return { saved: false, quotaExceeded, message };
+  }
+}
+
+export async function getStoredPdf(pdfFingerprint: string): Promise<StoredPdfRecord | undefined> {
+  const db = await getDb();
+  return db.get('pdfs', pdfFingerprint);
+}
+
+export async function updatePdfReadingState(
+  pdfFingerprint: string,
+  updates: { lastPage?: number; lastZoom?: number | null; lastOpenedAt?: number }
+): Promise<void> {
+  try {
+    const db = await getDb();
+    const tx = db.transaction('pdfs', 'readwrite');
+    const store = tx.objectStore('pdfs');
+    const existing = await store.get(pdfFingerprint);
+    if (!existing) {
+      await tx.done;
+      return;
+    }
+    await store.put({
+      ...existing,
+      lastPage: updates.lastPage !== undefined ? updates.lastPage : existing.lastPage,
+      lastZoom: updates.lastZoom !== undefined ? updates.lastZoom : existing.lastZoom,
+      lastOpenedAt: updates.lastOpenedAt !== undefined ? updates.lastOpenedAt : existing.lastOpenedAt,
+    });
+    await tx.done;
+  } catch {
+    // Ignore transient storage errors while updating reading position
+  }
+}
+
+export async function listSavedPdfs(): Promise<SavedPdfSummary[]> {
+  const db = await getDb();
+  const tx = db.transaction(['pdfs', 'threads'], 'readonly');
+
+  const threadCounts = new Map<string, number>();
+  let threadCursor = await tx.objectStore('threads').index('by-pdf').openKeyCursor();
+  while (threadCursor) {
+    const fp = threadCursor.key;
+    threadCounts.set(fp, (threadCounts.get(fp) ?? 0) + 1);
+    threadCursor = await threadCursor.continue();
+  }
+
+  const summaries: SavedPdfSummary[] = [];
+  let pdfCursor = await tx.objectStore('pdfs').index('by-last-opened').openCursor(null, 'prev');
+  while (pdfCursor) {
+    const rec = pdfCursor.value;
+    summaries.push({
+      pdfFingerprint: rec.pdfFingerprint,
+      name: rec.name,
+      size: rec.size,
+      lastPage: rec.lastPage,
+      lastZoom: rec.lastZoom,
+      lastOpenedAt: rec.lastOpenedAt,
+      createdAt: rec.createdAt,
+      threadCount: threadCounts.get(rec.pdfFingerprint) ?? 0,
+    });
+    pdfCursor = await pdfCursor.continue();
+  }
+
+  await tx.done;
+  return summaries;
+}
+
+export async function deleteStoredPdf(
+  pdfFingerprint: string,
+  options?: { deleteThreads?: boolean }
+): Promise<void> {
+  const db = await getDb();
+  const tx = db.transaction(['pdfs', 'threads'], 'readwrite');
+  await tx.objectStore('pdfs').delete(pdfFingerprint);
+
+  if (options?.deleteThreads) {
+    const idx = tx.objectStore('threads').index('by-pdf');
+    let cursor = await idx.openCursor(pdfFingerprint);
+    while (cursor) {
+      await cursor.delete();
+      cursor = await cursor.continue();
+    }
+  }
+
+  await tx.done;
+
+  if (getLastOpenedPdfFingerprint() === pdfFingerprint) {
+    setLastOpenedPdfFingerprint(null);
+  }
 }
 
 export async function getThreadsForPdf(pdfFingerprint: string): Promise<HighlightThread[]> {
@@ -68,6 +243,9 @@ export interface BackupPayload {
   threads: HighlightThread[];
 }
 
+/**
+ * Exports ONLY highlight threads and chats (never PDF binaries) so backups stay tiny and portable.
+ */
 export async function exportAllThreadsJson(): Promise<string> {
   const threads = await getAllThreads();
   const payload: BackupPayload = {
@@ -93,7 +271,10 @@ function isValidThread(candidate: unknown): candidate is HighlightThread {
   );
 }
 
-function mergeMessages(existing: ChatMessage[], incoming: ChatMessage[]): { merged: ChatMessage[]; changed: boolean } {
+function mergeMessages(
+  existing: ChatMessage[],
+  incoming: ChatMessage[]
+): { merged: ChatMessage[]; changed: boolean } {
   const byId = new Map<string, ChatMessage>();
   for (const m of existing) {
     byId.set(m.id, m);
@@ -129,7 +310,11 @@ export async function importAndMergeThreads(rawJson: string): Promise<ImportSumm
   let incomingList: unknown[] = [];
   if (Array.isArray(parsed)) {
     incomingList = parsed;
-  } else if (parsed && typeof parsed === 'object' && Array.isArray((parsed as { threads?: unknown[] }).threads)) {
+  } else if (
+    parsed &&
+    typeof parsed === 'object' &&
+    Array.isArray((parsed as { threads?: unknown[] }).threads)
+  ) {
     incomingList = (parsed as { threads: unknown[] }).threads;
   } else {
     throw new Error('Unrecognized backup format. Expected a JSON file with a "threads" array.');

@@ -61,3 +61,25 @@ export interface ImportSummary {
   unchanged: number;
   totalImported: number;
 }
+
+export interface StoredPdfRecord {
+  pdfFingerprint: string;
+  name: string;
+  size: number;
+  blob: ArrayBuffer | Blob;
+  lastPage: number;
+  lastZoom: number | null;
+  lastOpenedAt: number;
+  createdAt: number;
+}
+
+export interface SavedPdfSummary {
+  pdfFingerprint: string;
+  name: string;
+  size: number;
+  lastPage: number;
+  lastZoom: number | null;
+  lastOpenedAt: number;
+  createdAt: number;
+  threadCount: number;
+}
