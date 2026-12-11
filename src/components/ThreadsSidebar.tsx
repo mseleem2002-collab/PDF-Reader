@@ -1,0 +1,253 @@
+import React, { useMemo, useState } from 'react';
+import {
+  Image as ImageIcon,
+  MessageSquare,
+  Quote,
+  Search,
+  Trash2,
+  X,
+} from 'lucide-react';
+import type { HighlightThread } from '../types';
+
+interface ThreadsSidebarProps {
+  isOpen: boolean;
+  threads: HighlightThread[];
+  currentPage: number;
+  activeThreadId: string | null;
+  onClose: () => void;
+  onSelectThread: (thread: HighlightThread) => void;
+  onDeleteThread: (threadId: string) => void;
+}
+
+function formatRelativeDate(ts: number): string {
+  const diffSec = Math.floor((Date.now() - ts) / 1000);
+  if (diffSec < 60) return 'just now';
+  const diffMin = Math.floor(diffSec / 60);
+  if (diffMin < 60) return `${diffMin}m ago`;
+  const diffHr = Math.floor(diffMin / 60);
+  if (diffHr < 24) return `${diffHr}h ago`;
+  const diffDay = Math.floor(diffHr / 24);
+  if (diffDay < 7) return `${diffDay}d ago`;
+  return new Date(ts).toLocaleDateString();
+}
+
+export const ThreadsSidebar: React.FC<ThreadsSidebarProps> = ({
+  isOpen,
+  threads,
+  currentPage,
+  activeThreadId,
+  onClose,
+  onSelectThread,
+  onDeleteThread,
+}) => {
+  const [filterScope, setFilterScope] = useState<'page' | 'all'>('all');
+  const [query, setQuery] = useState('');
+  const [confirmId, setConfirmId] = useState<string | null>(null);
+
+  const pageCount = useMemo(
+    () => threads.filter((t) => t.pageNumber === currentPage).length,
+    [threads, currentPage]
+  );
+
+  const filtered = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return threads
+      .filter((t) => (filterScope === 'page' ? t.pageNumber === currentPage : true))
+      .filter((t) => {
+        if (!q) return true;
+        if (t.selectedText.toLowerCase().includes(q)) return true;
+        return t.messages.some((m) => m.text.toLowerCase().includes(q));
+      })
+      .sort((a, b) => a.pageNumber - b.pageNumber || b.updatedAt - a.updatedAt);
+  }, [threads, filterScope, currentPage, query]);
+
+  if (!isOpen) return null;
+
+  return (
+    <>
+      {/* Mobile backdrop */}
+      <div
+        className="fixed inset-0 z-30 bg-black/30 md:hidden"
+        onClick={onClose}
+        aria-hidden="true"
+      />
+
+      <aside
+        id="saved-threads-sidebar"
+        aria-label="Saved Threads"
+        className="fixed inset-y-0 left-0 z-40 flex w-[300px] max-w-[85vw] flex-col border-r border-[var(--border-subtle)] bg-[var(--bg-surface)] shadow-xl md:static md:z-auto md:w-[290px] md:shrink-0 md:shadow-none"
+      >
+        <div className="flex items-center justify-between border-b border-[var(--border-subtle)] px-3.5 py-3">
+          <div>
+            <h2 className="text-sm font-semibold text-[var(--text-primary)]">Saved Threads</h2>
+            <p className="text-[11px] text-[var(--text-muted)]">
+              {threads.length} saved in this PDF
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close sidebar"
+            className="rounded-md p-1 text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        {/* Filter toggle: This Page vs All Pages */}
+        <div className="space-y-2 border-b border-[var(--border-subtle)] px-3 py-2.5">
+          <div className="grid grid-cols-2 rounded-lg bg-[var(--bg-subtle)] p-0.5 text-xs">
+            <button
+              type="button"
+              id="sidebar-filter-page"
+              onClick={() => setFilterScope('page')}
+              className={`rounded-md py-1.5 font-medium transition-colors ${
+                filterScope === 'page'
+                  ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-xs'
+                  : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+              }`}
+            >
+              This Page ({pageCount})
+            </button>
+            <button
+              type="button"
+              id="sidebar-filter-all"
+              onClick={() => setFilterScope('all')}
+              className={`rounded-md py-1.5 font-medium transition-colors ${
+                filterScope === 'all'
+                  ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-xs'
+                  : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+              }`}
+            >
+              All Pages ({threads.length})
+            </button>
+          </div>
+
+          <div className="relative">
+            <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-[var(--text-muted)]" />
+            <input
+              type="text"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="Filter highlights or replies…"
+              className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)] py-1.5 pr-2.5 pl-8 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none"
+            />
+          </div>
+        </div>
+
+        {/* Thread Cards */}
+        <div className="flex-1 space-y-2 overflow-y-auto p-2.5">
+          {filtered.length === 0 ? (
+            <div className="rounded-lg border border-dashed border-[var(--border-subtle)] px-4 py-8 text-center">
+              <p className="text-xs font-medium text-[var(--text-secondary)]">
+                {filterScope === 'page'
+                  ? `No saved threads on Page ${currentPage}`
+                  : 'No saved threads yet'}
+              </p>
+              <p className="mt-1 text-[11px] leading-relaxed text-[var(--text-muted)]">
+                Highlight text or drag a box around a diagram to start a persistent Gemini thread.
+              </p>
+            </div>
+          ) : (
+            filtered.map((thread) => {
+              const isActive = thread.id === activeThreadId;
+              const lastMsg = thread.messages[thread.messages.length - 1];
+              const isConfirming = confirmId === thread.id;
+
+              return (
+                <div
+                  key={thread.id}
+                  data-sidebar-thread-id={thread.id}
+                  className={`group rounded-xl border transition-colors ${
+                    isActive
+                      ? 'border-[var(--accent)] bg-[var(--accent-soft)]'
+                      : 'border-[var(--border-subtle)] bg-[var(--bg-elevated)] hover:border-[var(--border-strong)]'
+                  }`}
+                >
+                  <button
+                    type="button"
+                    onClick={() => onSelectThread(thread)}
+                    className="block w-full p-2.5 text-left"
+                  >
+                    <div className="mb-1.5 flex items-center justify-between gap-2">
+                      <span className="inline-flex items-center gap-1 rounded bg-[var(--bg-subtle)] px-1.5 py-0.5 font-mono-code text-[10px] font-medium text-[var(--text-secondary)]">
+                        {thread.type === 'box' ? (
+                          <ImageIcon className="h-2.5 w-2.5 text-[var(--accent)]" />
+                        ) : (
+                          <Quote className="h-2.5 w-2.5 text-amber-600 dark:text-amber-400" />
+                        )}
+                        p. {thread.pageNumber}
+                      </span>
+                      <span className="inline-flex items-center gap-1 text-[10px] text-[var(--text-muted)]">
+                        <MessageSquare className="h-2.5 w-2.5" />
+                        {thread.messages.length} · {formatRelativeDate(thread.updatedAt)}
+                      </span>
+                    </div>
+
+                    {thread.type === 'box' && thread.cropDataUrl ? (
+                      <div className="mb-1.5 overflow-hidden rounded-md border border-[var(--border-subtle)] bg-white">
+                        <img
+                          src={thread.cropDataUrl}
+                          alt={`Cropped region on page ${thread.pageNumber}`}
+                          className="h-16 w-full object-contain"
+                        />
+                      </div>
+                    ) : (
+                      <p className="line-clamp-2 text-xs font-medium leading-snug text-[var(--text-primary)]">
+                        “{thread.selectedText || 'Text highlight'}”
+                      </p>
+                    )}
+
+                    {lastMsg && (
+                      <p className="mt-1 line-clamp-1 text-[11px] text-[var(--text-secondary)]">
+                        <span className="font-medium">
+                          {lastMsg.role === 'user' ? 'You: ' : 'Gemini: '}
+                        </span>
+                        {lastMsg.text.replace(/[#*_`>]+/g, '').replace(/\s+/g, ' ').trim()}
+                      </p>
+                    )}
+                  </button>
+
+                  {/* Footer Delete Action */}
+                  <div className="flex items-center justify-end border-t border-[var(--border-subtle)]/60 px-2.5 py-1">
+                    {isConfirming ? (
+                      <div className="flex items-center gap-2 text-[11px]">
+                        <span className="text-red-600 dark:text-red-400">Delete?</span>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmId(null)}
+                          className="text-[var(--text-secondary)] hover:underline"
+                        >
+                          Cancel
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setConfirmId(null);
+                            onDeleteThread(thread.id);
+                          }}
+                          className="font-semibold text-red-600 hover:underline dark:text-red-400"
+                        >
+                          Confirm
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => setConfirmId(thread.id)}
+                        className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] text-[var(--text-muted)] opacity-80 transition-colors hover:bg-red-500/10 hover:text-red-600 hover:opacity-100 dark:hover:text-red-400"
+                      >
+                        <Trash2 className="h-2.5 w-2.5" />
+                        Delete
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+            })
+          )}
+        </div>
+      </aside>
+    </>
+  );
+};

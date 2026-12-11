@@ -1,0 +1,206 @@
+import * as pdfjsLib from 'pdfjs-dist/legacy/build/pdf.mjs';
+import type { PDFDocumentProxy } from 'pdfjs-dist/legacy/build/pdf.mjs';
+import { WorkerMessageHandler } from './pdfEngine';
+import type { NormalizedRect } from '../types';
+import { MAX_PAGE_CONTEXT_CHARS } from './gemini';
+
+export { pdfjsLib };
+export type { PDFDocumentProxy };
+
+/**
+ * Registers the statically bundled PDF.js legacy WorkerMessageHandler on
+ * `globalThis.pdfjsWorker` before calling `getDocument(...)`.
+ *
+ * Zero dynamic `import()`, zero `new Worker()`, zero external `pdf.worker` URLs,
+ * and zero CDN requests—works reliably inside proxied web preview iframes on PC and iPad.
+ */
+function ensureInMemoryPdfEngine(): void {
+  if (!globalThis.pdfjsWorker?.WorkerMessageHandler) {
+    globalThis.pdfjsWorker = { WorkerMessageHandler };
+  }
+  if (!pdfjsLib.GlobalWorkerOptions.workerSrc) {
+    pdfjsLib.GlobalWorkerOptions.workerSrc = 'in-memory';
+  }
+}
+
+export async function loadPdfDocument(data: Uint8Array): Promise<{
+  doc: PDFDocumentProxy;
+  loadingTask: ReturnType<typeof pdfjsLib.getDocument>;
+}> {
+  ensureInMemoryPdfEngine();
+  const loadingTask = pdfjsLib.getDocument({ data: data.slice() });
+  const doc = await loadingTask.promise;
+  return { doc, loadingTask };
+}
+
+export function generateId(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+/**
+ * Extracts readable plain text from a single PDF page, capped at MAX_PAGE_CONTEXT_CHARS (~8,000 chars).
+ */
+export async function extractPagePlainText(
+  pdfDoc: PDFDocumentProxy,
+  pageNumber: number
+): Promise<string> {
+  const page = await pdfDoc.getPage(pageNumber);
+  const textContent = await page.getTextContent();
+
+  const chunks: string[] = [];
+  let lastY: number | null = null;
+
+  for (const item of textContent.items) {
+    if (!('str' in item)) continue;
+    const str = item.str;
+    const y = Array.isArray(item.transform) ? item.transform[5] : null;
+
+    if (lastY !== null && y !== null && Math.abs(y - lastY) > 5) {
+      chunks.push('\n');
+    } else if (chunks.length > 0 && str && !str.startsWith(' ')) {
+      const prev = chunks[chunks.length - 1];
+      if (prev && !prev.endsWith('\n') && !prev.endsWith(' ')) {
+        chunks.push(' ');
+      }
+    }
+
+    chunks.push(str);
+    if ('hasEOL' in item && item.hasEOL) {
+      chunks.push('\n');
+    }
+    if (y !== null) {
+      lastY = y;
+    }
+  }
+
+  const normalized = chunks
+    .join('')
+    .replace(/[ \t]+\n/g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+
+  return normalized.slice(0, MAX_PAGE_CONTEXT_CHARS);
+}
+
+/**
+ * Crops a normalized (0..1) region from a rendered PDF canvas, resizes to max 1024px wide,
+ * and encodes as JPEG (~0.8 quality) for compact IndexedDB + Gemini multimodal payloads.
+ */
+export function cropCanvasRegion(
+  sourceCanvas: HTMLCanvasElement,
+  box: NormalizedRect,
+  maxWidth = 1024,
+  quality = 0.8
+): string {
+  const sx = Math.max(0, Math.round(box.x * sourceCanvas.width));
+  const sy = Math.max(0, Math.round(box.y * sourceCanvas.height));
+  const sw = Math.max(1, Math.min(sourceCanvas.width - sx, Math.round(box.width * sourceCanvas.width)));
+  const sh = Math.max(1, Math.min(sourceCanvas.height - sy, Math.round(box.height * sourceCanvas.height)));
+
+  const scale = sw > maxWidth ? maxWidth / sw : 1;
+  const dw = Math.max(1, Math.round(sw * scale));
+  const dh = Math.max(1, Math.round(sh * scale));
+
+  const offscreen = document.createElement('canvas');
+  offscreen.width = dw;
+  offscreen.height = dh;
+
+  const ctx = offscreen.getContext('2d');
+  if (!ctx) return '';
+
+  // Fill white behind transparent PDF backgrounds before JPEG encoding
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, 0, dw, dh);
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(sourceCanvas, sx, sy, sw, sh, 0, 0, dw, dh);
+
+  return offscreen.toDataURL('image/jpeg', quality);
+}
+
+/**
+ * Cleans and merges overlapping or same-line client rects into tidy normalized (0..1) rects.
+ */
+export function normalizeAndMergeClientRects(
+  clientRects: DOMRectList | DOMRect[],
+  pageRect: DOMRect
+): NormalizedRect[] {
+  if (pageRect.width <= 0 || pageRect.height <= 0) return [];
+
+  const raw: NormalizedRect[] = [];
+  for (let i = 0; i < clientRects.length; i++) {
+    const r = clientRects[i];
+    if (r.width < 2 || r.height < 2) continue;
+
+    // Intersect with page bounds
+    const left = Math.max(r.left, pageRect.left);
+    const right = Math.min(r.right, pageRect.right);
+    const top = Math.max(r.top, pageRect.top);
+    const bottom = Math.min(r.bottom, pageRect.bottom);
+    if (right - left < 2 || bottom - top < 2) continue;
+
+    raw.push({
+      x: clamp01((left - pageRect.left) / pageRect.width),
+      y: clamp01((top - pageRect.top) / pageRect.height),
+      width: clamp01((right - left) / pageRect.width),
+      height: clamp01((bottom - top) / pageRect.height),
+    });
+  }
+
+  if (raw.length <= 1) return raw;
+
+  // Sort top-to-bottom, left-to-right
+  raw.sort((a, b) => (Math.abs(a.y - b.y) > 0.004 ? a.y - b.y : a.x - b.x));
+
+  const merged: NormalizedRect[] = [];
+  for (const rect of raw) {
+    const prev = merged[merged.length - 1];
+    if (
+      prev &&
+      Math.abs(prev.y - rect.y) < Math.max(prev.height, rect.height) * 0.45 &&
+      Math.abs(prev.height - rect.height) < Math.max(prev.height, rect.height) * 0.6 &&
+      rect.x <= prev.x + prev.width + 0.012
+    ) {
+      const x1 = Math.min(prev.x, rect.x);
+      const y1 = Math.min(prev.y, rect.y);
+      const x2 = Math.max(prev.x + prev.width, rect.x + rect.width);
+      const y2 = Math.max(prev.y + prev.height, rect.y + rect.height);
+      prev.x = x1;
+      prev.y = y1;
+      prev.width = x2 - x1;
+      prev.height = y2 - y1;
+    } else {
+      merged.push({ ...rect });
+    }
+  }
+
+  return merged;
+}
+
+export function getThreadBoundingBox(rects: NormalizedRect[], box: NormalizedRect | null): NormalizedRect | null {
+  if (box) return box;
+  if (!rects.length) return null;
+  let minX = 1;
+  let minY = 1;
+  let maxX = 0;
+  let maxY = 0;
+  for (const r of rects) {
+    minX = Math.min(minX, r.x);
+    minY = Math.min(minY, r.y);
+    maxX = Math.max(maxX, r.x + r.width);
+    maxY = Math.max(maxY, r.y + r.height);
+  }
+  return {
+    x: minX,
+    y: minY,
+    width: Math.max(0.005, maxX - minX),
+    height: Math.max(0.005, maxY - minY),
+  };
+}
+
+function clamp01(val: number): number {
+  return Math.max(0, Math.min(1, val));
+}
