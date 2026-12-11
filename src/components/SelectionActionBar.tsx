@@ -1,0 +1,428 @@
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { Sparkles, X } from 'lucide-react';
+import { detectTouchDevice } from '../lib/device';
+import { normalizeAndMergeClientRects } from '../lib/pdf';
+import type { NormalizedRect, SelectionMode } from '../types';
+import type { AnchorBox } from './PdfPage';
+
+interface LightSelectionPreview {
+  pageNumber: number;
+  previewText: string;
+  buttonX: number;
+  buttonY: number;
+}
+
+interface StoredSelectionRange {
+  range: Range;
+  pageContainer: HTMLDivElement;
+  pageNumber: number;
+  selectedText: string;
+}
+
+interface SelectionActionBarProps {
+  selectionMode: SelectionMode;
+  scrollContainerRef: React.RefObject<HTMLDivElement | null>;
+  onCreateTextThread: (
+    pageNumber: number,
+    selectedText: string,
+    rects: NormalizedRect[],
+    anchor: AnchorBox
+  ) => void;
+}
+
+/**
+ * Isolated child component owning the Text-mode "Ask Gemini" action trigger (desktop floating pill
+ * or iPadOS/touch fixed bottom bar).
+ *
+ * Key iPadOS Safari performance guarantees:
+ * 1. Holds selection preview state completely locally so dragging selection handles NEVER re-renders
+ *    PdfViewer or any PdfPage / canvas component.
+ * 2. During `selectionchange` (throttled/debounced ~200ms), NEVER calls `range.getClientRects()` or
+ *    runs spatial/surrounding-paragraph math — only checks `sel.toString().trim()` and saves a
+ *    lightweight cloned `Range` ref.
+ * 3. Computes normalized `rects` + anchor geometry ONCE when the user taps "Ask Gemini".
+ */
+export const SelectionActionBar: React.FC<SelectionActionBarProps> = React.memo(
+  ({ selectionMode, scrollContainerRef, onCreateTextThread }) => {
+    const [preview, setPreview] = useState<LightSelectionPreview | null>(null);
+    const [isTouchDevice, setIsTouchDevice] = useState<boolean>(() => detectTouchDevice());
+    const [keyboardOffset, setKeyboardOffset] = useState<number>(() => {
+      if (typeof window === 'undefined' || !window.visualViewport) return 0;
+      const vv = window.visualViewport;
+      return Math.round(Math.max(0, window.innerHeight - (vv.offsetTop + vv.height)));
+    });
+
+    const storedRangeRef = useRef<StoredSelectionRange | null>(null);
+    const interactingRef = useRef(false);
+    const isTouchRef = useRef(isTouchDevice);
+    const debounceTimerRef = useRef<number | null>(null);
+
+    useEffect(() => {
+      isTouchRef.current = isTouchDevice;
+    }, [isTouchDevice]);
+
+    const clearSelectionState = useCallback(() => {
+      storedRangeRef.current = null;
+      setPreview((prev) => (prev === null ? prev : null));
+    }, []);
+
+    // Keep touch/iPadOS detection responsive
+    useEffect(() => {
+      const mq =
+        typeof window.matchMedia === 'function' ? window.matchMedia('(pointer: coarse)') : null;
+      const syncTouch = () => {
+        const detected = detectTouchDevice();
+        isTouchRef.current = detected;
+        setIsTouchDevice(detected);
+      };
+      const onFirstTouch = () => {
+        isTouchRef.current = true;
+        setIsTouchDevice(true);
+      };
+      mq?.addEventListener('change', syncTouch);
+      window.addEventListener('touchstart', onFirstTouch, { passive: true, once: true });
+      return () => {
+        mq?.removeEventListener('change', syncTouch);
+        window.removeEventListener('touchstart', onFirstTouch);
+      };
+    }, []);
+
+    // Respect visualViewport when an on-screen keyboard opens on iPadOS / iOS
+    useEffect(() => {
+      const vv = window.visualViewport;
+      if (!vv) return;
+      const updateOffset = () => {
+        const bottomGap = Math.max(0, window.innerHeight - (vv.offsetTop + vv.height));
+        setKeyboardOffset(Math.round(bottomGap));
+      };
+      vv.addEventListener('resize', updateOffset);
+      vv.addEventListener('scroll', updateOffset);
+      return () => {
+        vv.removeEventListener('resize', updateOffset);
+        vv.removeEventListener('scroll', updateOffset);
+      };
+    }, []);
+
+    // Lightweight selection check: NEVER calls getClientRects() during drag ticks!
+    const evaluateLightSelection = useCallback(() => {
+      if (selectionMode !== 'text') return;
+      if (interactingRef.current) return;
+
+      const sel = window.getSelection();
+      if (!sel || sel.isCollapsed || sel.rangeCount === 0) {
+        clearSelectionState();
+        return;
+      }
+
+      const selectedText = sel.toString().replace(/\s+/g, ' ').trim();
+      if (!selectedText) {
+        clearSelectionState();
+        return;
+      }
+
+      const range = sel.getRangeAt(0);
+      const toElement = (node: Node): HTMLElement | null =>
+        node.nodeType === Node.ELEMENT_NODE ? (node as HTMLElement) : node.parentElement;
+
+      const startEl = toElement(range.startContainer);
+      const endEl = toElement(range.endContainer);
+
+      // Strict scoping: ignore any selection inside the chat popup or outside a PDF page textLayer
+      if (
+        !startEl ||
+        !endEl ||
+        startEl.closest('#gemini-chat-popup') ||
+        endEl.closest('#gemini-chat-popup')
+      ) {
+        clearSelectionState();
+        return;
+      }
+
+      const startTextLayer = startEl.closest('.textLayer');
+      const endTextLayer = endEl.closest('.textLayer');
+      const pageContainer = startEl.closest('.pdf-page-container') as HTMLDivElement | null;
+      const endPageContainer = endEl.closest('.pdf-page-container') as HTMLDivElement | null;
+      if (
+        !startTextLayer ||
+        !endTextLayer ||
+        !pageContainer ||
+        pageContainer !== endPageContainer
+      ) {
+        clearSelectionState();
+        return;
+      }
+
+      const pageNumberAttr = pageContainer.getAttribute('data-page-number');
+      const pageNumber = pageNumberAttr ? parseInt(pageNumberAttr, 10) : NaN;
+      if (!Number.isFinite(pageNumber)) {
+        clearSelectionState();
+        return;
+      }
+
+      // Store a lightweight Range clone (zero getClientRects() calls until the user actually taps Ask Gemini!)
+      storedRangeRef.current = {
+        range: range.cloneRange(),
+        pageContainer,
+        pageNumber,
+        selectedText,
+      };
+
+      // On touch/iPadOS, the bar is fixed at the bottom so we skip bounding-rect layout reads entirely
+      let buttonX = 0;
+      let buttonY = 0;
+      if (!isTouchRef.current) {
+        const rangeRect = range.getBoundingClientRect();
+        if (rangeRect.width === 0 && rangeRect.height === 0) {
+          clearSelectionState();
+          return;
+        }
+        const btnWidth = 128;
+        const btnHeight = 36;
+        const rawX = rangeRect.left + rangeRect.width / 2 - btnWidth / 2;
+        buttonX = Math.max(12, Math.min(window.innerWidth - btnWidth - 12, rawX));
+        const preferAbove = rangeRect.top > 72;
+        buttonY = preferAbove
+          ? Math.max(12, rangeRect.top - btnHeight - 10)
+          : Math.min(window.innerHeight - btnHeight - 12, rangeRect.bottom + 10);
+      }
+
+      const previewText =
+        selectedText.length > 140 ? `${selectedText.slice(0, 140).trim()}…` : selectedText;
+
+      setPreview((prev) => {
+        if (
+          prev &&
+          prev.pageNumber === pageNumber &&
+          prev.previewText === previewText &&
+          Math.abs(prev.buttonX - buttonX) < 1 &&
+          Math.abs(prev.buttonY - buttonY) < 1
+        ) {
+          return prev;
+        }
+        return { pageNumber, previewText, buttonX, buttonY };
+      });
+    }, [selectionMode, clearSelectionState]);
+
+    useEffect(() => {
+      if (selectionMode !== 'text') {
+        storedRangeRef.current = null;
+        return;
+      }
+
+      const container = scrollContainerRef.current;
+
+      const onSelectionChange = () => {
+        if (interactingRef.current) return;
+        if (debounceTimerRef.current !== null) {
+          window.clearTimeout(debounceTimerRef.current);
+        }
+        // Debounce ~210ms on touch (iPadOS handle drag) so Safari never stutters mid-drag
+        const delay = isTouchRef.current ? 210 : 140;
+        debounceTimerRef.current = window.setTimeout(() => {
+          debounceTimerRef.current = null;
+          evaluateLightSelection();
+        }, delay);
+      };
+
+      const onPointerUp = () => {
+        if (debounceTimerRef.current !== null) {
+          window.clearTimeout(debounceTimerRef.current);
+          debounceTimerRef.current = null;
+        }
+        window.setTimeout(evaluateLightSelection, 24);
+      };
+
+      const onScroll = () => {
+        // On desktop dismiss the floating button while scrolling; on touch keep fixed bottom bar alive
+        if (!isTouchRef.current) {
+          clearSelectionState();
+        }
+      };
+
+      const onMouseDown = (e: MouseEvent) => {
+        const target = e.target as HTMLElement | null;
+        if (
+          target &&
+          !target.closest('#ask-gemini-floating-btn') &&
+          !target.closest('#ask-gemini-touch-bar')
+        ) {
+          clearSelectionState();
+        }
+      };
+
+      const onKeyUp = (e: KeyboardEvent) => {
+        if (e.key === 'Escape') {
+          clearSelectionState();
+        } else if (e.shiftKey) {
+          evaluateLightSelection();
+        }
+      };
+
+      document.addEventListener('selectionchange', onSelectionChange);
+      container?.addEventListener('mouseup', onPointerUp);
+      container?.addEventListener('touchend', onPointerUp, { passive: true });
+      container?.addEventListener('scroll', onScroll, { passive: true });
+      container?.addEventListener('mousedown', onMouseDown);
+      window.addEventListener('keyup', onKeyUp);
+
+      return () => {
+        if (debounceTimerRef.current !== null) {
+          window.clearTimeout(debounceTimerRef.current);
+          debounceTimerRef.current = null;
+        }
+        document.removeEventListener('selectionchange', onSelectionChange);
+        container?.removeEventListener('mouseup', onPointerUp);
+        container?.removeEventListener('touchend', onPointerUp);
+        container?.removeEventListener('scroll', onScroll);
+        container?.removeEventListener('mousedown', onMouseDown);
+        window.removeEventListener('keyup', onKeyUp);
+      };
+    }, [selectionMode, scrollContainerRef, evaluateLightSelection, clearSelectionState]);
+
+    // Compute normalized rects + anchor ONCE when the user taps "Ask Gemini"
+    const triggerConfirmAskGemini = useCallback(() => {
+      const stored = storedRangeRef.current;
+      if (!stored) return;
+      storedRangeRef.current = null;
+      setPreview(null);
+      interactingRef.current = false;
+
+      const { range, pageContainer, pageNumber, selectedText } = stored;
+      const pageRect = pageContainer.getBoundingClientRect();
+      const normalizedRects = normalizeAndMergeClientRects(range.getClientRects(), pageRect);
+      const rangeRect = range.getBoundingClientRect();
+
+      window.getSelection()?.removeAllRanges();
+
+      if (normalizedRects.length === 0) return;
+
+      const anchor: AnchorBox = {
+        left: rangeRect.left,
+        top: rangeRect.top,
+        right: rangeRect.right,
+        bottom: rangeRect.bottom,
+        width: rangeRect.width,
+        height: rangeRect.height,
+      };
+      onCreateTextThread(pageNumber, selectedText, normalizedRects, anchor);
+    }, [onCreateTextThread]);
+
+    const handleDismiss = useCallback(() => {
+      interactingRef.current = false;
+      clearSelectionState();
+      window.getSelection()?.removeAllRanges();
+    }, [clearSelectionState]);
+
+    if (selectionMode !== 'text' || !preview) {
+      return null;
+    }
+
+    if (!isTouchDevice) {
+      return (
+        <button
+          id="ask-gemini-floating-btn"
+          type="button"
+          onMouseDown={(e) => {
+            e.preventDefault();
+            interactingRef.current = true;
+          }}
+          onMouseUp={() => {
+            window.setTimeout(() => {
+              interactingRef.current = false;
+            }, 150);
+          }}
+          onClick={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            triggerConfirmAskGemini();
+          }}
+          className="animate-popup-in fixed z-50 flex items-center gap-1.5 rounded-full bg-[#0f766e] px-3.5 py-2 text-xs font-semibold text-white shadow-[0_10px_28px_rgba(15,23,42,0.28)] ring-1 ring-white/20 transition-colors hover:bg-[#0d645d] active:scale-[0.98]"
+          style={{
+            left: `${preview.buttonX}px`,
+            top: `${preview.buttonY}px`,
+          }}
+        >
+          <Sparkles className="h-3.5 w-3.5" />
+          <span>Ask Gemini</span>
+        </button>
+      );
+    }
+
+    return (
+      <div
+        id="ask-gemini-touch-bar"
+        role="region"
+        aria-label="Selection action bar"
+        onPointerDown={(e) => {
+          e.stopPropagation();
+          interactingRef.current = true;
+        }}
+        onPointerUp={() => {
+          window.setTimeout(() => {
+            interactingRef.current = false;
+          }, 180);
+        }}
+        onPointerCancel={() => {
+          interactingRef.current = false;
+        }}
+        className="animate-sheet-in fixed inset-x-3 z-50 mx-auto flex max-w-lg items-center gap-2.5 rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-surface)]/95 px-3 py-2 shadow-[0_14px_36px_rgba(15,23,42,0.3)] backdrop-blur-md"
+        style={{
+          bottom: `calc(16px + env(safe-area-inset-bottom, 0px) + ${keyboardOffset}px)`,
+        }}
+      >
+        <div className="min-w-0 flex-1">
+          <p
+            id="ask-gemini-touch-preview"
+            className="truncate text-xs font-medium text-[var(--text-primary)]"
+          >
+            “{preview.previewText}”
+          </p>
+          <p className="text-[10px] text-[var(--text-muted)]">
+            Page {preview.pageNumber} · Selection ready
+          </p>
+        </div>
+
+        <button
+          id="ask-gemini-touch-btn"
+          type="button"
+          onPointerDown={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            interactingRef.current = true;
+            triggerConfirmAskGemini();
+          }}
+          onClick={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            triggerConfirmAskGemini();
+          }}
+          className="inline-flex shrink-0 items-center gap-1.5 rounded-xl bg-[#0f766e] px-3.5 py-2.5 text-xs font-semibold text-white shadow-xs transition-colors hover:bg-[#0d645d] active:scale-[0.98]"
+        >
+          <Sparkles className="h-3.5 w-3.5" />
+          <span>Ask Gemini</span>
+        </button>
+
+        <button
+          id="ask-gemini-touch-dismiss"
+          type="button"
+          aria-label="Dismiss selection"
+          onPointerDown={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            handleDismiss();
+          }}
+          onClick={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            handleDismiss();
+          }}
+          className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]"
+        >
+          <X className="h-4 w-4" />
+        </button>
+      </div>
+    );
+  }
+);
+
+SelectionActionBar.displayName = 'SelectionActionBar';

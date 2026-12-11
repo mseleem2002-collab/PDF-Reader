@@ -13,11 +13,13 @@ import {
   MessageSquareText,
   Moon,
   Pencil,
+  PenTool,
   Pin,
   RotateCcw,
   Settings,
   SquareDashedMousePointer,
   Sun,
+  Type,
   Upload,
   X,
   ZoomIn,
@@ -74,6 +76,7 @@ import type {
   SavedPdfSummary,
   SelectionMode,
   SendMessageOptions,
+  SwipeInputMode,
   ThreadContextSnapshot,
   ThreadRequestState,
   TopicSource,
@@ -137,7 +140,7 @@ export function App() {
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [toast, setToast] = useState<AppToast | null>(null);
   const [isCompactToolbar, setIsCompactToolbar] = useState<boolean>(() =>
-    typeof window !== 'undefined' ? window.innerWidth < 1100 : false
+    typeof window !== 'undefined' ? window.innerWidth < 1360 : false
   );
 
   // Global background AI request queue & unread notifications (survives popup close/page navigation)
@@ -197,12 +200,12 @@ export function App() {
     return () => window.removeEventListener('beforeunload', handleBeforeUnload);
   }, [pendingThreadIds.size]);
 
-  // Move Topic pill into a dedicated full-width sub-bar below 1100px (tablet / iPad / mobile)
+  // Move Topic pill & Swipe input toggle into a dedicated full-width sub-bar below 1360px (iPad / tablet / compact desktop)
   useEffect(() => {
     const mq =
-      typeof window.matchMedia === 'function' ? window.matchMedia('(max-width: 1099px)') : null;
+      typeof window.matchMedia === 'function' ? window.matchMedia('(max-width: 1359px)') : null;
     const syncBreakpoint = () => {
-      setIsCompactToolbar(window.innerWidth < 1100);
+      setIsCompactToolbar(window.innerWidth < 1360);
     };
     mq?.addEventListener('change', syncBreakpoint);
     window.addEventListener('resize', syncBreakpoint);
@@ -674,6 +677,20 @@ export function App() {
     [pdfState, refreshSavedPdfs, settings.autoSendOnNewHighlight]
   );
 
+  const handleCreateTextThreadSync = useCallback(
+    (pageNumber: number, selectedText: string, rects: NormalizedRect[], anchor: AnchorBox) => {
+      void handleCreateTextThread(pageNumber, selectedText, rects, anchor);
+    },
+    [handleCreateTextThread]
+  );
+
+  const handleCreateBoxThreadSync = useCallback(
+    (pageNumber: number, box: NormalizedRect, cropDataUrl: string, anchor: AnchorBox) => {
+      void handleCreateBoxThread(pageNumber, box, cropDataUrl, anchor);
+    },
+    [handleCreateBoxThread]
+  );
+
   const handleOpenThread = useCallback(
     (thread: HighlightThread, anchor: AnchorBox, overlapping?: HighlightThread[]) => {
       clearUnread(thread.id);
@@ -1081,6 +1098,21 @@ export function App() {
     [showToast]
   );
 
+  const handleChangeSwipeInputMode = useCallback(
+    (mode: SwipeInputMode) => {
+      setSettings((prev) => ({
+        ...prev,
+        swipeInputMode: mode,
+      }));
+      showToast(
+        mode === 'pen-only'
+          ? 'Swipe mode: Apple Pencil only (finger scrolls natively)'
+          : 'Swipe mode: Finger + Apple Pencil'
+      );
+    },
+    [showToast]
+  );
+
   const handleExportBackup = useCallback(async () => {
     const json = await exportAllThreadsJson();
     const blob = new Blob([json], { type: 'application/json' });
@@ -1379,6 +1411,49 @@ export function App() {
     );
   };
 
+  const renderSwipeInputToggle = (variant: 'inline' | 'subbar') => {
+    if (!pdfState || selectionMode !== 'swipe') return null;
+    const isPenOnly = settings.swipeInputMode === 'pen-only';
+    return (
+      <div
+        id={variant === 'inline' ? 'swipe-input-mode-toggle' : 'swipe-input-mode-subbar-toggle'}
+        role="group"
+        aria-label="Swipe input source"
+        className="flex shrink-0 items-center rounded-lg border border-amber-500/35 bg-[var(--bg-subtle)] p-0.5"
+      >
+        <button
+          type="button"
+          data-swipe-input-option="touch-and-pen"
+          aria-pressed={!isPenOnly}
+          onClick={() => handleChangeSwipeInputMode('touch-and-pen')}
+          title="Swipe with Finger or Apple Pencil (blocks page scroll during swipe)"
+          className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md px-1.5 py-0.5 text-[11px] font-medium transition-colors ${
+            !isPenOnly
+              ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-xs'
+              : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+          }`}
+        >
+          <span>Finger + Pencil</span>
+        </button>
+        <button
+          type="button"
+          data-swipe-input-option="pen-only"
+          aria-pressed={isPenOnly}
+          onClick={() => handleChangeSwipeInputMode('pen-only')}
+          title="Apple Pencil only (finger scrolls & zooms natively)"
+          className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md px-1.5 py-0.5 text-[11px] font-medium transition-colors ${
+            isPenOnly
+              ? 'bg-[#0f766e] text-white shadow-xs'
+              : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+          }`}
+        >
+          <PenTool className="h-3 w-3 shrink-0" />
+          <span>Pencil only</span>
+        </button>
+      </div>
+    );
+  };
+
   return (
     <div className="flex h-full flex-col overflow-hidden bg-[var(--bg-canvas)] text-[var(--text-primary)]">
       {/* Hidden Global PDF File Input */}
@@ -1572,7 +1647,7 @@ export function App() {
                 </button>
               </div>
 
-              {/* Selection Mode Toggle: Text Highlight vs Box / Region Crop */}
+              {/* Selection Mode Toggle: Text vs Swipe vs Box */}
               <div
                 role="group"
                 aria-label="Selection Mode"
@@ -1581,20 +1656,37 @@ export function App() {
                 <button
                   type="button"
                   id="mode-text-btn"
+                  aria-pressed={selectionMode === 'text'}
                   onClick={() => setSelectionMode('text')}
-                  title="Text Highlight Mode: select text to Ask Gemini"
+                  title="Text Mode: select text with native handles to Ask Gemini"
                   className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md px-2 py-1 text-xs font-medium transition-colors ${
                     selectionMode === 'text'
                       ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-xs'
                       : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
                   }`}
                 >
+                  <Type className="h-3.5 w-3.5 shrink-0" />
+                  <span className="hidden lg:inline">Text</span>
+                </button>
+                <button
+                  type="button"
+                  id="mode-swipe-btn"
+                  aria-pressed={selectionMode === 'swipe'}
+                  onClick={() => setSelectionMode('swipe')}
+                  title="Swipe Mode: drag smoothly across words to highlight instantly"
+                  className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md px-2 py-1 text-xs font-medium transition-colors ${
+                    selectionMode === 'swipe'
+                      ? 'bg-amber-500/20 text-amber-800 shadow-xs ring-1 ring-amber-500/40 dark:bg-amber-400/20 dark:text-amber-200'
+                      : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                  }`}
+                >
                   <Highlighter className="h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
-                  <span className="hidden lg:inline">Highlight</span>
+                  <span className="hidden lg:inline">Swipe</span>
                 </button>
                 <button
                   type="button"
                   id="mode-box-btn"
+                  aria-pressed={selectionMode === 'box'}
                   onClick={() => setSelectionMode('box')}
                   title="Box / Region Mode: drag a rectangle over any diagram, table, or scan"
                   className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md px-2 py-1 text-xs font-medium transition-colors ${
@@ -1604,9 +1696,12 @@ export function App() {
                   }`}
                 >
                   <SquareDashedMousePointer className="h-3.5 w-3.5 shrink-0" />
-                  <span className="hidden lg:inline">Box Crop</span>
+                  <span className="hidden lg:inline">Box</span>
                 </button>
               </div>
+
+              {/* Swipe Input Source Toggle directly beside Swipe button on desktop (>= 1100px) */}
+              {!isCompactToolbar && renderSwipeInputToggle('inline')}
             </div>
           )}
 
@@ -1678,7 +1773,7 @@ export function App() {
           </div>
         </header>
 
-        {/* Secondary slim Topic Sub-Bar on iPad / Tablet / Mobile (< 1100px) */}
+        {/* Secondary slim Topic & Swipe-Input Sub-Bar on iPad / Tablet / Mobile (< 1100px) */}
         {pdfState && isCompactToolbar && (
           <div
             id="toolbar-topic-subbar"
@@ -1686,10 +1781,13 @@ export function App() {
           >
             {renderTopicPill('subbar')}
             <div className="flex shrink-0 items-center gap-2">
+              {renderSwipeInputToggle('subbar')}
               {renderPendingPill('right')}
-              <span className="hidden max-w-[180px] shrink-0 truncate text-[11px] text-[var(--text-muted)] sm:inline">
-                {pdfState.name}
-              </span>
+              {selectionMode !== 'swipe' && (
+                <span className="hidden max-w-[180px] shrink-0 truncate text-[11px] text-[var(--text-muted)] sm:inline">
+                  {pdfState.name}
+                </span>
+              )}
             </div>
           </div>
         )}
@@ -1757,6 +1855,7 @@ export function App() {
             scale={scale}
             initialPage={pdfState.initialPage}
             selectionMode={selectionMode}
+            swipeInputMode={settings.swipeInputMode}
             threads={threads}
             activeThreadId={activeThreadId}
             pendingThreadIds={pendingThreadIds}
@@ -1764,12 +1863,8 @@ export function App() {
             defaultPageSize={pdfState.defaultPageSize}
             onCurrentPageChange={setCurrentPage}
             onContainerWidthChange={setContainerWidth}
-            onCreateTextThread={(p, text, rects, anchor) =>
-              void handleCreateTextThread(p, text, rects, anchor)
-            }
-            onCreateBoxThread={(p, box, crop, anchor) =>
-              void handleCreateBoxThread(p, box, crop, anchor)
-            }
+            onCreateTextThread={handleCreateTextThreadSync}
+            onCreateBoxThread={handleCreateBoxThreadSync}
             onOpenThread={handleOpenThread}
           />
         ) : isRestoringPdf ? (

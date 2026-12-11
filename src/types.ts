@@ -84,6 +84,8 @@ export type ThemeMode = 'light' | 'dark';
 
 export type AutoSendMode = 'off' | 'general_elaboration' | 'auto_decide';
 
+export type SwipeInputMode = 'touch-and-pen' | 'pen-only';
+
 export interface AppSettings {
   apiKey: string;
   selectedModel: string;
@@ -92,9 +94,10 @@ export interface AppSettings {
   systemPrompt: string;
   theme: ThemeMode;
   autoSendOnNewHighlight: AutoSendMode;
+  swipeInputMode: SwipeInputMode;
 }
 
-export type SelectionMode = 'text' | 'box';
+export type SelectionMode = 'text' | 'swipe' | 'box';
 
 export interface ImportSummary {
   added: number;

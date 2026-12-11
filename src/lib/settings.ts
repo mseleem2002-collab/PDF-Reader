@@ -37,6 +37,7 @@ export function getDefaultSettings(): AppSettings {
     systemPrompt: DEFAULT_SYSTEM_PROMPT,
     theme: prefersDark ? 'dark' : 'light',
     autoSendOnNewHighlight: 'off',
+    swipeInputMode: 'touch-and-pen',
   };
 }
 
@@ -60,6 +61,10 @@ export function loadSettings(): AppSettings {
       parsed.autoSendOnNewHighlight === 'auto_decide'
         ? parsed.autoSendOnNewHighlight
         : defaults.autoSendOnNewHighlight;
+    const validSwipeInput =
+      parsed.swipeInputMode === 'touch-and-pen' || parsed.swipeInputMode === 'pen-only'
+        ? parsed.swipeInputMode
+        : defaults.swipeInputMode;
     return {
       apiKey: typeof parsed.apiKey === 'string' ? sanitizeApiKey(parsed.apiKey) : defaults.apiKey,
       selectedModel:
@@ -78,6 +83,7 @@ export function loadSettings(): AppSettings {
           : defaults.systemPrompt,
       theme: parsed.theme === 'dark' || parsed.theme === 'light' ? parsed.theme : defaults.theme,
       autoSendOnNewHighlight: validAutoSend,
+      swipeInputMode: validSwipeInput,
     };
   } catch {
     return defaults;

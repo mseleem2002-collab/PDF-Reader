@@ -4,8 +4,10 @@ import {
   Download,
   Eye,
   EyeOff,
+  Highlighter,
   KeyRound,
   Loader2,
+  PenTool,
   RefreshCw,
   RotateCcw,
   Sparkles,
@@ -15,7 +17,7 @@ import {
 } from 'lucide-react';
 import { fetchAvailableModels, GeminiApiError } from '../lib/gemini';
 import { DEFAULT_SYSTEM_PROMPT, sanitizeApiKey } from '../lib/settings';
-import type { AppSettings, AutoSendMode, ImportSummary } from '../types';
+import type { AppSettings, AutoSendMode, ImportSummary, SwipeInputMode } from '../types';
 
 interface SettingsModalProps {
   isOpen: boolean;
@@ -324,6 +326,71 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   >
                     <span className="inline-flex items-center gap-1 text-xs font-semibold">
                       {opt.sparkle && <Sparkles className="h-3 w-3 shrink-0" />}
+                      <span>{opt.label}</span>
+                    </span>
+                    <span className="mt-0.5 text-[10.5px] text-[var(--text-muted)]">
+                      {opt.desc}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </section>
+
+          {/* Swipe Mode Preferences */}
+          <section className="space-y-2 border-t border-[var(--border-subtle)] pt-4">
+            <div className="flex items-center gap-1.5">
+              <Highlighter className="h-3.5 w-3.5 text-amber-600 dark:text-amber-400" />
+              <h3 className="text-xs font-semibold text-[var(--text-primary)]">
+                Swipe Mode Input
+              </h3>
+            </div>
+            <p className="text-[11px] leading-relaxed text-[var(--text-muted)]">
+              Choose whether Swipe highlight mode responds to both finger and Apple Pencil or
+              exclusively Apple Pencil (keeping 1-finger scrolling and 2-finger pinch-zoom native).
+            </p>
+            <div
+              role="radiogroup"
+              aria-label="Swipe mode input"
+              className="grid grid-cols-1 gap-1.5 sm:grid-cols-2"
+            >
+              {(
+                [
+                  {
+                    id: 'touch-and-pen',
+                    label: 'Finger + Pencil',
+                    desc: 'Drag directly across words with finger, Pencil, or mouse',
+                  },
+                  {
+                    id: 'pen-only',
+                    label: 'Pencil only',
+                    desc: 'Apple Pencil highlights; finger scrolls & zooms natively',
+                    penIcon: true,
+                  },
+                ] as Array<{
+                  id: SwipeInputMode;
+                  label: string;
+                  desc: string;
+                  penIcon?: boolean;
+                }>
+              ).map((opt) => {
+                const active = settings.swipeInputMode === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    role="radio"
+                    aria-checked={active}
+                    data-settings-swipe-input={opt.id}
+                    onClick={() => onUpdateSettings({ ...settings, swipeInputMode: opt.id })}
+                    className={`flex flex-col items-start rounded-lg border px-2.5 py-2 text-left transition-colors ${
+                      active
+                        ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
+                        : 'border-[var(--border-subtle)] bg-[var(--bg-subtle)] text-[var(--text-primary)] hover:border-[var(--border-strong)]'
+                    }`}
+                  >
+                    <span className="inline-flex items-center gap-1 text-xs font-semibold">
+                      {opt.penIcon && <PenTool className="h-3 w-3 shrink-0" />}
                       <span>{opt.label}</span>
                     </span>
                     <span className="mt-0.5 text-[10.5px] text-[var(--text-muted)]">

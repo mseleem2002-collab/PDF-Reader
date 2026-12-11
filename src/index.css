@@ -86,6 +86,17 @@ body,
   background: rgba(128, 136, 148, 0.52);
 }
 
+/* Tighten WebKit/Safari selection scoping so dragging into margins or chrome never snap-selects */
+header,
+#toolbar-topic-subbar,
+#pdf-scroll-container,
+.pdf-page-container,
+.pdf-page-container canvas {
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+}
+
 /* PDF.js v6 TextLayer accurate alignment */
 .textLayer {
   color-scheme: only light;
@@ -102,13 +113,15 @@ body,
   forced-color-adjust: none;
   transform-origin: 0 0;
   caret-color: transparent;
+  -webkit-user-select: none;
+  user-select: none;
   z-index: 10;
   --min-font-size: 1;
   --text-scale-factor: calc(var(--total-scale-factor, 1) * var(--min-font-size));
   --min-font-size-inv: calc(1 / var(--min-font-size));
 }
 
-.textLayer :is(span, br) {
+.textLayer span {
   color: transparent;
   position: absolute;
   white-space: pre;
@@ -116,6 +129,12 @@ body,
   transform-origin: 0% 0%;
   -webkit-user-select: text;
   user-select: text;
+}
+
+.textLayer br {
+  position: absolute;
+  -webkit-user-select: none;
+  user-select: none;
 }
 
 .textLayer > :not(.markedContent),
@@ -141,24 +160,20 @@ body,
   background: transparent;
 }
 
+/* Hide Firefox-only endOfContent trap which causes jumpiness in iPadOS Safari */
 .textLayer .endOfContent {
-  display: block;
-  position: absolute;
-  inset: 100% 0 0;
-  z-index: 0;
-  cursor: default;
-  user-select: none;
+  display: none !important;
 }
 
-.textLayer.selecting .endOfContent {
-  top: 0;
-}
-
-/* Disable text selection when in box/region capture mode */
+/* Disable native text selection in Box Crop and Swipe highlight modes */
 .box-mode-active .textLayer,
-.box-mode-active .textLayer :is(span, br) {
+.box-mode-active .textLayer :is(span, br),
+.swipe-mode-active .textLayer,
+.swipe-mode-active .textLayer :is(span, br) {
   pointer-events: none !important;
+  -webkit-user-select: none !important;
   user-select: none !important;
+  -webkit-touch-callout: none !important;
 }
 
 /* Readable Markdown typography inside chat replies */
