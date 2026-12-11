@@ -13,6 +13,7 @@ import {
   buildSidebarHierarchyList,
   type HighlightHierarchyNode,
 } from '../lib/hierarchy';
+import { formatUserMessagePreview } from '../lib/presets';
 import type { HighlightThread, ThreadRequestState } from '../types';
 
 interface ThreadsSidebarProps {
@@ -283,7 +284,9 @@ export const ThreadsSidebar: React.FC<ThreadsSidebarProps> = ({
                           <span className="font-medium">
                             {lastMsg.role === 'user' ? 'You: ' : 'Gemini: '}
                           </span>
-                          {lastMsg.text.replace(/[#*_`>]+/g, '').replace(/\s+/g, ' ').trim()}
+                          {lastMsg.role === 'user'
+                            ? formatUserMessagePreview(lastMsg)
+                            : lastMsg.text.replace(/[#*_`>]+/g, '').replace(/\s+/g, ' ').trim()}
                         </p>
                       )}
                     </button>

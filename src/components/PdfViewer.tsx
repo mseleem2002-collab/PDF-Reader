@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react';
 import { Sparkles, X } from 'lucide-react';
+import { detectTouchDevice } from '../lib/device';
 import {
   getThreadBoundingBox,
   normalizeAndMergeClientRects,
@@ -52,19 +53,6 @@ interface PdfViewerProps {
     anchor: AnchorBox,
     overlappingThreads?: HighlightThread[]
   ) => void;
-}
-
-function detectTouchDevice(): boolean {
-  if (typeof window === 'undefined') return false;
-  const coarsePointer =
-    typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches;
-  const ua = typeof navigator !== 'undefined' ? navigator.userAgent : '';
-  const iosUa = /iPad|iPhone|iPod/i.test(ua);
-  const ipadDesktopUa =
-    typeof navigator !== 'undefined' &&
-    navigator.platform === 'MacIntel' &&
-    navigator.maxTouchPoints > 1;
-  return coarsePointer || iosUa || ipadDesktopUa;
 }
 
 export const PdfViewer = React.forwardRef<PdfViewerHandle, PdfViewerProps>(
@@ -389,13 +377,28 @@ export const PdfViewer = React.forwardRef<PdfViewerHandle, PdfViewerProps>(
       }
 
       const range = sel.getRangeAt(0);
-      const startNode =
-        range.commonAncestorContainer.nodeType === Node.ELEMENT_NODE
-          ? (range.commonAncestorContainer as HTMLElement)
-          : range.commonAncestorContainer.parentElement;
+      const toElement = (node: Node): HTMLElement | null =>
+        node.nodeType === Node.ELEMENT_NODE ? (node as HTMLElement) : node.parentElement;
 
-      const pageContainer = startNode?.closest('.pdf-page-container') as HTMLDivElement | null;
-      if (!pageContainer) {
+      const startEl = toElement(range.startContainer);
+      const endEl = toElement(range.endContainer);
+
+      // Strict scoping: ignore any selection inside the chat popup or outside a PDF page textLayer
+      if (
+        !startEl ||
+        !endEl ||
+        startEl.closest('#gemini-chat-popup') ||
+        endEl.closest('#gemini-chat-popup')
+      ) {
+        updatePendingSelection(null);
+        return;
+      }
+
+      const startTextLayer = startEl.closest('.textLayer');
+      const endTextLayer = endEl.closest('.textLayer');
+      const pageContainer = startEl.closest('.pdf-page-container') as HTMLDivElement | null;
+      const endPageContainer = endEl.closest('.pdf-page-container') as HTMLDivElement | null;
+      if (!startTextLayer || !endTextLayer || !pageContainer || pageContainer !== endPageContainer) {
         updatePendingSelection(null);
         return;
       }

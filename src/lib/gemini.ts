@@ -5,6 +5,7 @@ import type {
   HighlightThread,
   ResolvedStudyContext,
 } from '../types';
+import { formatUserTurnForApi } from './presets';
 import { sanitizeApiKey } from './settings';
 
 const DIRECT_GEMINI_BASE = 'https://generativelanguage.googleapis.com/v1beta';
@@ -282,6 +283,8 @@ export interface SendMessageParams {
   studyContext: ResolvedStudyContext;
   history: ChatMessage[];
   userText: string;
+  presets?: string[];
+  quotedText?: string;
   useWebSearch: boolean;
   signal?: AbortSignal;
 }
@@ -305,6 +308,8 @@ export async function sendHighlightMessage(params: SendMessageParams): Promise<S
     studyContext,
     history,
     userText,
+    presets,
+    quotedText,
     useWebSearch,
     signal,
   } = params;
@@ -319,27 +324,40 @@ export async function sendHighlightMessage(params: SendMessageParams): Promise<S
 
   const cleanModel = modelId.trim().replace(/^models\//, '') || 'gemini-2.5-flash';
   const contextParts = buildContextParts(thread, studyContext);
+  const assembledCurrentTurn = formatUserTurnForApi({
+    text: userText,
+    presets,
+    quotedText,
+  });
 
   const contents: GeminiContent[] = [];
 
   if (history.length === 0) {
     contents.push({
       role: 'user',
-      parts: [...contextParts, { text: `Reader question:\n${userText.trim()}` }],
+      parts: [...contextParts, { text: `Reader question:\n${assembledCurrentTurn}` }],
     });
   } else {
     let contextAttached = false;
     for (const msg of history) {
+      const turnText =
+        msg.role === 'user'
+          ? formatUserTurnForApi({
+              text: msg.text,
+              presets: msg.presets,
+              quotedText: msg.quotedText,
+            })
+          : msg.text;
       if (!contextAttached && msg.role === 'user') {
         contents.push({
           role: 'user',
-          parts: [...contextParts, { text: `Reader question:\n${msg.text}` }],
+          parts: [...contextParts, { text: `Reader question:\n${turnText}` }],
         });
         contextAttached = true;
       } else {
         contents.push({
           role: msg.role,
-          parts: [{ text: msg.text }],
+          parts: [{ text: turnText }],
         });
       }
     }
@@ -353,7 +371,7 @@ export async function sendHighlightMessage(params: SendMessageParams): Promise<S
 
     contents.push({
       role: 'user',
-      parts: [{ text: userText.trim() }],
+      parts: [{ text: assembledCurrentTurn }],
     });
   }
 

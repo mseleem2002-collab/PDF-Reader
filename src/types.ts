@@ -17,6 +17,8 @@ export interface ChatMessage {
   timestamp: number;
   model?: string;
   groundingSources?: GroundingSource[];
+  quotedText?: string;
+  presets?: string[];
 }
 
 export type HighlightType = 'text' | 'box';
@@ -120,6 +122,11 @@ export interface SavedPdfSummary {
   threadCount: number;
 }
 
+export interface SendMessageOptions {
+  presets?: string[];
+  quotedText?: string;
+}
+
 export interface ThreadRequestState {
   threadId: string;
   pdfFingerprint: string;
@@ -129,6 +136,8 @@ export interface ThreadRequestState {
   startedAt: number;
   model: string;
   promptText: string;
+  presets?: string[];
+  quotedText?: string;
   useWebSearch: boolean;
   errorMessage?: string;
   errorCode?: string;

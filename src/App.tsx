@@ -61,6 +61,7 @@ import {
   pdfjsLib,
   type PDFDocumentProxy,
 } from './lib/pdf';
+import { formatUserMessagePreview, MAX_PRESETS_PER_MESSAGE } from './lib/presets';
 import { getActiveModelId, loadSettings, saveSettings } from './lib/settings';
 import type {
   AppSettings,
@@ -71,6 +72,7 @@ import type {
   OutlineEntry,
   SavedPdfSummary,
   SelectionMode,
+  SendMessageOptions,
   ThreadContextSnapshot,
   ThreadRequestState,
   TopicSource,
@@ -806,9 +808,16 @@ export function App() {
    * - Persists replies directly to IndexedDB and fires unread badge + clickable toast when closed.
    */
   const handleSendMessage = useCallback(
-    (threadId: string, userText: string, useWebSearch: boolean) => {
+    (
+      threadId: string,
+      userText: string,
+      useWebSearch: boolean,
+      options?: SendMessageOptions
+    ) => {
       const trimmed = userText.trim();
-      if (!trimmed) return;
+      const presets = (options?.presets ?? []).slice(0, MAX_PRESETS_PER_MESSAGE);
+      const quotedText = options?.quotedText?.trim() || undefined;
+      if (!trimmed && presets.length === 0) return;
       if (activeControllersRef.current.has(threadId)) return;
 
       const currentPdf = pdfStateRef.current;
@@ -824,8 +833,14 @@ export function App() {
 
       // Avoid duplicating the user message when retrying a failed turn
       const lastMsg = targetThread.messages[targetThread.messages.length - 1];
+      const samePresets = (a?: string[], b?: string[]) =>
+        (a ?? []).join(',') === (b ?? []).join(',');
       const isRetryingLastUserTurn =
-        Boolean(lastMsg) && lastMsg.role === 'user' && lastMsg.text.trim() === trimmed;
+        Boolean(lastMsg) &&
+        lastMsg.role === 'user' &&
+        lastMsg.text.trim() === trimmed &&
+        (lastMsg.quotedText?.trim() || undefined) === quotedText &&
+        samePresets(lastMsg.presets, presets);
 
       const now = Date.now();
       let threadWithUserMsg: HighlightThread;
@@ -840,6 +855,8 @@ export function App() {
           role: 'user',
           text: trimmed,
           timestamp: now,
+          ...(quotedText ? { quotedText } : {}),
+          ...(presets.length > 0 ? { presets } : {}),
         };
         threadWithUserMsg = {
           ...targetThread,
@@ -872,6 +889,8 @@ export function App() {
           startedAt: now,
           model: modelId,
           promptText: trimmed,
+          ...(presets.length > 0 ? { presets } : {}),
+          ...(quotedText ? { quotedText } : {}),
           useWebSearch,
         },
       }));
@@ -905,6 +924,8 @@ export function App() {
             studyContext,
             history: historyForGemini,
             userText: trimmed,
+            presets: presets.length > 0 ? presets : undefined,
+            quotedText,
             useWebSearch,
             signal: controller.signal,
           });
@@ -993,6 +1014,8 @@ export function App() {
               startedAt: now,
               model: modelId,
               promptText: trimmed,
+              ...(presets.length > 0 ? { presets } : {}),
+              ...(quotedText ? { quotedText } : {}),
               useWebSearch,
               errorMessage,
               errorCode,
@@ -1296,7 +1319,11 @@ export function App() {
                           “{req.excerpt}”
                         </p>
                         <p className="truncate text-[10.5px] text-[var(--text-muted)]">
-                          {req.promptText}
+                          {formatUserMessagePreview({
+                            text: req.promptText,
+                            presets: req.presets,
+                            quotedText: req.quotedText,
+                          })}
                         </p>
                       </div>
                     </button>

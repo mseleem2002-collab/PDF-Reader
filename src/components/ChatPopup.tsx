@@ -1,11 +1,13 @@
-import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import {
   AlertTriangle,
+  Check,
   ChevronDown,
   ChevronRight,
   ChevronUp,
+  CornerDownRight,
   ExternalLink,
   Globe,
   GripHorizontal,
@@ -24,30 +26,39 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
+import { detectTouchDevice } from '../lib/device';
 import {
   getDepthColorToken,
   sortOverlappingThreadsForSwitcher,
   type HighlightHierarchyNode,
 } from '../lib/hierarchy';
+import {
+  getPresetById,
+  MAX_PRESETS_PER_MESSAGE,
+  QUESTION_PRESETS,
+  type PresetId,
+} from '../lib/presets';
 import { getActiveModelId } from '../lib/settings';
 import type {
   AppSettings,
   HighlightThread,
+  SendMessageOptions,
   ThreadContextSnapshot,
   ThreadRequestState,
 } from '../types';
 import type { AnchorBox } from './PdfPage';
 
-const STARTER_CHIPS = [
-  'Explain simply',
-  'Why does this happen?',
-  'Exam traps?',
-];
-
-const POPUP_WIDTH = 420;
-const POPUP_HEIGHT = 540;
+const POPUP_WIDTH = 432;
+const POPUP_HEIGHT = 590;
 const VIEWPORT_PAD = 12;
 const TOP_SAFE_PAD = 64;
+
+interface ReplyTextSelection {
+  text: string;
+  messageId: string;
+  buttonX: number;
+  buttonY: number;
+}
 
 interface ChatPopupProps {
   thread: HighlightThread;
@@ -62,7 +73,12 @@ interface ChatPopupProps {
   onSwitchThread?: (threadId: string) => void;
   onClose: () => void;
   onDeleteThread: (threadId: string) => void;
-  onSendMessage: (threadId: string, text: string, useWebSearch: boolean) => void;
+  onSendMessage: (
+    threadId: string,
+    text: string,
+    useWebSearch: boolean,
+    options?: SendMessageOptions
+  ) => void;
   onCancelRequest: (threadId: string) => void;
   onDismissError: (threadId: string) => void;
   onQuickSwitchModel: (modelId: string) => void;
@@ -141,7 +157,12 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
   const [isMobile, setIsMobile] = useState(() =>
     typeof window !== 'undefined' ? window.innerWidth < 768 : false
   );
+  const [isTouchDevice, setIsTouchDevice] = useState<boolean>(() => detectTouchDevice());
   const [inputText, setInputText] = useState('');
+  const [selectedPresets, setSelectedPresets] = useState<PresetId[]>([]);
+  const [presetCapHint, setPresetCapHint] = useState(false);
+  const [quotedText, setQuotedText] = useState<string | null>(null);
+  const [replySelection, setReplySelection] = useState<ReplyTextSelection | null>(null);
   const [useWebSearch, setUseWebSearch] = useState(false); // Strictly OFF by default
   const [isPreviewExpanded, setIsPreviewExpanded] = useState(true);
   const [isContextOpen, setIsContextOpen] = useState(false);
@@ -153,11 +174,17 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
     const h = Math.min(POPUP_HEIGHT, typeof window !== 'undefined' ? window.innerHeight - VIEWPORT_PAD * 2 : POPUP_HEIGHT);
     return computeAnchoredPosition(anchor, w, h);
   });
+  const popupRef = useRef<HTMLElement | null>(null);
+  const messagesContainerRef = useRef<HTMLDivElement | null>(null);
   const dragRef = useRef<{ startX: number; startY: number; origX: number; origY: number } | null>(
     null
   );
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const replySelectionRef = useRef<ReplyTextSelection | null>(null);
+  const interactingWithQuoteRef = useRef(false);
+  const replySelDebounceRef = useRef<number | null>(null);
+  const capHintTimerRef = useRef<number | null>(null);
 
   const activeModel = getActiveModelId(settings);
   const isSending = requestState?.status === 'pending';
@@ -171,6 +198,36 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
     if (!overlappingThreads || overlappingThreads.length < 2) return [];
     return sortOverlappingThreadsForSwitcher(overlappingThreads, hierarchyMap);
   }, [overlappingThreads, hierarchyMap]);
+
+  // Track which preset IDs have already been used in this thread for subtle follow-up dimming
+  const usedPresetIds = useMemo(() => {
+    const used = new Set<string>();
+    for (const msg of thread.messages) {
+      if (msg.role === 'user' && msg.presets) {
+        for (const p of msg.presets) used.add(p);
+      }
+    }
+    return used;
+  }, [thread.messages]);
+
+  const updateReplySelection = useCallback((next: ReplyTextSelection | null) => {
+    replySelectionRef.current = next;
+    setReplySelection(next);
+  }, []);
+
+  // Keep touch / iPadOS detection responsive
+  useEffect(() => {
+    const mq =
+      typeof window.matchMedia === 'function' ? window.matchMedia('(pointer: coarse)') : null;
+    const syncTouch = () => setIsTouchDevice(detectTouchDevice());
+    const onFirstTouch = () => setIsTouchDevice(true);
+    mq?.addEventListener('change', syncTouch);
+    window.addEventListener('touchstart', onFirstTouch, { passive: true, once: true });
+    return () => {
+      mq?.removeEventListener('change', syncTouch);
+      window.removeEventListener('touchstart', onFirstTouch);
+    };
+  }, []);
 
   // Responsive breakpoint listener
   useEffect(() => {
@@ -214,8 +271,154 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
     const el = textareaRef.current;
     if (!el) return;
     el.style.height = 'auto';
-    el.style.height = `${Math.min(120, Math.max(40, el.scrollHeight))}px`;
+    el.style.height = `${Math.min(120, Math.max(38, el.scrollHeight))}px`;
   }, [inputText]);
+
+  // Cleanup hint timer on unmount
+  useEffect(() => {
+    return () => {
+      if (capHintTimerRef.current !== null) window.clearTimeout(capHintTimerRef.current);
+      if (replySelDebounceRef.current !== null) window.clearTimeout(replySelDebounceRef.current);
+    };
+  }, []);
+
+  // Scoped selection listener strictly for assistant reply bubbles inside this chat popup
+  const evaluateReplySelection = useCallback(() => {
+    if (interactingWithQuoteRef.current) return;
+    const msgContainer = messagesContainerRef.current;
+    const popupEl = popupRef.current;
+    if (!msgContainer || !popupEl) return;
+
+    const sel = window.getSelection();
+    if (!sel || sel.isCollapsed || sel.rangeCount === 0) {
+      updateReplySelection(null);
+      return;
+    }
+
+    const rawText = sel.toString().replace(/\s+/g, ' ').trim();
+    if (!rawText) {
+      updateReplySelection(null);
+      return;
+    }
+
+    const range = sel.getRangeAt(0);
+    const toEl = (node: Node): HTMLElement | null =>
+      node.nodeType === Node.ELEMENT_NODE ? (node as HTMLElement) : node.parentElement;
+
+    const startEl = toEl(range.startContainer);
+    const endEl = toEl(range.endContainer);
+    if (!startEl || !endEl) {
+      updateReplySelection(null);
+      return;
+    }
+
+    const startBubble = startEl.closest('[data-assistant-bubble]') as HTMLElement | null;
+    const endBubble = endEl.closest('[data-assistant-bubble]') as HTMLElement | null;
+    if (
+      !startBubble ||
+      !endBubble ||
+      startBubble !== endBubble ||
+      !msgContainer.contains(startBubble)
+    ) {
+      updateReplySelection(null);
+      return;
+    }
+
+    const messageId = startBubble.getAttribute('data-assistant-bubble') ?? '';
+    if (!messageId) {
+      updateReplySelection(null);
+      return;
+    }
+
+    const rangeRect = range.getBoundingClientRect();
+    const popupRect = popupEl.getBoundingClientRect();
+    const btnWidth = 132;
+    const btnHeight = 32;
+
+    // Clamp desktop floating pill strictly inside the popup bounds
+    const rawRelX = rangeRect.left - popupRect.left + rangeRect.width / 2 - btnWidth / 2;
+    const buttonX = Math.max(10, Math.min(popupRect.width - btnWidth - 10, rawRelX));
+    const relTop = rangeRect.top - popupRect.top;
+    const relBottom = rangeRect.bottom - popupRect.top;
+    const preferAbove = relTop > 84;
+    const rawRelY = preferAbove ? relTop - btnHeight - 8 : relBottom + 8;
+    const buttonY = Math.max(48, Math.min(popupRect.height - 150, rawRelY));
+
+    const cappedText = rawText.length > 600 ? `${rawText.slice(0, 600).trim()}…` : rawText;
+
+    updateReplySelection({
+      text: cappedText,
+      messageId,
+      buttonX,
+      buttonY,
+    });
+  }, [updateReplySelection]);
+
+  useEffect(() => {
+    const onSelectionChange = () => {
+      if (interactingWithQuoteRef.current) return;
+      if (replySelDebounceRef.current !== null) {
+        window.clearTimeout(replySelDebounceRef.current);
+      }
+      replySelDebounceRef.current = window.setTimeout(() => {
+        replySelDebounceRef.current = null;
+        evaluateReplySelection();
+      }, 100);
+    };
+    const onPointerUp = () => {
+      window.setTimeout(evaluateReplySelection, 20);
+    };
+
+    const msgContainer = messagesContainerRef.current;
+    document.addEventListener('selectionchange', onSelectionChange);
+    msgContainer?.addEventListener('mouseup', onPointerUp);
+    msgContainer?.addEventListener('touchend', onPointerUp);
+    return () => {
+      if (replySelDebounceRef.current !== null) {
+        window.clearTimeout(replySelDebounceRef.current);
+        replySelDebounceRef.current = null;
+      }
+      document.removeEventListener('selectionchange', onSelectionChange);
+      msgContainer?.removeEventListener('mouseup', onPointerUp);
+      msgContainer?.removeEventListener('touchend', onPointerUp);
+    };
+  }, [evaluateReplySelection]);
+
+  const confirmReplyQuote = useCallback(() => {
+    const snap = replySelectionRef.current;
+    if (!snap) return;
+    replySelectionRef.current = null;
+    setReplySelection(null);
+    interactingWithQuoteRef.current = false;
+    setQuotedText(snap.text);
+    window.getSelection()?.removeAllRanges();
+    window.setTimeout(() => {
+      textareaRef.current?.focus();
+    }, 20);
+  }, []);
+
+  const dismissReplySelection = useCallback(() => {
+    interactingWithQuoteRef.current = false;
+    updateReplySelection(null);
+    window.getSelection()?.removeAllRanges();
+  }, [updateReplySelection]);
+
+  const togglePreset = (presetId: PresetId) => {
+    setSelectedPresets((prev) => {
+      if (prev.includes(presetId)) {
+        setPresetCapHint(false);
+        return prev.filter((id) => id !== presetId);
+      }
+      if (prev.length >= MAX_PRESETS_PER_MESSAGE) {
+        setPresetCapHint(true);
+        if (capHintTimerRef.current !== null) window.clearTimeout(capHintTimerRef.current);
+        capHintTimerRef.current = window.setTimeout(() => setPresetCapHint(false), 2800);
+        return prev;
+      }
+      setPresetCapHint(false);
+      return [...prev, presetId];
+    });
+  };
 
   // Dragging handlers for desktop floating popup
   const handleHeaderPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -248,19 +451,52 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
     dragRef.current = null;
   };
 
-  const submitPrompt = (promptText: string, webSearchFlag = useWebSearch) => {
+  const submitPrompt = (
+    promptText: string,
+    webSearchFlag = useWebSearch,
+    options?: SendMessageOptions
+  ) => {
     const trimmed = promptText.trim();
-    if (!trimmed || isSending) return;
+    const presetsToSend = (options?.presets ?? selectedPresets).slice(0, MAX_PRESETS_PER_MESSAGE);
+    const quoteToSend =
+      options && 'quotedText' in options
+        ? options.quotedText?.trim() || undefined
+        : quotedText?.trim() || undefined;
+
+    if ((!trimmed && presetsToSend.length === 0) || isSending) return;
 
     setInputText('');
+    setSelectedPresets([]);
+    setPresetCapHint(false);
+    setQuotedText(null);
+    updateReplySelection(null);
+
     // Dispatch directly to the app-level background AI queue (never cancelled if popup closes)
-    onSendMessage(thread.id, trimmed, webSearchFlag);
+    onSendMessage(thread.id, trimmed, webSearchFlag, {
+      ...(presetsToSend.length > 0 ? { presets: presetsToSend } : {}),
+      ...(quoteToSend ? { quotedText: quoteToSend } : {}),
+    });
   };
+
+  const handleQuickSimpler = (msgText: string) => {
+    if (isSending) return;
+    const plainSnippet = msgText.replace(/[#*_`>]+/g, '').replace(/\s+/g, ' ').trim();
+    const compactQuote =
+      plainSnippet.length > 140 ? `${plainSnippet.slice(0, 140).trim()}…` : plainSnippet;
+    submitPrompt('Re-explain this in simpler, plain English.', useWebSearch, {
+      presets: ['simplify_analogy'],
+      quotedText: compactQuote || undefined,
+    });
+  };
+
+  const canSend = !isSending && (inputText.trim().length > 0 || selectedPresets.length > 0);
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
-      submitPrompt(inputText, useWebSearch);
+      if (canSend) {
+        submitPrompt(inputText, useWebSearch);
+      }
     }
   };
 
@@ -268,9 +504,9 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
   const popupHeight = Math.min(POPUP_HEIGHT, typeof window !== 'undefined' ? window.innerHeight - TOP_SAFE_PAD - VIEWPORT_PAD : POPUP_HEIGHT);
 
   const containerClasses = isMobile
-    ? 'animate-sheet-in fixed inset-x-0 bottom-0 z-50 flex max-h-[82dvh] flex-col rounded-t-2xl border-t border-[var(--border-subtle)] bg-[var(--bg-surface)] pb-[env(safe-area-inset-bottom,0px)] shadow-[var(--shadow-popup)]'
+    ? 'animate-sheet-in fixed inset-x-0 bottom-0 z-50 flex max-h-[85dvh] flex-col rounded-t-2xl border-t border-[var(--border-subtle)] bg-[var(--bg-surface)] pb-[env(safe-area-inset-bottom,0px)] shadow-[var(--shadow-popup)]'
     : isDocked
-      ? 'flex h-full w-[420px] shrink-0 flex-col border-l border-[var(--border-subtle)] bg-[var(--bg-surface)]'
+      ? 'relative flex h-full w-[432px] shrink-0 flex-col border-l border-[var(--border-subtle)] bg-[var(--bg-surface)]'
       : 'animate-popup-in fixed z-50 flex flex-col overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] shadow-[var(--shadow-popup)]';
 
   const containerStyle: React.CSSProperties | undefined =
@@ -295,6 +531,7 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
       )}
 
       <aside
+        ref={popupRef}
         id="gemini-chat-popup"
         aria-label="Gemini Study Chat"
         className={containerClasses}
@@ -615,9 +852,18 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
         </div>
 
         {/* Conversation Messages Area */}
-        <div className="flex-1 space-y-3.5 overflow-y-auto px-3.5 py-3.5">
+        <div
+          ref={messagesContainerRef}
+          id="chat-messages-scroll"
+          onScroll={() => {
+            if (!isTouchDevice && replySelectionRef.current) {
+              updateReplySelection(null);
+            }
+          }}
+          className="flex-1 space-y-3.5 overflow-y-auto px-3.5 py-3.5"
+        >
           {thread.messages.length === 0 ? (
-            <div className="flex flex-col items-start gap-3 py-2">
+            <div className="flex flex-col items-start gap-2 py-2">
               <p className="text-xs leading-relaxed text-[var(--text-secondary)]">
                 Ask anything about this{' '}
                 {thread.type === 'box' ? 'diagram/region' : 'passage'}. Gemini receives this
@@ -626,19 +872,9 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
                   `Page ${thread.pageNumber}`}{' '}
                 lesson context.
               </p>
-              <div className="flex flex-wrap gap-1.5">
-                {STARTER_CHIPS.map((chip) => (
-                  <button
-                    key={chip}
-                    type="button"
-                    disabled={isSending}
-                    onClick={() => submitPrompt(chip, useWebSearch)}
-                    className="rounded-full border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-3 py-1.5 text-xs font-medium text-[var(--text-primary)] transition-colors hover:border-[var(--accent)] hover:bg-[var(--accent-soft)] hover:text-[var(--accent)] disabled:opacity-50"
-                  >
-                    {chip}
-                  </button>
-                ))}
-              </div>
+              <p className="text-[11px] leading-relaxed text-[var(--text-muted)]">
+                Toggle 1–3 preset angles below, type your own question, or combine both.
+              </p>
             </div>
           ) : (
             <>
@@ -649,11 +885,39 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
                   className={`flex flex-col ${msg.role === 'user' ? 'items-end' : 'items-start'}`}
                 >
                   {msg.role === 'user' ? (
-                    <div className="max-w-[88%] rounded-2xl rounded-br-sm bg-[#0f766e] px-3.5 py-2 text-[13.5px] leading-relaxed whitespace-pre-wrap text-white shadow-xs">
-                      {msg.text}
+                    <div className="max-w-[90%] rounded-2xl rounded-br-sm bg-[#0f766e] px-3.5 py-2 text-[13.5px] leading-relaxed text-white shadow-xs">
+                      {msg.quotedText && (
+                        <div
+                          data-user-quote="true"
+                          className="mb-1.5 flex items-start gap-1.5 rounded-lg bg-black/20 px-2.5 py-1.5 text-[11.5px] leading-snug text-white/90"
+                        >
+                          <CornerDownRight className="mt-0.5 h-3 w-3 shrink-0 opacity-80" />
+                          <span className="line-clamp-3 italic">“{msg.quotedText}”</span>
+                        </div>
+                      )}
+                      {msg.presets && msg.presets.length > 0 && (
+                        <div className="mb-1 flex flex-wrap gap-1">
+                          {msg.presets.map((presetId) => {
+                            const preset = getPresetById(presetId);
+                            return (
+                              <span
+                                key={presetId}
+                                data-user-preset-pill={presetId}
+                                className="inline-flex items-center rounded-full bg-white/18 px-2 py-0.5 text-[11px] font-semibold text-white ring-1 ring-white/25"
+                              >
+                                {preset?.label ?? presetId}
+                              </span>
+                            );
+                          })}
+                        </div>
+                      )}
+                      {msg.text && <div className="whitespace-pre-wrap">{msg.text}</div>}
                     </div>
                   ) : (
-                    <div className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-3.5 py-2.5">
+                    <div
+                      data-assistant-bubble={msg.id}
+                      className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-3.5 py-2.5 select-text"
+                    >
                       <div className="chat-markdown">
                         <ReactMarkdown remarkPlugins={[remarkGfm]}>{msg.text}</ReactMarkdown>
                       </div>
@@ -682,30 +946,30 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
                         </div>
                       )}
 
-                      <div className="mt-1.5 flex items-center justify-between text-[10px] text-[var(--text-muted)]">
-                        <span className="font-mono-code">{msg.model || activeModel}</span>
-                        <span>{formatTime(msg.timestamp)}</span>
+                      <div className="mt-2 flex items-center justify-between gap-2 text-[10px] text-[var(--text-muted)] select-none">
+                        <div className="flex min-w-0 items-center gap-2">
+                          <span className="truncate font-mono-code">
+                            {msg.model || activeModel}
+                          </span>
+                          <span>·</span>
+                          <span className="shrink-0">{formatTime(msg.timestamp)}</span>
+                        </div>
+                        <button
+                          type="button"
+                          data-simpler-btn={msg.id}
+                          disabled={isSending}
+                          onClick={() => handleQuickSimpler(msg.text)}
+                          title="Re-explain this reply in simpler plain English"
+                          className="inline-flex shrink-0 items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-0.5 text-[10px] font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--accent)] hover:text-[var(--accent)] disabled:opacity-45"
+                        >
+                          <Sparkles className="h-2.5 w-2.5" />
+                          <span>Simpler</span>
+                        </button>
                       </div>
                     </div>
                   )}
                 </div>
               ))}
-
-              {/* Subtle starter chips after messages if user wants quick follow-ups */}
-              {!isSending && thread.messages.length < 4 && (
-                <div className="flex flex-wrap gap-1.5 pt-1">
-                  {STARTER_CHIPS.map((chip) => (
-                    <button
-                      key={chip}
-                      type="button"
-                      onClick={() => submitPrompt(chip, useWebSearch)}
-                      className="rounded-full border border-[var(--border-subtle)] px-2.5 py-1 text-[11px] text-[var(--text-secondary)] transition-colors hover:border-[var(--accent)] hover:text-[var(--accent)]"
-                    >
-                      {chip}
-                    </button>
-                  ))}
-                </div>
-              )}
             </>
           )}
 
@@ -734,6 +998,104 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
 
           <div ref={messagesEndRef} />
         </div>
+
+        {/* Desktop (fine pointer): Floating "Ask about this" pill clamped inside popup bounds */}
+        {replySelection && !isTouchDevice && (
+          <button
+            id="chat-quote-floating-btn"
+            type="button"
+            onPointerDown={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              interactingWithQuoteRef.current = true;
+              confirmReplyQuote();
+            }}
+            onClick={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              confirmReplyQuote();
+            }}
+            className="animate-popup-in absolute z-40 inline-flex items-center gap-1.5 rounded-full bg-[#0f766e] px-3 py-1.5 text-[11.5px] font-semibold text-white shadow-[0_8px_22px_rgba(15,23,42,0.28)] ring-1 ring-white/20 transition-colors hover:bg-[#0d645d]"
+            style={{
+              left: `${replySelection.buttonX}px`,
+              top: `${replySelection.buttonY}px`,
+            }}
+          >
+            <Quote className="h-3 w-3" />
+            <span>Ask about this</span>
+          </button>
+        )}
+
+        {/* Touch / iPadOS: Docked "Ask about selected text" bar right above the composer */}
+        {replySelection && isTouchDevice && (
+          <div
+            id="chat-quote-touch-bar"
+            role="region"
+            aria-label="Ask about selected reply text"
+            onPointerDown={(e) => {
+              e.stopPropagation();
+              interactingWithQuoteRef.current = true;
+            }}
+            onPointerUp={() => {
+              window.setTimeout(() => {
+                interactingWithQuoteRef.current = false;
+              }, 160);
+            }}
+            onPointerCancel={() => {
+              interactingWithQuoteRef.current = false;
+            }}
+            className="animate-popup-in flex items-center gap-2 border-t border-[var(--accent)]/35 bg-[var(--accent-soft)] px-3 py-2"
+          >
+            <div className="min-w-0 flex-1">
+              <p className="text-[10px] font-semibold text-[var(--accent)]">
+                Ask about selected text
+              </p>
+              <p
+                id="chat-quote-touch-preview"
+                className="truncate text-xs text-[var(--text-primary)]"
+              >
+                “{replySelection.text}”
+              </p>
+            </div>
+            <button
+              id="chat-quote-touch-btn"
+              type="button"
+              onPointerDown={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                interactingWithQuoteRef.current = true;
+                confirmReplyQuote();
+              }}
+              onClick={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                confirmReplyQuote();
+              }}
+              className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-[#0f766e] px-2.5 py-1.5 text-[11.5px] font-semibold text-white shadow-xs hover:bg-[#0d645d]"
+            >
+              <Quote className="h-3 w-3" />
+              <span>Ask about this</span>
+            </button>
+            <button
+              id="chat-quote-touch-dismiss"
+              type="button"
+              aria-label="Dismiss reply selection"
+              onPointerDown={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                dismissReplySelection();
+              }}
+              onClick={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                dismissReplySelection();
+              }}
+              className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-[var(--text-secondary)] hover:bg-black/5 dark:hover:bg-white/10"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        )}
 
         {/* Inline Error / Rate-Limit Banner (persists on threadId so reopening offers one-tap Retry) */}
         {errorState && (
@@ -775,7 +1137,11 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
                     onClick={() =>
                       submitPrompt(
                         inputText.trim() || errorState.promptText,
-                        errorState.useWebSearch
+                        errorState.useWebSearch,
+                        {
+                          presets: errorState.presets,
+                          quotedText: errorState.quotedText,
+                        }
                       )
                     }
                     className="inline-flex items-center gap-1 rounded-md bg-amber-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-amber-700"
@@ -812,8 +1178,97 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
           </div>
         )}
 
-        {/* Input Composer Footer */}
-        <div className="border-t border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3">
+        {/* Multi-Select Presets + Pinned Quote Chip + Input Composer Footer */}
+        <div className="border-t border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 pt-2 pb-2.5">
+          {/* Pinned Quote Chip (from selecting a part of Gemini's reply) */}
+          {quotedText && (
+            <div
+              id="composer-quote-chip"
+              className="mb-2 flex items-center gap-2 rounded-lg border border-[var(--accent)]/35 bg-[var(--accent-soft)] px-2.5 py-1.5 text-[11.5px]"
+            >
+              <CornerDownRight className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />
+              <div className="min-w-0 flex-1 truncate text-[var(--text-primary)]">
+                <span className="font-semibold text-[var(--accent)]">Asking about:</span>{' '}
+                <span className="italic">“{quotedText}”</span>
+              </div>
+              <button
+                type="button"
+                id="composer-quote-clear-btn"
+                onClick={() => setQuotedText(null)}
+                aria-label="Clear quoted text"
+                className="shrink-0 rounded p-0.5 text-[var(--text-secondary)] hover:bg-black/5 hover:text-[var(--text-primary)] dark:hover:bg-white/10"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          )}
+
+          {/* 8 Multi-Select Preset Question Shortcuts (max 3 per message) */}
+          <div id="preset-chips-bar" className="mb-2">
+            {(selectedPresets.length > 0 || presetCapHint) && (
+              <div className="mb-1 flex items-center justify-between gap-2 px-0.5 text-[10.5px]">
+                <span
+                  id="preset-selected-count"
+                  className="font-semibold text-[var(--accent)]"
+                >
+                  {selectedPresets.length}/{MAX_PRESETS_PER_MESSAGE} selected
+                </span>
+                {presetCapHint ? (
+                  <span
+                    id="preset-cap-hint"
+                    className="font-medium text-amber-600 dark:text-amber-400"
+                  >
+                    Max {MAX_PRESETS_PER_MESSAGE} per message for full depth
+                  </span>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedPresets([]);
+                      setPresetCapHint(false);
+                    }}
+                    className="text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                  >
+                    Clear
+                  </button>
+                )}
+              </div>
+            )}
+
+            <div className="flex flex-nowrap gap-1 overflow-x-auto pb-0.5 sm:flex-wrap sm:overflow-visible">
+              {QUESTION_PRESETS.map((preset) => {
+                const isSelected = selectedPresets.includes(preset.id);
+                const wasUsed = usedPresetIds.has(preset.id);
+                return (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    data-preset-chip={preset.id}
+                    data-preset-used={wasUsed ? 'true' : undefined}
+                    aria-pressed={isSelected}
+                    disabled={isSending}
+                    onClick={() => togglePreset(preset.id)}
+                    title={
+                      quotedText
+                        ? `${preset.label}: ${preset.quoteInstruction}`
+                        : `${preset.label}: ${preset.highlightInstruction}`
+                    }
+                    className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border px-2 py-0.5 text-[11px] font-medium transition-all disabled:opacity-45 ${
+                      isSelected
+                        ? 'border-[#0f766e] bg-[#0f766e] text-white shadow-xs'
+                        : wasUsed
+                          ? 'border-[var(--border-subtle)] bg-[var(--bg-subtle)] text-[var(--text-muted)] opacity-60 hover:border-[var(--accent)] hover:text-[var(--text-primary)] hover:opacity-100'
+                          : 'border-[var(--border-subtle)] bg-[var(--bg-subtle)] text-[var(--text-secondary)] hover:border-[var(--accent)] hover:bg-[var(--accent-soft)] hover:text-[var(--accent)]'
+                    }`}
+                  >
+                    {isSelected && <Check className="h-2.5 w-2.5 shrink-0" />}
+                    <span>{preset.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
           <div className="rounded-xl border border-[var(--border-strong)] bg-[var(--bg-subtle)] transition-colors focus-within:border-[var(--accent)]">
             <textarea
               ref={textareaRef}
@@ -823,12 +1278,16 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
               onChange={(e) => setInputText(e.target.value)}
               onKeyDown={handleKeyDown}
               placeholder={
-                thread.messages.length > 0
-                  ? 'Ask a follow-up question…'
-                  : 'Ask Gemini about this highlight…'
+                quotedText
+                  ? 'Ask about this quote, or pick 1–3 presets above…'
+                  : selectedPresets.length > 0
+                    ? 'Add an optional custom question, or hit Send…'
+                    : thread.messages.length > 0
+                      ? 'Ask a follow-up question…'
+                      : 'Ask Gemini about this highlight…'
               }
               disabled={isSending}
-              className="block max-h-[120px] w-full resize-none bg-transparent px-3 pt-2.5 pb-1.5 text-[13.5px] leading-snug text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none disabled:opacity-60"
+              className="block max-h-[120px] w-full resize-none bg-transparent px-3 pt-2 pb-1.5 text-[13.5px] leading-snug text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none disabled:opacity-60"
             />
             <div className="flex items-center justify-between gap-2 px-2 pb-2">
               {/* Optional Web / NICE Check toggle (strictly OFF by default) */}
@@ -857,7 +1316,7 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
                 <button
                   type="button"
                   id="chat-send-btn"
-                  disabled={isSending || !inputText.trim()}
+                  disabled={!canSend}
                   onClick={() => submitPrompt(inputText, useWebSearch)}
                   className="inline-flex h-7 w-7 items-center justify-center rounded-lg bg-[#0f766e] text-white transition-colors hover:bg-[#0d645d] disabled:cursor-not-allowed disabled:opacity-40"
                   aria-label="Send message"
