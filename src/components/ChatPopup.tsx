@@ -9,6 +9,7 @@ import {
   Globe,
   GripHorizontal,
   Image as ImageIcon,
+  Layers,
   Loader2,
   Maximize2,
   PanelRight,
@@ -24,7 +25,7 @@ import {
 } from 'lucide-react';
 import { GeminiApiError } from '../lib/gemini';
 import { getActiveModelId } from '../lib/settings';
-import type { AppSettings, HighlightThread } from '../types';
+import type { AppSettings, HighlightThread, ThreadContextSnapshot } from '../types';
 import type { AnchorBox } from './PdfPage';
 
 const STARTER_CHIPS = [
@@ -40,6 +41,7 @@ const TOP_SAFE_PAD = 64;
 
 interface ChatPopupProps {
   thread: HighlightThread;
+  contextPreview: ThreadContextSnapshot | null;
   anchor: AnchorBox | null;
   settings: AppSettings;
   isDocked: boolean;
@@ -108,6 +110,7 @@ function formatTime(ts: number): string {
 
 export const ChatPopup: React.FC<ChatPopupProps> = ({
   thread,
+  contextPreview,
   anchor,
   settings,
   isDocked,
@@ -124,6 +127,7 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
   const [inputText, setInputText] = useState('');
   const [useWebSearch, setUseWebSearch] = useState(false); // Strictly OFF by default
   const [isPreviewExpanded, setIsPreviewExpanded] = useState(true);
+  const [isContextOpen, setIsContextOpen] = useState(false);
   const [isSending, setIsSending] = useState(false);
   const [errorState, setErrorState] = useState<{
     message: string;
@@ -339,13 +343,33 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
             </span>
             <div className="min-w-0">
               <div className="flex items-center gap-1.5">
-                <h2 className="truncate text-xs font-semibold text-[var(--text-primary)]">
+                <h2 className="shrink-0 text-xs font-semibold text-[var(--text-primary)]">
                   Page {thread.pageNumber} · {thread.type === 'box' ? 'Region Note' : 'Highlight'}
                 </h2>
+                <span className="truncate font-mono-code text-[10px] text-[var(--text-muted)]">
+                  {activeModel}
+                </span>
               </div>
-              <p className="truncate font-mono-code text-[10px] text-[var(--text-muted)]">
-                {activeModel}
-              </p>
+              {(contextPreview ?? thread.contextSnapshot) && (
+                <div className="mt-1 flex items-center">
+                  <button
+                    type="button"
+                    id="popup-context-badge"
+                    onClick={() => setIsContextOpen((v) => !v)}
+                    title="Inspect detected topic and surrounding context sent to Gemini"
+                    className={`inline-flex max-w-[265px] items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-medium transition-colors ${
+                      isContextOpen
+                        ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
+                        : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--accent)] hover:text-[var(--accent)]'
+                    }`}
+                  >
+                    <Layers className="h-2.5 w-2.5 shrink-0" />
+                    <span className="truncate">
+                      Context: {(contextPreview ?? thread.contextSnapshot)?.summaryBadge}
+                    </span>
+                  </button>
+                </div>
+              )}
             </div>
           </div>
 
@@ -385,6 +409,59 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
             </button>
           </div>
         </div>
+
+        {/* Collapsible Context Inspector Preview */}
+        {isContextOpen && (contextPreview ?? thread.contextSnapshot) && (() => {
+          const snap = (contextPreview ?? thread.contextSnapshot)!;
+          return (
+            <div
+              id="popup-context-inspector"
+              className="border-b border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-3.5 py-2.5 text-[11px]"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-1.5">
+                <div className="flex min-w-0 items-center gap-1.5">
+                  <span className="font-semibold text-[var(--text-primary)]">Topic:</span>
+                  <span className="truncate font-medium text-[var(--accent)]">{snap.topic}</span>
+                  <span className="rounded bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10px] text-[var(--text-muted)] ring-1 ring-[var(--border-subtle)]">
+                    {snap.topicSource === 'pinned'
+                      ? 'Pinned'
+                      : snap.topicSource === 'outline'
+                        ? 'TOC'
+                        : snap.topicSource === 'heading'
+                          ? 'Heading'
+                          : 'PDF'}
+                  </span>
+                </div>
+                <span className="font-mono-code text-[10px] text-[var(--text-muted)]">
+                  {snap.pageRangeLabel}
+                </span>
+              </div>
+
+              {snap.usedFullPageFallback && (
+                <p className="mt-1.5 rounded-md bg-amber-50 px-2 py-1 text-[10.5px] font-medium text-amber-900 dark:bg-amber-950/50 dark:text-amber-200">
+                  Sparse/scanned page detected (&lt;150 chars) — a downscaled full-page JPEG is
+                  attached alongside your selection for lesson context.
+                </p>
+              )}
+
+              <div className="mt-2">
+                <p className="mb-1 text-[10px] font-semibold tracking-wide text-[var(--text-muted)] uppercase">
+                  Immediate Surrounding Context
+                </p>
+                {snap.surroundingContext ? (
+                  <div className="max-h-28 overflow-y-auto rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2 leading-relaxed whitespace-pre-wrap text-[var(--text-secondary)]">
+                    {snap.surroundingContext}
+                  </div>
+                ) : (
+                  <p className="italic text-[var(--text-muted)]">
+                    No selectable text around this selection; Gemini uses the full-page/region image
+                    and adjacent pages.
+                  </p>
+                )}
+              </div>
+            </div>
+          );
+        })()}
 
         {/* Inline Delete Confirmation Bar */}
         {confirmDelete && (
@@ -470,8 +547,11 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
             <div className="flex flex-col items-start gap-3 py-2">
               <p className="text-xs leading-relaxed text-[var(--text-secondary)]">
                 Ask anything about this{' '}
-                {thread.type === 'box' ? 'diagram/region' : 'passage'}. Only this selection and
-                Page {thread.pageNumber}&apos;s text are sent to Gemini.
+                {thread.type === 'box' ? 'diagram/region' : 'passage'}. Gemini receives this
+                selection, its surrounding context, and{' '}
+                {(contextPreview ?? thread.contextSnapshot)?.pageRangeLabel ??
+                  `Page ${thread.pageNumber}`}{' '}
+                lesson context.
               </p>
               <div className="flex flex-wrap gap-1.5">
                 {STARTER_CHIPS.map((chip) => (

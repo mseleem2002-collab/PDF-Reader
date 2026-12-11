@@ -21,6 +21,41 @@ export interface ChatMessage {
 
 export type HighlightType = 'text' | 'box';
 
+export type TopicSource = 'pinned' | 'outline' | 'heading' | 'fallback';
+
+export interface ThreadContextSnapshot {
+  topic: string;
+  topicSource: TopicSource;
+  surroundingContext: string;
+  pageRangeLabel: string;
+  usedFullPageFallback: boolean;
+  summaryBadge: string;
+}
+
+export interface OutlineEntry {
+  title: string;
+  pageNumber: number;
+  level: number;
+}
+
+export interface ResolvedStudyContext {
+  pdfName: string;
+  pageNumber: number;
+  topic: string;
+  topicSource: TopicSource;
+  surroundingContext: string;
+  surroundingSource: 'text-match' | 'spatial' | 'box-region' | 'none';
+  previousPageExcerpt: string;
+  currentPageText: string;
+  nextPageExcerpt: string;
+  pageRangeStart: number;
+  pageRangeEnd: number;
+  pageRangeLabel: string;
+  usedFullPageFallback: boolean;
+  fullPageFallbackDataUrl: string | null;
+  summaryBadge: string;
+}
+
 export interface HighlightThread {
   id: string;
   pdfFingerprint: string;
@@ -34,6 +69,7 @@ export interface HighlightThread {
   createdAt: number;
   updatedAt: number;
   messages: ChatMessage[];
+  contextSnapshot?: ThreadContextSnapshot;
 }
 
 export interface GeminiModelInfo {

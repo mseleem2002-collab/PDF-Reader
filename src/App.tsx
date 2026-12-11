@@ -12,6 +12,9 @@ import {
   Maximize2,
   MessageSquareText,
   Moon,
+  Pencil,
+  Pin,
+  RotateCcw,
   Settings,
   SquareDashedMousePointer,
   Sun,
@@ -26,6 +29,14 @@ import type { AnchorBox } from './components/PdfPage';
 import { PdfViewer, type PdfViewerHandle } from './components/PdfViewer';
 import { SettingsModal } from './components/SettingsModal';
 import { ThreadsSidebar } from './components/ThreadsSidebar';
+import {
+  buildStudyContext,
+  createPdfContextCache,
+  detectLessonHeading,
+  extractPdfOutline,
+  toThreadContextSnapshot,
+  type PdfContextCache,
+} from './lib/context';
 import {
   deleteStoredPdf,
   deleteThread as dbDeleteThread,
@@ -43,7 +54,6 @@ import {
 import { computePdfFingerprint } from './lib/fingerprint';
 import { sendHighlightMessage } from './lib/gemini';
 import {
-  extractPagePlainText,
   generateId,
   loadPdfDocument,
   pdfjsLib,
@@ -56,8 +66,11 @@ import type {
   HighlightThread,
   ImportSummary,
   NormalizedRect,
+  OutlineEntry,
   SavedPdfSummary,
   SelectionMode,
+  ThreadContextSnapshot,
+  TopicSource,
 } from './types';
 
 const MIN_SCALE = 0.5;
@@ -86,6 +99,16 @@ export function App() {
   const [savedPdfs, setSavedPdfs] = useState<SavedPdfSummary[]>([]);
   const [isLibraryOpen, setIsLibraryOpen] = useState(false);
 
+  const [detectedTopic, setDetectedTopic] = useState<{ topic: string; source: TopicSource } | null>(
+    null
+  );
+  const [pinnedTopic, setPinnedTopic] = useState<string | null>(null);
+  const [isEditingTopic, setIsEditingTopic] = useState(false);
+  const [topicDraft, setTopicDraft] = useState('');
+  const [activeContextPreview, setActiveContextPreview] = useState<ThreadContextSnapshot | null>(
+    null
+  );
+
   const [currentPage, setCurrentPage] = useState(1);
   const [pageInputDraft, setPageInputDraft] = useState<string | null>(null);
   const [manualScale, setManualScale] = useState(1.2);
@@ -104,7 +127,8 @@ export function App() {
   const viewerRef = useRef<PdfViewerHandle | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const toolbarImportRef = useRef<HTMLInputElement | null>(null);
-  const pageTextCacheRef = useRef<Map<number, string>>(new Map());
+  const pdfOutlineRef = useRef<OutlineEntry[]>([]);
+  const pdfContextCacheRef = useRef<PdfContextCache>(createPdfContextCache());
   const toastTimerRef = useRef<number | null>(null);
   const activeLoadingTaskRef = useRef<ReturnType<typeof pdfjsLib.getDocument> | null>(null);
 
@@ -179,9 +203,13 @@ export function App() {
       const { doc, loadingTask } = await loadPdfDocument(new Uint8Array(buffer));
       activeLoadingTaskRef.current = loadingTask;
 
-      const firstPage = await doc.getPage(1);
+      const [firstPage, outline] = await Promise.all([doc.getPage(1), extractPdfOutline(doc)]);
       const vp = firstPage.getViewport({ scale: 1 });
       const clampedPage = Math.max(1, Math.min(doc.numPages, Math.floor(restorePage) || 1));
+
+      const freshCache = createPdfContextCache();
+      pdfOutlineRef.current = outline;
+      pdfContextCacheRef.current = freshCache;
 
       setPdfState({
         doc,
@@ -193,15 +221,22 @@ export function App() {
         defaultPageSize: { width: vp.width, height: vp.height },
       });
 
-      pageTextCacheRef.current = new Map();
       setCurrentPage(clampedPage);
       setPageInputDraft(null);
+      setPinnedTopic(null);
+      setIsEditingTopic(false);
+      setActiveContextPreview(null);
       if (typeof restoreZoom === 'number' && Number.isFinite(restoreZoom)) {
         setFitWidthMode(false);
         setManualScale(Math.max(MIN_SCALE, Math.min(MAX_SCALE, restoreZoom)));
       } else {
         setFitWidthMode(true);
       }
+
+      // Immediately resolve initial lesson/chapter heading for the landing page
+      void detectLessonHeading(doc, clampedPage, outline, name, freshCache).then((heading) => {
+        setDetectedTopic(heading);
+      });
 
       const savedThreads = await getThreadsForPdf(fingerprint);
       setThreads(savedThreads);
@@ -534,22 +569,52 @@ export function App() {
     [activeThreadId, refreshSavedPdfs, showToast]
   );
 
-  // Lazy cached single-page plain text extractor (strictly current page only, <= 8000 chars)
-  const getSinglePageText = useCallback(
-    async (pageNumber: number): Promise<string> => {
-      if (!pdfState) return '';
-      const cached = pageTextCacheRef.current.get(pageNumber);
-      if (cached !== undefined) return cached;
-      try {
-        const text = await extractPagePlainText(pdfState.doc, pageNumber);
-        pageTextCacheRef.current.set(pageNumber, text);
-        return text;
-      } catch {
-        return '';
-      }
-    },
-    [pdfState]
-  );
+  // Auto-detect active lesson heading as user scrolls or navigates pages
+  useEffect(() => {
+    if (!pdfState) return;
+    let cancelled = false;
+    void detectLessonHeading(
+      pdfState.doc,
+      currentPage,
+      pdfOutlineRef.current,
+      pdfState.name,
+      pdfContextCacheRef.current
+    ).then((heading) => {
+      if (!cancelled) setDetectedTopic(heading);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [pdfState, currentPage]);
+
+  // Dynamically resolve lightweight context preview for whichever thread popup is open
+  // (ensures older IndexedDB threads without a saved contextSnapshot still display live context)
+  useEffect(() => {
+    if (!pdfState || !activeThread) return;
+    let cancelled = false;
+    void buildStudyContext({
+      pdfDoc: pdfState.doc,
+      pdfName: pdfState.name,
+      outline: pdfOutlineRef.current,
+      pinnedTopic,
+      thread: activeThread,
+      cache: pdfContextCacheRef.current,
+      includeFullPageImage: false,
+    })
+      .then((ctx) => {
+        if (!cancelled) {
+          setActiveContextPreview(toThreadContextSnapshot(ctx));
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setActiveContextPreview(activeThread.contextSnapshot ?? null);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [pdfState, activeThread, pinnedTopic]);
 
   const handleSendMessage = useCallback(
     async (
@@ -559,9 +624,20 @@ export function App() {
       signal: AbortSignal
     ) => {
       const targetThread = threads.find((t) => t.id === threadId);
-      if (!targetThread) return;
+      if (!targetThread || !pdfState) return;
 
-      const pageText = await getSinglePageText(targetThread.pageNumber);
+      const studyContext = await buildStudyContext({
+        pdfDoc: pdfState.doc,
+        pdfName: pdfState.name,
+        outline: pdfOutlineRef.current,
+        pinnedTopic,
+        thread: targetThread,
+        cache: pdfContextCacheRef.current,
+        includeFullPageImage: true,
+      });
+      const snapshot = toThreadContextSnapshot(studyContext);
+      setActiveContextPreview(snapshot);
+
       const modelId = getActiveModelId(settings);
 
       const result = await sendHighlightMessage({
@@ -569,7 +645,7 @@ export function App() {
         modelId,
         systemPrompt: settings.systemPrompt,
         thread: targetThread,
-        pageText,
+        studyContext,
         history: targetThread.messages,
         userText,
         useWebSearch,
@@ -597,13 +673,14 @@ export function App() {
         ...targetThread,
         updatedAt: now + 1,
         messages: [...targetThread.messages, userMsg, modelMsg],
+        contextSnapshot: snapshot,
       };
 
-      // Save both new question and reply immediately to IndexedDB
+      // Save both new question and reply + compact context snapshot immediately to IndexedDB
       await dbSaveThread(updatedThread);
       setThreads((prev) => prev.map((t) => (t.id === threadId ? updatedThread : t)));
     },
-    [threads, getSinglePageText, settings]
+    [threads, pdfState, pinnedTopic, settings]
   );
 
   const handleExportBackup = useCallback(async () => {
@@ -709,7 +786,7 @@ export function App() {
       />
 
       {/* Top Reading Toolbar */}
-      <header className="z-30 flex h-13 shrink-0 items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 sm:px-4">
+      <header className="relative z-40 flex h-13 shrink-0 items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 sm:px-4">
         {/* Left: Brand + Library + Saved Threads Toggle + Open PDF */}
         <div className="flex min-w-0 items-center gap-1.5 sm:gap-2">
           <div className="flex items-center gap-2">
@@ -766,15 +843,143 @@ export function App() {
                 </span>
               </button>
 
+              {/* Compact Topic / Lesson Pill (click to override/pin for session) */}
+              <div className="relative hidden md:block">
+                <button
+                  type="button"
+                  id="toolbar-topic-pill"
+                  onClick={() => {
+                    const current = pinnedTopic || detectedTopic?.topic || '';
+                    setTopicDraft(current);
+                    setIsEditingTopic((v) => !v);
+                  }}
+                  title={
+                    pinnedTopic
+                      ? `Pinned topic: ${pinnedTopic} (Click to edit or reset)`
+                      : `Auto-detected topic: ${detectedTopic?.topic || pdfState.name} (Click to override/pin)`
+                  }
+                  className={`group inline-flex max-w-[165px] items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs transition-colors xl:max-w-[200px] ${
+                    pinnedTopic
+                      ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
+                      : 'border-[var(--border-subtle)] bg-[var(--bg-subtle)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]'
+                  }`}
+                >
+                  {pinnedTopic ? (
+                    <Pin className="h-3 w-3 shrink-0" />
+                  ) : (
+                    <Pencil className="h-2.5 w-2.5 shrink-0 opacity-60 transition-opacity group-hover:opacity-100" />
+                  )}
+                  <span className="truncate">
+                    <span className="font-medium opacity-75">Topic:</span>{' '}
+                    <span className="font-medium text-[var(--text-primary)]">
+                      {pinnedTopic || detectedTopic?.topic || pdfState.name.replace(/\.pdf$/i, '')}
+                    </span>
+                  </span>
+                </button>
+
+                {isEditingTopic && (
+                  <>
+                    <div
+                      className="fixed inset-0 z-40"
+                      onClick={() => setIsEditingTopic(false)}
+                      aria-hidden="true"
+                    />
+                    <form
+                      id="topic-editor-popover"
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        const trimmed = topicDraft.trim();
+                        if (trimmed) {
+                          setPinnedTopic(trimmed);
+                          showToast(`Pinned lesson topic: "${trimmed}"`);
+                        } else {
+                          setPinnedTopic(null);
+                          showToast('Reverted to auto-detected lesson topic.');
+                        }
+                        setIsEditingTopic(false);
+                      }}
+                      className="animate-popup-in absolute top-full left-0 z-50 mt-2 w-72 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3 shadow-xl"
+                    >
+                      <div className="mb-1.5 flex items-center justify-between gap-2">
+                        <label
+                          htmlFor="topic-override-input"
+                          className="text-[11px] font-semibold text-[var(--text-primary)]"
+                        >
+                          Lesson / Topic Context
+                        </label>
+                        <span className="rounded bg-[var(--bg-subtle)] px-1.5 py-0.5 text-[10px] text-[var(--text-muted)]">
+                          {pinnedTopic
+                            ? 'Pinned'
+                            : detectedTopic?.source === 'outline'
+                              ? 'From TOC'
+                              : detectedTopic?.source === 'heading'
+                                ? 'From Heading'
+                                : 'Filename'}
+                        </span>
+                      </div>
+                      <input
+                        id="topic-override-input"
+                        type="text"
+                        autoFocus
+                        value={topicDraft}
+                        onChange={(e) => setTopicDraft(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Escape') setIsEditingTopic(false);
+                        }}
+                        placeholder="e.g. Cytotoxic Agents"
+                        className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-subtle)] px-2.5 py-1.5 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none"
+                      />
+                      <p className="mt-1.5 text-[10.5px] leading-snug text-[var(--text-muted)]">
+                        Pin a custom topic for this reading session when a PDF has unclear headings.
+                      </p>
+                      <div className="mt-2.5 flex items-center justify-between gap-2">
+                        {pinnedTopic ? (
+                          <button
+                            type="button"
+                            id="topic-reset-auto-btn"
+                            onClick={() => {
+                              setPinnedTopic(null);
+                              setIsEditingTopic(false);
+                              showToast('Reverted to auto-detected lesson topic.');
+                            }}
+                            className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]"
+                          >
+                            <RotateCcw className="h-3 w-3" />
+                            Use Auto
+                          </button>
+                        ) : (
+                          <span />
+                        )}
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => setIsEditingTopic(false)}
+                            className="rounded-md px-2 py-1 text-[11px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)]"
+                          >
+                            Cancel
+                          </button>
+                          <button
+                            type="submit"
+                            id="topic-save-btn"
+                            className="rounded-md bg-[#0f766e] px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-[#0d645d]"
+                          >
+                            Pin Topic
+                          </button>
+                        </div>
+                      </div>
+                    </form>
+                  </>
+                )}
+              </div>
+
               <button
                 type="button"
                 id="toolbar-open-pdf-btn"
                 onClick={() => fileInputRef.current?.click()}
                 title={`Current file: ${pdfState.name} (Click to open another PDF)`}
-                className="hidden max-w-[155px] items-center gap-1.5 truncate rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-2.5 py-1 text-xs text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] xl:inline-flex"
+                className="hidden rounded-lg p-1.5 text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)] xl:inline-flex"
               >
-                <FileUp className="h-3.5 w-3.5 shrink-0" />
-                <span className="truncate">{pdfState.name}</span>
+                <FileUp className="h-4 w-4 shrink-0" />
               </button>
             </>
           )}
@@ -853,13 +1058,13 @@ export function App() {
                 id="zoom-fit-width-btn"
                 onClick={() => setFitWidthMode(true)}
                 title="Fit page to viewport width"
-                className={`ml-0.5 rounded-md px-1.5 py-0.5 text-[11px] font-medium transition-colors ${
+                className={`ml-0.5 inline-flex shrink-0 items-center gap-0.5 whitespace-nowrap rounded-md px-1.5 py-0.5 text-[11px] font-medium transition-colors ${
                   fitWidthMode
                     ? 'bg-[var(--bg-surface)] text-[var(--accent)] shadow-xs'
                     : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
                 }`}
               >
-                <Maximize2 className="inline h-3 w-3 sm:mr-0.5" />
+                <Maximize2 className="h-3 w-3 shrink-0" />
                 <span className="hidden md:inline">Fit</span>
               </button>
             </div>
@@ -868,20 +1073,20 @@ export function App() {
             <div
               role="group"
               aria-label="Selection Mode"
-              className="flex items-center rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)] p-0.5"
+              className="flex shrink-0 items-center rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)] p-0.5"
             >
               <button
                 type="button"
                 id="mode-text-btn"
                 onClick={() => setSelectionMode('text')}
                 title="Text Highlight Mode: select text to Ask Gemini"
-                className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium transition-colors ${
+                className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md px-2 py-1 text-xs font-medium transition-colors ${
                   selectionMode === 'text'
                     ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-xs'
                     : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
                 }`}
               >
-                <Highlighter className="h-3.5 w-3.5 text-amber-600 dark:text-amber-400" />
+                <Highlighter className="h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
                 <span className="hidden md:inline">Highlight</span>
               </button>
               <button
@@ -889,13 +1094,13 @@ export function App() {
                 id="mode-box-btn"
                 onClick={() => setSelectionMode('box')}
                 title="Box / Region Mode: drag a rectangle over any diagram, table, or scan"
-                className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium transition-colors ${
+                className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md px-2 py-1 text-xs font-medium transition-colors ${
                   selectionMode === 'box'
                     ? 'bg-[#0f766e] text-white shadow-xs'
                     : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
                 }`}
               >
-                <SquareDashedMousePointer className="h-3.5 w-3.5" />
+                <SquareDashedMousePointer className="h-3.5 w-3.5 shrink-0" />
                 <span className="hidden md:inline">Box Crop</span>
               </button>
             </div>
@@ -1145,6 +1350,7 @@ export function App() {
           <ChatPopup
             key={activeThread.id}
             thread={activeThread}
+            contextPreview={activeContextPreview}
             anchor={popupAnchor}
             settings={settings}
             isDocked={isPopupDocked}

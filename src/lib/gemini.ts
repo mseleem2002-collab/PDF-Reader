@@ -1,4 +1,10 @@
-import type { ChatMessage, GeminiModelInfo, GroundingSource, HighlightThread } from '../types';
+import type {
+  ChatMessage,
+  GeminiModelInfo,
+  GroundingSource,
+  HighlightThread,
+  ResolvedStudyContext,
+} from '../types';
 import { sanitizeApiKey } from './settings';
 
 const DIRECT_GEMINI_BASE = 'https://generativelanguage.googleapis.com/v1beta';
@@ -168,34 +174,98 @@ function parseDataUrl(dataUrl: string): { mimeType: string; base64: string } | n
   return { mimeType: match[1], base64: match[2] };
 }
 
-function buildContextParts(thread: HighlightThread, pageText: string): GeminiPart[] {
+/**
+ * Structures the 3-layer context block cleanly once per thread:
+ *   1. SELECTED TARGET (exact highlight snippet and/or cropped box image)
+ *   2. IMMEDIATE SURROUNDING CONTEXT (surrounding paragraph/bullets or box neighborhood)
+ *   3. BROADER LESSON CONTEXT (Detected/pinned Topic + rolling 3-page window pp. X–Y)
+ * Plus explicit dual-image labelling when sparse/scanned-page full-page fallback is attached.
+ */
+function buildContextParts(
+  thread: HighlightThread,
+  studyContext: ResolvedStudyContext
+): GeminiPart[] {
   const parts: GeminiPart[] = [];
-  const trimmedPageText = pageText.trim().slice(0, MAX_PAGE_CONTEXT_CHARS);
+  const sections: string[] = [];
 
-  const lines: string[] = [];
-  lines.push(`[Study Passage Context — Page ${thread.pageNumber}]`);
-
+  // Layer 1: Selected Target
+  const targetLines: string[] = ['### 1. SELECTED TARGET'];
   if (thread.selectedText.trim()) {
-    lines.push(`Highlighted excerpt:\n"""\n${thread.selectedText.trim()}\n"""`);
+    targetLines.push(
+      `Highlighted text on Page ${thread.pageNumber}:\n"""\n${thread.selectedText.trim()}\n"""`
+    );
   } else if (thread.type === 'box') {
-    lines.push('The reader selected the attached cropped region/diagram/table from this page.');
+    targetLines.push(
+      `The reader selected a specific diagram/table/region on Page ${thread.pageNumber} (attached below as "Specific highlighted/boxed area the user is asking about").`
+    );
   }
+  sections.push(targetLines.join('\n'));
 
-  if (trimmedPageText) {
-    lines.push(
-      `Current page background text (Page ${thread.pageNumber} only):\n"""\n${trimmedPageText}\n"""`
+  // Layer 2: Immediate Surrounding Context
+  if (studyContext.surroundingContext.trim()) {
+    sections.push(
+      `### 2. IMMEDIATE SURROUNDING CONTEXT\n"""\n${studyContext.surroundingContext.trim()}\n"""`
+    );
+  } else {
+    sections.push(
+      '### 2. IMMEDIATE SURROUNDING CONTEXT\n(Sparse or image-only page — rely on the attached page/region image(s) and broader lesson context below.)'
     );
   }
 
-  parts.push({ text: lines.join('\n\n') });
+  // Layer 3: Broader Lesson Context (Topic + Rolling 3-Page Window)
+  const lessonLines: string[] = [
+    `### 3. BROADER LESSON CONTEXT (Topic + ${studyContext.pageRangeLabel})`,
+    `Topic / Lesson: ${studyContext.topic}`,
+    `PDF: ${studyContext.pdfName}`,
+    `Current Page: ${studyContext.pageNumber}`,
+  ];
 
-  if (thread.cropDataUrl) {
-    const parsed = parseDataUrl(thread.cropDataUrl);
-    if (parsed) {
+  if (studyContext.previousPageExcerpt.trim()) {
+    lessonLines.push(
+      `\n[Previous Page — Page ${studyContext.pageNumber - 1} (top heading + lead-in)]:\n"""\n${studyContext.previousPageExcerpt.trim()}\n"""`
+    );
+  }
+  if (studyContext.currentPageText.trim()) {
+    lessonLines.push(
+      `\n[Current Page — Page ${studyContext.pageNumber}]:\n"""\n${studyContext.currentPageText.trim()}\n"""`
+    );
+  }
+  if (studyContext.nextPageExcerpt.trim()) {
+    lessonLines.push(
+      `\n[Next Page — Page ${studyContext.pageNumber + 1} (continuation)]:\n"""\n${studyContext.nextPageExcerpt.trim()}\n"""`
+    );
+  }
+  sections.push(lessonLines.join('\n'));
+
+  parts.push({ text: sections.join('\n\n') });
+
+  // Attach full-page fallback image first (when page is scanned / sparse < 150 chars)
+  if (studyContext.usedFullPageFallback && studyContext.fullPageFallbackDataUrl) {
+    const parsedFull = parseDataUrl(studyContext.fullPageFallbackDataUrl);
+    if (parsedFull) {
+      parts.push({
+        text: `Image — Full page for lesson context (Page ${studyContext.pageNumber}):`,
+      });
       parts.push({
         inline_data: {
-          mime_type: parsed.mimeType,
-          data: parsed.base64,
+          mime_type: parsedFull.mimeType,
+          data: parsedFull.base64,
+        },
+      });
+    }
+  }
+
+  // Attach high-resolution cropped box image (when present)
+  if (thread.cropDataUrl) {
+    const parsedCrop = parseDataUrl(thread.cropDataUrl);
+    if (parsedCrop) {
+      parts.push({
+        text: 'Image — Specific highlighted/boxed area the user is asking about:',
+      });
+      parts.push({
+        inline_data: {
+          mime_type: parsedCrop.mimeType,
+          data: parsedCrop.base64,
         },
       });
     }
@@ -209,7 +279,7 @@ export interface SendMessageParams {
   modelId: string;
   systemPrompt: string;
   thread: HighlightThread;
-  pageText: string;
+  studyContext: ResolvedStudyContext;
   history: ChatMessage[];
   userText: string;
   useWebSearch: boolean;
@@ -223,9 +293,8 @@ export interface SendMessageResult {
 }
 
 /**
- * Calls the official Gemini REST API.
- * Context efficiency: sends ONLY systemPrompt, the highlight text / cropped image,
- * plain text of that single current page (<= 8000 chars), and this thread's prior messages[].
+ * Calls the official Gemini REST API with 3-layer study context attached once
+ * at the opening turn of the thread (never duplicated on follow-up turns).
  */
 export async function sendHighlightMessage(params: SendMessageParams): Promise<SendMessageResult> {
   const {
@@ -233,7 +302,7 @@ export async function sendHighlightMessage(params: SendMessageParams): Promise<S
     modelId,
     systemPrompt,
     thread,
-    pageText,
+    studyContext,
     history,
     userText,
     useWebSearch,
@@ -249,7 +318,7 @@ export async function sendHighlightMessage(params: SendMessageParams): Promise<S
   }
 
   const cleanModel = modelId.trim().replace(/^models\//, '') || 'gemini-2.5-flash';
-  const contextParts = buildContextParts(thread, pageText);
+  const contextParts = buildContextParts(thread, studyContext);
 
   const contents: GeminiContent[] = [];
 
