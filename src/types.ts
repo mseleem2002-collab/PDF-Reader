@@ -82,6 +82,8 @@ export interface GeminiModelInfo {
 
 export type ThemeMode = 'light' | 'dark';
 
+export type AutoSendMode = 'off' | 'general_elaboration' | 'auto_decide';
+
 export interface AppSettings {
   apiKey: string;
   selectedModel: string;
@@ -89,6 +91,7 @@ export interface AppSettings {
   availableModels: GeminiModelInfo[];
   systemPrompt: string;
   theme: ThemeMode;
+  autoSendOnNewHighlight: AutoSendMode;
 }
 
 export type SelectionMode = 'text' | 'box';

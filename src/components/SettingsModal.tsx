@@ -8,12 +8,14 @@ import {
   Loader2,
   RefreshCw,
   RotateCcw,
+  Sparkles,
   Upload,
   X,
+  Zap,
 } from 'lucide-react';
 import { fetchAvailableModels, GeminiApiError } from '../lib/gemini';
 import { DEFAULT_SYSTEM_PROMPT, sanitizeApiKey } from '../lib/settings';
-import type { AppSettings, ImportSummary } from '../types';
+import type { AppSettings, AutoSendMode, ImportSummary } from '../types';
 
 interface SettingsModalProps {
   isOpen: boolean;
@@ -262,6 +264,74 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 placeholder="e.g. gemini-2.5-flash-lite"
                 className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-3 py-1.5 font-mono-code text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none"
               />
+            </div>
+          </section>
+
+          {/* Auto-send on New Highlight */}
+          <section className="space-y-2 border-t border-[var(--border-subtle)] pt-4">
+            <div className="flex items-center gap-1.5">
+              <Zap className="h-3.5 w-3.5 text-[var(--accent)]" />
+              <h3 className="text-xs font-semibold text-[var(--text-primary)]">
+                Auto-send on New Highlight
+              </h3>
+            </div>
+            <p className="text-[11px] leading-relaxed text-[var(--text-muted)]">
+              Optionally trigger Gemini immediately in the background when you create a brand-new
+              highlight or box crop (never triggers when reopening existing threads).
+            </p>
+            <div
+              role="radiogroup"
+              aria-label="Auto-send on new highlight"
+              className="grid grid-cols-1 gap-1.5 sm:grid-cols-3"
+            >
+              {(
+                [
+                  { id: 'off', label: 'Off', desc: 'Wait for Send' },
+                  {
+                    id: 'general_elaboration',
+                    label: 'General elaboration',
+                    desc: 'Full plain-English explain',
+                  },
+                  {
+                    id: 'auto_decide',
+                    label: 'Auto (AI decides)',
+                    desc: 'AI picks 2–3 angles',
+                    sparkle: true,
+                  },
+                ] as Array<{
+                  id: AutoSendMode;
+                  label: string;
+                  desc: string;
+                  sparkle?: boolean;
+                }>
+              ).map((opt) => {
+                const active = settings.autoSendOnNewHighlight === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    role="radio"
+                    aria-checked={active}
+                    data-settings-autosend={opt.id}
+                    onClick={() =>
+                      onUpdateSettings({ ...settings, autoSendOnNewHighlight: opt.id })
+                    }
+                    className={`flex flex-col items-start rounded-lg border px-2.5 py-2 text-left transition-colors ${
+                      active
+                        ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
+                        : 'border-[var(--border-subtle)] bg-[var(--bg-subtle)] text-[var(--text-primary)] hover:border-[var(--border-strong)]'
+                    }`}
+                  >
+                    <span className="inline-flex items-center gap-1 text-xs font-semibold">
+                      {opt.sparkle && <Sparkles className="h-3 w-3 shrink-0" />}
+                      <span>{opt.label}</span>
+                    </span>
+                    <span className="mt-0.5 text-[10.5px] text-[var(--text-muted)]">
+                      {opt.desc}
+                    </span>
+                  </button>
+                );
+              })}
             </div>
           </section>
 

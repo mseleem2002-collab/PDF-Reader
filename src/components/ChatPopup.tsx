@@ -25,6 +25,7 @@ import {
   Square,
   Trash2,
   X,
+  Zap,
 } from 'lucide-react';
 import { detectTouchDevice } from '../lib/device';
 import {
@@ -41,6 +42,7 @@ import {
 import { getActiveModelId } from '../lib/settings';
 import type {
   AppSettings,
+  AutoSendMode,
   HighlightThread,
   SendMessageOptions,
   ThreadContextSnapshot,
@@ -81,6 +83,7 @@ interface ChatPopupProps {
   ) => void;
   onCancelRequest: (threadId: string) => void;
   onDismissError: (threadId: string) => void;
+  onChangeAutoSendMode: (mode: AutoSendMode) => void;
   onQuickSwitchModel: (modelId: string) => void;
   onOpenSettings: () => void;
 }
@@ -151,6 +154,7 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
   onSendMessage,
   onCancelRequest,
   onDismissError,
+  onChangeAutoSendMode,
   onQuickSwitchModel,
   onOpenSettings,
 }) => {
@@ -166,6 +170,7 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
   const [useWebSearch, setUseWebSearch] = useState(false); // Strictly OFF by default
   const [isPreviewExpanded, setIsPreviewExpanded] = useState(true);
   const [isContextOpen, setIsContextOpen] = useState(false);
+  const [isAutoSendMenuOpen, setIsAutoSendMenuOpen] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [lightboxOpen, setLightboxOpen] = useState(false);
 
@@ -409,14 +414,20 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
         setPresetCapHint(false);
         return prev.filter((id) => id !== presetId);
       }
-      if (prev.length >= MAX_PRESETS_PER_MESSAGE) {
+      // Auto (AI decides) is mutually exclusive with manual angle chips
+      if (presetId === 'auto_decide') {
+        setPresetCapHint(false);
+        return ['auto_decide'];
+      }
+      const manualOnly = prev.filter((id) => id !== 'auto_decide');
+      if (manualOnly.length >= MAX_PRESETS_PER_MESSAGE) {
         setPresetCapHint(true);
         if (capHintTimerRef.current !== null) window.clearTimeout(capHintTimerRef.current);
         capHintTimerRef.current = window.setTimeout(() => setPresetCapHint(false), 2800);
-        return prev;
+        return manualOnly;
       }
       setPresetCapHint(false);
-      return [...prev, presetId];
+      return [...manualOnly, presetId];
     });
   };
 
@@ -611,6 +622,105 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
           </div>
 
           <div className="flex shrink-0 items-center gap-1">
+            {/* Compact Auto-send on new highlight menu */}
+            <div className="relative">
+              <button
+                type="button"
+                id="popup-autosend-btn"
+                data-autosend-mode={settings.autoSendOnNewHighlight}
+                onClick={() => setIsAutoSendMenuOpen((v) => !v)}
+                title={
+                  settings.autoSendOnNewHighlight === 'off'
+                    ? 'Auto-send on new highlight: Off (click to configure)'
+                    : settings.autoSendOnNewHighlight === 'general_elaboration'
+                      ? 'Auto-send on new highlight: General elaboration'
+                      : 'Auto-send on new highlight: Auto (AI decides)'
+                }
+                className={`inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-[10.5px] font-semibold transition-colors ${
+                  settings.autoSendOnNewHighlight !== 'off'
+                    ? 'bg-[var(--accent-soft)] text-[var(--accent)] ring-1 ring-[var(--accent)]/35'
+                    : 'text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]'
+                }`}
+              >
+                <Zap className="h-3 w-3 shrink-0" />
+                {settings.autoSendOnNewHighlight !== 'off' && (
+                  <span className="hidden sm:inline">
+                    {settings.autoSendOnNewHighlight === 'auto_decide' ? 'Auto' : 'Gen'}
+                  </span>
+                )}
+              </button>
+
+              {isAutoSendMenuOpen && (
+                <>
+                  <div
+                    className="fixed inset-0 z-40"
+                    onClick={() => setIsAutoSendMenuOpen(false)}
+                    aria-hidden="true"
+                  />
+                  <div
+                    id="popup-autosend-menu"
+                    role="menu"
+                    aria-label="Auto-send on new highlight"
+                    className="animate-popup-in absolute top-full right-0 z-50 mt-1.5 w-56 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-1.5 shadow-xl"
+                  >
+                    <p className="px-2 py-1 text-[10px] font-semibold tracking-wide text-[var(--text-muted)] uppercase">
+                      Auto-send on new highlight
+                    </p>
+                    {(
+                      [
+                        { id: 'off', label: 'Off', desc: 'Wait for Send' },
+                        {
+                          id: 'general_elaboration',
+                          label: 'General elaboration',
+                          desc: 'Full plain-English explain',
+                        },
+                        {
+                          id: 'auto_decide',
+                          label: 'Auto (AI decides)',
+                          desc: 'AI picks 2–3 best angles',
+                          sparkle: true,
+                        },
+                      ] as Array<{
+                        id: AutoSendMode;
+                        label: string;
+                        desc: string;
+                        sparkle?: boolean;
+                      }>
+                    ).map((opt) => {
+                      const active = settings.autoSendOnNewHighlight === opt.id;
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          role="menuitemradio"
+                          aria-checked={active}
+                          data-popup-autosend-option={opt.id}
+                          onClick={() => {
+                            onChangeAutoSendMode(opt.id);
+                            setIsAutoSendMenuOpen(false);
+                          }}
+                          className={`flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left transition-colors ${
+                            active
+                              ? 'bg-[var(--accent-soft)] text-[var(--accent)]'
+                              : 'text-[var(--text-primary)] hover:bg-[var(--bg-subtle)]'
+                          }`}
+                        >
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-1 text-[11.5px] font-medium">
+                              {opt.sparkle && <Sparkles className="h-3 w-3 shrink-0" />}
+                              <span>{opt.label}</span>
+                            </div>
+                            <p className="text-[10px] text-[var(--text-muted)]">{opt.desc}</p>
+                          </div>
+                          {active && <Check className="h-3.5 w-3.5 shrink-0" />}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </>
+              )}
+            </div>
+
             {!isMobile && (
               <button
                 type="button"
@@ -1203,7 +1313,7 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
             </div>
           )}
 
-          {/* 8 Multi-Select Preset Question Shortcuts (max 3 per message) */}
+          {/* Multi-Select Preset Question Shortcuts (Prepended General + Auto + 8 angle chips) */}
           <div id="preset-chips-bar" className="mb-2">
             {(selectedPresets.length > 0 || presetCapHint) && (
               <div className="mb-1 flex items-center justify-between gap-2 px-0.5 text-[10.5px]">
@@ -1211,7 +1321,9 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
                   id="preset-selected-count"
                   className="font-semibold text-[var(--accent)]"
                 >
-                  {selectedPresets.length}/{MAX_PRESETS_PER_MESSAGE} selected
+                  {selectedPresets.includes('auto_decide')
+                    ? 'Auto (AI decides) selected'
+                    : `${selectedPresets.length}/${MAX_PRESETS_PER_MESSAGE} selected`}
                 </span>
                 {presetCapHint ? (
                   <span
@@ -1239,6 +1351,7 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
               {QUESTION_PRESETS.map((preset) => {
                 const isSelected = selectedPresets.includes(preset.id);
                 const wasUsed = usedPresetIds.has(preset.id);
+                const isAuto = Boolean(preset.isAuto);
                 return (
                   <button
                     key={preset.id}
@@ -1256,12 +1369,20 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
                     className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border px-2 py-0.5 text-[11px] font-medium transition-all disabled:opacity-45 ${
                       isSelected
                         ? 'border-[#0f766e] bg-[#0f766e] text-white shadow-xs'
-                        : wasUsed
-                          ? 'border-[var(--border-subtle)] bg-[var(--bg-subtle)] text-[var(--text-muted)] opacity-60 hover:border-[var(--accent)] hover:text-[var(--text-primary)] hover:opacity-100'
-                          : 'border-[var(--border-subtle)] bg-[var(--bg-subtle)] text-[var(--text-secondary)] hover:border-[var(--accent)] hover:bg-[var(--accent-soft)] hover:text-[var(--accent)]'
+                        : isAuto
+                          ? wasUsed
+                            ? 'border-[var(--accent)]/35 bg-[var(--accent-soft)]/60 text-[var(--accent)] opacity-70 hover:border-[var(--accent)] hover:opacity-100'
+                            : 'border-[var(--accent)]/45 bg-[var(--accent-soft)] text-[var(--accent)] hover:border-[var(--accent)]'
+                          : wasUsed
+                            ? 'border-[var(--border-subtle)] bg-[var(--bg-subtle)] text-[var(--text-muted)] opacity-60 hover:border-[var(--accent)] hover:text-[var(--text-primary)] hover:opacity-100'
+                            : 'border-[var(--border-subtle)] bg-[var(--bg-subtle)] text-[var(--text-secondary)] hover:border-[var(--accent)] hover:bg-[var(--accent-soft)] hover:text-[var(--accent)]'
                     }`}
                   >
-                    {isSelected && <Check className="h-2.5 w-2.5 shrink-0" />}
+                    {isAuto ? (
+                      <Sparkles className="h-2.5 w-2.5 shrink-0" />
+                    ) : (
+                      isSelected && <Check className="h-2.5 w-2.5 shrink-0" />
+                    )}
                     <span>{preset.label}</span>
                   </button>
                 );

@@ -1,6 +1,8 @@
 export const MAX_PRESETS_PER_MESSAGE = 3;
 
 export type PresetId =
+  | 'general_elaboration'
+  | 'auto_decide'
   | 'explain_term'
   | 'link_to_context'
   | 'mechanism'
@@ -14,11 +16,31 @@ export interface QuestionPreset {
   id: PresetId;
   label: string;
   heading: string;
+  isAuto?: boolean;
   highlightInstruction: string;
   quoteInstruction: string;
 }
 
 export const QUESTION_PRESETS: readonly QuestionPreset[] = [
+  {
+    id: 'general_elaboration',
+    label: 'General elaboration',
+    heading: 'General Elaboration',
+    highlightInstruction:
+      'Give a clear, thorough general explanation of the highlighted text or region in context—unpack dense textbook phrasing, expand medical abbreviations, and state the core concept and key clinical takeaway.',
+    quoteInstruction:
+      'Give a clear, thorough general explanation of the quoted excerpt from your previous reply in context—unpack dense phrasing, expand medical abbreviations, and state the core concept and key clinical takeaway.',
+  },
+  {
+    id: 'auto_decide',
+    label: 'Auto (AI decides)',
+    heading: 'AI-Selected High-Yield Angles',
+    isAuto: true,
+    highlightInstruction:
+      'Inspect the exact highlighted text or region, the immediate surrounding paragraph, and the lesson topic. Recognize what kind of medical item this is (e.g., drug, gene, syndrome, lab cutoff, clinical sign, table, or diagram), then automatically choose and answer the 2–3 highest-yield clinical and study angles under clear Markdown headings (### Heading) with full teaching depth and zero repetition.',
+    quoteInstruction:
+      'Inspect the quoted excerpt from your previous reply alongside the original PDF highlight, surrounding paragraph, and lesson topic. Recognize what kind of medical item or concept it represents (e.g., drug, gene, syndrome, lab cutoff, clinical sign, table, or diagram), then automatically choose and answer the 2–3 highest-yield clarifying clinical and study angles under clear Markdown headings (### Heading) with full teaching depth and zero repetition.',
+  },
   {
     id: 'explain_term',
     label: 'Explain term',

@@ -36,6 +36,7 @@ export function getDefaultSettings(): AppSettings {
     availableModels: DEFAULT_MODELS,
     systemPrompt: DEFAULT_SYSTEM_PROMPT,
     theme: prefersDark ? 'dark' : 'light',
+    autoSendOnNewHighlight: 'off',
   };
 }
 
@@ -53,6 +54,12 @@ export function loadSettings(): AppSettings {
     const raw = localStorage.getItem(SETTINGS_STORAGE_KEY);
     if (!raw) return defaults;
     const parsed = JSON.parse(raw) as Partial<AppSettings>;
+    const validAutoSend =
+      parsed.autoSendOnNewHighlight === 'off' ||
+      parsed.autoSendOnNewHighlight === 'general_elaboration' ||
+      parsed.autoSendOnNewHighlight === 'auto_decide'
+        ? parsed.autoSendOnNewHighlight
+        : defaults.autoSendOnNewHighlight;
     return {
       apiKey: typeof parsed.apiKey === 'string' ? sanitizeApiKey(parsed.apiKey) : defaults.apiKey,
       selectedModel:
@@ -70,6 +77,7 @@ export function loadSettings(): AppSettings {
           ? parsed.systemPrompt
           : defaults.systemPrompt,
       theme: parsed.theme === 'dark' || parsed.theme === 'light' ? parsed.theme : defaults.theme,
+      autoSendOnNewHighlight: validAutoSend,
     };
   } catch {
     return defaults;

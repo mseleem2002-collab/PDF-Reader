@@ -65,6 +65,7 @@ import { formatUserMessagePreview, MAX_PRESETS_PER_MESSAGE } from './lib/presets
 import { getActiveModelId, loadSettings, saveSettings } from './lib/settings';
 import type {
   AppSettings,
+  AutoSendMode,
   ChatMessage,
   HighlightThread,
   ImportSummary,
@@ -587,6 +588,10 @@ export function App() {
     });
   }, []);
 
+  const sendMessageRef = useRef<
+    (threadId: string, userText: string, useWebSearch: boolean, options?: SendMessageOptions) => void
+  >(() => {});
+
   const handleCreateTextThread = useCallback(
     async (
       pageNumber: number,
@@ -610,14 +615,22 @@ export function App() {
         updatedAt: now,
         messages: [],
       };
+      threadsRef.current = [...threadsRef.current, newThread];
       setThreads((prev) => [...prev, newThread]);
       setActiveThreadId(newThread.id);
       setOverlappingThreadIds([]);
       setPopupAnchor(anchor);
       await dbSaveThread(newThread);
       void refreshSavedPdfs();
+
+      // Optional Auto-send on brand-new highlight only (never on reopened threads)
+      if (settings.autoSendOnNewHighlight !== 'off') {
+        sendMessageRef.current(newThread.id, '', false, {
+          presets: [settings.autoSendOnNewHighlight],
+        });
+      }
     },
-    [pdfState, refreshSavedPdfs]
+    [pdfState, refreshSavedPdfs, settings.autoSendOnNewHighlight]
   );
 
   const handleCreateBoxThread = useCallback(
@@ -643,14 +656,22 @@ export function App() {
         updatedAt: now,
         messages: [],
       };
+      threadsRef.current = [...threadsRef.current, newThread];
       setThreads((prev) => [...prev, newThread]);
       setActiveThreadId(newThread.id);
       setOverlappingThreadIds([]);
       setPopupAnchor(anchor);
       await dbSaveThread(newThread);
       void refreshSavedPdfs();
+
+      // Optional Auto-send on brand-new box crop only (never on reopened threads)
+      if (settings.autoSendOnNewHighlight !== 'off') {
+        sendMessageRef.current(newThread.id, '', false, {
+          presets: [settings.autoSendOnNewHighlight],
+        });
+      }
     },
-    [pdfState, refreshSavedPdfs]
+    [pdfState, refreshSavedPdfs, settings.autoSendOnNewHighlight]
   );
 
   const handleOpenThread = useCallback(
@@ -1037,6 +1058,27 @@ export function App() {
       })();
     },
     [settings, pinnedTopic, showToast, handleJumpToThreadById]
+  );
+
+  useEffect(() => {
+    sendMessageRef.current = handleSendMessage;
+  }, [handleSendMessage]);
+
+  const handleChangeAutoSendMode = useCallback(
+    (mode: AutoSendMode) => {
+      setSettings((prev) => ({
+        ...prev,
+        autoSendOnNewHighlight: mode,
+      }));
+      const label =
+        mode === 'off'
+          ? 'Auto-send on new highlight: Off'
+          : mode === 'general_elaboration'
+            ? 'Auto-send on new highlight: General elaboration'
+            : 'Auto-send on new highlight: Auto (AI decides)';
+      showToast(label);
+    },
+    [showToast]
   );
 
   const handleExportBackup = useCallback(async () => {
@@ -1860,6 +1902,7 @@ export function App() {
             onSendMessage={handleSendMessage}
             onCancelRequest={handleCancelRequest}
             onDismissError={handleDismissRequestError}
+            onChangeAutoSendMode={handleChangeAutoSendMode}
             onQuickSwitchModel={handleQuickSwitchModel}
             onOpenSettings={() => setIsSettingsOpen(true)}
           />
