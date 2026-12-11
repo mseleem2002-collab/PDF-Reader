@@ -43,6 +43,7 @@ import {
   exportAllThreadsJson,
   getLastOpenedPdfFingerprint,
   getStoredPdf,
+  getThread as dbGetThread,
   getThreadsForPdf,
   importAndMergeThreads,
   listSavedPdfs,
@@ -52,7 +53,8 @@ import {
   updatePdfReadingState,
 } from './lib/db';
 import { computePdfFingerprint } from './lib/fingerprint';
-import { sendHighlightMessage } from './lib/gemini';
+import { GeminiApiError, sendHighlightMessage } from './lib/gemini';
+import { computeHierarchyForAllPages, getDepthColorToken } from './lib/hierarchy';
 import {
   generateId,
   loadPdfDocument,
@@ -70,6 +72,7 @@ import type {
   SavedPdfSummary,
   SelectionMode,
   ThreadContextSnapshot,
+  ThreadRequestState,
   TopicSource,
 } from './types';
 
@@ -85,6 +88,12 @@ interface LoadedPdfState {
   numPages: number;
   initialPage: number;
   defaultPageSize: { width: number; height: number };
+}
+
+interface AppToast {
+  message: string;
+  actionLabel?: string;
+  onAction?: () => void;
 }
 
 export function App() {
@@ -123,10 +132,15 @@ export function App() {
   const [isPopupDocked, setIsPopupDocked] = useState(false);
   const [isSidebarOpen, setIsSidebarOpen] = useState(false);
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
-  const [toast, setToast] = useState<string | null>(null);
+  const [toast, setToast] = useState<AppToast | null>(null);
   const [isCompactToolbar, setIsCompactToolbar] = useState<boolean>(() =>
     typeof window !== 'undefined' ? window.innerWidth < 1100 : false
   );
+
+  // Global background AI request queue & unread notifications (survives popup close/page navigation)
+  const [requestStates, setRequestStates] = useState<Record<string, ThreadRequestState>>({});
+  const [unreadThreadIds, setUnreadThreadIds] = useState<Set<string>>(() => new Set());
+  const [isPendingPopoverOpen, setIsPendingPopoverOpen] = useState(false);
 
   const viewerRef = useRef<PdfViewerHandle | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -135,6 +149,50 @@ export function App() {
   const pdfContextCacheRef = useRef<PdfContextCache>(createPdfContextCache());
   const toastTimerRef = useRef<number | null>(null);
   const activeLoadingTaskRef = useRef<ReturnType<typeof pdfjsLib.getDocument> | null>(null);
+  const activeControllersRef = useRef<Map<string, AbortController>>(new Map());
+  const deletedThreadIdsRef = useRef<Set<string>>(new Set());
+  const threadsRef = useRef<HighlightThread[]>(threads);
+  const activeThreadIdRef = useRef<string | null>(activeThreadId);
+  const pdfStateRef = useRef<LoadedPdfState | null>(pdfState);
+
+  useEffect(() => {
+    threadsRef.current = threads;
+  }, [threads]);
+
+  useEffect(() => {
+    activeThreadIdRef.current = activeThreadId;
+  }, [activeThreadId]);
+
+  useEffect(() => {
+    pdfStateRef.current = pdfState;
+  }, [pdfState]);
+
+  const pendingThreadIds = useMemo(() => {
+    const set = new Set<string>();
+    for (const req of Object.values(requestStates)) {
+      if (req.status === 'pending') set.add(req.threadId);
+    }
+    return set;
+  }, [requestStates]);
+
+  const pendingRequests = useMemo(
+    () =>
+      Object.values(requestStates)
+        .filter((req) => req.status === 'pending')
+        .sort((a, b) => a.startedAt - b.startedAt),
+    [requestStates]
+  );
+
+  // Tab-close guard: only warn while at least one background Gemini request is actively pending
+  useEffect(() => {
+    if (pendingThreadIds.size === 0) return;
+    const handleBeforeUnload = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = '';
+    };
+    window.addEventListener('beforeunload', handleBeforeUnload);
+    return () => window.removeEventListener('beforeunload', handleBeforeUnload);
+  }, [pendingThreadIds.size]);
 
   // Move Topic pill into a dedicated full-width sub-bar below 1100px (tablet / iPad / mobile)
   useEffect(() => {
@@ -151,11 +209,24 @@ export function App() {
     };
   }, []);
 
-  const showToast = useCallback((message: string) => {
-    setToast(message);
-    if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
-    toastTimerRef.current = window.setTimeout(() => setToast(null), 3800);
-  }, []);
+  const showToast = useCallback(
+    (
+      message: string,
+      options?: { actionLabel?: string; onAction?: () => void; durationMs?: number }
+    ) => {
+      setToast({
+        message,
+        actionLabel: options?.actionLabel,
+        onAction: options?.onAction,
+      });
+      if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+      toastTimerRef.current = window.setTimeout(
+        () => setToast(null),
+        options?.durationMs ?? 3800
+      );
+    },
+    []
+  );
 
   const refreshSavedPdfs = useCallback(async () => {
     try {
@@ -495,6 +566,8 @@ export function App() {
     [threads, activeThreadId]
   );
 
+  const hierarchyMap = useMemo(() => computeHierarchyForAllPages(threads), [threads]);
+
   const overlappingThreads = useMemo(() => {
     if (overlappingThreadIds.length < 2) return [];
     const byId = new Map(threads.map((t) => [t.id, t]));
@@ -502,6 +575,15 @@ export function App() {
       .map((id) => byId.get(id))
       .filter((t): t is HighlightThread => Boolean(t));
   }, [overlappingThreadIds, threads]);
+
+  const clearUnread = useCallback((threadId: string) => {
+    setUnreadThreadIds((prev) => {
+      if (!prev.has(threadId)) return prev;
+      const next = new Set(prev);
+      next.delete(threadId);
+      return next;
+    });
+  }, []);
 
   const handleCreateTextThread = useCallback(
     async (
@@ -571,31 +653,90 @@ export function App() {
 
   const handleOpenThread = useCallback(
     (thread: HighlightThread, anchor: AnchorBox, overlapping?: HighlightThread[]) => {
+      clearUnread(thread.id);
       setActiveThreadId(thread.id);
       setPopupAnchor(anchor);
       setOverlappingThreadIds(
         overlapping && overlapping.length >= 2 ? overlapping.map((t) => t.id) : []
       );
     },
-    []
+    [clearUnread]
   );
 
-  const handleSelectThreadFromSidebar = useCallback((thread: HighlightThread) => {
-    viewerRef.current?.scrollToPage(thread.pageNumber);
-    setActiveThreadId(thread.id);
-    setOverlappingThreadIds([]);
-    // Compute anchor after scroll settles
-    window.setTimeout(() => {
-      const anchor = viewerRef.current?.getAnchorForThread(thread) ?? null;
-      setPopupAnchor(anchor);
-    }, 260);
-    if (window.innerWidth < 768) {
-      setIsSidebarOpen(false);
+  const handleSelectThreadFromSidebar = useCallback(
+    (thread: HighlightThread) => {
+      clearUnread(thread.id);
+      viewerRef.current?.scrollToPage(thread.pageNumber);
+      setActiveThreadId(thread.id);
+      setOverlappingThreadIds([]);
+      // Compute anchor after scroll settles
+      window.setTimeout(() => {
+        const anchor = viewerRef.current?.getAnchorForThread(thread) ?? null;
+        setPopupAnchor(anchor);
+      }, 260);
+      if (window.innerWidth < 768) {
+        setIsSidebarOpen(false);
+      }
+    },
+    [clearUnread]
+  );
+
+  const handleJumpToThreadById = useCallback(
+    (threadId: string) => {
+      const target = threadsRef.current.find((t) => t.id === threadId);
+      if (!target) return;
+      clearUnread(target.id);
+      setIsPendingPopoverOpen(false);
+      viewerRef.current?.scrollToPage(target.pageNumber);
+      setActiveThreadId(target.id);
+      setOverlappingThreadIds([]);
+      window.setTimeout(() => {
+        const anchor = viewerRef.current?.getAnchorForThread(target) ?? null;
+        setPopupAnchor(anchor);
+      }, 280);
+    },
+    [clearUnread]
+  );
+
+  const handleCancelRequest = useCallback((threadId: string) => {
+    const controller = activeControllersRef.current.get(threadId);
+    if (controller) {
+      controller.abort();
+      activeControllersRef.current.delete(threadId);
     }
+    setRequestStates((prev) => {
+      if (!prev[threadId]) return prev;
+      const next = { ...prev };
+      delete next[threadId];
+      return next;
+    });
+  }, []);
+
+  const handleDismissRequestError = useCallback((threadId: string) => {
+    setRequestStates((prev) => {
+      if (!prev[threadId] || prev[threadId].status !== 'error') return prev;
+      const next = { ...prev };
+      delete next[threadId];
+      return next;
+    });
   }, []);
 
   const handleDeleteThread = useCallback(
     async (threadId: string) => {
+      deletedThreadIdsRef.current.add(threadId);
+      // Abort any in-flight request for the deleted thread
+      const controller = activeControllersRef.current.get(threadId);
+      if (controller) {
+        controller.abort();
+        activeControllersRef.current.delete(threadId);
+      }
+      setRequestStates((prev) => {
+        if (!prev[threadId]) return prev;
+        const next = { ...prev };
+        delete next[threadId];
+        return next;
+      });
+      clearUnread(threadId);
       setThreads((prev) => prev.filter((t) => t.id !== threadId));
       setOverlappingThreadIds((prev) => prev.filter((id) => id !== threadId));
       if (activeThreadId === threadId) {
@@ -607,7 +748,7 @@ export function App() {
       void refreshSavedPdfs();
       showToast('Highlight thread deleted.');
     },
-    [activeThreadId, refreshSavedPdfs, showToast]
+    [activeThreadId, clearUnread, refreshSavedPdfs, showToast]
   );
 
   // Auto-detect active lesson heading as user scrolls or navigates pages
@@ -657,71 +798,222 @@ export function App() {
     };
   }, [pdfState, activeThread, pinnedTopic]);
 
+  /**
+   * Global background AI request manager:
+   * - Immediately persists the user's message to IndexedDB and marks threadId as `pending`.
+   * - Runs Gemini in the background even if the user closes the popup, switches highlights, or changes pages.
+   * - Supports concurrent requests across multiple threads.
+   * - Persists replies directly to IndexedDB and fires unread badge + clickable toast when closed.
+   */
   const handleSendMessage = useCallback(
-    async (
-      threadId: string,
-      userText: string,
-      useWebSearch: boolean,
-      signal: AbortSignal
-    ) => {
-      const targetThread = threads.find((t) => t.id === threadId);
-      if (!targetThread || !pdfState) return;
+    (threadId: string, userText: string, useWebSearch: boolean) => {
+      const trimmed = userText.trim();
+      if (!trimmed) return;
+      if (activeControllersRef.current.has(threadId)) return;
 
-      const studyContext = await buildStudyContext({
-        pdfDoc: pdfState.doc,
-        pdfName: pdfState.name,
-        outline: pdfOutlineRef.current,
-        pinnedTopic,
-        thread: targetThread,
-        cache: pdfContextCacheRef.current,
-        includeFullPageImage: true,
-      });
-      const snapshot = toThreadContextSnapshot(studyContext);
-      setActiveContextPreview(snapshot);
+      const currentPdf = pdfStateRef.current;
+      const targetThread = threadsRef.current.find((t) => t.id === threadId);
+      if (!targetThread || !currentPdf) return;
 
       const modelId = getActiveModelId(settings);
+      const outlineSnapshot = pdfOutlineRef.current;
+      const cacheSnapshot = pdfContextCacheRef.current;
+      const pinnedTopicSnapshot = pinnedTopic;
+      const apiKeySnapshot = settings.apiKey;
+      const systemPromptSnapshot = settings.systemPrompt;
 
-      const result = await sendHighlightMessage({
-        apiKey: settings.apiKey,
-        modelId,
-        systemPrompt: settings.systemPrompt,
-        thread: targetThread,
-        studyContext,
-        history: targetThread.messages,
-        userText,
-        useWebSearch,
-        signal,
-      });
+      // Avoid duplicating the user message when retrying a failed turn
+      const lastMsg = targetThread.messages[targetThread.messages.length - 1];
+      const isRetryingLastUserTurn =
+        Boolean(lastMsg) && lastMsg.role === 'user' && lastMsg.text.trim() === trimmed;
 
       const now = Date.now();
-      const userMsg: ChatMessage = {
-        id: generateId(),
-        role: 'user',
-        text: userText,
-        timestamp: now,
-      };
-      const modelMsg: ChatMessage = {
-        id: generateId(),
-        role: 'model',
-        text: result.text,
-        timestamp: now + 1,
-        model: result.model,
-        groundingSources:
-          result.groundingSources.length > 0 ? result.groundingSources : undefined,
-      };
+      let threadWithUserMsg: HighlightThread;
+      let historyForGemini: ChatMessage[];
 
-      const updatedThread: HighlightThread = {
-        ...targetThread,
-        updatedAt: now + 1,
-        messages: [...targetThread.messages, userMsg, modelMsg],
-        contextSnapshot: snapshot,
-      };
+      if (isRetryingLastUserTurn) {
+        threadWithUserMsg = targetThread;
+        historyForGemini = targetThread.messages.slice(0, -1);
+      } else {
+        const userMsg: ChatMessage = {
+          id: generateId(),
+          role: 'user',
+          text: trimmed,
+          timestamp: now,
+        };
+        threadWithUserMsg = {
+          ...targetThread,
+          updatedAt: now,
+          messages: [...targetThread.messages, userMsg],
+        };
+        historyForGemini = targetThread.messages;
+      }
 
-      // Save both new question and reply + compact context snapshot immediately to IndexedDB
-      await dbSaveThread(updatedThread);
-      setThreads((prev) => prev.map((t) => (t.id === threadId ? updatedThread : t)));
+      const controller = new AbortController();
+      activeControllersRef.current.set(threadId, controller);
+
+      const excerpt =
+        threadWithUserMsg.type === 'box'
+          ? `Region on p. ${threadWithUserMsg.pageNumber}`
+          : threadWithUserMsg.selectedText || `Highlight on p. ${threadWithUserMsg.pageNumber}`;
+
+      // 1. Immediately update UI & mark threadId as pending in global request queue
+      if (!isRetryingLastUserTurn) {
+        setThreads((prev) => prev.map((t) => (t.id === threadId ? threadWithUserMsg : t)));
+      }
+      setRequestStates((prev) => ({
+        ...prev,
+        [threadId]: {
+          threadId,
+          pdfFingerprint: threadWithUserMsg.pdfFingerprint,
+          pageNumber: threadWithUserMsg.pageNumber,
+          excerpt,
+          status: 'pending',
+          startedAt: now,
+          model: modelId,
+          promptText: trimmed,
+          useWebSearch,
+        },
+      }));
+
+      // 2. Execute persistence + Gemini API asynchronously in background (never cancelled on popup close)
+      void (async () => {
+        try {
+          if (!isRetryingLastUserTurn) {
+            await dbSaveThread(threadWithUserMsg);
+          }
+
+          const studyContext = await buildStudyContext({
+            pdfDoc: currentPdf.doc,
+            pdfName: currentPdf.name,
+            outline: outlineSnapshot,
+            pinnedTopic: pinnedTopicSnapshot,
+            thread: threadWithUserMsg,
+            cache: cacheSnapshot,
+            includeFullPageImage: true,
+          });
+          const snapshot = toThreadContextSnapshot(studyContext);
+          if (activeThreadIdRef.current === threadId) {
+            setActiveContextPreview(snapshot);
+          }
+
+          const result = await sendHighlightMessage({
+            apiKey: apiKeySnapshot,
+            modelId,
+            systemPrompt: systemPromptSnapshot,
+            thread: threadWithUserMsg,
+            studyContext,
+            history: historyForGemini,
+            userText: trimmed,
+            useWebSearch,
+            signal: controller.signal,
+          });
+
+          // If the user deleted this thread while it was generating, discard cleanly
+          if (deletedThreadIdsRef.current.has(threadId)) {
+            return;
+          }
+
+          // Re-read latest thread from IndexedDB so concurrent updates never clobber data
+          const latestFromDb = (await dbGetThread(threadId)) ?? threadWithUserMsg;
+          const replyTs = Date.now();
+          const modelMsg: ChatMessage = {
+            id: generateId(),
+            role: 'model',
+            text: result.text,
+            timestamp: replyTs,
+            model: result.model,
+            groundingSources:
+              result.groundingSources.length > 0 ? result.groundingSources : undefined,
+          };
+
+          const updatedThread: HighlightThread = {
+            ...latestFromDb,
+            updatedAt: replyTs,
+            messages: [...latestFromDb.messages, modelMsg],
+            contextSnapshot: snapshot,
+          };
+
+          // 3. Persist assistant reply directly into IndexedDB regardless of open popup/page
+          await dbSaveThread(updatedThread);
+
+          if (pdfStateRef.current?.fingerprint === updatedThread.pdfFingerprint) {
+            setThreads((prev) => prev.map((t) => (t.id === threadId ? updatedThread : t)));
+          }
+          if (activeThreadIdRef.current === threadId) {
+            setActiveContextPreview(snapshot);
+          }
+
+          setRequestStates((prev) => {
+            if (!prev[threadId]) return prev;
+            const next = { ...prev };
+            delete next[threadId];
+            return next;
+          });
+
+          // 4. If popup was closed or switched to another thread, mark unread + show clickable toast
+          if (activeThreadIdRef.current !== threadId) {
+            setUnreadThreadIds((prev) => {
+              const next = new Set(prev);
+              next.add(threadId);
+              return next;
+            });
+            showToast(`Reply ready on p. ${updatedThread.pageNumber}`, {
+              actionLabel: 'Open',
+              durationMs: 6500,
+              onAction: () => handleJumpToThreadById(threadId),
+            });
+          }
+        } catch (err: unknown) {
+          if (deletedThreadIdsRef.current.has(threadId)) {
+            return;
+          }
+          if (err instanceof GeminiApiError && err.code === 'aborted') {
+            setRequestStates((prev) => {
+              if (!prev[threadId]) return prev;
+              const next = { ...prev };
+              delete next[threadId];
+              return next;
+            });
+            return;
+          }
+
+          const errorMessage =
+            err instanceof Error ? err.message : 'Unexpected error calling Gemini.';
+          const errorCode = err instanceof GeminiApiError ? err.code : 'api_error';
+
+          setRequestStates((prev) => ({
+            ...prev,
+            [threadId]: {
+              threadId,
+              pdfFingerprint: threadWithUserMsg.pdfFingerprint,
+              pageNumber: threadWithUserMsg.pageNumber,
+              excerpt,
+              status: 'error',
+              startedAt: now,
+              model: modelId,
+              promptText: trimmed,
+              useWebSearch,
+              errorMessage,
+              errorCode,
+            },
+          }));
+
+          if (activeThreadIdRef.current !== threadId) {
+            showToast(`Reply failed on p. ${threadWithUserMsg.pageNumber}`, {
+              actionLabel: 'Open',
+              durationMs: 6000,
+              onAction: () => handleJumpToThreadById(threadId),
+            });
+          }
+        } finally {
+          if (activeControllersRef.current.get(threadId) === controller) {
+            activeControllersRef.current.delete(threadId);
+          }
+        }
+      })();
     },
-    [threads, pdfState, pinnedTopic, settings]
+    [settings, pinnedTopic, showToast, handleJumpToThreadById]
   );
 
   const handleExportBackup = useCallback(async () => {
@@ -933,6 +1225,91 @@ export function App() {
     );
   };
 
+  const renderPendingPill = (align: 'left' | 'right') => {
+    if (pendingRequests.length === 0) return null;
+    return (
+      <div className="relative shrink-0">
+        <button
+          type="button"
+          id="toolbar-pending-pill"
+          onClick={() => setIsPendingPopoverOpen((v) => !v)}
+          title="Background Gemini requests in progress (click to inspect)"
+          className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-[var(--accent)]/40 bg-[var(--accent-soft)] px-2.5 py-1 text-[11px] font-semibold whitespace-nowrap text-[var(--accent)] transition-colors hover:border-[var(--accent)]"
+        >
+          <Loader2 className="h-3 w-3 shrink-0 animate-spin" />
+          <span>{pendingRequests.length} thinking…</span>
+        </button>
+
+        {isPendingPopoverOpen && (
+          <>
+            <div
+              className="fixed inset-0 z-40"
+              onClick={() => setIsPendingPopoverOpen(false)}
+              aria-hidden="true"
+            />
+            <div
+              id="pending-requests-popover"
+              className={`animate-popup-in absolute top-full z-50 mt-2 w-72 max-w-[calc(100vw-24px)] rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2.5 shadow-xl ${
+                align === 'right' ? 'right-0' : 'left-0'
+              }`}
+            >
+              <div className="mb-2 flex items-center justify-between px-1">
+                <span className="text-[11px] font-semibold text-[var(--text-primary)]">
+                  Generating in Background ({pendingRequests.length})
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setIsPendingPopoverOpen(false)}
+                  aria-label="Close pending list"
+                  className="rounded p-0.5 text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+              <div className="max-h-56 space-y-1.5 overflow-y-auto">
+                {pendingRequests.map((req) => {
+                  const node = hierarchyMap.get(req.threadId);
+                  const color = node?.color ?? getDepthColorToken(0);
+                  return (
+                    <button
+                      key={req.threadId}
+                      type="button"
+                      data-pending-item={req.threadId}
+                      onClick={() => handleJumpToThreadById(req.threadId)}
+                      className="flex w-full items-start gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)] p-2 text-left transition-colors hover:border-[var(--accent)]"
+                    >
+                      <span
+                        className="mt-1 h-2 w-2 shrink-0 rounded-full"
+                        style={{ backgroundColor: color.accent }}
+                      />
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center justify-between gap-1.5">
+                          <span className="font-mono-code text-[10px] font-semibold text-[var(--text-secondary)]">
+                            p. {req.pageNumber}
+                          </span>
+                          <span className="inline-flex items-center gap-1 text-[10px] font-medium text-[var(--accent)]">
+                            <Loader2 className="h-2.5 w-2.5 animate-spin" />
+                            Thinking
+                          </span>
+                        </div>
+                        <p className="mt-0.5 truncate text-xs font-medium text-[var(--text-primary)]">
+                          “{req.excerpt}”
+                        </p>
+                        <p className="truncate text-[10.5px] text-[var(--text-muted)]">
+                          {req.promptText}
+                        </p>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          </>
+        )}
+      </div>
+    );
+  };
+
   return (
     <div className="flex h-full flex-col overflow-hidden bg-[var(--bg-canvas)] text-[var(--text-primary)]">
       {/* Hidden Global PDF File Input */}
@@ -1011,8 +1388,12 @@ export function App() {
                   type="button"
                   id="toggle-sidebar-btn"
                   onClick={() => setIsSidebarOpen((v) => !v)}
-                  title="Saved Threads sidebar"
-                  className={`inline-flex shrink-0 items-center gap-1.5 rounded-lg px-2 py-1.5 text-xs font-medium whitespace-nowrap transition-colors sm:px-2.5 ${
+                  title={
+                    unreadThreadIds.size > 0
+                      ? `Saved Threads sidebar (${unreadThreadIds.size} unread reply)`
+                      : 'Saved Threads sidebar'
+                  }
+                  className={`relative inline-flex shrink-0 items-center gap-1.5 rounded-lg px-2 py-1.5 text-xs font-medium whitespace-nowrap transition-colors sm:px-2.5 ${
                     isSidebarOpen
                       ? 'bg-[var(--accent-soft)] text-[var(--accent)]'
                       : 'text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]'
@@ -1023,6 +1404,13 @@ export function App() {
                   <span className="rounded-full bg-[var(--bg-subtle)] px-1.5 py-0.5 font-mono-code text-[10px] font-semibold text-[var(--text-primary)]">
                     {threads.length}
                   </span>
+                  {unreadThreadIds.size > 0 && (
+                    <span
+                      id="toolbar-unread-dot"
+                      className="h-2 w-2 shrink-0 rounded-full bg-[#0f766e] dark:bg-[#2dd4bf]"
+                      aria-label={`${unreadThreadIds.size} unread`}
+                    />
+                  )}
                 </button>
 
                 {/* Inline Topic Pill on wide desktop (>= 1100px) */}
@@ -1153,8 +1541,9 @@ export function App() {
             </div>
           )}
 
-          {/* Right: Open PDF + Export/Import + Theme + Settings */}
+          {/* Right: Pending Pill (>= 1100px) + Open PDF + Export/Import + Theme + Settings */}
           <div className="flex shrink-0 items-center gap-1">
+            {!isCompactToolbar && renderPendingPill('right')}
             {pdfState && (
               <button
                 type="button"
@@ -1227,9 +1616,12 @@ export function App() {
             className="flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-3 py-1.5"
           >
             {renderTopicPill('subbar')}
-            <span className="hidden max-w-[200px] shrink-0 truncate text-[11px] text-[var(--text-muted)] sm:inline">
-              {pdfState.name}
-            </span>
+            <div className="flex shrink-0 items-center gap-2">
+              {renderPendingPill('right')}
+              <span className="hidden max-w-[180px] shrink-0 truncate text-[11px] text-[var(--text-muted)] sm:inline">
+                {pdfState.name}
+              </span>
+            </div>
           </div>
         )}
       </div>
@@ -1276,6 +1668,9 @@ export function App() {
           <ThreadsSidebar
             isOpen={isSidebarOpen}
             threads={threads}
+            hierarchyMap={hierarchyMap}
+            requestStates={requestStates}
+            unreadThreadIds={unreadThreadIds}
             currentPage={currentPage}
             activeThreadId={activeThreadId}
             onClose={() => setIsSidebarOpen(false)}
@@ -1295,6 +1690,8 @@ export function App() {
             selectionMode={selectionMode}
             threads={threads}
             activeThreadId={activeThreadId}
+            pendingThreadIds={pendingThreadIds}
+            unreadThreadIds={unreadThreadIds}
             defaultPageSize={pdfState.defaultPageSize}
             onCurrentPageChange={setCurrentPage}
             onContainerWidthChange={setContainerWidth}
@@ -1416,12 +1813,17 @@ export function App() {
             key={activeThread.id}
             thread={activeThread}
             overlappingThreads={overlappingThreads}
+            hierarchyMap={hierarchyMap}
+            requestState={requestStates[activeThread.id] ?? null}
             contextPreview={activeContextPreview}
             anchor={popupAnchor}
             settings={settings}
             isDocked={isPopupDocked}
             onToggleDock={() => setIsPopupDocked((v) => !v)}
-            onSwitchThread={(threadId) => setActiveThreadId(threadId)}
+            onSwitchThread={(threadId) => {
+              clearUnread(threadId);
+              setActiveThreadId(threadId);
+            }}
             onClose={() => {
               setActiveThreadId(null);
               setOverlappingThreadIds([]);
@@ -1429,6 +1831,8 @@ export function App() {
             }}
             onDeleteThread={(id) => void handleDeleteThread(id)}
             onSendMessage={handleSendMessage}
+            onCancelRequest={handleCancelRequest}
+            onDismissError={handleDismissRequestError}
             onQuickSwitchModel={handleQuickSwitchModel}
             onOpenSettings={() => setIsSettingsOpen(true)}
           />
@@ -1447,14 +1851,28 @@ export function App() {
         </div>
       )}
 
-      {/* Compact Toast Notification */}
+      {/* Compact Interactive Toast Notification (supports "Reply ready — Open" action) */}
       {toast && (
         <div
           role="status"
           id="app-toast"
-          className="animate-popup-in fixed top-16 left-1/2 z-[65] max-w-[90vw] -translate-x-1/2 truncate rounded-full bg-[#171b20] px-4 py-2 text-xs font-medium text-white shadow-lg dark:bg-[#eaf0f4] dark:text-[#101418]"
+          className="animate-popup-in fixed top-16 left-1/2 z-[65] flex max-w-[92vw] -translate-x-1/2 items-center gap-2.5 rounded-full bg-[#171b20] py-2 pr-3 pl-4 text-xs font-medium text-white shadow-lg dark:bg-[#eaf0f4] dark:text-[#101418]"
         >
-          {toast}
+          <span className="truncate">{toast.message}</span>
+          {toast.actionLabel && toast.onAction && (
+            <button
+              type="button"
+              id="app-toast-action-btn"
+              onClick={() => {
+                const action = toast.onAction;
+                setToast(null);
+                action?.();
+              }}
+              className="shrink-0 rounded-full bg-[#0f766e] px-2.5 py-0.5 text-[11px] font-semibold text-white transition-colors hover:bg-[#0d645d]"
+            >
+              {toast.actionLabel}
+            </button>
+          )}
         </div>
       )}
 

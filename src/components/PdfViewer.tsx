@@ -30,6 +30,8 @@ interface PdfViewerProps {
   selectionMode: SelectionMode;
   threads: HighlightThread[];
   activeThreadId: string | null;
+  pendingThreadIds: ReadonlySet<string>;
+  unreadThreadIds: ReadonlySet<string>;
   defaultPageSize: { width: number; height: number };
   onCurrentPageChange: (page: number) => void;
   onContainerWidthChange: (width: number) => void;
@@ -74,6 +76,8 @@ export const PdfViewer = React.forwardRef<PdfViewerHandle, PdfViewerProps>(
       selectionMode,
       threads,
       activeThreadId,
+      pendingThreadIds,
+      unreadThreadIds,
       defaultPageSize,
       onCurrentPageChange,
       onContainerWidthChange,
@@ -542,6 +546,8 @@ export const PdfViewer = React.forwardRef<PdfViewerHandle, PdfViewerProps>(
                 selectionMode={selectionMode}
                 threads={threadsByPage.get(pageNumber) ?? EMPTY_THREADS}
                 activeThreadId={activeThreadId}
+                pendingThreadIds={pendingThreadIds}
+                unreadThreadIds={unreadThreadIds}
                 onPageMeasured={handlePageMeasured}
                 onOpenThread={onOpenThread}
                 onCreateBoxThread={onCreateBoxThread}

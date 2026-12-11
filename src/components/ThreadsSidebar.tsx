@@ -1,17 +1,26 @@
 import React, { useMemo, useState } from 'react';
 import {
+  AlertTriangle,
   Image as ImageIcon,
+  Loader2,
   MessageSquare,
   Quote,
   Search,
   Trash2,
   X,
 } from 'lucide-react';
-import type { HighlightThread } from '../types';
+import {
+  buildSidebarHierarchyList,
+  type HighlightHierarchyNode,
+} from '../lib/hierarchy';
+import type { HighlightThread, ThreadRequestState } from '../types';
 
 interface ThreadsSidebarProps {
   isOpen: boolean;
   threads: HighlightThread[];
+  hierarchyMap: Map<string, HighlightHierarchyNode>;
+  requestStates: Record<string, ThreadRequestState>;
+  unreadThreadIds: ReadonlySet<string>;
   currentPage: number;
   activeThreadId: string | null;
   onClose: () => void;
@@ -34,6 +43,9 @@ function formatRelativeDate(ts: number): string {
 export const ThreadsSidebar: React.FC<ThreadsSidebarProps> = ({
   isOpen,
   threads,
+  hierarchyMap,
+  requestStates,
+  unreadThreadIds,
   currentPage,
   activeThreadId,
   onClose,
@@ -49,17 +61,17 @@ export const ThreadsSidebar: React.FC<ThreadsSidebarProps> = ({
     [threads, currentPage]
   );
 
-  const filtered = useMemo(() => {
+  const orderedItems = useMemo(() => {
     const q = query.trim().toLowerCase();
-    return threads
+    const visible = threads
       .filter((t) => (filterScope === 'page' ? t.pageNumber === currentPage : true))
       .filter((t) => {
         if (!q) return true;
         if (t.selectedText.toLowerCase().includes(q)) return true;
         return t.messages.some((m) => m.text.toLowerCase().includes(q));
-      })
-      .sort((a, b) => a.pageNumber - b.pageNumber || b.updatedAt - a.updatedAt);
-  }, [threads, filterScope, currentPage, query]);
+      });
+    return buildSidebarHierarchyList(visible, hierarchyMap);
+  }, [threads, filterScope, currentPage, query, hierarchyMap]);
 
   if (!isOpen) return null;
 
@@ -75,7 +87,7 @@ export const ThreadsSidebar: React.FC<ThreadsSidebarProps> = ({
       <aside
         id="saved-threads-sidebar"
         aria-label="Saved Threads"
-        className="fixed inset-y-0 left-0 z-40 flex w-[300px] max-w-[85vw] flex-col border-r border-[var(--border-subtle)] bg-[var(--bg-surface)] shadow-xl md:static md:z-auto md:w-[290px] md:shrink-0 md:shadow-none"
+        className="fixed inset-y-0 left-0 z-40 flex w-[310px] max-w-[86vw] flex-col border-r border-[var(--border-subtle)] bg-[var(--bg-surface)] shadow-xl md:static md:z-auto md:w-[300px] md:shrink-0 md:shadow-none"
       >
         <div className="flex items-center justify-between border-b border-[var(--border-subtle)] px-3.5 py-3">
           <div>
@@ -135,9 +147,9 @@ export const ThreadsSidebar: React.FC<ThreadsSidebarProps> = ({
           </div>
         </div>
 
-        {/* Thread Cards */}
+        {/* Thread Cards grouped hierarchically under parents per page */}
         <div className="flex-1 space-y-2 overflow-y-auto p-2.5">
-          {filtered.length === 0 ? (
+          {orderedItems.length === 0 ? (
             <div className="rounded-lg border border-dashed border-[var(--border-subtle)] px-4 py-8 text-center">
               <p className="text-xs font-medium text-[var(--text-secondary)]">
                 {filterScope === 'page'
@@ -149,98 +161,167 @@ export const ThreadsSidebar: React.FC<ThreadsSidebarProps> = ({
               </p>
             </div>
           ) : (
-            filtered.map((thread) => {
+            orderedItems.map(({ thread, depth, color, visualDepth }) => {
               const isActive = thread.id === activeThreadId;
               const lastMsg = thread.messages[thread.messages.length - 1];
               const isConfirming = confirmId === thread.id;
+              const reqState = requestStates[thread.id];
+              const isPending = reqState?.status === 'pending';
+              const isErrored = reqState?.status === 'error';
+              const isUnread = unreadThreadIds.has(thread.id);
+              const indentPx = Math.min(visualDepth, 4) * 14;
 
               return (
                 <div
                   key={thread.id}
                   data-sidebar-thread-id={thread.id}
-                  className={`group rounded-xl border transition-colors ${
-                    isActive
-                      ? 'border-[var(--accent)] bg-[var(--accent-soft)]'
-                      : 'border-[var(--border-subtle)] bg-[var(--bg-elevated)] hover:border-[var(--border-strong)]'
-                  }`}
+                  data-sidebar-depth={depth}
+                  data-sidebar-visual-depth={visualDepth}
+                  className="relative"
+                  style={indentPx > 0 ? { marginLeft: `${indentPx}px` } : undefined}
                 >
-                  <button
-                    type="button"
-                    onClick={() => onSelectThread(thread)}
-                    className="block w-full p-2.5 text-left"
+                  {/* Tree connector line for nested child highlights */}
+                  {visualDepth > 0 && (
+                    <span
+                      aria-hidden="true"
+                      className="pointer-events-none absolute top-0 bottom-2 -left-2.5 w-2.5 rounded-bl-md border-b-2 border-l-2"
+                      style={{ borderColor: `${color.accent}66` }}
+                    />
+                  )}
+
+                  <div
+                    className={`group rounded-xl border transition-colors ${
+                      isActive
+                        ? 'border-[var(--accent)] bg-[var(--accent-soft)]'
+                        : 'border-[var(--border-subtle)] bg-[var(--bg-elevated)] hover:border-[var(--border-strong)]'
+                    }`}
+                    style={
+                      isActive
+                        ? { borderColor: color.accent }
+                        : depth > 0
+                          ? { borderLeftWidth: '3px', borderLeftColor: color.accent }
+                          : undefined
+                    }
                   >
-                    <div className="mb-1.5 flex items-center justify-between gap-2">
-                      <span className="inline-flex items-center gap-1 rounded bg-[var(--bg-subtle)] px-1.5 py-0.5 font-mono-code text-[10px] font-medium text-[var(--text-secondary)]">
-                        {thread.type === 'box' ? (
-                          <ImageIcon className="h-2.5 w-2.5 text-[var(--accent)]" />
-                        ) : (
-                          <Quote className="h-2.5 w-2.5 text-amber-600 dark:text-amber-400" />
-                        )}
-                        p. {thread.pageNumber}
-                      </span>
-                      <span className="inline-flex items-center gap-1 text-[10px] text-[var(--text-muted)]">
-                        <MessageSquare className="h-2.5 w-2.5" />
-                        {thread.messages.length} · {formatRelativeDate(thread.updatedAt)}
-                      </span>
-                    </div>
+                    <button
+                      type="button"
+                      onClick={() => onSelectThread(thread)}
+                      className="block w-full p-2.5 text-left"
+                    >
+                      <div className="mb-1.5 flex items-center justify-between gap-1.5">
+                        <div className="flex min-w-0 flex-wrap items-center gap-1">
+                          <span
+                            className="h-2.5 w-2.5 shrink-0 rounded-full ring-1 ring-black/10"
+                            style={{ backgroundColor: color.accent }}
+                            title={`Level ${depth} (${color.name})`}
+                          />
+                          <span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded bg-[var(--bg-subtle)] px-1.5 py-0.5 font-mono-code text-[10px] font-medium text-[var(--text-secondary)]">
+                            {thread.type === 'box' ? (
+                              <ImageIcon className="h-2.5 w-2.5 shrink-0" style={{ color: color.accent }} />
+                            ) : (
+                              <Quote className="h-2.5 w-2.5 shrink-0" style={{ color: color.accent }} />
+                            )}
+                            p. {thread.pageNumber}
+                          </span>
+                          {depth > 0 && (
+                            <span
+                              className="shrink-0 whitespace-nowrap rounded px-1 py-0.5 font-mono-code text-[9.5px] font-semibold"
+                              style={{ backgroundColor: color.softBg, color: color.accent }}
+                            >
+                              L{depth}
+                            </span>
+                          )}
+                          {isPending && (
+                            <span
+                              data-sidebar-pending={thread.id}
+                              className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full bg-[var(--accent-soft)] px-1.5 py-0.5 text-[9.5px] font-semibold text-[var(--accent)]"
+                            >
+                              <Loader2 className="h-2.5 w-2.5 shrink-0 animate-spin" />
+                              Thinking
+                            </span>
+                          )}
+                          {isErrored && !isPending && (
+                            <span
+                              data-sidebar-error={thread.id}
+                              className="inline-flex items-center gap-1 rounded-full bg-amber-500/15 px-1.5 py-0.5 text-[9.5px] font-semibold text-amber-700 dark:text-amber-300"
+                            >
+                              <AlertTriangle className="h-2.5 w-2.5" />
+                              Retry
+                            </span>
+                          )}
+                          {isUnread && !isPending && (
+                            <span
+                              data-sidebar-unread={thread.id}
+                              className="h-2 w-2 shrink-0 rounded-full bg-[#0f766e] dark:bg-[#2dd4bf]"
+                              title="Unread reply ready"
+                            />
+                          )}
+                        </div>
 
-                    {thread.type === 'box' && thread.cropDataUrl ? (
-                      <div className="mb-1.5 overflow-hidden rounded-md border border-[var(--border-subtle)] bg-white">
-                        <img
-                          src={thread.cropDataUrl}
-                          alt={`Cropped region on page ${thread.pageNumber}`}
-                          className="h-16 w-full object-contain"
-                        />
-                      </div>
-                    ) : (
-                      <p className="line-clamp-2 text-xs font-medium leading-snug text-[var(--text-primary)]">
-                        “{thread.selectedText || 'Text highlight'}”
-                      </p>
-                    )}
-
-                    {lastMsg && (
-                      <p className="mt-1 line-clamp-1 text-[11px] text-[var(--text-secondary)]">
-                        <span className="font-medium">
-                          {lastMsg.role === 'user' ? 'You: ' : 'Gemini: '}
+                        <span className="inline-flex shrink-0 items-center gap-1 text-[10px] text-[var(--text-muted)]">
+                          <MessageSquare className="h-2.5 w-2.5" />
+                          {thread.messages.length} · {formatRelativeDate(thread.updatedAt)}
                         </span>
-                        {lastMsg.text.replace(/[#*_`>]+/g, '').replace(/\s+/g, ' ').trim()}
-                      </p>
-                    )}
-                  </button>
-
-                  {/* Footer Delete Action */}
-                  <div className="flex items-center justify-end border-t border-[var(--border-subtle)]/60 px-2.5 py-1">
-                    {isConfirming ? (
-                      <div className="flex items-center gap-2 text-[11px]">
-                        <span className="text-red-600 dark:text-red-400">Delete?</span>
-                        <button
-                          type="button"
-                          onClick={() => setConfirmId(null)}
-                          className="text-[var(--text-secondary)] hover:underline"
-                        >
-                          Cancel
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setConfirmId(null);
-                            onDeleteThread(thread.id);
-                          }}
-                          className="font-semibold text-red-600 hover:underline dark:text-red-400"
-                        >
-                          Confirm
-                        </button>
                       </div>
-                    ) : (
-                      <button
-                        type="button"
-                        onClick={() => setConfirmId(thread.id)}
-                        className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] text-[var(--text-muted)] opacity-80 transition-colors hover:bg-red-500/10 hover:text-red-600 hover:opacity-100 dark:hover:text-red-400"
-                      >
-                        <Trash2 className="h-2.5 w-2.5" />
-                        Delete
-                      </button>
-                    )}
+
+                      {thread.type === 'box' && thread.cropDataUrl ? (
+                        <div className="mb-1.5 overflow-hidden rounded-md border border-[var(--border-subtle)] bg-white">
+                          <img
+                            src={thread.cropDataUrl}
+                            alt={`Cropped region on page ${thread.pageNumber}`}
+                            className="h-16 w-full object-contain"
+                          />
+                        </div>
+                      ) : (
+                        <p className="line-clamp-2 text-xs font-medium leading-snug text-[var(--text-primary)]">
+                          “{thread.selectedText || 'Text highlight'}”
+                        </p>
+                      )}
+
+                      {lastMsg && (
+                        <p className="mt-1 line-clamp-1 text-[11px] text-[var(--text-secondary)]">
+                          <span className="font-medium">
+                            {lastMsg.role === 'user' ? 'You: ' : 'Gemini: '}
+                          </span>
+                          {lastMsg.text.replace(/[#*_`>]+/g, '').replace(/\s+/g, ' ').trim()}
+                        </p>
+                      )}
+                    </button>
+
+                    {/* Footer Delete Action */}
+                    <div className="flex items-center justify-end border-t border-[var(--border-subtle)]/60 px-2.5 py-1">
+                      {isConfirming ? (
+                        <div className="flex items-center gap-2 text-[11px]">
+                          <span className="text-red-600 dark:text-red-400">Delete?</span>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmId(null)}
+                            className="text-[var(--text-secondary)] hover:underline"
+                          >
+                            Cancel
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setConfirmId(null);
+                              onDeleteThread(thread.id);
+                            }}
+                            className="font-semibold text-red-600 hover:underline dark:text-red-400"
+                          >
+                            Confirm
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => setConfirmId(thread.id)}
+                          className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] text-[var(--text-muted)] opacity-80 transition-colors hover:bg-red-500/10 hover:text-red-600 hover:opacity-100 dark:hover:text-red-400"
+                        >
+                          <Trash2 className="h-2.5 w-2.5" />
+                          Delete
+                        </button>
+                      )}
+                    </div>
                   </div>
                 </div>
               );

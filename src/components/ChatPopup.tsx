@@ -1,9 +1,10 @@
-import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import {
   AlertTriangle,
   ChevronDown,
+  ChevronRight,
   ChevronUp,
   ExternalLink,
   Globe,
@@ -23,9 +24,18 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { GeminiApiError } from '../lib/gemini';
+import {
+  getDepthColorToken,
+  sortOverlappingThreadsForSwitcher,
+  type HighlightHierarchyNode,
+} from '../lib/hierarchy';
 import { getActiveModelId } from '../lib/settings';
-import type { AppSettings, HighlightThread, ThreadContextSnapshot } from '../types';
+import type {
+  AppSettings,
+  HighlightThread,
+  ThreadContextSnapshot,
+  ThreadRequestState,
+} from '../types';
 import type { AnchorBox } from './PdfPage';
 
 const STARTER_CHIPS = [
@@ -42,6 +52,8 @@ const TOP_SAFE_PAD = 64;
 interface ChatPopupProps {
   thread: HighlightThread;
   overlappingThreads?: HighlightThread[];
+  hierarchyMap: Map<string, HighlightHierarchyNode>;
+  requestState: ThreadRequestState | null;
   contextPreview: ThreadContextSnapshot | null;
   anchor: AnchorBox | null;
   settings: AppSettings;
@@ -50,12 +62,9 @@ interface ChatPopupProps {
   onSwitchThread?: (threadId: string) => void;
   onClose: () => void;
   onDeleteThread: (threadId: string) => void;
-  onSendMessage: (
-    threadId: string,
-    text: string,
-    useWebSearch: boolean,
-    signal: AbortSignal
-  ) => Promise<void>;
+  onSendMessage: (threadId: string, text: string, useWebSearch: boolean) => void;
+  onCancelRequest: (threadId: string) => void;
+  onDismissError: (threadId: string) => void;
   onQuickSwitchModel: (modelId: string) => void;
   onOpenSettings: () => void;
 }
@@ -113,6 +122,8 @@ function formatTime(ts: number): string {
 export const ChatPopup: React.FC<ChatPopupProps> = ({
   thread,
   overlappingThreads,
+  hierarchyMap,
+  requestState,
   contextPreview,
   anchor,
   settings,
@@ -122,6 +133,8 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
   onClose,
   onDeleteThread,
   onSendMessage,
+  onCancelRequest,
+  onDismissError,
   onQuickSwitchModel,
   onOpenSettings,
 }) => {
@@ -132,13 +145,6 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
   const [useWebSearch, setUseWebSearch] = useState(false); // Strictly OFF by default
   const [isPreviewExpanded, setIsPreviewExpanded] = useState(true);
   const [isContextOpen, setIsContextOpen] = useState(false);
-  const [isSending, setIsSending] = useState(false);
-  const [errorState, setErrorState] = useState<{
-    message: string;
-    code?: string;
-    failedText: string;
-    failedWebSearch: boolean;
-  } | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [lightboxOpen, setLightboxOpen] = useState(false);
 
@@ -150,11 +156,21 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
   const dragRef = useRef<{ startX: number; startY: number; origX: number; origY: number } | null>(
     null
   );
-  const abortRef = useRef<AbortController | null>(null);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
 
   const activeModel = getActiveModelId(settings);
+  const isSending = requestState?.status === 'pending';
+  const errorState = requestState?.status === 'error' ? requestState : null;
+
+  const threadNode = hierarchyMap.get(thread.id);
+  const threadDepth = threadNode?.depth ?? 0;
+  const threadColor = threadNode?.color ?? getDepthColorToken(threadDepth);
+
+  const orderedOverlapping = useMemo(() => {
+    if (!overlappingThreads || overlappingThreads.length < 2) return [];
+    return sortOverlappingThreadsForSwitcher(overlappingThreads, hierarchyMap);
+  }, [overlappingThreads, hierarchyMap]);
 
   // Responsive breakpoint listener
   useEffect(() => {
@@ -192,13 +208,6 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
       textareaRef.current?.focus();
     }
   }, [thread.id, thread.messages.length, isMobile]);
-
-  // Cleanup any in-flight request if unmounted
-  useEffect(() => {
-    return () => {
-      abortRef.current?.abort();
-    };
-  }, []);
 
   // Auto-resize textarea height
   useEffect(() => {
@@ -239,49 +248,19 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
     dragRef.current = null;
   };
 
-  const submitPrompt = async (promptText: string, webSearchFlag = useWebSearch) => {
+  const submitPrompt = (promptText: string, webSearchFlag = useWebSearch) => {
     const trimmed = promptText.trim();
     if (!trimmed || isSending) return;
 
-    setErrorState(null);
-    setIsSending(true);
     setInputText('');
-
-    const controller = new AbortController();
-    abortRef.current = controller;
-
-    try {
-      await onSendMessage(thread.id, trimmed, webSearchFlag, controller.signal);
-    } catch (err: unknown) {
-      // Keep the user's unsent text in the input box on any error / 429 rate limit
-      setInputText(trimmed);
-      if (err instanceof GeminiApiError) {
-        if (err.code !== 'aborted') {
-          setErrorState({
-            message: err.message,
-            code: err.code,
-            failedText: trimmed,
-            failedWebSearch: webSearchFlag,
-          });
-        }
-      } else {
-        setErrorState({
-          message: err instanceof Error ? err.message : 'Unexpected error calling Gemini.',
-          code: 'api_error',
-          failedText: trimmed,
-          failedWebSearch: webSearchFlag,
-        });
-      }
-    } finally {
-      abortRef.current = null;
-      setIsSending(false);
-    }
+    // Dispatch directly to the app-level background AI queue (never cancelled if popup closes)
+    onSendMessage(thread.id, trimmed, webSearchFlag);
   };
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
-      void submitPrompt(inputText, useWebSearch);
+      submitPrompt(inputText, useWebSearch);
     }
   };
 
@@ -347,6 +326,23 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
             </span>
             <div className="min-w-0">
               <div className="flex items-center gap-1.5">
+                <span
+                  id="popup-level-badge"
+                  data-highlight-depth={threadDepth}
+                  data-highlight-color={threadColor.name}
+                  title={`Highlight Level ${threadDepth} (${threadColor.name})`}
+                  className="inline-flex shrink-0 items-center gap-1 rounded-full px-1.5 py-0.5 font-mono-code text-[10px] font-semibold"
+                  style={{
+                    backgroundColor: threadColor.softBg,
+                    color: threadColor.accent,
+                  }}
+                >
+                  <span
+                    className="h-2 w-2 rounded-full"
+                    style={{ backgroundColor: threadColor.accent }}
+                  />
+                  <span>L{threadDepth}</span>
+                </span>
                 <h2 className="shrink-0 text-xs font-semibold text-[var(--text-primary)]">
                   Page {thread.pageNumber} · {thread.type === 'box' ? 'Region Note' : 'Highlight'}
                 </h2>
@@ -406,7 +402,7 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
               type="button"
               id="popup-close-btn"
               onClick={onClose}
-              title="Close popup (highlight stays saved)"
+              title="Close popup (background replies continue safely)"
               className="rounded-md p-1.5 text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
             >
               <X className="h-4 w-4" />
@@ -414,45 +410,70 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
           </div>
         </div>
 
-        {/* Overlap Switcher Bar when click/tap hit 2+ overlapping/nested highlights */}
-        {overlappingThreads && overlappingThreads.length >= 2 && onSwitchThread && (
+        {/* Overlap Switcher Bar in strict hierarchy order (Level 0 › Level 1 › Level 2) */}
+        {orderedOverlapping.length >= 2 && onSwitchThread && (
           <div
             id="popup-overlap-switcher"
             className="flex items-center gap-1.5 overflow-x-auto border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3.5 py-1.5"
           >
             <span className="shrink-0 text-[10.5px] font-semibold text-[var(--text-muted)]">
-              Overlapping ({overlappingThreads.length}):
+              Overlapping ({orderedOverlapping.length}):
             </span>
             <div className="flex items-center gap-1">
-              {overlappingThreads.map((item) => {
+              {orderedOverlapping.map((item, idx) => {
                 const isCurrent = item.id === thread.id;
+                const itemNode = hierarchyMap.get(item.id);
+                const itemDepth = itemNode?.depth ?? 0;
+                const itemColor = itemNode?.color ?? getDepthColorToken(itemDepth);
                 const rawLabel =
                   item.type === 'box'
                     ? `Region p.${item.pageNumber}`
                     : item.selectedText || `Highlight p.${item.pageNumber}`;
                 const label =
-                  rawLabel.length > 26 ? `${rawLabel.slice(0, 26).trim()}…` : rawLabel;
+                  rawLabel.length > 22 ? `${rawLabel.slice(0, 22).trim()}…` : rawLabel;
                 return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    data-overlap-chip={item.id}
-                    aria-pressed={isCurrent}
-                    onClick={() => onSwitchThread(item.id)}
-                    title={rawLabel}
-                    className={`inline-flex max-w-[175px] shrink-0 items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium transition-colors ${
-                      isCurrent
-                        ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
-                        : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]'
-                    }`}
-                  >
-                    <span className="truncate">{label}</span>
-                    {item.messages.length > 0 && (
-                      <span className="shrink-0 font-mono-code text-[10px] opacity-75">
-                        ·{item.messages.length}
-                      </span>
+                  <React.Fragment key={item.id}>
+                    {idx > 0 && (
+                      <ChevronRight className="h-3 w-3 shrink-0 text-[var(--text-muted)] opacity-70" />
                     )}
-                  </button>
+                    <button
+                      type="button"
+                      data-overlap-chip={item.id}
+                      data-highlight-depth={itemDepth}
+                      data-highlight-color={itemColor.name}
+                      aria-pressed={isCurrent}
+                      onClick={() => onSwitchThread(item.id)}
+                      title={`Level ${itemDepth} (${itemColor.name}): ${rawLabel}`}
+                      className="inline-flex max-w-[175px] shrink-0 items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium transition-colors"
+                      style={
+                        isCurrent
+                          ? {
+                              borderColor: itemColor.accent,
+                              backgroundColor: itemColor.softBg,
+                              color: itemColor.accent,
+                            }
+                          : {
+                              borderColor: 'var(--border-subtle)',
+                              backgroundColor: 'var(--bg-surface)',
+                              color: 'var(--text-secondary)',
+                            }
+                      }
+                    >
+                      <span
+                        className="h-2 w-2 shrink-0 rounded-full"
+                        style={{ backgroundColor: itemColor.accent }}
+                      />
+                      <span className="shrink-0 font-mono-code text-[9.5px] font-semibold opacity-80">
+                        L{itemDepth}
+                      </span>
+                      <span className="truncate">{label}</span>
+                      {item.messages.length > 0 && (
+                        <span className="shrink-0 font-mono-code text-[10px] opacity-75">
+                          ·{item.messages.length}
+                        </span>
+                      )}
+                    </button>
+                  </React.Fragment>
                 );
               })}
             </div>
@@ -546,9 +567,9 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
           >
             <span className="flex items-center gap-1.5">
               {thread.type === 'box' ? (
-                <ImageIcon className="h-3.5 w-3.5 text-[var(--accent)]" />
+                <ImageIcon className="h-3.5 w-3.5" style={{ color: threadColor.accent }} />
               ) : (
-                <Quote className="h-3.5 w-3.5 text-amber-600 dark:text-amber-400" />
+                <Quote className="h-3.5 w-3.5" style={{ color: threadColor.accent }} />
               )}
               <span>
                 {thread.type === 'box' ? 'Captured Region Preview' : 'Highlighted Excerpt'}
@@ -582,7 +603,10 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
                 </div>
               )}
               {thread.selectedText && (
-                <p className="line-clamp-4 rounded-md border-l-2 border-amber-500/80 bg-[var(--bg-subtle)] px-2.5 py-1.5 text-xs leading-relaxed text-[var(--text-secondary)]">
+                <p
+                  className="line-clamp-4 rounded-md border-l-2 bg-[var(--bg-subtle)] px-2.5 py-1.5 text-xs leading-relaxed text-[var(--text-secondary)]"
+                  style={{ borderLeftColor: threadColor.accent }}
+                >
                   “{thread.selectedText}”
                 </p>
               )}
@@ -608,7 +632,7 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
                     key={chip}
                     type="button"
                     disabled={isSending}
-                    onClick={() => void submitPrompt(chip, useWebSearch)}
+                    onClick={() => submitPrompt(chip, useWebSearch)}
                     className="rounded-full border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-3 py-1.5 text-xs font-medium text-[var(--text-primary)] transition-colors hover:border-[var(--accent)] hover:bg-[var(--accent-soft)] hover:text-[var(--accent)] disabled:opacity-50"
                   >
                     {chip}
@@ -674,7 +698,7 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
                     <button
                       key={chip}
                       type="button"
-                      onClick={() => void submitPrompt(chip, useWebSearch)}
+                      onClick={() => submitPrompt(chip, useWebSearch)}
                       className="rounded-full border border-[var(--border-subtle)] px-2.5 py-1 text-[11px] text-[var(--text-secondary)] transition-colors hover:border-[var(--accent)] hover:text-[var(--accent)]"
                     >
                       {chip}
@@ -686,15 +710,21 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
           )}
 
           {isSending && (
-            <div className="flex items-center justify-between rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-3.5 py-2.5 text-xs text-[var(--text-secondary)]">
-              <span className="flex items-center gap-2">
-                <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--accent)]" />
-                <span>Thinking with {activeModel}…</span>
+            <div
+              id="popup-pending-indicator"
+              className="flex items-center justify-between gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-3.5 py-2.5 text-xs text-[var(--text-secondary)]"
+            >
+              <span className="flex min-w-0 items-center gap-2">
+                <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[var(--accent)]" />
+                <span className="truncate">
+                  Thinking with {requestState?.model || activeModel}… (safe to close)
+                </span>
               </span>
               <button
                 type="button"
-                onClick={() => abortRef.current?.abort()}
-                className="flex items-center gap-1 rounded px-2 py-0.5 text-[11px] font-medium text-[var(--text-secondary)] hover:bg-black/5 hover:text-[var(--text-primary)] dark:hover:bg-white/10"
+                id="popup-stop-btn"
+                onClick={() => onCancelRequest(thread.id)}
+                className="flex shrink-0 items-center gap-1 rounded px-2 py-0.5 text-[11px] font-medium text-[var(--text-secondary)] hover:bg-black/5 hover:text-[var(--text-primary)] dark:hover:bg-white/10"
               >
                 <Square className="h-2.5 w-2.5 fill-current" />
                 Stop
@@ -705,7 +735,7 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
           <div ref={messagesEndRef} />
         </div>
 
-        {/* Inline Error / Rate-Limit Banner (preserves unsent text + Retry / Switch Model) */}
+        {/* Inline Error / Rate-Limit Banner (persists on threadId so reopening offers one-tap Retry) */}
         {errorState && (
           <div
             id="popup-error-banner"
@@ -715,11 +745,11 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
             <div className="flex items-start justify-between gap-2">
               <div className="flex items-start gap-2">
                 <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
-                <p className="leading-snug">{errorState.message}</p>
+                <p className="leading-snug">{errorState.errorMessage}</p>
               </div>
               <button
                 type="button"
-                onClick={() => setErrorState(null)}
+                onClick={() => onDismissError(thread.id)}
                 className="rounded p-0.5 opacity-70 hover:opacity-100"
                 aria-label="Dismiss error"
               >
@@ -728,7 +758,7 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
             </div>
 
             <div className="mt-2 flex flex-wrap items-center gap-1.5">
-              {errorState.code === 'missing_key' || errorState.code === 'auth' ? (
+              {errorState.errorCode === 'missing_key' || errorState.errorCode === 'auth' ? (
                 <button
                   type="button"
                   onClick={onOpenSettings}
@@ -743,9 +773,9 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
                     type="button"
                     id="popup-retry-btn"
                     onClick={() =>
-                      void submitPrompt(
-                        inputText.trim() || errorState.failedText,
-                        errorState.failedWebSearch
+                      submitPrompt(
+                        inputText.trim() || errorState.promptText,
+                        errorState.useWebSearch
                       )
                     }
                     className="inline-flex items-center gap-1 rounded-md bg-amber-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-amber-700"
@@ -828,7 +858,7 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
                   type="button"
                   id="chat-send-btn"
                   disabled={isSending || !inputText.trim()}
-                  onClick={() => void submitPrompt(inputText, useWebSearch)}
+                  onClick={() => submitPrompt(inputText, useWebSearch)}
                   className="inline-flex h-7 w-7 items-center justify-center rounded-lg bg-[#0f766e] text-white transition-colors hover:bg-[#0d645d] disabled:cursor-not-allowed disabled:opacity-40"
                   aria-label="Send message"
                 >

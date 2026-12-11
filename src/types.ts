@@ -119,3 +119,18 @@ export interface SavedPdfSummary {
   createdAt: number;
   threadCount: number;
 }
+
+export interface ThreadRequestState {
+  threadId: string;
+  pdfFingerprint: string;
+  pageNumber: number;
+  excerpt: string;
+  status: 'pending' | 'error';
+  startedAt: number;
+  model: string;
+  promptText: string;
+  useWebSearch: boolean;
+  errorMessage?: string;
+  errorCode?: string;
+}
+
