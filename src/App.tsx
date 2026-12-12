@@ -1,10 +1,13 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { User } from '@supabase/supabase-js';
 import {
   AlertTriangle,
   BookMarked,
   BookOpen,
   ChevronLeft,
   ChevronRight,
+  Cloud,
+  CloudOff,
   Download,
   FileUp,
   Highlighter,
@@ -26,11 +29,27 @@ import {
   ZoomOut,
 } from 'lucide-react';
 import { ChatPopup } from './components/ChatPopup';
+import { CloudSyncModal } from './components/CloudSyncModal';
 import { LibraryModal, SavedPdfList } from './components/LibraryModal';
 import type { AnchorBox } from './components/PdfPage';
 import { PdfViewer, type PdfViewerHandle } from './components/PdfViewer';
 import { SettingsModal } from './components/SettingsModal';
 import { ThreadsSidebar } from './components/ThreadsSidebar';
+import {
+  deletePdfInCloud,
+  getCurrentCloudUser,
+  performFullCloudSync,
+  pushPdfReadingStateToCloud,
+  pushPdfToCloud,
+  pushThreadToCloud,
+  signInWithEmail,
+  signOutCloud,
+  signUpWithEmail,
+  softDeleteThreadInCloud,
+  subscribeToCloudAuth,
+  type CloudSyncStatus,
+  type CloudSyncSummary,
+} from './lib/cloudSync';
 import {
   buildStudyContext,
   createPdfContextCache,
@@ -65,6 +84,7 @@ import {
 } from './lib/pdf';
 import { formatUserMessagePreview, MAX_PRESETS_PER_MESSAGE } from './lib/presets';
 import { getActiveModelId, loadSettings, saveSettings } from './lib/settings';
+import { getSupabaseConfigStatus } from './lib/supabase';
 import type {
   AppSettings,
   AutoSendMode,
@@ -140,13 +160,25 @@ export function App() {
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [toast, setToast] = useState<AppToast | null>(null);
   const [isCompactToolbar, setIsCompactToolbar] = useState<boolean>(() =>
-    typeof window !== 'undefined' ? window.innerWidth < 1360 : false
+    typeof window !== 'undefined' ? window.innerWidth < 1420 : false
   );
 
   // Global background AI request queue & unread notifications (survives popup close/page navigation)
   const [requestStates, setRequestStates] = useState<Record<string, ThreadRequestState>>({});
   const [unreadThreadIds, setUnreadThreadIds] = useState<Set<string>>(() => new Set());
   const [isPendingPopoverOpen, setIsPendingPopoverOpen] = useState(false);
+
+  // Supabase Cloud Sync state (optional; always surfaces UI even if env vars are missing)
+  const supabaseConfig = useMemo(() => getSupabaseConfigStatus(), []);
+  const [cloudUser, setCloudUser] = useState<User | null>(null);
+  const [isCloudAuthLoading, setIsCloudAuthLoading] = useState<boolean>(
+    () => getSupabaseConfigStatus().isConfigured
+  );
+  const [isCloudSyncOpen, setIsCloudSyncOpen] = useState(false);
+  const [cloudSyncStatus, setCloudSyncStatus] = useState<CloudSyncStatus>('idle');
+  const [lastCloudSyncSummary, setLastCloudSyncSummary] = useState<CloudSyncSummary | null>(null);
+  const [cloudSyncError, setCloudSyncError] = useState<string | null>(null);
+  const cloudSyncInFlightRef = useRef(false);
 
   const viewerRef = useRef<PdfViewerHandle | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -200,12 +232,12 @@ export function App() {
     return () => window.removeEventListener('beforeunload', handleBeforeUnload);
   }, [pendingThreadIds.size]);
 
-  // Move Topic pill & Swipe input toggle into a dedicated full-width sub-bar below 1360px (iPad / tablet / compact desktop)
+  // Move Topic pill & Swipe input toggle into a dedicated full-width sub-bar below 1420px (iPad / tablet / compact desktop)
   useEffect(() => {
     const mq =
-      typeof window.matchMedia === 'function' ? window.matchMedia('(max-width: 1359px)') : null;
+      typeof window.matchMedia === 'function' ? window.matchMedia('(max-width: 1419px)') : null;
     const syncBreakpoint = () => {
-      setIsCompactToolbar(window.innerWidth < 1360);
+      setIsCompactToolbar(window.innerWidth < 1420);
     };
     mq?.addEventListener('change', syncBreakpoint);
     window.addEventListener('resize', syncBreakpoint);
@@ -242,6 +274,147 @@ export function App() {
       // Ignore transient IndexedDB read errors
     }
   }, []);
+
+  const handleSyncNow = useCallback(
+    async (options?: { silent?: boolean }) => {
+      if (cloudSyncInFlightRef.current) return;
+      cloudSyncInFlightRef.current = true;
+      setCloudSyncStatus('syncing');
+      setCloudSyncError(null);
+      try {
+        const summary = await performFullCloudSync();
+        setLastCloudSyncSummary(summary);
+        setCloudSyncStatus('synced');
+
+        // Refresh active PDF threads and Saved Library after pulling cloud updates
+        const activePdf = pdfStateRef.current;
+        if (activePdf) {
+          const refreshedThreads = await getThreadsForPdf(activePdf.fingerprint);
+          setThreads(refreshedThreads);
+        }
+        await refreshSavedPdfs();
+
+        if (!options?.silent) {
+          const threadUpdates = summary.pushedThreads + summary.pulledThreads;
+          const pdfUpdates = summary.pushedPdfs + summary.pulledPdfs;
+          showToast(
+            threadUpdates + pdfUpdates > 0
+              ? `Cloud Sync complete (${threadUpdates} thread, ${pdfUpdates} PDF update${
+                  threadUpdates + pdfUpdates === 1 ? '' : 's'
+                }).`
+              : 'Cloud Sync complete — already up to date.'
+          );
+        }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Cloud sync failed.';
+        setCloudSyncError(msg);
+        setCloudSyncStatus('error');
+        if (!options?.silent) {
+          showToast(`Cloud Sync error: ${msg}`);
+        }
+      } finally {
+        cloudSyncInFlightRef.current = false;
+      }
+    },
+    [refreshSavedPdfs, showToast]
+  );
+
+  // Hydrate Supabase auth session on startup and subscribe to auth changes
+  useEffect(() => {
+    if (!supabaseConfig.isConfigured) return;
+    let cancelled = false;
+
+    void getCurrentCloudUser().then((user) => {
+      if (cancelled) return;
+      setCloudUser(user);
+      setIsCloudAuthLoading(false);
+      if (user) {
+        void handleSyncNow({ silent: true });
+      }
+    });
+
+    const unsubscribe = subscribeToCloudAuth((user) => {
+      if (cancelled) return;
+      setCloudUser(user);
+      setIsCloudAuthLoading(false);
+      if (user) {
+        void handleSyncNow({ silent: true });
+      } else {
+        setCloudSyncStatus('idle');
+        setLastCloudSyncSummary(null);
+        setCloudSyncError(null);
+      }
+    });
+
+    return () => {
+      cancelled = true;
+      unsubscribe();
+    };
+  }, [supabaseConfig.isConfigured, handleSyncNow]);
+
+  const handleCloudSignIn = useCallback(
+    async (email: string, password: string) => {
+      const res = await signInWithEmail(email, password);
+      if (!res.error && res.user) {
+        setCloudUser(res.user);
+        void handleSyncNow({ silent: false });
+      }
+      return { error: res.error };
+    },
+    [handleSyncNow]
+  );
+
+  const handleCloudSignUp = useCallback(
+    async (email: string, password: string) => {
+      const res = await signUpWithEmail(email, password);
+      if (!res.error && res.user) {
+        setCloudUser(res.user);
+        void handleSyncNow({ silent: false });
+      }
+      return { needsConfirmation: res.needsConfirmation, error: res.error };
+    },
+    [handleSyncNow]
+  );
+
+  const handleCloudSignOut = useCallback(async () => {
+    const res = await signOutCloud();
+    if (res.error) {
+      showToast(`Sign out failed: ${res.error}`);
+      return;
+    }
+    setCloudUser(null);
+    setCloudSyncStatus('idle');
+    setLastCloudSyncSummary(null);
+    setCloudSyncError(null);
+    showToast('Signed out of Cloud Sync.');
+  }, [showToast]);
+
+  const cloudSyncPanelProps = useMemo(
+    () => ({
+      configStatus: supabaseConfig,
+      userEmail: cloudUser?.email ?? null,
+      isAuthLoading: isCloudAuthLoading,
+      syncStatus: cloudSyncStatus,
+      lastSyncSummary: lastCloudSyncSummary,
+      syncError: cloudSyncError,
+      onSignIn: handleCloudSignIn,
+      onSignUp: handleCloudSignUp,
+      onSignOut: handleCloudSignOut,
+      onSyncNow: () => handleSyncNow({ silent: false }),
+    }),
+    [
+      supabaseConfig,
+      cloudUser,
+      isCloudAuthLoading,
+      cloudSyncStatus,
+      lastCloudSyncSummary,
+      cloudSyncError,
+      handleCloudSignIn,
+      handleCloudSignUp,
+      handleCloudSignOut,
+      handleSyncNow,
+    ]
+  );
 
   // Apply light/dark theme class on <html>
   useEffect(() => {
@@ -383,7 +556,7 @@ export function App() {
           showReconnectToast: true,
         });
 
-        const saveResult = await savePdfRecord({
+        const pdfRecordToSave = {
           pdfFingerprint: fingerprint,
           name: file.name,
           size: file.size,
@@ -392,7 +565,9 @@ export function App() {
           lastZoom: restoreZoom,
           lastOpenedAt: now,
           createdAt: existingRecord?.createdAt ?? now,
-        });
+        };
+        const saveResult = await savePdfRecord(pdfRecordToSave);
+        void pushPdfToCloud(pdfRecordToSave, { uploadBinary: true });
 
         if (saveResult.saved) {
           setLastOpenedPdfFingerprint(fingerprint);
@@ -504,13 +679,18 @@ export function App() {
         lastPage: currentPage,
         lastZoom: nextZoom,
       });
-    }, 250);
+      void pushPdfReadingStateToCloud(fp, {
+        lastPage: currentPage,
+        lastZoom: nextZoom,
+      });
+    }, 450);
     return () => window.clearTimeout(timer);
   }, [pdfState, currentPage, fitWidthMode, manualScale]);
 
   const handleDeleteSavedPdf = useCallback(
     async (fingerprint: string, deleteThreads: boolean) => {
       await deleteStoredPdf(fingerprint, { deleteThreads });
+      void deletePdfInCloud(fingerprint, deleteThreads);
       if (pdfState?.fingerprint === fingerprint && deleteThreads) {
         setThreads([]);
         setActiveThreadId(null);
@@ -624,6 +804,7 @@ export function App() {
       setOverlappingThreadIds([]);
       setPopupAnchor(anchor);
       await dbSaveThread(newThread);
+      void pushThreadToCloud(newThread);
       void refreshSavedPdfs();
 
       // Optional Auto-send on brand-new highlight only (never on reopened threads)
@@ -665,6 +846,7 @@ export function App() {
       setOverlappingThreadIds([]);
       setPopupAnchor(anchor);
       await dbSaveThread(newThread);
+      void pushThreadToCloud(newThread);
       void refreshSavedPdfs();
 
       // Optional Auto-send on brand-new box crop only (never on reopened threads)
@@ -785,6 +967,7 @@ export function App() {
         setPopupAnchor(null);
       }
       await dbDeleteThread(threadId);
+      void softDeleteThreadInCloud(threadId);
       void refreshSavedPdfs();
       showToast('Highlight thread deleted.');
     },
@@ -938,6 +1121,7 @@ export function App() {
         try {
           if (!isRetryingLastUserTurn) {
             await dbSaveThread(threadWithUserMsg);
+            void pushThreadToCloud(threadWithUserMsg);
           }
 
           const studyContext = await buildStudyContext({
@@ -993,8 +1177,9 @@ export function App() {
             contextSnapshot: snapshot,
           };
 
-          // 3. Persist assistant reply directly into IndexedDB regardless of open popup/page
+          // 3. Persist assistant reply directly into IndexedDB + trigger background cloud sync
           await dbSaveThread(updatedThread);
+          void pushThreadToCloud(updatedThread);
 
           if (pdfStateRef.current?.fingerprint === updatedThread.pdfFingerprint) {
             setThreads((prev) => prev.map((t) => (t.id === threadId ? updatedThread : t)));
@@ -1643,7 +1828,7 @@ export function App() {
                   }`}
                 >
                   <Maximize2 className="h-3 w-3 shrink-0" />
-                  <span className="hidden md:inline">Fit</span>
+                  <span className="hidden lg:inline">Fit</span>
                 </button>
               </div>
 
@@ -1705,7 +1890,7 @@ export function App() {
             </div>
           )}
 
-          {/* Right: Pending Pill (>= 1100px) + Open PDF + Export/Import + Theme + Settings */}
+          {/* Right: Pending Pill (>= 1360px) + Open PDF + Export/Import + Theme + Cloud Sync + Settings */}
           <div className="flex shrink-0 items-center gap-1">
             {!isCompactToolbar && renderPendingPill('right')}
             {pdfState && (
@@ -1724,7 +1909,7 @@ export function App() {
               id="toolbar-export-btn"
               onClick={() => void handleExportBackup()}
               title="Export All Threads (.json)"
-              className="hidden shrink-0 rounded-lg p-1.5 text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)] sm:inline-flex"
+              className="hidden shrink-0 rounded-lg p-1.5 text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)] 2xl:inline-flex"
             >
               <Download className="h-4 w-4" />
             </button>
@@ -1733,7 +1918,7 @@ export function App() {
               id="toolbar-import-btn"
               onClick={() => toolbarImportRef.current?.click()}
               title="Import / Merge Threads (.json)"
-              className="hidden shrink-0 rounded-lg p-1.5 text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)] sm:inline-flex"
+              className="hidden shrink-0 rounded-lg p-1.5 text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)] 2xl:inline-flex"
             >
               <Upload className="h-4 w-4" />
             </button>
@@ -1756,13 +1941,59 @@ export function App() {
             </button>
             <button
               type="button"
+              id="toolbar-cloud-sync-btn"
+              onClick={() => setIsCloudSyncOpen(true)}
+              title={
+                !supabaseConfig.isConfigured
+                  ? 'Cloud Sync (click to view Supabase configuration status)'
+                  : cloudUser?.email
+                    ? `Cloud Sync signed in as ${cloudUser.email}`
+                    : 'Sign in to Supabase Cloud Sync'
+              }
+              className={`relative inline-flex shrink-0 items-center gap-1.5 rounded-lg border px-2 py-1.5 text-xs font-medium whitespace-nowrap transition-colors lg:px-2.5 ${
+                cloudUser
+                  ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 hover:bg-emerald-500/15 dark:text-emerald-300'
+                  : !supabaseConfig.isConfigured
+                    ? 'border-[var(--border-subtle)] bg-[var(--bg-subtle)] text-[var(--text-secondary)] hover:border-[var(--accent)] hover:text-[var(--text-primary)]'
+                    : 'border-[var(--border-subtle)] bg-[var(--bg-subtle)] text-[var(--text-primary)] hover:border-[var(--accent)]'
+              }`}
+            >
+              {cloudSyncStatus === 'syncing' ? (
+                <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
+              ) : !supabaseConfig.isConfigured ? (
+                <CloudOff className="h-3.5 w-3.5 shrink-0 opacity-75" />
+              ) : (
+                <Cloud className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />
+              )}
+              {pdfState ? (
+                <>
+                  <span className="hidden md:inline lg:hidden">Sync</span>
+                  <span className="hidden lg:inline">Cloud Sync</span>
+                </>
+              ) : (
+                <span>Cloud Sync</span>
+              )}
+              {cloudUser ? (
+                <span
+                  className="h-2 w-2 shrink-0 rounded-full bg-emerald-500"
+                  aria-label="Cloud Sync signed in"
+                />
+              ) : !supabaseConfig.isConfigured || cloudSyncStatus === 'error' ? (
+                <span
+                  className="h-2 w-2 shrink-0 rounded-full bg-amber-500"
+                  aria-label="Cloud Sync needs attention"
+                />
+              ) : null}
+            </button>
+            <button
+              type="button"
               id="open-settings-btn"
               onClick={() => setIsSettingsOpen(true)}
               title="Gemini API Key, Model & Backup Settings"
               className="relative inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-2 py-1.5 text-xs font-medium whitespace-nowrap text-[var(--text-primary)] transition-colors hover:border-[var(--accent)] lg:px-2.5"
             >
               <Settings className="h-3.5 w-3.5 shrink-0" />
-              <span className="hidden lg:inline">Settings</span>
+              <span className="hidden xl:inline">Settings</span>
               {!settings.apiKey.trim() && (
                 <span
                   className="h-2 w-2 shrink-0 rounded-full bg-amber-500"
@@ -1773,7 +2004,7 @@ export function App() {
           </div>
         </header>
 
-        {/* Secondary slim Topic & Swipe-Input Sub-Bar on iPad / Tablet / Mobile (< 1100px) */}
+        {/* Secondary slim Topic & Swipe-Input Sub-Bar on iPad / Tablet / Mobile (< 1360px) */}
         {pdfState && isCompactToolbar && (
           <div
             id="toolbar-topic-subbar"
@@ -1922,6 +2153,16 @@ export function App() {
                 <div className="mt-5 flex flex-wrap items-center justify-center gap-3 text-xs text-[var(--text-muted)]">
                   <button
                     type="button"
+                    id="home-cloud-sync-link"
+                    onClick={() => setIsCloudSyncOpen(true)}
+                    className="inline-flex items-center gap-1 font-medium text-[var(--accent)] underline underline-offset-2 hover:opacity-80"
+                  >
+                    <Cloud className="h-3.5 w-3.5" />
+                    <span>{cloudUser?.email ? `Cloud Sync (${cloudUser.email})` : 'Cloud Sync / Sign In'}</span>
+                  </button>
+                  <span>·</span>
+                  <button
+                    type="button"
                     onClick={() => setIsSettingsOpen(true)}
                     className="font-medium text-[var(--accent)] underline underline-offset-2 hover:opacity-80"
                   >
@@ -1947,16 +2188,29 @@ export function App() {
                   aria-label="Saved PDFs Library"
                   className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5 shadow-sm"
                 >
-                  <div className="mb-3 flex items-center justify-between gap-2">
+                  <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
                     <div className="flex items-center gap-2">
                       <BookMarked className="h-4 w-4 text-[var(--accent)]" />
                       <h2 className="text-sm font-semibold text-[var(--text-primary)]">
                         Saved PDFs
                       </h2>
+                      <span className="text-[11px] text-[var(--text-muted)]">
+                        ({savedPdfs.length} local)
+                      </span>
                     </div>
-                    <span className="text-[11px] text-[var(--text-muted)]">
-                      {savedPdfs.length} stored locally
-                    </span>
+                    <button
+                      type="button"
+                      id="home-library-cloud-sync-btn"
+                      onClick={() => setIsCloudSyncOpen(true)}
+                      className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors ${
+                        cloudUser
+                          ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 hover:bg-emerald-500/15 dark:text-emerald-300'
+                          : 'border-[var(--border-strong)] bg-[var(--bg-subtle)] text-[var(--text-primary)] hover:border-[var(--accent)] hover:text-[var(--accent)]'
+                      }`}
+                    >
+                      <Cloud className="h-3.5 w-3.5" />
+                      <span>Cloud Sync</span>
+                    </button>
                   </div>
                   <SavedPdfList
                     pdfs={savedPdfs}
@@ -2047,16 +2301,27 @@ export function App() {
         pdfs={savedPdfs}
         activeFingerprint={pdfState?.fingerprint ?? null}
         isLoadingPdf={isLoadingPdf}
+        cloudUserEmail={cloudUser?.email ?? null}
+        cloudSyncStatus={cloudSyncStatus}
+        onOpenCloudSync={() => setIsCloudSyncOpen(true)}
         onClose={() => setIsLibraryOpen(false)}
         onOpenSavedPdf={(fp) => void openSavedPdfByFingerprint(fp)}
         onDeleteSavedPdf={handleDeleteSavedPdf}
         onUploadNewPdf={() => fileInputRef.current?.click()}
       />
 
+      {/* Cloud Sync Modal */}
+      <CloudSyncModal
+        isOpen={isCloudSyncOpen}
+        onClose={() => setIsCloudSyncOpen(false)}
+        {...cloudSyncPanelProps}
+      />
+
       {/* Settings Modal */}
       <SettingsModal
         isOpen={isSettingsOpen}
         settings={settings}
+        cloudSync={cloudSyncPanelProps}
         onUpdateSettings={setSettings}
         onClose={() => setIsSettingsOpen(false)}
         onExportBackup={handleExportBackup}

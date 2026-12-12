@@ -271,7 +271,7 @@ function isValidThread(candidate: unknown): candidate is HighlightThread {
   );
 }
 
-function mergeMessages(
+export function mergeThreadMessages(
   existing: ChatMessage[],
   incoming: ChatMessage[]
 ): { merged: ChatMessage[]; changed: boolean } {
@@ -293,6 +293,69 @@ function mergeMessages(
   }
   const merged = Array.from(byId.values()).sort((a, b) => a.timestamp - b.timestamp);
   return { merged, changed };
+}
+
+/**
+ * Merges a single incoming HighlightThread into IndexedDB without losing messages.
+ * Returns the merged record and whether local storage or remote needs updating.
+ */
+export async function mergeIncomingThread(incoming: HighlightThread): Promise<{
+  thread: HighlightThread;
+  localChanged: boolean;
+  remoteMissingData: boolean;
+}> {
+  const db = await getDb();
+  const existing = await db.get('threads', incoming.id);
+
+  if (!existing) {
+    const normalized: HighlightThread = {
+      ...incoming,
+      rects: Array.isArray(incoming.rects) ? incoming.rects : [],
+      box: incoming.box ?? null,
+      selectedText: typeof incoming.selectedText === 'string' ? incoming.selectedText : '',
+      cropDataUrl: typeof incoming.cropDataUrl === 'string' ? incoming.cropDataUrl : null,
+      createdAt: typeof incoming.createdAt === 'number' ? incoming.createdAt : Date.now(),
+      updatedAt: typeof incoming.updatedAt === 'number' ? incoming.updatedAt : Date.now(),
+      messages: Array.isArray(incoming.messages) ? incoming.messages : [],
+    };
+    await db.put('threads', normalized);
+    return { thread: normalized, localChanged: true, remoteMissingData: false };
+  }
+
+  const { merged: mergedMessages, changed: incomingAddedMsgs } = mergeThreadMessages(
+    existing.messages,
+    Array.isArray(incoming.messages) ? incoming.messages : []
+  );
+  const incomingMsgIds = new Set((incoming.messages ?? []).map((m) => m.id));
+  const localHasExtraMsgs = mergedMessages.some((m) => !incomingMsgIds.has(m.id));
+  const newerUpdatedAt = Math.max(existing.updatedAt, incoming.updatedAt || 0);
+
+  const mergedThread: HighlightThread = {
+    ...existing,
+    selectedText: existing.selectedText || incoming.selectedText || '',
+    cropDataUrl: existing.cropDataUrl || incoming.cropDataUrl || null,
+    contextSnapshot: existing.contextSnapshot ?? incoming.contextSnapshot,
+    updatedAt: newerUpdatedAt,
+    messages: mergedMessages,
+  };
+
+  const localChanged =
+    incomingAddedMsgs ||
+    newerUpdatedAt > existing.updatedAt ||
+    (!existing.cropDataUrl && Boolean(incoming.cropDataUrl)) ||
+    (!existing.selectedText && Boolean(incoming.selectedText)) ||
+    (!existing.contextSnapshot && Boolean(incoming.contextSnapshot));
+
+  if (localChanged) {
+    await db.put('threads', mergedThread);
+  }
+
+  const remoteMissingData =
+    localHasExtraMsgs ||
+    existing.updatedAt > (incoming.updatedAt || 0) ||
+    (!incoming.cropDataUrl && Boolean(existing.cropDataUrl));
+
+  return { thread: mergedThread, localChanged, remoteMissingData };
 }
 
 /**
@@ -347,7 +410,10 @@ export async function importAndMergeThreads(rawJson: string): Promise<ImportSumm
       });
       added++;
     } else {
-      const { merged: mergedMessages, changed } = mergeMessages(existing.messages, incoming.messages);
+      const { merged: mergedMessages, changed } = mergeThreadMessages(
+        existing.messages,
+        incoming.messages
+      );
       const newerUpdatedAt = Math.max(existing.updatedAt, incoming.updatedAt || 0);
       const needsUpdate =
         changed ||

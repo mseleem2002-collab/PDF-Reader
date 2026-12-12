@@ -1,6 +1,7 @@
 import React, { useRef, useState } from 'react';
 import {
   CheckCircle2,
+  Cloud,
   Download,
   Eye,
   EyeOff,
@@ -18,10 +19,12 @@ import {
 import { fetchAvailableModels, GeminiApiError } from '../lib/gemini';
 import { DEFAULT_SYSTEM_PROMPT, sanitizeApiKey } from '../lib/settings';
 import type { AppSettings, AutoSendMode, ImportSummary, SwipeInputMode } from '../types';
+import { CloudSyncPanel, type CloudSyncPanelProps } from './CloudSyncModal';
 
 interface SettingsModalProps {
   isOpen: boolean;
   settings: AppSettings;
+  cloudSync: Omit<CloudSyncPanelProps, 'idPrefix'>;
   onUpdateSettings: (next: AppSettings) => void;
   onClose: () => void;
   onExportBackup: () => Promise<void>;
@@ -31,6 +34,7 @@ interface SettingsModalProps {
 export const SettingsModal: React.FC<SettingsModalProps> = ({
   isOpen,
   settings,
+  cloudSync,
   onUpdateSettings,
   onClose,
   onExportBackup,
@@ -157,8 +161,17 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
         {/* Modal Body */}
         <div className="flex-1 space-y-5 overflow-y-auto px-5 py-4">
+          {/* Cloud Sync / Account (Always visible, including build-time env diagnostics) */}
+          <section id="settings-cloud-sync-section" className="space-y-2">
+            <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--text-primary)]">
+              <Cloud className="h-3.5 w-3.5 text-[var(--accent)]" />
+              <h3>Cloud Sync / Account</h3>
+            </div>
+            <CloudSyncPanel {...cloudSync} idPrefix="settings-cloud" />
+          </section>
+
           {/* API Key */}
-          <section className="space-y-2">
+          <section className="space-y-2 border-t border-[var(--border-subtle)] pt-4">
             <label
               htmlFor="gemini-api-key-input"
               className="flex items-center gap-1.5 text-xs font-semibold text-[var(--text-primary)]"

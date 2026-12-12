@@ -2,13 +2,16 @@ import React, { useState } from 'react';
 import {
   BookMarked,
   Clock,
+  Cloud,
   FileText,
   FileUp,
   HardDrive,
+  Loader2,
   MessageSquare,
   Trash2,
   X,
 } from 'lucide-react';
+import type { CloudSyncStatus } from '../lib/cloudSync';
 import type { SavedPdfSummary } from '../types';
 
 function formatFileSize(bytes: number): string {
@@ -215,6 +218,9 @@ interface LibraryModalProps {
   pdfs: SavedPdfSummary[];
   activeFingerprint: string | null;
   isLoadingPdf: boolean;
+  cloudUserEmail: string | null;
+  cloudSyncStatus: CloudSyncStatus;
+  onOpenCloudSync: () => void;
   onClose: () => void;
   onOpenSavedPdf: (fingerprint: string) => void;
   onDeleteSavedPdf: (fingerprint: string, deleteThreads: boolean) => Promise<void>;
@@ -226,6 +232,9 @@ export const LibraryModal: React.FC<LibraryModalProps> = ({
   pdfs,
   activeFingerprint,
   isLoadingPdf,
+  cloudUserEmail,
+  cloudSyncStatus,
+  onOpenCloudSync,
   onClose,
   onOpenSavedPdf,
   onDeleteSavedPdf,
@@ -249,36 +258,64 @@ export const LibraryModal: React.FC<LibraryModalProps> = ({
         className="animate-popup-in flex max-h-[88vh] w-full max-w-xl flex-col overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] shadow-2xl"
       >
         {/* Header */}
-        <div className="flex items-center justify-between border-b border-[var(--border-subtle)] px-5 py-4">
-          <div className="flex items-center gap-2.5">
-            <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-[var(--accent-soft)] text-[var(--accent)]">
+        <div className="flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-5 py-4">
+          <div className="flex min-w-0 items-center gap-2.5">
+            <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[var(--accent-soft)] text-[var(--accent)]">
               <BookMarked className="h-4 w-4" />
             </span>
-            <div>
+            <div className="min-w-0">
               <h2
                 id="library-modal-title"
-                className="text-base font-semibold text-[var(--text-primary)]"
+                className="truncate text-base font-semibold text-[var(--text-primary)]"
               >
                 Saved PDF Library
               </h2>
               <p className="flex items-center gap-1.5 text-xs text-[var(--text-muted)]">
-                <HardDrive className="h-3 w-3" />
-                <span>
+                <HardDrive className="h-3 w-3 shrink-0" />
+                <span className="truncate">
                   {pdfs.length} {pdfs.length === 1 ? 'PDF' : 'PDFs'} · {formatFileSize(totalBytes)}{' '}
                   cached in IndexedDB
                 </span>
               </p>
             </div>
           </div>
-          <button
-            type="button"
-            id="library-close-btn"
-            onClick={onClose}
-            aria-label="Close library"
-            className="rounded-lg p-1.5 text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]"
-          >
-            <X className="h-4 w-4" />
-          </button>
+          <div className="flex shrink-0 items-center gap-1.5">
+            <button
+              type="button"
+              id="library-cloud-sync-btn"
+              onClick={() => {
+                onClose();
+                onOpenCloudSync();
+              }}
+              className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium whitespace-nowrap transition-colors ${
+                cloudUserEmail
+                  ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 hover:bg-emerald-500/15 dark:text-emerald-300'
+                  : 'border-[var(--border-strong)] bg-[var(--bg-subtle)] text-[var(--text-primary)] hover:border-[var(--accent)] hover:text-[var(--accent)]'
+              }`}
+            >
+              {cloudSyncStatus === 'syncing' ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Cloud className="h-3.5 w-3.5" />
+              )}
+              <span>{cloudUserEmail ? 'Cloud Sync' : 'Cloud Sync'}</span>
+              {cloudUserEmail && (
+                <span
+                  className="h-1.5 w-1.5 rounded-full bg-emerald-500"
+                  aria-label="Signed in"
+                />
+              )}
+            </button>
+            <button
+              type="button"
+              id="library-close-btn"
+              onClick={onClose}
+              aria-label="Close library"
+              className="rounded-lg p-1.5 text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
         </div>
 
         {/* Body */}
