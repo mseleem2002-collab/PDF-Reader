@@ -375,9 +375,16 @@ export async function sendHighlightMessage(params: SendMessageParams): Promise<S
     });
   }
 
+  const formattingRules =
+    'Formatting rules: Never wrap gene names, proteins, Greek letters, ions, or clinical arrows in $ LaTeX syntax (no $APC$, no $\\beta$, no $\\rightarrow$). Use plain Unicode symbols (α, β, γ, δ, ε, κ, λ, μ, Δ, →, ←, ↔, ↑, ↓, ≥, ≤, ±, ×, ≈, Na⁺, K⁺, Ca²⁺, H⁺, HCO₃⁻) and standard Markdown italics (*APC*, *KRAS*, *TP53*). Reserve $$...$$ strictly for genuine multi-term mathematical equations.';
+
+  const combinedSystemPrompt = systemPrompt.trim()
+    ? `${systemPrompt.trim()}\n\n${formattingRules}`
+    : formattingRules;
+
   const requestBody: Record<string, unknown> = {
     system_instruction: {
-      parts: [{ text: systemPrompt.trim() }],
+      parts: [{ text: combinedSystemPrompt }],
     },
     contents,
   };

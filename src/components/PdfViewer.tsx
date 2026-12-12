@@ -1,4 +1,13 @@
-import React, { useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react';
+import React, {
+  useCallback,
+  useEffect,
+  useImperativeHandle,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
+import { detectTouchDevice } from '../lib/device';
 import { getThreadBoundingBox, type PDFDocumentProxy } from '../lib/pdf';
 import type { HighlightThread, NormalizedRect, SelectionMode, SwipeInputMode } from '../types';
 import { PdfPage, type AnchorBox } from './PdfPage';
@@ -42,6 +51,34 @@ interface PdfViewerProps {
   ) => void;
 }
 
+const PAGE_MARGIN_BOTTOM = 20; // matches `mb-5` on PdfPage
+const SCROLL_TOP_PADDING = 24; // matches `py-6`
+
+interface PageLayoutMetrics {
+  tops: Float64Array;
+  heights: Float64Array;
+  totalHeight: number;
+}
+
+/**
+ * O(log N) binary search to find the 1-indexed page containing `y` inside the scroll container.
+ * Eliminates O(N) DOM layout reads on 1,700+ page textbooks during rapid scrolling.
+ */
+function findPageAtScrollY(metrics: PageLayoutMetrics, y: number, numPages: number): number {
+  if (numPages <= 1) return 1;
+  let lo = 0;
+  let hi = numPages - 1;
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >>> 1;
+    if (metrics.tops[mid] <= y) {
+      lo = mid;
+    } else {
+      hi = mid - 1;
+    }
+  }
+  return lo + 1;
+}
+
 export const PdfViewer = React.forwardRef<PdfViewerHandle, PdfViewerProps>(
   (
     {
@@ -76,25 +113,93 @@ export const PdfViewer = React.forwardRef<PdfViewerHandle, PdfViewerProps>(
     const [activePage, setActivePage] = useState<number>(() =>
       Math.max(1, Math.min(pdfDoc.numPages, Math.floor(initialPage) || 1))
     );
-    const [visiblePages, setVisiblePages] = useState<Set<number>>(() => {
-      const target = Math.max(1, Math.min(pdfDoc.numPages, Math.floor(initialPage) || 1));
-      const pages = new Set<number>();
-      for (let p = Math.max(1, target - 1); p <= Math.min(pdfDoc.numPages, target + 1); p++) {
-        pages.add(p);
-      }
-      return pages;
-    });
+    const [isTouchDevice] = useState<boolean>(() => detectTouchDevice());
 
     const numPages = pdfDoc.numPages;
 
-    // Clear browser text selection whenever leaving Text mode (e.g. entering Swipe or Box mode)
+    // Strict window virtualization: mount ONLY visiblePages ± 1 on touch/iPad, ± 2 on desktop
+    const windowRadius = isTouchDevice ? 1 : 2;
+
+    // Precompute cumulative page top offsets in O(N) typed arrays (only recomputes on zoom/resize, never on scroll)
+    const layoutMetrics = useMemo<PageLayoutMetrics>(() => {
+      const tops = new Float64Array(numPages);
+      const heights = new Float64Array(numPages);
+      let cursor = SCROLL_TOP_PADDING;
+      const defaultH = Math.max(1, Math.round(defaultPageSize.height * scale));
+
+      for (let i = 0; i < numPages; i++) {
+        const measured = pageSizes.get(i + 1);
+        const h = measured ? Math.max(1, Math.round(measured.height * scale)) : defaultH;
+        tops[i] = cursor;
+        heights[i] = h;
+        cursor += h + PAGE_MARGIN_BOTTOM;
+      }
+
+      return {
+        tops,
+        heights,
+        totalHeight: Math.max(cursor + SCROLL_TOP_PADDING, 100),
+      };
+    }, [numPages, scale, defaultPageSize.height, pageSizes]);
+
+    const layoutMetricsRef = useRef(layoutMetrics);
+    const activePageRef = useRef(activePage);
+    const prevLayoutRef = useRef<{ scale: number; metrics: PageLayoutMetrics }>({
+      scale,
+      metrics: layoutMetrics,
+    });
+    const isAdjustingScaleRef = useRef(false);
+
+    useEffect(() => {
+      layoutMetricsRef.current = layoutMetrics;
+    }, [layoutMetrics]);
+
+    useEffect(() => {
+      activePageRef.current = activePage;
+    }, [activePage]);
+
+    // Preserve exact reading page & fractional scroll position whenever scale changes
+    // (zoom in/out, opening/closing/resizing the docked right sidebar in Fit Width mode)
+    useLayoutEffect(() => {
+      const prev = prevLayoutRef.current;
+      prevLayoutRef.current = { scale, metrics: layoutMetrics };
+      layoutMetricsRef.current = layoutMetrics;
+
+      if (Math.abs(prev.scale - scale) < 1e-6) return;
+      const container = scrollContainerRef.current;
+      if (!container || numPages <= 0) return;
+
+      const anchorPage = Math.max(1, Math.min(numPages, activePageRef.current));
+      const oldTop = prev.metrics.tops[anchorPage - 1] ?? SCROLL_TOP_PADDING;
+      const oldHeight = Math.max(1, prev.metrics.heights[anchorPage - 1] ?? 1);
+      const frac = Math.max(
+        0,
+        Math.min(0.95, (container.scrollTop - (oldTop - SCROLL_TOP_PADDING)) / oldHeight)
+      );
+
+      const newTop = layoutMetrics.tops[anchorPage - 1] ?? SCROLL_TOP_PADDING;
+      const newHeight = Math.max(1, layoutMetrics.heights[anchorPage - 1] ?? 1);
+      const nextScrollTop = Math.max(0, Math.round(newTop - SCROLL_TOP_PADDING + frac * newHeight));
+
+      isAdjustingScaleRef.current = true;
+      container.scrollTop = nextScrollTop;
+      const clearId = requestAnimationFrame(() => {
+        isAdjustingScaleRef.current = false;
+      });
+      return () => {
+        cancelAnimationFrame(clearId);
+        isAdjustingScaleRef.current = false;
+      };
+    }, [scale, layoutMetrics, numPages]);
+
+    // Clear browser text selection whenever leaving Text mode
     useEffect(() => {
       if (selectionMode !== 'text') {
         window.getSelection()?.removeAllRanges();
       }
     }, [selectionMode]);
 
-    // Group threads by page for O(1) lookup per page
+    // Pre-index highlights by pageNumber in a memoized Map for O(1) lookup per mounted page
     const threadsByPage = useMemo(() => {
       const map = new Map<number, HighlightThread[]>();
       for (const t of threads) {
@@ -129,67 +234,38 @@ export const PdfViewer = React.forwardRef<PdfViewerHandle, PdfViewerProps>(
       });
     }, []);
 
-    // Observe container width for Fit Width
+    // Observe container width for Fit Width (rAF-throttled so sidebar resize stays silky smooth)
     useEffect(() => {
       const el = scrollContainerRef.current;
       if (!el) return;
+      let rafId = 0;
       const reportWidth = () => {
-        onContainerWidthChange(el.clientWidth);
+        if (rafId) cancelAnimationFrame(rafId);
+        rafId = requestAnimationFrame(() => {
+          rafId = 0;
+          onContainerWidthChange(el.clientWidth);
+        });
       };
-      reportWidth();
+      onContainerWidthChange(el.clientWidth);
       const ro = new ResizeObserver(reportWidth);
       ro.observe(el);
-      return () => ro.disconnect();
+      return () => {
+        if (rafId) cancelAnimationFrame(rafId);
+        ro.disconnect();
+      };
     }, [onContainerWidthChange]);
 
-    // Virtualization: track which pages are near the scroll viewport + detect active page
-    const updateVisibilityAndCurrentPage = useCallback(() => {
+    // O(log N) scroll-position tracker (zero DOM offsetTop loops across 1,700+ pages!)
+    const updateActivePageFromScroll = useCallback(() => {
+      if (isAdjustingScaleRef.current) return;
       const container = scrollContainerRef.current;
-      if (!container) return;
+      if (!container || numPages <= 0) return;
 
-      const viewTop = container.scrollTop;
-      const viewBottom = viewTop + container.clientHeight;
-      const buffer = Math.max(900, container.clientHeight * 1.4);
+      const metrics = layoutMetricsRef.current;
+      const probeY = container.scrollTop + Math.min(container.clientHeight * 0.35, 280);
+      const bestPage = findPageAtScrollY(metrics, probeY, numPages);
 
-      const nextVisible = new Set<number>();
-      let bestPage = 1;
-      let bestOverlap = -1;
-
-      for (let p = 1; p <= numPages; p++) {
-        const el = pageElementsRef.current.get(p);
-        if (!el) continue;
-        const top = el.offsetTop;
-        const bottom = top + el.offsetHeight;
-
-        if (bottom >= viewTop - buffer && top <= viewBottom + buffer) {
-          nextVisible.add(p);
-        }
-
-        const overlap = Math.min(bottom, viewBottom) - Math.max(top, viewTop);
-        if (overlap > bestOverlap) {
-          bestOverlap = overlap;
-          bestPage = p;
-        }
-      }
-
-      if (nextVisible.size === 0 && numPages > 0) {
-        nextVisible.add(bestPage);
-      }
-
-      setVisiblePages((prev) => {
-        if (prev.size === nextVisible.size) {
-          let same = true;
-          for (const p of nextVisible) {
-            if (!prev.has(p)) {
-              same = false;
-              break;
-            }
-          }
-          if (same) return prev;
-        }
-        return nextVisible;
-      });
-
+      activePageRef.current = bestPage;
       setActivePage((prev) => (prev === bestPage ? prev : bestPage));
       onCurrentPageChange(bestPage);
     }, [numPages, onCurrentPageChange]);
@@ -204,22 +280,22 @@ export const PdfViewer = React.forwardRef<PdfViewerHandle, PdfViewerProps>(
 
       let rafId = 0;
       const onScroll = () => {
-        if (rafId) cancelAnimationFrame(rafId);
+        if (isAdjustingScaleRef.current) return;
+        if (rafId) return;
         rafId = requestAnimationFrame(() => {
-          updateVisibilityAndCurrentPage();
+          rafId = 0;
+          updateActivePageFromScroll();
         });
       };
 
-      // Snap cleanly to restored initialPage before calculating visible pages
+      // Snap cleanly to restored initialPage using precomputed O(1) offset
       const initId = requestAnimationFrame(() => {
         const target = initialRestoreTargetRef.current;
-        if (!userScrolledRef.current && target > 1) {
-          const pageEl = pageElementsRef.current.get(target);
-          if (pageEl) {
-            container.scrollTop = Math.max(0, pageEl.offsetTop - 20);
-          }
+        if (!userScrolledRef.current && target > 1 && target <= numPages) {
+          const targetTop = layoutMetricsRef.current.tops[target - 1] ?? 0;
+          container.scrollTop = Math.max(0, targetTop - SCROLL_TOP_PADDING);
         }
-        updateVisibilityAndCurrentPage();
+        updateActivePageFromScroll();
       });
 
       container.addEventListener('wheel', markUserScrolled, { passive: true });
@@ -236,7 +312,7 @@ export const PdfViewer = React.forwardRef<PdfViewerHandle, PdfViewerProps>(
         container.removeEventListener('scroll', onScroll);
         window.removeEventListener('resize', onScroll);
       };
-    }, [updateVisibilityAndCurrentPage, scale, pdfDoc]);
+    }, [updateActivePageFromScroll, pdfDoc, numPages]);
 
     useImperativeHandle(
       ref,
@@ -244,20 +320,18 @@ export const PdfViewer = React.forwardRef<PdfViewerHandle, PdfViewerProps>(
         scrollToPage(pageNumber: number) {
           userScrolledRef.current = true;
           const clamped = Math.max(1, Math.min(numPages, pageNumber));
-          const pageEl = pageElementsRef.current.get(clamped);
-          if (pageEl && scrollContainerRef.current) {
-            const targetTop = Math.max(0, pageEl.offsetTop - 20);
-            scrollContainerRef.current.scrollTo({
+          const container = scrollContainerRef.current;
+          if (container) {
+            const targetTop = Math.max(
+              0,
+              (layoutMetricsRef.current.tops[clamped - 1] ?? SCROLL_TOP_PADDING) -
+                SCROLL_TOP_PADDING
+            );
+            // Jump instantly for huge page leaps (> 8 pages) so 1,700-page jumps never lag mid-animation
+            const isLargeJump = Math.abs(clamped - activePage) > 8;
+            container.scrollTo({
               top: targetTop,
-              behavior: 'smooth',
-            });
-            // Pre-mark nearby pages visible right away so they start rendering immediately
-            setVisiblePages((prev) => {
-              const next = new Set(prev);
-              for (let p = Math.max(1, clamped - 1); p <= Math.min(numPages, clamped + 1); p++) {
-                next.add(p);
-              }
-              return next;
+              behavior: isLargeJump ? 'auto' : 'smooth',
             });
             setActivePage(clamped);
             onCurrentPageChange(clamped);
@@ -285,22 +359,54 @@ export const PdfViewer = React.forwardRef<PdfViewerHandle, PdfViewerProps>(
           return scrollContainerRef.current?.clientWidth ?? 800;
         },
       }),
-      [numPages, onCurrentPageChange]
+      [numPages, activePage, onCurrentPageChange]
     );
 
-    const pageNumbers = useMemo(
-      () => Array.from({ length: numPages }, (_, i) => i + 1),
-      [numPages]
+    // Only mount pages inside [startPage..endPage] (3 pages on touch/iPad, 5 pages on desktop!)
+    const startPage = Math.max(1, activePage - windowRadius);
+    const endPage = Math.min(numPages, activePage + windowRadius);
+
+    const mountedPages = useMemo(() => {
+      const list: number[] = [];
+      for (let p = startPage; p <= endPage; p++) {
+        list.push(p);
+      }
+      return list;
+    }, [startPage, endPage]);
+
+    // Fixed-height virtual spacers represent all off-screen pages in O(1) DOM nodes
+    const topSpacerHeight = Math.max(
+      0,
+      (layoutMetrics.tops[startPage - 1] ?? SCROLL_TOP_PADDING) - SCROLL_TOP_PADDING
+    );
+    const lastMountedBottom =
+      (layoutMetrics.tops[endPage - 1] ?? SCROLL_TOP_PADDING) +
+      (layoutMetrics.heights[endPage - 1] ?? 0) +
+      PAGE_MARGIN_BOTTOM;
+    const bottomSpacerHeight = Math.max(
+      0,
+      layoutMetrics.totalHeight - SCROLL_TOP_PADDING - lastMountedBottom
     );
 
     return (
       <div
         ref={scrollContainerRef}
         id="pdf-scroll-container"
+        data-total-pages={numPages}
+        data-mounted-pages={mountedPages.length}
         className="relative flex-1 overflow-auto px-3 py-6 sm:px-6"
       >
         <div className="mx-auto flex flex-col items-center">
-          {pageNumbers.map((pageNumber) => {
+          {/* Lightweight top virtual placeholder for pages 1..(startPage-1) */}
+          {topSpacerHeight > 0 && (
+            <div
+              aria-hidden="true"
+              data-virtual-spacer="top"
+              style={{ height: `${topSpacerHeight}px`, width: '1px', flexShrink: 0 }}
+            />
+          )}
+
+          {mountedPages.map((pageNumber) => {
             const measured = pageSizes.get(pageNumber) ?? defaultPageSize;
             return (
               <PdfPage
@@ -310,7 +416,7 @@ export const PdfViewer = React.forwardRef<PdfViewerHandle, PdfViewerProps>(
                 scale={scale}
                 baseWidth={measured.width}
                 baseHeight={measured.height}
-                isVisible={visiblePages.has(pageNumber)}
+                isVisible={true}
                 mountTextLayer={Math.abs(pageNumber - activePage) <= 1}
                 selectionMode={selectionMode}
                 swipeInputMode={swipeInputMode}
@@ -326,6 +432,15 @@ export const PdfViewer = React.forwardRef<PdfViewerHandle, PdfViewerProps>(
               />
             );
           })}
+
+          {/* Lightweight bottom virtual placeholder for pages (endPage+1)..numPages */}
+          {bottomSpacerHeight > 0 && (
+            <div
+              aria-hidden="true"
+              data-virtual-spacer="bottom"
+              style={{ height: `${bottomSpacerHeight}px`, width: '1px', flexShrink: 0 }}
+            />
+          )}
         </div>
 
         {/* Isolated child component so selection handle drags NEVER re-render PdfViewer or PdfPage */}

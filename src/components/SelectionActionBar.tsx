@@ -365,7 +365,7 @@ export const SelectionActionBar: React.FC<SelectionActionBarProps> = React.memo(
         onPointerCancel={() => {
           interactingRef.current = false;
         }}
-        className="animate-sheet-in fixed inset-x-3 z-50 mx-auto flex max-w-lg items-center gap-2.5 rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-surface)]/95 px-3 py-2 shadow-[0_14px_36px_rgba(15,23,42,0.3)] backdrop-blur-md"
+        className="animate-sheet-in fixed inset-x-3 z-50 mx-auto flex max-w-lg items-center gap-2.5 rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 py-2 shadow-lg"
         style={{
           bottom: `calc(16px + env(safe-area-inset-bottom, 0px) + ${keyboardOffset}px)`,
         }}

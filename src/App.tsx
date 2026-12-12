@@ -122,6 +122,27 @@ interface AppToast {
   onAction?: () => void;
 }
 
+const CHAT_LAYOUT_STORAGE_KEY = 'marginmd_chat_layout_v1';
+const DEFAULT_CHAT_SIDEBAR_WIDTH = 460;
+
+function loadChatLayoutPref(): { isDocked: boolean; sidebarWidth: number } {
+  try {
+    const raw = localStorage.getItem(CHAT_LAYOUT_STORAGE_KEY);
+    if (!raw) return { isDocked: true, sidebarWidth: DEFAULT_CHAT_SIDEBAR_WIDTH };
+    const parsed = JSON.parse(raw) as { viewMode?: string; sidebarWidth?: number };
+    const isDocked = parsed.viewMode !== 'floating';
+    const sidebarWidth =
+      typeof parsed.sidebarWidth === 'number' &&
+      Number.isFinite(parsed.sidebarWidth) &&
+      parsed.sidebarWidth >= 340
+        ? Math.round(parsed.sidebarWidth)
+        : DEFAULT_CHAT_SIDEBAR_WIDTH;
+    return { isDocked, sidebarWidth };
+  } catch {
+    return { isDocked: true, sidebarWidth: DEFAULT_CHAT_SIDEBAR_WIDTH };
+  }
+}
+
 export function App() {
   const [settings, setSettings] = useState<AppSettings>(() => loadSettings());
   const [pdfState, setPdfState] = useState<LoadedPdfState | null>(null);
@@ -155,7 +176,10 @@ export function App() {
   const [activeThreadId, setActiveThreadId] = useState<string | null>(null);
   const [overlappingThreadIds, setOverlappingThreadIds] = useState<string[]>([]);
   const [popupAnchor, setPopupAnchor] = useState<AnchorBox | null>(null);
-  const [isPopupDocked, setIsPopupDocked] = useState(false);
+  const [isPopupDocked, setIsPopupDocked] = useState<boolean>(() => loadChatLayoutPref().isDocked);
+  const [sidebarWidth, setSidebarWidth] = useState<number>(
+    () => loadChatLayoutPref().sidebarWidth
+  );
   const [isSidebarOpen, setIsSidebarOpen] = useState(false);
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [toast, setToast] = useState<AppToast | null>(null);
@@ -974,21 +998,43 @@ export function App() {
     [activeThreadId, clearUnread, refreshSavedPdfs, showToast]
   );
 
-  // Auto-detect active lesson heading as user scrolls or navigates pages
+  // Persist chat layout mode (sidebar vs opt-in floating) and resizable sidebar width
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      try {
+        localStorage.setItem(
+          CHAT_LAYOUT_STORAGE_KEY,
+          JSON.stringify({
+            viewMode: isPopupDocked ? 'sidebar' : 'floating',
+            sidebarWidth,
+          })
+        );
+      } catch {
+        // Ignore storage quota/privacy errors
+      }
+    }, 180);
+    return () => window.clearTimeout(timer);
+  }, [isPopupDocked, sidebarWidth]);
+
+  // Debounced auto-detect active lesson heading (~420ms after scrolling settles)
+  // Prevents firing hundreds of getTextContent() scans when rapidly scrolling 1,700+ page textbooks
   useEffect(() => {
     if (!pdfState) return;
     let cancelled = false;
-    void detectLessonHeading(
-      pdfState.doc,
-      currentPage,
-      pdfOutlineRef.current,
-      pdfState.name,
-      pdfContextCacheRef.current
-    ).then((heading) => {
-      if (!cancelled) setDetectedTopic(heading);
-    });
+    const timer = window.setTimeout(() => {
+      void detectLessonHeading(
+        pdfState.doc,
+        currentPage,
+        pdfOutlineRef.current,
+        pdfState.name,
+        pdfContextCacheRef.current
+      ).then((heading) => {
+        if (!cancelled) setDetectedTopic(heading);
+      });
+    }, 420);
     return () => {
       cancelled = true;
+      window.clearTimeout(timer);
     };
   }, [pdfState, currentPage]);
 
@@ -2225,7 +2271,7 @@ export function App() {
           </div>
         )}
 
-        {/* Anchored / Docked / Bottom-Sheet Gemini Popup Chat */}
+        {/* Docked Resizable Right Sidebar / Portrait Drawer / Opt-in Floating Popup */}
         {activeThread && (
           <ChatPopup
             key={activeThread.id}
@@ -2237,6 +2283,8 @@ export function App() {
             anchor={popupAnchor}
             settings={settings}
             isDocked={isPopupDocked}
+            sidebarWidth={sidebarWidth}
+            onChangeSidebarWidth={setSidebarWidth}
             onToggleDock={() => setIsPopupDocked((v) => !v)}
             onSwitchThread={(threadId) => {
               clearUnread(threadId);
@@ -2260,7 +2308,7 @@ export function App() {
 
       {/* Drag-and-Drop Overlay */}
       {isDraggingFile && (
-        <div className="pointer-events-none fixed inset-0 z-[60] flex items-center justify-center bg-black/40 backdrop-blur-xs">
+        <div className="pointer-events-none fixed inset-0 z-[60] flex items-center justify-center bg-black/40">
           <div className="rounded-2xl border-2 border-dashed border-[#2dd4bf] bg-[var(--bg-surface)] px-10 py-8 text-center shadow-2xl">
             <FileUp className="mx-auto h-8 w-8 text-[var(--accent)]" />
             <p className="mt-2 text-base font-semibold text-[var(--text-primary)]">

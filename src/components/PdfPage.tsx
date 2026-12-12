@@ -355,10 +355,10 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
       return () => registerPageElement(pageNumber, null);
     }, [pageNumber, registerPageElement]);
 
-    // 1. Render PDF canvas when page is within viewport/buffer
+    // 1. Render PDF canvas when page is mounted & visible; cap DPR and release buffer on cleanup
     useEffect(() => {
+      const canvas = canvasRef.current;
       if (!isVisible) {
-        const canvas = canvasRef.current;
         if (canvas) {
           canvas.width = 0;
           canvas.height = 0;
@@ -383,20 +383,22 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
           }
 
           const viewport = page.getViewport({ scale });
-          const canvas = canvasRef.current;
-          if (!canvas || cancelled) return;
+          const currentCanvas = canvasRef.current;
+          if (!currentCanvas || cancelled) return;
 
-          const outputScale = Math.min(window.devicePixelRatio || 1, 2);
-          canvas.width = Math.floor(viewport.width * outputScale);
-          canvas.height = Math.floor(viewport.height * outputScale);
-          canvas.style.width = `${Math.floor(viewport.width)}px`;
-          canvas.style.height = `${Math.floor(viewport.height)}px`;
+          // Cap DPR at 1.5 on touch/iPad to reduce GPU memory & repaint cost, <= 2 on desktop
+          const maxDpr = detectTouchDevice() ? 1.5 : 2;
+          const outputScale = Math.min(window.devicePixelRatio || 1, maxDpr);
+          currentCanvas.width = Math.floor(viewport.width * outputScale);
+          currentCanvas.height = Math.floor(viewport.height * outputScale);
+          currentCanvas.style.width = `${Math.floor(viewport.width)}px`;
+          currentCanvas.style.height = `${Math.floor(viewport.height)}px`;
 
           const transform =
             outputScale !== 1 ? [outputScale, 0, 0, outputScale, 0, 0] : undefined;
 
           renderTask = page.render({
-            canvas,
+            canvas: currentCanvas,
             viewport,
             transform,
           });
@@ -427,11 +429,21 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
             // ignore
           }
         }
+        // Release GPU backing buffer immediately when unmounting or changing scale
+        if (canvas) {
+          canvas.width = 0;
+          canvas.height = 0;
+        }
       };
     }, [pdfDoc, pageNumber, scale, isVisible, baseWidth, baseHeight, onPageMeasured]);
 
-    // 2. Mount `.textLayer` DOM spans ONLY for visible page(s) within ±1 of active page so Safari
-    //    doesn't hit-test thousands of off-screen spans in large textbooks, and cache normalized word boxes.
+    const selectionModeRef = useRef(selectionMode);
+    useEffect(() => {
+      selectionModeRef.current = selectionMode;
+    }, [selectionMode]);
+
+    // 2. Mount `.textLayer` DOM spans ONLY for visible page(s) within ±1 of active page.
+    //    Do NOT extract Swipe word boxes eagerly during normal scrolling—extract lazily only in Swipe mode!
     useEffect(() => {
       const textDiv = textLayerRef.current;
       if (!isVisible || !mountTextLayer) {
@@ -444,7 +456,7 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
       let cancelled = false;
       let textLayerInstance: { cancel: () => void; render: () => Promise<unknown> } | null = null;
 
-      async function renderTextLayerAndCacheWords() {
+      async function renderTextLayer() {
         try {
           const page = await pdfDoc.getPage(pageNumber);
           if (cancelled) return;
@@ -466,23 +478,26 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
           await textLayerInstance.render();
           if (cancelled) return;
 
-          const pageEl = containerRef.current;
-          if (pageEl) {
-            const extracted = extractWordBoxesFromTextLayer(div, pageEl);
-            if (extracted.length > 0) {
-              wordBoxesRef.current = extracted;
-            } else {
-              const baseVp = page.getViewport({ scale: 1 });
-              wordBoxesRef.current = extractWordBoxesFromTextContent(
-                textContent.items as Array<{
-                  str?: string;
-                  transform?: number[];
-                  width?: number;
-                  height?: number;
-                }>,
-                baseVp.width,
-                baseVp.height
-              );
+          // Only cache Swipe word boxes eagerly if user is already in Swipe mode
+          if (selectionModeRef.current === 'swipe') {
+            const pageEl = containerRef.current;
+            if (pageEl) {
+              const extracted = extractWordBoxesFromTextLayer(div, pageEl);
+              if (extracted.length > 0) {
+                wordBoxesRef.current = extracted;
+              } else {
+                const baseVp = page.getViewport({ scale: 1 });
+                wordBoxesRef.current = extractWordBoxesFromTextContent(
+                  textContent.items as Array<{
+                    str?: string;
+                    transform?: number[];
+                    width?: number;
+                    height?: number;
+                  }>,
+                  baseVp.width,
+                  baseVp.height
+                );
+              }
             }
           }
         } catch (err: unknown) {
@@ -496,7 +511,7 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
         }
       }
 
-      void renderTextLayerAndCacheWords();
+      void renderTextLayer();
 
       return () => {
         cancelled = true;
@@ -509,6 +524,20 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
         }
       };
     }, [pdfDoc, pageNumber, scale, isVisible, mountTextLayer]);
+
+    // 2b. Lazily populate Swipe word-box cache if user toggles into Swipe mode on an already-rendered page
+    useEffect(() => {
+      if (selectionMode !== 'swipe' || !isVisible || !mountTextLayer) return;
+      if (wordBoxesRef.current.length > 0) return;
+      const div = textLayerRef.current;
+      const pageEl = containerRef.current;
+      if (div && pageEl && div.childNodes.length > 0) {
+        const extracted = extractWordBoxesFromTextLayer(div, pageEl);
+        if (extracted.length > 0) {
+          wordBoxesRef.current = extracted;
+        }
+      }
+    }, [selectionMode, isVisible, mountTextLayer]);
 
     // 3. iPadOS Safari non-passive touch listeners:
     //    - In Swipe `pen-only` mode: call preventDefault() ONLY when touchType === 'stylus',
@@ -997,12 +1026,13 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
         onPointerMove={isPenOnlySwipe ? handleSwipePointerMove : undefined}
         onPointerUp={isPenOnlySwipe ? handleSwipePointerUp : undefined}
         onPointerCancel={isPenOnlySwipe ? handleSwipePointerCancel : undefined}
-        className={`pdf-page-container relative mx-auto mb-5 select-none overflow-hidden rounded-[4px] bg-white shadow-[0_2px_12px_rgba(15,23,42,0.10)] ring-1 ring-black/8 dark:shadow-[0_4px_20px_rgba(0,0,0,0.45)] dark:ring-white/10 ${
+        className={`pdf-page-container relative mx-auto mb-5 select-none overflow-hidden rounded-[3px] border border-black/12 bg-white dark:border-white/12 ${
           selectionMode === 'box' ? 'box-mode-active' : ''
         } ${selectionMode === 'swipe' ? 'swipe-mode-active' : ''}`}
         style={{
           width: `${displayWidth}px`,
           height: `${displayHeight}px`,
+          contain: 'layout style',
           touchAction: isPenOnlySwipe ? 'pan-x pan-y pinch-zoom' : undefined,
         }}
       >

@@ -1,11 +1,13 @@
 export const MAX_PRESETS_PER_MESSAGE = 3;
 
 export type PresetId =
-  | 'general_elaboration'
   | 'auto_decide'
+  | 'general_elaboration'
   | 'explain_term'
   | 'link_to_context'
   | 'mechanism'
+  | 'why'
+  | 'summary_figure'
   | 'compare_lookalikes'
   | 'clinical_picture'
   | 'management_impact'
@@ -17,20 +19,15 @@ export interface QuestionPreset {
   label: string;
   heading: string;
   isAuto?: boolean;
+  isDiagram?: boolean;
   highlightInstruction: string;
   quoteInstruction: string;
 }
 
+const SUMMARY_FIGURE_RULES =
+  'Output a clean Mermaid fenced code block (```mermaid) using `flowchart TD` or `flowchart LR` (choose whichever layout fits the pathway, classification tree, or structured summary best). Keep every node label concise and wrapped in double quotes like `A["APC destruction complex"] --> B["Degrades β-catenin"]`. Use plain Unicode symbols (α, β, γ, →, ↑, ↓, ≥, ≤) with NO $ LaTeX and NO unescaped parentheses, square brackets, or curly braces inside node labels. Follow the diagram with a concise 2–3 bullet legend/key takeaway underneath.';
+
 export const QUESTION_PRESETS: readonly QuestionPreset[] = [
-  {
-    id: 'general_elaboration',
-    label: 'General elaboration',
-    heading: 'General Elaboration',
-    highlightInstruction:
-      'Give a clear, thorough general explanation of the highlighted text or region in context—unpack dense textbook phrasing, expand medical abbreviations, and state the core concept and key clinical takeaway.',
-    quoteInstruction:
-      'Give a clear, thorough general explanation of the quoted excerpt from your previous reply in context—unpack dense phrasing, expand medical abbreviations, and state the core concept and key clinical takeaway.',
-  },
   {
     id: 'auto_decide',
     label: 'Auto (AI decides)',
@@ -40,6 +37,15 @@ export const QUESTION_PRESETS: readonly QuestionPreset[] = [
       'Inspect the exact highlighted text or region, the immediate surrounding paragraph, and the lesson topic. Recognize what kind of medical item this is (e.g., drug, gene, syndrome, lab cutoff, clinical sign, table, or diagram), then automatically choose and answer the 2–3 highest-yield clinical and study angles under clear Markdown headings (### Heading) with full teaching depth and zero repetition.',
     quoteInstruction:
       'Inspect the quoted excerpt from your previous reply alongside the original PDF highlight, surrounding paragraph, and lesson topic. Recognize what kind of medical item or concept it represents (e.g., drug, gene, syndrome, lab cutoff, clinical sign, table, or diagram), then automatically choose and answer the 2–3 highest-yield clarifying clinical and study angles under clear Markdown headings (### Heading) with full teaching depth and zero repetition.',
+  },
+  {
+    id: 'general_elaboration',
+    label: 'General elaboration',
+    heading: 'General Elaboration',
+    highlightInstruction:
+      'Give a clear, thorough general explanation of the highlighted text or region in context—unpack dense textbook phrasing, expand medical abbreviations, and state the core concept and key clinical takeaway.',
+    quoteInstruction:
+      'Give a clear, thorough general explanation of the quoted excerpt from your previous reply in context—unpack dense phrasing, expand medical abbreviations, and state the core concept and key clinical takeaway.',
   },
   {
     id: 'explain_term',
@@ -61,12 +67,29 @@ export const QUESTION_PRESETS: readonly QuestionPreset[] = [
   },
   {
     id: 'mechanism',
-    label: 'Mechanism (Why?)',
-    heading: 'Mechanism (Why?)',
+    label: 'Mechanism',
+    heading: 'Mechanism',
     highlightInstruction:
-      'Walk step by step through the underlying pathophysiology or pharmacology explaining why this happens.',
+      'Walk step by step through the underlying molecular, physiological, or pharmacological pathway explaining how this process works.',
     quoteInstruction:
-      'Walk step by step through the underlying pathophysiology or pharmacology explaining why the quoted concept or effect happens.',
+      'Walk step by step through the underlying molecular, physiological, or pharmacological pathway explaining how the quoted concept or process works.',
+  },
+  {
+    id: 'why',
+    label: 'Why?',
+    heading: 'Why? (Clinical Logic)',
+    highlightInstruction:
+      'Explain the clinical and logical rationale: why this happens, why this sign, association, or rule makes sense, and the clear cause-and-effect reasoning behind it.',
+    quoteInstruction:
+      'Explain the clinical and logical rationale behind the quoted excerpt: why it happens, why the association or rule makes sense, and the cause-and-effect reasoning.',
+  },
+  {
+    id: 'summary_figure',
+    label: 'Summary figure',
+    heading: 'Summary Figure',
+    isDiagram: true,
+    highlightInstruction: `Organize and summarize the highlighted text or region into a clean visual diagram (pathway flowchart, classification tree, or structured summary figure). ${SUMMARY_FIGURE_RULES}`,
+    quoteInstruction: `Organize and summarize the quoted excerpt from your previous reply into a clean visual diagram (pathway flowchart, classification tree, or structured summary figure) grounded in the original highlight. ${SUMMARY_FIGURE_RULES}`,
   },
   {
     id: 'compare_lookalikes',
