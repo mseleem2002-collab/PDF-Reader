@@ -19,6 +19,9 @@ export interface ChatMessage {
   groundingSources?: GroundingSource[];
   quotedText?: string;
   presets?: string[];
+  addressedLabel?: string;
+  presetsUsed?: string[];
+  quotedExcerpt?: string;
 }
 
 export type HighlightType = 'text' | 'box';
@@ -71,6 +74,7 @@ export interface HighlightThread {
   createdAt: number;
   updatedAt: number;
   messages: ChatMessage[];
+  deletedMessageIds?: string[];
   contextSnapshot?: ThreadContextSnapshot;
 }
 

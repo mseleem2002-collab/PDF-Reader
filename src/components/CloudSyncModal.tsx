@@ -2,8 +2,13 @@ import React, { useState } from 'react';
 import {
   AlertCircle,
   CheckCircle2,
+  ChevronDown,
+  ChevronRight,
   Cloud,
   CloudOff,
+  Eye,
+  EyeOff,
+  KeyRound,
   Loader2,
   LogIn,
   LogOut,
@@ -29,6 +34,7 @@ export interface CloudSyncPanelProps {
   ) => Promise<{ needsConfirmation: boolean; error: string | null }>;
   onSignOut: () => Promise<void>;
   onSyncNow: () => Promise<void>;
+  onUpdatePassword: (newPassword: string) => Promise<{ error: string | null }>;
 }
 
 function formatSyncTime(ts: number): string {
@@ -51,6 +57,7 @@ export const CloudSyncPanel: React.FC<CloudSyncPanelProps> = ({
   onSignUp,
   onSignOut,
   onSyncNow,
+  onUpdatePassword,
 }) => {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -58,6 +65,52 @@ export const CloudSyncPanel: React.FC<CloudSyncPanelProps> = ({
   const [authFeedback, setAuthFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(
     null
   );
+
+  // Collapsible Change Password state (shown when signed in)
+  const [isChangePasswordOpen, setIsChangePasswordOpen] = useState(false);
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [showNewPassword, setShowNewPassword] = useState(false);
+  const [isUpdatingPassword, setIsUpdatingPassword] = useState(false);
+  const [passwordFeedback, setPasswordFeedback] = useState<{
+    type: 'ok' | 'err';
+    text: string;
+  } | null>(null);
+
+  const handleUpdatePasswordSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setPasswordFeedback(null);
+
+    if (newPassword.length < 6) {
+      setPasswordFeedback({
+        type: 'err',
+        text: 'New password must be at least 6 characters long.',
+      });
+      return;
+    }
+    if (newPassword !== confirmPassword) {
+      setPasswordFeedback({
+        type: 'err',
+        text: 'Passwords do not match. Please confirm your new password.',
+      });
+      return;
+    }
+
+    setIsUpdatingPassword(true);
+    try {
+      const res = await onUpdatePassword(newPassword);
+      if (res.error) {
+        setPasswordFeedback({ type: 'err', text: res.error });
+      } else {
+        setNewPassword('');
+        setConfirmPassword('');
+        setShowNewPassword(false);
+        setPasswordFeedback({ type: 'ok', text: 'Password updated' });
+      }
+    } finally {
+      setIsUpdatingPassword(false);
+    }
+  };
 
   const handleSignInSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -252,6 +305,131 @@ export const CloudSyncPanel: React.FC<CloudSyncPanelProps> = ({
             <LogOut className="h-3.5 w-3.5" />
             <span>Sign Out</span>
           </button>
+        </div>
+
+        {/* Collapsible Change Password Section (Supabase Auth) */}
+        <div className="border-t border-[var(--border-subtle)] pt-2.5">
+          <button
+            type="button"
+            id={`${idPrefix}-change-password-toggle`}
+            data-cloud-change-password-toggle
+            aria-expanded={isChangePasswordOpen}
+            onClick={() => {
+              setIsChangePasswordOpen((v) => !v);
+              setPasswordFeedback(null);
+            }}
+            className="flex w-full items-center justify-between rounded-lg px-1 py-1 text-left text-xs font-medium text-[var(--text-secondary)] transition-colors hover:text-[var(--text-primary)]"
+          >
+            <span className="inline-flex items-center gap-1.5">
+              <KeyRound className="h-3.5 w-3.5 text-[var(--accent)]" />
+              <span>Change password</span>
+            </span>
+            {isChangePasswordOpen ? (
+              <ChevronDown className="h-3.5 w-3.5 opacity-70" />
+            ) : (
+              <ChevronRight className="h-3.5 w-3.5 opacity-70" />
+            )}
+          </button>
+
+          {isChangePasswordOpen && (
+            <form
+              noValidate
+              onSubmit={(e) => void handleUpdatePasswordSubmit(e)}
+              data-cloud-change-password-form
+              className="mt-2 space-y-2.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3"
+            >
+              <div className="space-y-1">
+                <label
+                  htmlFor={`${idPrefix}-new-password-input`}
+                  className="block text-[11px] font-medium text-[var(--text-secondary)]"
+                >
+                  New password
+                </label>
+                <div className="relative">
+                  <input
+                    id={`${idPrefix}-new-password-input`}
+                    data-cloud-new-password
+                    type={showNewPassword ? 'text' : 'password'}
+                    autoComplete="new-password"
+                    minLength={6}
+                    value={newPassword}
+                    onChange={(e) => {
+                      setNewPassword(e.target.value);
+                      if (passwordFeedback) setPasswordFeedback(null);
+                    }}
+                    placeholder="At least 6 characters"
+                    className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-subtle)] py-1.5 pr-9 pl-2.5 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    data-cloud-toggle-new-password
+                    onClick={() => setShowNewPassword((v) => !v)}
+                    aria-label={showNewPassword ? 'Hide password' : 'Show password'}
+                    className="absolute top-1/2 right-1.5 -translate-y-1/2 rounded p-1 text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                  >
+                    {showNewPassword ? (
+                      <EyeOff className="h-3.5 w-3.5" />
+                    ) : (
+                      <Eye className="h-3.5 w-3.5" />
+                    )}
+                  </button>
+                </div>
+              </div>
+
+              <div className="space-y-1">
+                <label
+                  htmlFor={`${idPrefix}-confirm-password-input`}
+                  className="block text-[11px] font-medium text-[var(--text-secondary)]"
+                >
+                  Confirm new password
+                </label>
+                <input
+                  id={`${idPrefix}-confirm-password-input`}
+                  data-cloud-confirm-password
+                  type={showNewPassword ? 'text' : 'password'}
+                  autoComplete="new-password"
+                  value={confirmPassword}
+                  onChange={(e) => {
+                    setConfirmPassword(e.target.value);
+                    if (passwordFeedback) setPasswordFeedback(null);
+                  }}
+                  placeholder="Re-enter new password"
+                  className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-subtle)] px-2.5 py-1.5 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none"
+                />
+              </div>
+
+              {passwordFeedback && (
+                <div
+                  data-cloud-password-feedback={passwordFeedback.type}
+                  className={`flex items-start gap-2 rounded-lg px-2.5 py-2 text-[11px] ${
+                    passwordFeedback.type === 'ok'
+                      ? 'bg-emerald-50 text-emerald-900 dark:bg-emerald-950/40 dark:text-emerald-200'
+                      : 'bg-red-50 text-red-900 dark:bg-red-950/40 dark:text-red-200'
+                  }`}
+                >
+                  {passwordFeedback.type === 'ok' ? (
+                    <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                  ) : (
+                    <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                  )}
+                  <span>{passwordFeedback.text}</span>
+                </div>
+              )}
+
+              <div className="flex items-center justify-end pt-0.5">
+                <button
+                  type="submit"
+                  id={`${idPrefix}-update-password-btn`}
+                  data-cloud-update-password-btn
+                  disabled={isUpdatingPassword || (!newPassword && !confirmPassword)}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-[#0f766e] px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-[#0d645d] disabled:opacity-55"
+                >
+                  {isUpdatingPassword && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                  <span>{isUpdatingPassword ? 'Updating…' : 'Update password'}</span>
+                </button>
+              </div>
+            </form>
+          )}
         </div>
       </div>
     );

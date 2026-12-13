@@ -304,14 +304,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   { id: 'off', label: 'Off', desc: 'Wait for Send' },
                   {
                     id: 'auto_decide',
-                    label: 'Auto (AI decides)',
-                    desc: 'AI picks 2–3 angles',
+                    label: 'Auto',
+                    desc: 'AI picks best angle(s)',
                     sparkle: true,
                   },
                   {
                     id: 'general_elaboration',
-                    label: 'General elaboration',
-                    desc: 'Full plain-English explain',
+                    label: 'Clarify',
+                    desc: 'Unpack exact highlight',
                   },
                 ] as Array<{
                   id: AutoSendMode;

@@ -47,6 +47,7 @@ import {
   signUpWithEmail,
   softDeleteThreadInCloud,
   subscribeToCloudAuth,
+  updateCloudPassword,
   type CloudSyncStatus,
   type CloudSyncSummary,
 } from './lib/cloudSync';
@@ -82,7 +83,12 @@ import {
   pdfjsLib,
   type PDFDocumentProxy,
 } from './lib/pdf';
-import { formatUserMessagePreview, MAX_PRESETS_PER_MESSAGE } from './lib/presets';
+import {
+  formatUserMessagePreview,
+  getPresetLabels,
+  MAX_PRESETS_PER_MESSAGE,
+  sortPresetsChronologically,
+} from './lib/presets';
 import { getActiveModelId, loadSettings, saveSettings } from './lib/settings';
 import { getSupabaseConfigStatus } from './lib/supabase';
 import type {
@@ -120,6 +126,7 @@ interface AppToast {
   message: string;
   actionLabel?: string;
   onAction?: () => void;
+  position?: 'top' | 'bottom';
 }
 
 const CHAT_LAYOUT_STORAGE_KEY = 'marginmd_chat_layout_v1';
@@ -274,12 +281,18 @@ export function App() {
   const showToast = useCallback(
     (
       message: string,
-      options?: { actionLabel?: string; onAction?: () => void; durationMs?: number }
+      options?: {
+        actionLabel?: string;
+        onAction?: () => void;
+        durationMs?: number;
+        position?: 'top' | 'bottom';
+      }
     ) => {
       setToast({
         message,
         actionLabel: options?.actionLabel,
         onAction: options?.onAction,
+        position: options?.position ?? 'top',
       });
       if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
       toastTimerRef.current = window.setTimeout(
@@ -425,6 +438,7 @@ export function App() {
       onSignUp: handleCloudSignUp,
       onSignOut: handleCloudSignOut,
       onSyncNow: () => handleSyncNow({ silent: false }),
+      onUpdatePassword: updateCloudPassword,
     }),
     [
       supabaseConfig,
@@ -998,6 +1012,76 @@ export function App() {
     [activeThreadId, clearUnread, refreshSavedPdfs, showToast]
   );
 
+  const handleDeleteMessage = useCallback(
+    (threadId: string, messageId: string) => {
+      const target = threadsRef.current.find((t) => t.id === threadId);
+      if (!target) return;
+      const msgIndex = target.messages.findIndex((m) => m.id === messageId);
+      if (msgIndex === -1) return;
+
+      const deletedMsg = target.messages[msgIndex];
+      const now = Date.now();
+      const nextDeletedIds = Array.from(
+        new Set([...(target.deletedMessageIds ?? []), messageId])
+      );
+      const updatedThread: HighlightThread = {
+        ...target,
+        updatedAt: now,
+        messages: target.messages.filter((m) => m.id !== messageId),
+        deletedMessageIds: nextDeletedIds,
+      };
+
+      threadsRef.current = threadsRef.current.map((t) =>
+        t.id === threadId ? updatedThread : t
+      );
+      setThreads((prev) => prev.map((t) => (t.id === threadId ? updatedThread : t)));
+
+      void dbSaveThread(updatedThread).then(() => {
+        void pushThreadToCloud(updatedThread);
+      });
+
+      showToast('Message deleted', {
+        actionLabel: 'Undo',
+        durationMs: 6000,
+        position: 'bottom',
+        onAction: () => {
+          void (async () => {
+            const latest =
+              threadsRef.current.find((t) => t.id === threadId) ??
+              (await dbGetThread(threadId));
+            if (!latest) return;
+            if (latest.messages.some((m) => m.id === deletedMsg.id)) return;
+
+            const restoredMessages = [...latest.messages];
+            const insertAt = Math.max(0, Math.min(msgIndex, restoredMessages.length));
+            restoredMessages.splice(insertAt, 0, deletedMsg);
+
+            const remainingDeletedIds = (latest.deletedMessageIds ?? []).filter(
+              (id) => id !== deletedMsg.id
+            );
+            const restoredThread: HighlightThread = {
+              ...latest,
+              updatedAt: Date.now(),
+              messages: restoredMessages,
+              deletedMessageIds:
+                remainingDeletedIds.length > 0 ? remainingDeletedIds : undefined,
+            };
+
+            threadsRef.current = threadsRef.current.map((t) =>
+              t.id === threadId ? restoredThread : t
+            );
+            setThreads((prev) =>
+              prev.map((t) => (t.id === threadId ? restoredThread : t))
+            );
+            await dbSaveThread(restoredThread);
+            void pushThreadToCloud(restoredThread);
+          })();
+        },
+      });
+    },
+    [showToast]
+  );
+
   // Persist chat layout mode (sidebar vs opt-in floating) and resizable sidebar width
   useEffect(() => {
     const timer = window.setTimeout(() => {
@@ -1082,7 +1166,10 @@ export function App() {
       options?: SendMessageOptions
     ) => {
       const trimmed = userText.trim();
-      const presets = (options?.presets ?? []).slice(0, MAX_PRESETS_PER_MESSAGE);
+      const presets = sortPresetsChronologically(options?.presets ?? []).slice(
+        0,
+        MAX_PRESETS_PER_MESSAGE
+      );
       const quotedText = options?.quotedText?.trim() || undefined;
       if (!trimmed && presets.length === 0) return;
       if (activeControllersRef.current.has(threadId)) return;
@@ -1206,6 +1293,9 @@ export function App() {
           // Re-read latest thread from IndexedDB so concurrent updates never clobber data
           const latestFromDb = (await dbGetThread(threadId)) ?? threadWithUserMsg;
           const replyTs = Date.now();
+          const presetLabels = getPresetLabels(presets);
+          const addressedLabel =
+            trimmed || (presetLabels.length > 0 ? presetLabels.join(' · ') : undefined);
           const modelMsg: ChatMessage = {
             id: generateId(),
             role: 'model',
@@ -1214,6 +1304,9 @@ export function App() {
             model: result.model,
             groundingSources:
               result.groundingSources.length > 0 ? result.groundingSources : undefined,
+            ...(addressedLabel ? { addressedLabel } : {}),
+            ...(presets.length > 0 ? { presetsUsed: presets } : {}),
+            ...(quotedText ? { quotedExcerpt: quotedText } : {}),
           };
 
           const updatedThread: HighlightThread = {
@@ -1322,8 +1415,8 @@ export function App() {
         mode === 'off'
           ? 'Auto-send on new highlight: Off'
           : mode === 'general_elaboration'
-            ? 'Auto-send on new highlight: General elaboration'
-            : 'Auto-send on new highlight: Auto (AI decides)';
+            ? 'Auto-send on new highlight: Clarify'
+            : 'Auto-send on new highlight: Auto';
       showToast(label);
     },
     [showToast]
@@ -2296,6 +2389,7 @@ export function App() {
               setPopupAnchor(null);
             }}
             onDeleteThread={(id) => void handleDeleteThread(id)}
+            onDeleteMessage={handleDeleteMessage}
             onSendMessage={handleSendMessage}
             onCancelRequest={handleCancelRequest}
             onDismissError={handleDismissRequestError}
@@ -2318,12 +2412,17 @@ export function App() {
         </div>
       )}
 
-      {/* Compact Interactive Toast Notification (supports "Reply ready — Open" action) */}
+      {/* Compact Interactive Toast Notification (supports "Reply ready — Open" and bottom "Undo" actions) */}
       {toast && (
         <div
           role="status"
           id="app-toast"
-          className="animate-popup-in fixed top-16 left-1/2 z-[65] flex max-w-[92vw] -translate-x-1/2 items-center gap-2.5 rounded-full bg-[#171b20] py-2 pr-3 pl-4 text-xs font-medium text-white shadow-lg dark:bg-[#eaf0f4] dark:text-[#101418]"
+          data-toast-position={toast.position ?? 'top'}
+          className={`animate-popup-in fixed left-1/2 z-[65] flex max-w-[92vw] -translate-x-1/2 items-center gap-2.5 rounded-full bg-[#171b20] py-2 pr-3 pl-4 text-xs font-medium text-white shadow-lg dark:bg-[#eaf0f4] dark:text-[#101418] ${
+            toast.position === 'bottom'
+              ? 'bottom-[max(1.25rem,calc(env(safe-area-inset-bottom)+0.75rem))]'
+              : 'top-16'
+          }`}
         >
           <span className="truncate">{toast.message}</span>
           {toast.actionLabel && toast.onAction && (

@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowDown,
   Check,
   ChevronDown,
   ChevronRight,
@@ -28,10 +29,12 @@ import {
   sortOverlappingThreadsForSwitcher,
   type HighlightHierarchyNode,
 } from '../lib/hierarchy';
+import { resolveCanonicalPresetId } from '../lib/presets';
 import { getActiveModelId } from '../lib/settings';
 import type {
   AppSettings,
   AutoSendMode,
+  ChatMessage,
   HighlightThread,
   SendMessageOptions,
   ThreadContextSnapshot,
@@ -70,6 +73,7 @@ interface ChatPopupProps {
   onSwitchThread?: (threadId: string) => void;
   onClose: () => void;
   onDeleteThread: (threadId: string) => void;
+  onDeleteMessage: (threadId: string, messageId: string) => void;
   onSendMessage: (
     threadId: string,
     text: string,
@@ -150,6 +154,7 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
   onSwitchThread,
   onClose,
   onDeleteThread,
+  onDeleteMessage,
   onSendMessage,
   onCancelRequest,
   onDismissError,
@@ -168,6 +173,7 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [lightboxOpen, setLightboxOpen] = useState(false);
   const [isResizing, setIsResizing] = useState(false);
+  const [deliveredMessageId, setDeliveredMessageId] = useState<string | null>(null);
 
   const [pos, setPos] = useState(() => {
     const w = Math.min(
@@ -192,6 +198,11 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
   const replySelectionRef = useRef<ReplyTextSelection | null>(null);
   const interactingWithQuoteRef = useRef(false);
   const replySelDebounceRef = useRef<number | null>(null);
+  const isNearBottomRef = useRef<boolean>(true);
+  const prevMsgSnapshotRef = useRef<{ count: number; lastId: string | null }>({
+    count: thread.messages.length,
+    lastId: thread.messages[thread.messages.length - 1]?.id ?? null,
+  });
 
   const activeModel = getActiveModelId(settings);
   const isSending = requestState?.status === 'pending';
@@ -206,12 +217,15 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
     return sortOverlappingThreadsForSwitcher(overlappingThreads, hierarchyMap);
   }, [overlappingThreads, hierarchyMap]);
 
-  // Track which preset IDs have already been used in this thread for subtle follow-up dimming
+  // Track which canonical preset IDs have already been used in this thread for subtle follow-up dimming
   const usedPresetIds = useMemo(() => {
     const used = new Set<string>();
     for (const msg of thread.messages) {
       if (msg.role === 'user' && msg.presets) {
-        for (const p of msg.presets) used.add(p);
+        for (const p of msg.presets) {
+          const canonical = resolveCanonicalPresetId(p);
+          used.add(canonical ?? p);
+        }
       }
     }
     return used;
@@ -261,10 +275,74 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
     return () => cancelAnimationFrame(id);
   }, [anchor, isDocked, isSlideOverDrawer]);
 
-  // Auto-scroll chat history to newest message
+  // Preserve reading position on new AI replies:
+  // - Never force-scroll when the user is scrolled up reading earlier messages; show "Reply delivered ↓" pill.
+  // - When already sitting at the bottom waiting, gently scroll ONLY to the start of the new reply.
+  // - Deletions and Undo restores never jump scroll position.
   useEffect(() => {
-    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
-  }, [thread.messages.length, isSending]);
+    const prev = prevMsgSnapshotRef.current;
+    const count = thread.messages.length;
+    const lastMsg = count > 0 ? thread.messages[count - 1] : null;
+    const lastId = lastMsg?.id ?? null;
+
+    prevMsgSnapshotRef.current = { count, lastId };
+
+    if (!lastMsg || count <= prev.count || lastId === prev.lastId) {
+      return;
+    }
+
+    if (lastMsg.role === 'user') {
+      const rafId = requestAnimationFrame(() => {
+        setDeliveredMessageId(null);
+        messagesEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
+      });
+      return () => cancelAnimationFrame(rafId);
+    }
+
+    // Newly delivered assistant reply
+    const wasNearBottom = isNearBottomRef.current;
+    const targetId = lastMsg.id;
+    const rafId = requestAnimationFrame(() => {
+      const container = messagesContainerRef.current;
+      const bubbleEl = container?.querySelector(
+        `[data-assistant-bubble="${CSS.escape(targetId)}"]`
+      ) as HTMLElement | null;
+
+      if (!wasNearBottom) {
+        // User is scrolled up -> preserve exact scroll position and show subtle delivery pill
+        setDeliveredMessageId(targetId);
+        return;
+      }
+
+      // User was waiting at bottom -> gently scroll only to the START of the new reply
+      if (container && bubbleEl) {
+        const containerRect = container.getBoundingClientRect();
+        const bubbleRect = bubbleEl.getBoundingClientRect();
+        const targetTop = Math.max(0, container.scrollTop + (bubbleRect.top - containerRect.top) - 8);
+        container.scrollTo({ top: targetTop, behavior: 'smooth' });
+      }
+      setDeliveredMessageId(null);
+    });
+    return () => cancelAnimationFrame(rafId);
+  }, [thread.messages]);
+
+  const scrollToDeliveredReply = useCallback(() => {
+    const targetId = deliveredMessageId;
+    setDeliveredMessageId(null);
+    if (!targetId) return;
+    const container = messagesContainerRef.current;
+    const bubbleEl = container?.querySelector(
+      `[data-assistant-bubble="${CSS.escape(targetId)}"]`
+    ) as HTMLElement | null;
+    if (container && bubbleEl) {
+      const containerRect = container.getBoundingClientRect();
+      const bubbleRect = bubbleEl.getBoundingClientRect();
+      const targetTop = Math.max(0, container.scrollTop + (bubbleRect.top - containerRect.top) - 8);
+      container.scrollTo({ top: targetTop, behavior: 'smooth' });
+    } else {
+      messagesEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
+    }
+  }, [deliveredMessageId]);
 
   useEffect(() => {
     return () => {
@@ -484,7 +562,7 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
       setQuotedText(null);
       updateReplySelection(null);
       onSendMessage(thread.id, 'Re-explain this in simpler, plain English.', false, {
-        presets: ['simplify_analogy'],
+        presets: ['simplify'],
         quotedText: compactQuote || undefined,
       });
     },
@@ -495,11 +573,21 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
     if (isSending) return;
     onSendMessage(
       thread.id,
-      'Regenerate the Summary figure using ultra-clean Mermaid `flowchart TD` syntax with every node label strictly wrapped in double quotes and zero special characters or LaTeX.',
+      'Regenerate the visual diagram using clean, valid Mermaid syntax (or a simple self-contained SVG with explicit viewBox) with zero LaTeX or unescaped special characters.',
       false,
-      { presets: ['summary_figure'] }
+      { presets: ['diagram'] }
     );
   }, [isSending, thread.id, onSendMessage]);
+
+  const handleDeleteSingleMessage = useCallback(
+    (messageId: string) => {
+      if (deliveredMessageId === messageId) {
+        setDeliveredMessageId(null);
+      }
+      onDeleteMessage(thread.id, messageId);
+    },
+    [deliveredMessageId, onDeleteMessage, thread.id]
+  );
 
   const handleClearQuote = useCallback(() => {
     setQuotedText(null);
@@ -665,8 +753,8 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
                   settings.autoSendOnNewHighlight === 'off'
                     ? 'Auto-send on new highlight: Off (click to configure)'
                     : settings.autoSendOnNewHighlight === 'general_elaboration'
-                      ? 'Auto-send on new highlight: General elaboration'
-                      : 'Auto-send on new highlight: Auto (AI decides)'
+                      ? 'Auto-send on new highlight: Clarify'
+                      : 'Auto-send on new highlight: Auto'
                 }
                 className={`inline-flex items-center gap-0.5 rounded-md px-1.5 py-1 text-[10.5px] font-semibold transition-colors ${
                   settings.autoSendOnNewHighlight !== 'off'
@@ -677,7 +765,7 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
                 <Zap className="h-3 w-3 shrink-0" />
                 {settings.autoSendOnNewHighlight !== 'off' && (
                   <span className="hidden sm:inline">
-                    {settings.autoSendOnNewHighlight === 'auto_decide' ? 'Auto' : 'Gen'}
+                    {settings.autoSendOnNewHighlight === 'auto_decide' ? 'Auto' : 'Clarify'}
                   </span>
                 )}
               </button>
@@ -703,14 +791,14 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
                         { id: 'off', label: 'Off', desc: 'Wait for Send' },
                         {
                           id: 'auto_decide',
-                          label: 'Auto (AI decides)',
-                          desc: 'AI picks 2–3 best angles',
+                          label: 'Auto',
+                          desc: 'AI picks the most useful angle(s)',
                           sparkle: true,
                         },
                         {
                           id: 'general_elaboration',
-                          label: 'General elaboration',
-                          desc: 'Full plain-English explain',
+                          label: 'Clarify',
+                          desc: 'Unpack phrasing & immediate context',
                         },
                       ] as Array<{
                         id: AutoSendMode;
@@ -1024,78 +1112,132 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
           )}
         </div>
 
-        {/* Scrollable Conversation Messages Area (~70%+ of sidebar height) */}
-        <div
-          ref={messagesContainerRef}
-          id="chat-messages-scroll"
-          onScroll={() => {
-            if (!isTouchDevice && replySelectionRef.current) {
-              updateReplySelection(null);
-            }
-          }}
-          className="min-h-0 flex-1 space-y-3 overflow-y-auto px-3.5 py-3"
-        >
-          {thread.messages.length === 0 ? (
-            <div className="flex flex-col items-start gap-2 py-2">
-              {thread.cropDataUrl && !isPreviewExpanded && (
-                <div className="mb-1 w-full overflow-hidden rounded-lg border border-[var(--border-subtle)] bg-white">
-                  <img
-                    src={thread.cropDataUrl}
-                    alt="Cropped PDF region"
-                    className="max-h-36 w-full cursor-zoom-in object-contain"
-                    onClick={() => setLightboxOpen(true)}
-                  />
+        {/* Scrollable Conversation Messages Area (~70%+ of sidebar height) + Floating Delivery Pill */}
+        <div className="relative flex min-h-0 flex-1 flex-col">
+          <div
+            ref={messagesContainerRef}
+            id="chat-messages-scroll"
+            onScroll={() => {
+              const el = messagesContainerRef.current;
+              if (el) {
+                const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+                isNearBottomRef.current = distanceFromBottom <= 80;
+
+                // Auto-dismiss "Reply delivered ↓" pill once user manually scrolls down to the new reply
+                if (deliveredMessageId) {
+                  const targetEl = el.querySelector(
+                    `[data-assistant-bubble="${CSS.escape(deliveredMessageId)}"]`
+                  ) as HTMLElement | null;
+                  if (targetEl) {
+                    const containerRect = el.getBoundingClientRect();
+                    const targetRect = targetEl.getBoundingClientRect();
+                    if (targetRect.top <= containerRect.bottom - 28) {
+                      setDeliveredMessageId(null);
+                    }
+                  } else if (isNearBottomRef.current) {
+                    setDeliveredMessageId(null);
+                  }
+                }
+              }
+              if (!isTouchDevice && replySelectionRef.current) {
+                updateReplySelection(null);
+              }
+            }}
+            className="min-h-0 flex-1 overflow-y-auto"
+          >
+            <div className="space-y-3 px-3.5 py-3">
+              {thread.messages.length === 0 ? (
+                <div className="flex flex-col items-start gap-2 py-2">
+                  {thread.cropDataUrl && !isPreviewExpanded && (
+                    <div className="mb-1 w-full overflow-hidden rounded-lg border border-[var(--border-subtle)] bg-white">
+                      <img
+                        src={thread.cropDataUrl}
+                        alt="Cropped PDF region"
+                        className="max-h-36 w-full cursor-zoom-in object-contain"
+                        onClick={() => setLightboxOpen(true)}
+                      />
+                    </div>
+                  )}
+                  <p className="text-xs leading-relaxed text-[var(--text-secondary)]">
+                    Ask anything about this{' '}
+                    {thread.type === 'box' ? 'diagram/region' : 'passage'}. Gemini receives this
+                    selection, its surrounding context, and{' '}
+                    {activeContext?.pageRangeLabel ?? `Page ${thread.pageNumber}`} lesson context.
+                  </p>
+                  <p className="text-[11px] leading-relaxed text-[var(--text-muted)]">
+                    Pick <strong>Auto</strong>, toggle up to 3 presets (including{' '}
+                    <strong>Diagram</strong> or <strong>Summary figure</strong>), or type your own
+                    question below.
+                  </p>
+                </div>
+              ) : (
+                thread.messages.map((msg, idx) => {
+                  let previousUserMsg: ChatMessage | undefined;
+                  if (msg.role === 'model') {
+                    for (let j = idx - 1; j >= 0; j--) {
+                      if (thread.messages[j].role === 'user') {
+                        previousUserMsg = thread.messages[j];
+                        break;
+                      }
+                    }
+                  }
+                  return (
+                    <ChatMessageBubble
+                      key={msg.id}
+                      msg={msg}
+                      previousUserMsg={previousUserMsg}
+                      activeModel={activeModel}
+                      theme={settings.theme}
+                      isSending={isSending}
+                      onQuickSimpler={handleQuickSimpler}
+                      onRetryDiagram={handleRetryDiagram}
+                      onDeleteMessage={handleDeleteSingleMessage}
+                    />
+                  );
+                })
+              )}
+
+              {isSending && (
+                <div
+                  id="popup-pending-indicator"
+                  className="flex items-center justify-between gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-3.5 py-2.5 text-xs text-[var(--text-secondary)]"
+                >
+                  <span className="flex min-w-0 items-center gap-2">
+                    <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[var(--accent)]" />
+                    <span className="truncate">
+                      Thinking with {requestState?.model || activeModel}… (safe to close)
+                    </span>
+                  </span>
+                  <button
+                    type="button"
+                    id="popup-stop-btn"
+                    onClick={() => onCancelRequest(thread.id)}
+                    className="flex shrink-0 items-center gap-1 rounded px-2 py-0.5 text-[11px] font-medium text-[var(--text-secondary)] hover:bg-black/5 hover:text-[var(--text-primary)] dark:hover:bg-white/10"
+                  >
+                    <Square className="h-2.5 w-2.5 fill-current" />
+                    Stop
+                  </button>
                 </div>
               )}
-              <p className="text-xs leading-relaxed text-[var(--text-secondary)]">
-                Ask anything about this{' '}
-                {thread.type === 'box' ? 'diagram/region' : 'passage'}. Gemini receives this
-                selection, its surrounding context, and{' '}
-                {activeContext?.pageRangeLabel ?? `Page ${thread.pageNumber}`} lesson context.
-              </p>
-              <p className="text-[11px] leading-relaxed text-[var(--text-muted)]">
-                Pick <strong>Auto (AI decides)</strong>, toggle up to 3 presets (including{' '}
-                <strong>Summary figure</strong>), or type your own question below.
-              </p>
-            </div>
-          ) : (
-            thread.messages.map((msg) => (
-              <ChatMessageBubble
-                key={msg.id}
-                msg={msg}
-                activeModel={activeModel}
-                theme={settings.theme}
-                isSending={isSending}
-                onQuickSimpler={handleQuickSimpler}
-                onRetryDiagram={handleRetryDiagram}
-              />
-            ))
-          )}
 
-          {isSending && (
-            <div
-              id="popup-pending-indicator"
-              className="flex items-center justify-between gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-3.5 py-2.5 text-xs text-[var(--text-secondary)]"
-            >
-              <span className="flex min-w-0 items-center gap-2">
-                <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[var(--accent)]" />
-                <span className="truncate">
-                  Thinking with {requestState?.model || activeModel}… (safe to close)
-                </span>
-              </span>
+              <div ref={messagesEndRef} />
+            </div>
+          </div>
+
+          {/* Subtle floating delivery notification when a reply arrives while user is scrolled up */}
+          {deliveredMessageId && (
+            <div className="pointer-events-none absolute inset-x-0 bottom-2.5 z-20 flex justify-center">
               <button
                 type="button"
-                id="popup-stop-btn"
-                onClick={() => onCancelRequest(thread.id)}
-                className="flex shrink-0 items-center gap-1 rounded px-2 py-0.5 text-[11px] font-medium text-[var(--text-secondary)] hover:bg-black/5 hover:text-[var(--text-primary)] dark:hover:bg-white/10"
+                id="reply-delivered-pill"
+                onClick={scrollToDeliveredReply}
+                className="animate-popup-in pointer-events-auto inline-flex items-center gap-1.5 rounded-full bg-[#0f766e] px-3.5 py-1.5 text-xs font-semibold text-white shadow-md ring-1 ring-white/20 transition-colors hover:bg-[#0d645d] active:scale-[0.98]"
               >
-                <Square className="h-2.5 w-2.5 fill-current" />
-                Stop
+                <span>Reply delivered</span>
+                <ArrowDown className="h-3.5 w-3.5" />
               </button>
             </div>
           )}
-
-          <div ref={messagesEndRef} />
         </div>
 
         {/* Desktop (fine pointer): Floating "Ask about this" pill clamped inside panel bounds */}

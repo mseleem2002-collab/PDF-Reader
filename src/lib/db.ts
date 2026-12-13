@@ -273,15 +273,22 @@ function isValidThread(candidate: unknown): candidate is HighlightThread {
 
 export function mergeThreadMessages(
   existing: ChatMessage[],
-  incoming: ChatMessage[]
+  incoming: ChatMessage[],
+  deletedIds?: ReadonlySet<string>
 ): { merged: ChatMessage[]; changed: boolean } {
   const byId = new Map<string, ChatMessage>();
+  let changed = false;
+
   for (const m of existing) {
+    if (deletedIds?.has(m.id)) {
+      changed = true;
+      continue;
+    }
     byId.set(m.id, m);
   }
-  let changed = false;
   for (const m of incoming) {
     if (!m || typeof m.id !== 'string' || typeof m.text !== 'string') continue;
+    if (deletedIds?.has(m.id)) continue;
     const prev = byId.get(m.id);
     if (!prev) {
       byId.set(m.id, m);
@@ -296,8 +303,9 @@ export function mergeThreadMessages(
 }
 
 /**
- * Merges a single incoming HighlightThread into IndexedDB without losing messages.
- * Returns the merged record and whether local storage or remote needs updating.
+ * Merges a single incoming HighlightThread into IndexedDB without losing messages,
+ * while respecting per-message deletion tombstones (`deletedMessageIds`) so deleted
+ * messages never resurrect on reload or cross-device sync.
  */
 export async function mergeIncomingThread(incoming: HighlightThread): Promise<{
   thread: HighlightThread;
@@ -308,6 +316,10 @@ export async function mergeIncomingThread(incoming: HighlightThread): Promise<{
   const existing = await db.get('threads', incoming.id);
 
   if (!existing) {
+    const deletedSet = new Set(Array.isArray(incoming.deletedMessageIds) ? incoming.deletedMessageIds : []);
+    const filteredMessages = (Array.isArray(incoming.messages) ? incoming.messages : []).filter(
+      (m) => !deletedSet.has(m.id)
+    );
     const normalized: HighlightThread = {
       ...incoming,
       rects: Array.isArray(incoming.rects) ? incoming.rects : [],
@@ -316,18 +328,43 @@ export async function mergeIncomingThread(incoming: HighlightThread): Promise<{
       cropDataUrl: typeof incoming.cropDataUrl === 'string' ? incoming.cropDataUrl : null,
       createdAt: typeof incoming.createdAt === 'number' ? incoming.createdAt : Date.now(),
       updatedAt: typeof incoming.updatedAt === 'number' ? incoming.updatedAt : Date.now(),
-      messages: Array.isArray(incoming.messages) ? incoming.messages : [],
+      messages: filteredMessages,
+      ...(deletedSet.size > 0 ? { deletedMessageIds: Array.from(deletedSet) } : {}),
     };
     await db.put('threads', normalized);
     return { thread: normalized, localChanged: true, remoteMissingData: false };
   }
 
-  const { merged: mergedMessages, changed: incomingAddedMsgs } = mergeThreadMessages(
-    existing.messages,
-    Array.isArray(incoming.messages) ? incoming.messages : []
+  const localDeleted = new Set(Array.isArray(existing.deletedMessageIds) ? existing.deletedMessageIds : []);
+  const incomingDeleted = new Set(
+    Array.isArray(incoming.deletedMessageIds) ? incoming.deletedMessageIds : []
   );
-  const incomingMsgIds = new Set((incoming.messages ?? []).map((m) => m.id));
+
+  // If the newer side restored a previously deleted message (via Undo), trust the newer side's
+  // presence; otherwise union deletions so deletes propagate cleanly across devices.
+  const incomingIsNewer = (incoming.updatedAt || 0) > existing.updatedAt;
+  const effectiveDeleted = new Set<string>([...localDeleted, ...incomingDeleted]);
+  if (incomingIsNewer) {
+    for (const m of incoming.messages ?? []) {
+      if (!incomingDeleted.has(m.id)) effectiveDeleted.delete(m.id);
+    }
+  } else {
+    for (const m of existing.messages ?? []) {
+      if (!localDeleted.has(m.id)) effectiveDeleted.delete(m.id);
+    }
+  }
+
+  const { merged: mergedMessages, changed: messagesChanged } = mergeThreadMessages(
+    existing.messages,
+    Array.isArray(incoming.messages) ? incoming.messages : [],
+    effectiveDeleted
+  );
+  const incomingMsgIds = new Set(
+    (incoming.messages ?? []).filter((m) => !effectiveDeleted.has(m.id)).map((m) => m.id)
+  );
   const localHasExtraMsgs = mergedMessages.some((m) => !incomingMsgIds.has(m.id));
+  const localHasExtraDeletes = Array.from(effectiveDeleted).some((id) => !incomingDeleted.has(id));
+  const incomingAddedDeletes = Array.from(effectiveDeleted).some((id) => !localDeleted.has(id));
   const newerUpdatedAt = Math.max(existing.updatedAt, incoming.updatedAt || 0);
 
   const mergedThread: HighlightThread = {
@@ -337,10 +374,14 @@ export async function mergeIncomingThread(incoming: HighlightThread): Promise<{
     contextSnapshot: existing.contextSnapshot ?? incoming.contextSnapshot,
     updatedAt: newerUpdatedAt,
     messages: mergedMessages,
+    ...(effectiveDeleted.size > 0
+      ? { deletedMessageIds: Array.from(effectiveDeleted) }
+      : { deletedMessageIds: undefined }),
   };
 
   const localChanged =
-    incomingAddedMsgs ||
+    messagesChanged ||
+    incomingAddedDeletes ||
     newerUpdatedAt > existing.updatedAt ||
     (!existing.cropDataUrl && Boolean(incoming.cropDataUrl)) ||
     (!existing.selectedText && Boolean(incoming.selectedText)) ||
@@ -352,6 +393,7 @@ export async function mergeIncomingThread(incoming: HighlightThread): Promise<{
 
   const remoteMissingData =
     localHasExtraMsgs ||
+    localHasExtraDeletes ||
     existing.updatedAt > (incoming.updatedAt || 0) ||
     (!incoming.cropDataUrl && Boolean(existing.cropDataUrl));
 

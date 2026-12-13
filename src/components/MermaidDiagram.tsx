@@ -22,10 +22,21 @@ interface MermaidDiagramProps {
 let mermaidRenderQueue: Promise<unknown> = Promise.resolve();
 let mermaidRenderCounter = 0;
 
+function detectDiagramLabel(cleaned: string): string {
+  const firstLine = cleaned.split('\n').find((l) => l.trim().length > 0)?.trim().toLowerCase() ?? '';
+  if (firstLine.startsWith('mindmap')) return 'Mindmap';
+  if (firstLine.startsWith('timeline')) return 'Timeline';
+  if (firstLine.startsWith('statediagram')) return 'State Diagram';
+  if (firstLine.startsWith('sequencediagram')) return 'Sequence Diagram';
+  if (firstLine.startsWith('flowchart') || firstLine.startsWith('graph')) return 'Diagram';
+  return 'Visual Figure';
+}
+
 /**
  * Cleans common LLM Mermaid syntax slips before handing to mermaid.render:
  * - Converts any stray `$...$` LaTeX tokens into plain Unicode (no `*...*` italics inside Mermaid)
- * - Auto-quotes unquoted square-bracket node labels containing parentheses, colons, arrows, or symbols
+ * - Scopes flowchart node auto-quoting strictly to `flowchart` / `graph` diagrams so
+ *   `mindmap`, `timeline`, `stateDiagram-v2`, and `sequenceDiagram` syntax stays 100% intact.
  */
 function sanitizeMermaidCode(raw: string): string {
   let text = raw.replace(/\r\n/g, '\n').trim();
@@ -42,38 +53,46 @@ function sanitizeMermaidCode(raw: string): string {
   // Normalize `<br>` variants to clean `<br/>`
   text = text.replace(/<br\s*\/?>/gi, '<br/>');
 
-  // Auto-quote unquoted `ID[Label with (parens) or : symbols]` -> `ID["Label with (parens) or : symbols"]`
-  // Skip stadium `([...])`, subroutine `[[...]]`, cylinder `[(...)]`, or already-quoted `["..."]`
-  text = text.replace(
-    /(\b[A-Za-z][A-Za-z0-9_-]*)\[(?!\[|\(|"|\/|\\)([^\]\n"]+)\]/g,
-    (_full, id: string, label: string) => {
-      const cleaned = label.replace(/"/g, "'").trim();
-      return `${id}["${cleaned}"]`;
-    }
-  );
+  const firstDirective =
+    text.split('\n').find((l) => l.trim().length > 0 && !l.trim().startsWith('%%'))?.trim().toLowerCase() ??
+    '';
+  const isFlowchart = firstDirective.startsWith('flowchart') || firstDirective.startsWith('graph');
 
-  // Auto-quote unquoted diamond decision nodes `ID{Label with ? or ()}` -> `ID{"Label"}`
-  text = text.replace(
-    /(\b[A-Za-z][A-Za-z0-9_-]*)\{(?!\{|")([^}\n"]+)\}/g,
-    (_full, id: string, label: string) => {
-      const cleaned = label.replace(/"/g, "'").trim();
-      return `${id}{"${cleaned}"}`;
-    }
-  );
+  if (isFlowchart) {
+    // Auto-quote unquoted `ID[Label with (parens) or : symbols]` -> `ID["Label"]`
+    // Skip stadium `([...])`, subroutine `[[...]]`, cylinder `[(...)]`, or already-quoted `["..."]`
+    text = text.replace(
+      /(\b[A-Za-z][A-Za-z0-9_-]*)\[(?!\[|\(|"|\/|\\)([^\]\n"]+)\]/g,
+      (_full, id: string, label: string) => {
+        const cleaned = label.replace(/"/g, "'").trim();
+        return `${id}["${cleaned}"]`;
+      }
+    );
 
-  // Remove any leftover trailing semicolons on directive lines
-  text = text.replace(/^(flowchart\s+\w+|graph\s+\w+)\s*;+$/gm, '$1');
+    // Auto-quote unquoted diamond decision nodes `ID{Label with ? or ()}` -> `ID{"Label"}`
+    text = text.replace(
+      /(\b[A-Za-z][A-Za-z0-9_-]*)\{(?!\{|")([^}\n"]+)\}/g,
+      (_full, id: string, label: string) => {
+        const cleaned = label.replace(/"/g, "'").trim();
+        return `${id}{"${cleaned}"}`;
+      }
+    );
+
+    text = text.replace(/^(flowchart\s+\w+|graph\s+\w+)\s*;+$/gm, '$1');
+  }
 
   return text;
 }
 
-async function renderMermaidSvg(code: string, theme: ThemeMode): Promise<string> {
+async function renderMermaidSvg(code: string, theme: ThemeMode): Promise<{ svg: string; label: string }> {
   const cleaned = sanitizeMermaidCode(code);
   if (!cleaned) {
     throw new Error('Empty Mermaid diagram');
   }
 
-  const run = async (): Promise<string> => {
+  const label = detectDiagramLabel(cleaned);
+
+  const run = async (): Promise<{ svg: string; label: string }> => {
     // Dynamically import mermaid ONLY when a diagram actually needs rendering
     const { default: mermaid } = await import('mermaid');
     mermaid.initialize({
@@ -108,12 +127,23 @@ async function renderMermaidSvg(code: string, theme: ThemeMode): Promise<string>
         useMaxWidth: true,
         padding: 12,
       },
+      sequence: {
+        useMaxWidth: true,
+        wrap: true,
+      },
+      mindmap: {
+        useMaxWidth: true,
+        padding: 12,
+      },
+      timeline: {
+        useMaxWidth: true,
+      },
     });
 
     mermaidRenderCounter += 1;
     const renderId = `marginmd-mmd-${mermaidRenderCounter}`;
     const { svg } = await mermaid.render(renderId, cleaned);
-    return svg;
+    return { svg, label };
   };
 
   const resultPromise = mermaidRenderQueue.then(run, run);
@@ -125,6 +155,7 @@ export const MermaidDiagram: React.FC<MermaidDiagramProps> = React.memo(
   ({ code, theme, onRetryDiagram }) => {
     const reactId = useId();
     const [svg, setSvg] = useState<string | null>(null);
+    const [figureLabel, setFigureLabel] = useState<string>('Visual Figure');
     const [renderState, setRenderState] = useState<'loading' | 'ready' | 'error'>('loading');
     const [isExpanded, setIsExpanded] = useState(false);
     const [zoom, setZoom] = useState(1);
@@ -132,9 +163,10 @@ export const MermaidDiagram: React.FC<MermaidDiagramProps> = React.memo(
     useEffect(() => {
       let cancelled = false;
       void renderMermaidSvg(code, theme)
-        .then((renderedSvg) => {
+        .then((res) => {
           if (cancelled) return;
-          setSvg(renderedSvg);
+          setSvg(res.svg);
+          setFigureLabel(res.label);
           setRenderState('ready');
         })
         .catch(() => {
@@ -196,12 +228,13 @@ export const MermaidDiagram: React.FC<MermaidDiagramProps> = React.memo(
       <>
         <div
           data-mermaid-diagram="true"
+          data-diagram-kind={figureLabel.toLowerCase()}
           className="my-2.5 overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]"
         >
           {/* Compact Figure Toolbar */}
           <div className="flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2.5 py-1.5 select-none">
             <span className="text-[10.5px] font-semibold tracking-wide text-[var(--text-secondary)] uppercase">
-              Summary Figure
+              {figureLabel}
             </span>
             <div className="flex items-center gap-1">
               <button
@@ -255,7 +288,7 @@ export const MermaidDiagram: React.FC<MermaidDiagramProps> = React.memo(
             data-mermaid-modal="true"
             role="dialog"
             aria-modal="true"
-            aria-label="Expanded summary figure"
+            aria-label={`Expanded ${figureLabel}`}
             className="fixed inset-0 z-[75] flex flex-col bg-black/75 p-3 sm:p-6"
             onClick={() => setIsExpanded(false)}
           >
@@ -265,7 +298,7 @@ export const MermaidDiagram: React.FC<MermaidDiagramProps> = React.memo(
             >
               <div className="flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-4 py-2.5">
                 <span className="text-xs font-semibold text-[var(--text-primary)]">
-                  Summary Figure
+                  {figureLabel}
                 </span>
                 <div className="flex items-center gap-1.5">
                   <button

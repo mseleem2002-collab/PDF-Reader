@@ -263,21 +263,67 @@ header,
   background: transparent;
 }
 
-.chat-markdown table {
+.chat-table-scroll {
   width: 100%;
-  border-collapse: collapse;
+  max-width: 100%;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
   margin: 0.65em 0;
-  font-size: 0.85rem;
+  background: var(--bg-surface);
 }
+
+.chat-markdown table {
+  width: max-content;
+  min-width: 100%;
+  table-layout: auto;
+  border-collapse: collapse;
+  margin: 0;
+  font-size: 0.84rem;
+  line-height: 1.48;
+}
+
 .chat-markdown th,
 .chat-markdown td {
   border: 1px solid var(--border-subtle);
-  padding: 0.4em 0.6em;
+  padding: 8px 12px;
   text-align: left;
+  vertical-align: top;
+  min-width: 110px;
+  max-width: 340px;
+  word-break: normal;
+  overflow-wrap: break-word;
+  hyphens: none;
 }
-.chat-markdown th {
-  background: var(--bg-subtle);
+
+.chat-markdown thead tr:first-child th {
+  border-top: none;
+}
+.chat-markdown tbody tr:last-child td {
+  border-bottom: none;
+}
+.chat-markdown tr > th:first-child,
+.chat-markdown tr > td:first-child {
+  border-left: none;
+}
+.chat-markdown tr > th:last-child,
+.chat-markdown tr > td:last-child {
+  border-right: none;
+}
+
+.chat-markdown thead th {
+  background: var(--bg-elevated);
   font-weight: 600;
+  color: var(--text-primary);
+  border-bottom: 1.5px solid var(--border-strong);
+}
+
+.chat-markdown tbody tr:nth-child(even) td {
+  background: rgba(15, 23, 42, 0.024);
+}
+.dark .chat-markdown tbody tr:nth-child(even) td {
+  background: rgba(255, 255, 255, 0.025);
 }
 
 .chat-markdown a {

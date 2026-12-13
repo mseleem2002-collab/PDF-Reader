@@ -138,6 +138,17 @@ export async function signOutCloud(): Promise<{ error: string | null }> {
   return { error: error ? error.message : null };
 }
 
+export async function updateCloudPassword(
+  newPassword: string
+): Promise<{ error: string | null }> {
+  const supabase = getSupabaseClient();
+  if (!supabase) {
+    return { error: 'Supabase environment variables are missing in this build.' };
+  }
+  const { error } = await supabase.auth.updateUser({ password: newPassword });
+  return { error: error ? error.message : null };
+}
+
 function toRemoteThreadRow(userId: string, thread: HighlightThread): RemoteThreadRow {
   return {
     user_id: userId,

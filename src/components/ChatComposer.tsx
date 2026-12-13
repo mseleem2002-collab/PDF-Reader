@@ -13,6 +13,7 @@ import {
 import {
   MAX_PRESETS_PER_MESSAGE,
   QUESTION_PRESETS,
+  sortPresetsChronologically,
   type PresetId,
 } from '../lib/presets';
 import type { SendMessageOptions } from '../types';
@@ -38,11 +39,11 @@ interface ChatComposerProps {
 }
 
 /**
- * Isolated composer component owning textarea input state, preset multi-select,
- * collapsible preset drawer, and Web/NICE toggle.
+ * Isolated composer component owning textarea input state, 22-preset chronological
+ * multi-select, collapsible preset drawer, and Web/NICE toggle.
  *
  * Keeping input state here ensures typing a follow-up question causes ZERO re-renders
- * of the chat message history (Markdown/KaTeX/Mermaid) or the PDF viewer.
+ * of the chat message history (Markdown/KaTeX/Mermaid/SVG) or the PDF viewer.
  */
 export const ChatComposer = React.memo(
   React.forwardRef<ChatComposerHandle, ChatComposerProps>(
@@ -119,7 +120,7 @@ export const ChatComposer = React.memo(
             setPresetCapHint(false);
             return prev.filter((id) => id !== presetId);
           }
-          // Auto (AI decides) is mutually exclusive with manual angle chips
+          // Auto is mutually exclusive with manual angle chips
           if (presetId === 'auto_decide') {
             setPresetCapHint(false);
             return ['auto_decide'];
@@ -132,13 +133,14 @@ export const ChatComposer = React.memo(
             return manualOnly;
           }
           setPresetCapHint(false);
-          return [...manualOnly, presetId];
+          // Always keep selected presets sorted strictly by 1 -> 22 chronological order
+          return sortPresetsChronologically([...manualOnly, presetId]);
         });
       };
 
       const dispatchSend = (overridePresets?: PresetId[]) => {
         const trimmed = inputText.trim();
-        const presetsToSend = (overridePresets ?? selectedPresets).slice(
+        const presetsToSend = sortPresetsChronologically(overridePresets ?? selectedPresets).slice(
           0,
           MAX_PRESETS_PER_MESSAGE
         );
@@ -239,7 +241,7 @@ export const ChatComposer = React.memo(
             </div>
           )}
 
-          {/* Compact Collapsible Preset Drawer */}
+          {/* Compact Collapsible 22-Preset Flat Chronological Drawer */}
           <div id="preset-chips-bar" className="mb-1.5">
             {(selectedPresets.length > 0 || presetCapHint) && (
               <div className="mb-1 flex items-center justify-between gap-2 px-0.5 text-[10.5px]">
@@ -248,7 +250,7 @@ export const ChatComposer = React.memo(
                   className="font-semibold text-[var(--accent)]"
                 >
                   {selectedPresets.includes('auto_decide')
-                    ? 'Auto (AI decides) selected'
+                    ? 'Auto selected'
                     : `${selectedPresets.length}/${MAX_PRESETS_PER_MESSAGE} selected`}
                 </span>
                 {presetCapHint ? (
@@ -273,7 +275,7 @@ export const ChatComposer = React.memo(
               </div>
             )}
 
-            {/* Active threads collapse presets to a slim 1-line bar (Presets ▾ + Auto + Summary figure) */}
+            {/* Active threads collapse presets to a slim 1-line bar (Presets ▾ + Auto + Diagram + Summary figure) */}
             {hasMessages && !isPresetsExpanded ? (
               <div
                 id="presets-collapsed-bar"
@@ -300,7 +302,7 @@ export const ChatComposer = React.memo(
                   data-quick-preset="auto_decide"
                   disabled={isSending}
                   onClick={() => dispatchSend(['auto_decide'])}
-                  title="Send immediately with Auto (AI decides)"
+                  title="Send immediately with Auto"
                   className="inline-flex shrink-0 items-center gap-1 rounded-full border border-[var(--accent)]/40 bg-[var(--accent-soft)] px-2 py-0.5 text-[11px] font-medium text-[var(--accent)] transition-colors hover:border-[var(--accent)] disabled:opacity-45"
                 >
                   <Sparkles className="h-2.5 w-2.5 shrink-0" />
@@ -309,10 +311,22 @@ export const ChatComposer = React.memo(
 
                 <button
                   type="button"
+                  data-quick-preset="diagram"
+                  disabled={isSending}
+                  onClick={() => dispatchSend(['diagram'])}
+                  title="Generate the best-fitting visual diagram immediately"
+                  className="inline-flex shrink-0 items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-2 py-0.5 text-[11px] font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--accent)] hover:bg-[var(--accent-soft)] hover:text-[var(--accent)] disabled:opacity-45"
+                >
+                  <GitBranch className="h-2.5 w-2.5 shrink-0" />
+                  <span>Diagram</span>
+                </button>
+
+                <button
+                  type="button"
                   data-quick-preset="summary_figure"
                   disabled={isSending}
                   onClick={() => dispatchSend(['summary_figure'])}
-                  title="Generate a visual Summary figure diagram immediately"
+                  title="Generate a concise Summary figure immediately"
                   className="inline-flex shrink-0 items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-2 py-0.5 text-[11px] font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--accent)] hover:bg-[var(--accent-soft)] hover:text-[var(--accent)] disabled:opacity-45"
                 >
                   <GitBranch className="h-2.5 w-2.5 shrink-0" />
@@ -320,7 +334,7 @@ export const ChatComposer = React.memo(
                 </button>
               </div>
             ) : !hasMessages && !isPresetsExpanded ? (
-              /* Brand-new empty thread: tidy single scrollable row + All presets ▾ expander */
+              /* Brand-new empty thread: tidy single scrollable row of all 22 presets + All ▾ expander */
               <div className="flex items-center gap-1">
                 <div className="flex min-w-0 flex-1 flex-nowrap items-center gap-1 overflow-x-auto pb-0.5">
                   {QUESTION_PRESETS.map(renderPresetChip)}
@@ -330,7 +344,7 @@ export const ChatComposer = React.memo(
                   id="presets-drawer-toggle"
                   aria-expanded={false}
                   onClick={() => setIsPresetsExpanded(true)}
-                  title="Expand all preset chips"
+                  title="Expand all 22 presets"
                   className="inline-flex shrink-0 items-center gap-0.5 rounded-full border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2 py-0.5 text-[10.5px] font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--accent)] hover:text-[var(--accent)]"
                 >
                   <span>All</span>
@@ -338,11 +352,11 @@ export const ChatComposer = React.memo(
                 </button>
               </div>
             ) : (
-              /* Expanded preset drawer: clean multi-row grid with collapse toggle */
+              /* Expanded flat 22-preset list (no category headers/buckets) */
               <div className="space-y-1">
                 <div className="flex items-center justify-between px-0.5">
                   <span className="text-[10px] font-semibold tracking-wide text-[var(--text-muted)] uppercase">
-                    Question Presets (up to {MAX_PRESETS_PER_MESSAGE})
+                    Presets (up to {MAX_PRESETS_PER_MESSAGE})
                   </span>
                   <button
                     type="button"
@@ -355,7 +369,9 @@ export const ChatComposer = React.memo(
                     <ChevronUp className="h-3 w-3" />
                   </button>
                 </div>
-                <div className="flex flex-wrap gap-1">{QUESTION_PRESETS.map(renderPresetChip)}</div>
+                <div className="max-h-36 overflow-y-auto pr-0.5">
+                  <div className="flex flex-wrap gap-1">{QUESTION_PRESETS.map(renderPresetChip)}</div>
+                </div>
               </div>
             )}
           </div>
