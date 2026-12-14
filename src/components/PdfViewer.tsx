@@ -26,6 +26,7 @@ interface PdfViewerProps {
   selectionMode: SelectionMode;
   swipeInputMode: SwipeInputMode;
   threads: HighlightThread[];
+  hideAllHighlights: boolean;
   activeThreadId: string | null;
   pendingThreadIds: ReadonlySet<string>;
   unreadThreadIds: ReadonlySet<string>;
@@ -88,6 +89,7 @@ export const PdfViewer = React.forwardRef<PdfViewerHandle, PdfViewerProps>(
       selectionMode,
       swipeInputMode,
       threads,
+      hideAllHighlights,
       activeThreadId,
       pendingThreadIds,
       unreadThreadIds,
@@ -199,16 +201,20 @@ export const PdfViewer = React.forwardRef<PdfViewerHandle, PdfViewerProps>(
       }
     }, [selectionMode]);
 
-    // Pre-index highlights by pageNumber in a memoized Map for O(1) lookup per mounted page
+    // Pre-index visible highlights by pageNumber in a memoized Map for O(1) lookup per mounted page.
+    // Level 1 (hideAllHighlights) hides all overlays visually; Level 2 (t.isHidden) keeps individual
+    // hidden highlights hidden even when the global toggle is ON.
     const threadsByPage = useMemo(() => {
       const map = new Map<number, HighlightThread[]>();
+      if (hideAllHighlights) return map;
       for (const t of threads) {
+        if (t.isHidden) continue;
         const list = map.get(t.pageNumber);
         if (list) list.push(t);
         else map.set(t.pageNumber, [t]);
       }
       return map;
-    }, [threads]);
+    }, [threads, hideAllHighlights]);
 
     const registerPageElement = useCallback((pageNumber: number, el: HTMLDivElement | null) => {
       if (el) {

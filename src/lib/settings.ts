@@ -1,9 +1,10 @@
 import type { AppSettings, GeminiModelInfo } from '../types';
+import { BUILT_IN_MODES, DEFAULT_MODE_ID } from './modes';
 
 const SETTINGS_STORAGE_KEY = 'marginmd_settings_v1';
+const PDF_MODE_MAP_KEY = 'marginmd_pdf_mode_map_v1';
 
-export const DEFAULT_SYSTEM_PROMPT =
-  'You are a clear, grounded medical tutor helping a medical graduate understand internal medicine concepts for the first time (MRCP Part 1 level). Explain mechanisms and clinical logic in plain English so the reader actually understands why things happen—avoid unnecessary molecular jargon unless it directly explains the clinical feature or drug action. Be concise, structured, and direct. Flag 1–2 common misconceptions or UK/NICE exam traps when relevant.';
+export const DEFAULT_SYSTEM_PROMPT = BUILT_IN_MODES[0].prompt;
 
 export const DEFAULT_MODELS: GeminiModelInfo[] = [
   {
@@ -35,6 +36,8 @@ export function getDefaultSettings(): AppSettings {
     manualModelOverride: '',
     availableModels: DEFAULT_MODELS,
     systemPrompt: DEFAULT_SYSTEM_PROMPT,
+    activeModeId: DEFAULT_MODE_ID,
+    briefMode: false,
     theme: prefersDark ? 'dark' : 'light',
     autoSendOnNewHighlight: 'off',
     swipeInputMode: 'touch-and-pen',
@@ -81,6 +84,11 @@ export function loadSettings(): AppSettings {
         typeof parsed.systemPrompt === 'string' && parsed.systemPrompt.trim()
           ? parsed.systemPrompt
           : defaults.systemPrompt,
+      activeModeId:
+        typeof parsed.activeModeId === 'string' && parsed.activeModeId.trim()
+          ? parsed.activeModeId.trim()
+          : defaults.activeModeId,
+      briefMode: Boolean(parsed.briefMode),
       theme: parsed.theme === 'dark' || parsed.theme === 'light' ? parsed.theme : defaults.theme,
       autoSendOnNewHighlight: validAutoSend,
       swipeInputMode: validSwipeInput,
@@ -97,6 +105,8 @@ export function saveSettings(settings: AppSettings): void {
       apiKey: sanitizeApiKey(settings.apiKey),
       selectedModel: settings.selectedModel.trim() || 'gemini-2.5-flash',
       manualModelOverride: settings.manualModelOverride.trim(),
+      activeModeId: settings.activeModeId.trim() || DEFAULT_MODE_ID,
+      briefMode: Boolean(settings.briefMode),
     };
     localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(sanitized));
   } catch {
@@ -110,4 +120,31 @@ export function getActiveModelId(settings: AppSettings): string {
     return override.replace(/^models\//, '');
   }
   return (settings.selectedModel || 'gemini-2.5-flash').replace(/^models\//, '');
+}
+
+/**
+ * Per-PDF Mode preference helper (localStorage fallback alongside IndexedDB `pdfs.lastModeId`
+ * so even huge uncached PDFs still remember their own last selected Mode automatically).
+ */
+export function getSavedModeForPdf(pdfFingerprint: string): string | null {
+  try {
+    const raw = localStorage.getItem(PDF_MODE_MAP_KEY);
+    if (!raw) return null;
+    const map = JSON.parse(raw) as Record<string, string>;
+    const val = map[pdfFingerprint];
+    return typeof val === 'string' && val.trim() ? val.trim() : null;
+  } catch {
+    return null;
+  }
+}
+
+export function setSavedModeForPdf(pdfFingerprint: string, modeId: string): void {
+  try {
+    const raw = localStorage.getItem(PDF_MODE_MAP_KEY);
+    const map = raw ? (JSON.parse(raw) as Record<string, string>) : {};
+    map[pdfFingerprint] = modeId;
+    localStorage.setItem(PDF_MODE_MAP_KEY, JSON.stringify(map));
+  } catch {
+    // Ignore storage quota errors
+  }
 }

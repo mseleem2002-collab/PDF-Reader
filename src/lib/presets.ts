@@ -16,7 +16,7 @@ export type PresetId =
   | 'differentials'
   | 'management'
   | 'red_flags'
-  | 'mrcp_pearls'
+  | 'exam_pearls'
   | 'key_takeaways'
   | 'memory_hook'
   | 'test_me'
@@ -36,16 +36,17 @@ export interface QuestionPreset {
 
 const DIAGRAM_FORMAT_RULES = [
   'Choose the visual format that genuinely matches the underlying structure of this concept (do NOT default to generic boxes-and-arrows when another structure fits better):',
-  '- Classifications, taxonomies, syndromes, or drug families → Mermaid `mindmap` (```mermaid).',
-  '- Disease progression, staging, natural history, or diagnostic workup order → Mermaid `timeline` (```mermaid).',
-  '- Feedback loops, physiological/metabolic cycles, or state transitions → Mermaid `stateDiagram-v2` (```mermaid).',
-  '- Cell-to-cell signaling, endocrine axes, or ligand-receptor interactions → Mermaid `sequenceDiagram` (```mermaid) or color-coded `flowchart` with grouped `subgraph` blocks.',
-  '- Anatomical, physiological, dose-threshold, or comparative schematics where Mermaid feels clunky → a clean, self-contained responsive inline SVG inside a ```svg code block (must include an explicit `viewBox`, clean legible sans-serif text, high-contrast theme-safe fills/strokes, zero external URLs, zero `<script>`, and zero `<foreignObject>`).',
-  'Use plain Unicode symbols (α, β, γ, →, ↑, ↓, ≥, ≤) with NO `$` LaTeX inside diagrams. For Mermaid flowchart/graph nodes, always wrap labels in double quotes like `A["APC destruction complex"]`.',
+  '- Classifications, taxonomies, syndromes, or families → Mermaid `mindmap` (```mermaid).',
+  '- Progression, staging, natural history, or sequential steps → Mermaid `timeline` (```mermaid).',
+  '- Feedback loops, cycles, or state transitions → Mermaid `stateDiagram-v2` (```mermaid).',
+  '- Multi-actor interactions, signaling cascades, or step-by-step exchanges → Mermaid `sequenceDiagram` (```mermaid) or color-coded `flowchart` with grouped `subgraph` blocks.',
+  '- Structural, physiological, dose-threshold, or comparative schematics where Mermaid feels clunky → a clean, self-contained responsive inline SVG inside a ```svg code block (must include an explicit `viewBox`, clean legible sans-serif text, high-contrast theme-safe fills/strokes, zero external URLs, zero `<script>`, and zero `<foreignObject>`).',
+  'Use plain Unicode symbols (α, β, γ, →, ↑, ↓, ≥, ≤) with NO `$` LaTeX inside diagrams. For Mermaid flowchart/graph nodes, always wrap labels in double quotes like `A["Destruction complex"]`.',
 ].join('\n');
 
 /**
  * Exact 22-item flat, chronologically logical preset sequence (1 -> 22).
+ * Completely unbiased and decoupled from any Mode (zero hardcoded MRCP or UK/NICE references).
  * Do NOT split into category buckets; multi-select preserves this exact order.
  */
 export const QUESTION_PRESETS: readonly QuestionPreset[] = [
@@ -55,18 +56,18 @@ export const QUESTION_PRESETS: readonly QuestionPreset[] = [
     heading: 'Auto',
     isAuto: true,
     highlightInstruction:
-      'Inspect the highlighted text or region, the immediate surrounding paragraph, and the lesson topic. Automatically choose the single most useful clinical/study angle(s) for this specific item (e.g., drug, gene, syndrome, lab cutoff, sign, or diagram) and explain with full clarity and zero fluff.',
+      'Inspect the highlighted text or region, the immediate surrounding paragraph, and the section topic. Automatically choose the single most useful angle(s) for this specific item and explain with full clarity and zero fluff.',
     quoteInstruction:
-      'Inspect the quoted excerpt from your previous reply alongside the original highlight and lesson context. Automatically choose the single most useful clarifying angle(s) to make it crystal clear with zero repetition.',
+      'Inspect the quoted excerpt from your previous reply alongside the original highlight and surrounding context. Automatically choose the single most useful clarifying angle(s) to make it crystal clear with zero repetition.',
   },
   {
     id: 'what_is_this',
     label: 'What is this?',
     heading: 'What is this?',
     highlightInstruction:
-      'Strictly clarify and define exclusively what this specific term, gene, drug, sign, or entity IS—concise identity and definition only (include helpful word roots if relevant). Do not ramble into full management or unrelated tangents.',
+      'Strictly clarify and define exclusively what this specific term, concept, entity, or item IS—concise identity and definition only (include helpful word roots if relevant). Do not ramble into unrelated tangents.',
     quoteInstruction:
-      'Strictly clarify and define exclusively what the quoted term, gene, drug, sign, or entity from your previous reply IS—concise identity and definition only, without rambling into unrelated tangents.',
+      'Strictly clarify and define exclusively what the quoted term, concept, or entity from your previous reply IS—concise identity and definition only, without rambling into unrelated tangents.',
   },
   {
     id: 'clarify',
@@ -82,9 +83,9 @@ export const QUESTION_PRESETS: readonly QuestionPreset[] = [
     label: 'Simplify',
     heading: 'Simplify',
     highlightInstruction:
-      'Translate this concept into clear, plain everyday English so a first-time reader grasps it immediately—do NOT force an analogy.',
+      'Translate this concept into clear, plain everyday language so a first-time reader grasps it immediately—do NOT force an analogy.',
     quoteInstruction:
-      'Translate the quoted excerpt into clear, plain everyday English so it is effortless to grasp—do NOT force an analogy.',
+      'Translate the quoted excerpt into clear, plain everyday language so it is effortless to grasp—do NOT force an analogy.',
   },
   {
     id: 'analogy',
@@ -100,25 +101,25 @@ export const QUESTION_PRESETS: readonly QuestionPreset[] = [
     label: 'Link to context',
     heading: 'Link to context',
     highlightInstruction:
-      'Connect this highlight specifically back to the immediate surrounding paragraph, section topic, and broader clinical framework.',
+      'Connect this highlight specifically back to the immediate surrounding paragraph, section topic, and broader framework of the passage.',
     quoteInstruction:
-      'Connect the quoted excerpt specifically back to the original PDF highlight, surrounding page context, and broader clinical framework.',
+      'Connect the quoted excerpt specifically back to the original PDF highlight, surrounding page context, and broader framework.',
   },
   {
     id: 'why_it_matters',
     label: 'Why it matters',
     heading: 'Why it matters',
     highlightInstruction:
-      'Bridge this basic science, genetic locus, or textbook detail directly to bedside clinical relevance—what does this actually change for a real patient?',
+      'Bridge this detail directly to practical real-world relevance—what does it actually change in practice?',
     quoteInstruction:
-      'Bridge the quoted detail directly to bedside clinical relevance—what does it actually change for a real patient?',
+      'Bridge the quoted detail directly to practical real-world relevance—what does it actually change in practice?',
   },
   {
     id: 'how',
     label: 'How?',
     heading: 'How?',
     highlightInstruction:
-      'Explain clearly HOW this happens, develops, works in practice, or is carried out step by step (focus on practical process/sequence rather than deep molecular biochemistry).',
+      'Explain clearly HOW this happens, develops, works in practice, or is carried out step by step (focus on practical process/sequence).',
     quoteInstruction:
       'Explain clearly HOW the quoted process happens, develops, works in practice, or is carried out step by step.',
   },
@@ -127,72 +128,72 @@ export const QUESTION_PRESETS: readonly QuestionPreset[] = [
     label: 'Mechanism',
     heading: 'Mechanism',
     highlightInstruction:
-      'Walk step by step through the underlying molecular, cellular, physiological, or pharmacological pathway.',
+      'Walk step by step through the underlying mechanism or pathway driving this process.',
     quoteInstruction:
-      'Walk step by step through the underlying molecular, cellular, physiological, or pharmacological pathway behind the quoted excerpt.',
+      'Walk step by step through the underlying mechanism or pathway behind the quoted excerpt.',
   },
   {
     id: 'why',
     label: 'Why?',
     heading: 'Why?',
     highlightInstruction:
-      'Explain the cause-and-effect clinical or physiological rationale: WHY this occurs and WHY this sign, association, or clinical rule makes logical sense.',
+      'Explain the cause-and-effect rationale: WHY this occurs and WHY this feature, association, or rule makes logical sense.',
     quoteInstruction:
-      'Explain the cause-and-effect clinical or physiological rationale behind the quoted excerpt: WHY it occurs and WHY it makes logical sense.',
+      'Explain the cause-and-effect rationale behind the quoted excerpt: WHY it occurs and WHY it makes logical sense.',
   },
   {
     id: 'presentation',
     label: 'Presentation',
     heading: 'Presentation',
     highlightInstruction:
-      'Outline the typical patient presentation, key symptoms, examination signs, and distinguishing bedside clues.',
+      'Outline how this typically presents: key manifestations, classic features, and distinguishing clues.',
     quoteInstruction:
-      'Outline how the quoted concept presents clinically: typical symptoms, bedside signs, and distinguishing clues.',
+      'Outline how the quoted concept typically presents: key manifestations, classic features, and distinguishing clues.',
   },
   {
     id: 'investigations',
     label: 'Investigations',
     heading: 'Investigations',
     highlightInstruction:
-      'Cover first-line tests, gold-standard diagnostics, and classic laboratory, ECG, or imaging findings.',
+      'Cover first-line tests, gold-standard diagnostics, and classic confirming findings.',
     quoteInstruction:
-      'Cover the first-line tests, gold-standard diagnostics, and classic lab, ECG, or imaging findings relevant to the quoted excerpt.',
+      'Cover the first-line tests, gold-standard diagnostics, and classic confirming findings relevant to the quoted excerpt.',
   },
   {
     id: 'differentials',
     label: 'Differentials',
     heading: 'Differentials',
     highlightInstruction:
-      'Contrast this against key differential diagnoses, closely related drugs, or commonly confused entities (use a clean, compact Markdown table with concise cells when helpful).',
+      'Contrast this against key look-alikes, closely related alternatives, or commonly confused entities (use a clean, compact Markdown table with concise cells when helpful).',
     quoteInstruction:
-      'Contrast the quoted entity against key differential diagnoses, closely related drugs, or commonly confused look-alikes (use a clean, compact Markdown table with concise cells when helpful).',
+      'Contrast the quoted entity against key look-alikes, closely related alternatives, or commonly confused entities (use a clean, compact Markdown table with concise cells when helpful).',
   },
   {
     id: 'management',
     label: 'Management',
     heading: 'Management',
     highlightInstruction:
-      'Detail practical treatment priorities, first-line therapy, monitoring thresholds, prevention, and clinical safety rules.',
+      'Detail practical action priorities, first-line interventions, monitoring thresholds, prevention, and safety rules.',
     quoteInstruction:
-      'Detail practical treatment priorities, monitoring thresholds, prevention, and clinical safety rules for the quoted concept.',
+      'Detail practical action priorities, monitoring thresholds, prevention, and safety rules for the quoted concept.',
   },
   {
     id: 'red_flags',
     label: 'Red flags & traps',
     heading: 'Red flags & traps',
     highlightInstruction:
-      'Highlight critical stop-rules, contraindications, life-threatening complications, and classic dangerous clinical exceptions.',
+      'Highlight critical stop-rules, contraindications, serious complications, and classic dangerous exceptions.',
     quoteInstruction:
-      'Highlight critical stop-rules, contraindications, life-threatening complications, and classic dangerous exceptions related to the quoted excerpt.',
+      'Highlight critical stop-rules, contraindications, serious complications, and classic dangerous exceptions related to the quoted excerpt.',
   },
   {
-    id: 'mrcp_pearls',
-    label: 'MRCP pearls',
-    heading: 'MRCP pearls',
+    id: 'exam_pearls',
+    label: 'Exam pearls',
+    heading: 'Exam pearls',
     highlightInstruction:
-      'Call out high-yield MRCP Part 1 exam traps, classic vignette stems, buzzwords, key thresholds, and first-line vs. gold-standard differentiators.',
+      'Call out high-yield exam traps, classic question stems, buzzwords, key thresholds, and first-line vs. gold-standard differentiators.',
     quoteInstruction:
-      'Call out high-yield MRCP Part 1 exam traps, classic vignette stems, buzzwords, and differentiators related to the quoted excerpt.',
+      'Call out high-yield exam traps, classic question stems, buzzwords, and differentiators related to the quoted excerpt.',
   },
   {
     id: 'key_takeaways',
@@ -208,7 +209,7 @@ export const QUESTION_PRESETS: readonly QuestionPreset[] = [
     label: 'Memory hook',
     heading: 'Memory hook',
     highlightInstruction:
-      'Provide a sticky mnemonic, pattern, or crisp recall rule (especially tailored to lists, drug toxicities, or look-alike distinctions).',
+      'Provide a sticky mnemonic, pattern, or crisp recall rule tailored to lock in this concept.',
     quoteInstruction:
       'Provide a sticky mnemonic, pattern, or crisp recall rule to lock in the quoted concept.',
   },
@@ -217,16 +218,16 @@ export const QUESTION_PRESETS: readonly QuestionPreset[] = [
     label: 'Test me',
     heading: 'Test me',
     highlightInstruction:
-      'Write 1–2 quick clinical mini-vignette MCQs (A–E) or active-recall checks directly based on this highlight. Clearly separate the questions from the Answer & Explanation block below using a horizontal rule (`---`) and a `#### Answer & Explanation` heading.',
+      'Write 1–2 quick mini-vignette MCQs or active-recall checks directly based on this highlight. Clearly separate the questions from the Answer & Explanation block below using a horizontal rule (`---`) and a `#### Answer & Explanation` heading.',
     quoteInstruction:
-      'Write 1–2 quick clinical mini-vignette MCQs (A–E) or active-recall checks directly testing the quoted excerpt. Clearly separate the questions from the Answer & Explanation block below using a horizontal rule (`---`) and a `#### Answer & Explanation` heading.',
+      'Write 1–2 quick mini-vignette MCQs or active-recall checks directly testing the quoted excerpt. Clearly separate the questions from the Answer & Explanation block below using a horizontal rule (`---`) and a `#### Answer & Explanation` heading.',
   },
   {
     id: 'organize_text',
     label: 'Organize text',
     heading: 'Organized Text',
     highlightInstruction:
-      'Text-only structural cleanup: reorganize the exact same information from this dense or jumbled textbook passage into logical headings, clean structured bullets, or a compact Markdown table. Do NOT add fluff, external tangents, or generate a diagram.',
+      'Text-only structural cleanup: reorganize the exact same information from this dense or jumbled passage into logical headings, clean structured bullets, or a compact Markdown table. Do NOT add fluff, external tangents, or generate a diagram.',
     quoteInstruction:
       'Text-only structural cleanup: reorganize the exact same information from the quoted excerpt into logical headings, clean structured bullets, or a compact Markdown table without adding fluff, external tangents, or generating a diagram.',
   },
@@ -254,7 +255,8 @@ const LEGACY_PRESET_ALIASES: Record<string, PresetId> = {
   clinical_picture: 'presentation',
   compare_lookalikes: 'differentials',
   management_impact: 'management',
-  mrcp_angle: 'mrcp_pearls',
+  mrcp_angle: 'exam_pearls',
+  mrcp_pearls: 'exam_pearls',
   simplify_analogy: 'simplify',
 };
 
@@ -360,7 +362,7 @@ export function formatUserTurnForApi(input: UserTurnPayloadInput): string {
 
 /**
  * Produces a concise human-readable preview of a user message for the Threads sidebar,
- * pending queue, and sticky assistant "Addressing" headers.
+ * Chat Log outline, pending queue, and sticky assistant "Addressing" headers.
  */
 export function formatUserMessagePreview(input: UserTurnPayloadInput): string {
   const customText = input.text.trim();

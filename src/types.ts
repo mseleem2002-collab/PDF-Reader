@@ -10,12 +10,26 @@ export interface GroundingSource {
   uri: string;
 }
 
+export interface StudyMode {
+  id: string;
+  name: string;
+  description: string;
+  prompt: string;
+  isBuiltIn?: boolean;
+  updatedAt: number;
+  deletedAt?: number | null;
+}
+
 export interface ChatMessage {
   id: string;
   role: 'user' | 'model';
   text: string;
   timestamp: number;
   model?: string;
+  modelUsed?: string;
+  modeId?: string;
+  modeName?: string;
+  briefMode?: boolean;
   groundingSources?: GroundingSource[];
   quotedText?: string;
   presets?: string[];
@@ -75,6 +89,7 @@ export interface HighlightThread {
   updatedAt: number;
   messages: ChatMessage[];
   deletedMessageIds?: string[];
+  isHidden?: boolean;
   contextSnapshot?: ThreadContextSnapshot;
 }
 
@@ -96,6 +111,8 @@ export interface AppSettings {
   manualModelOverride: string;
   availableModels: GeminiModelInfo[];
   systemPrompt: string;
+  activeModeId: string;
+  briefMode: boolean;
   theme: ThemeMode;
   autoSendOnNewHighlight: AutoSendMode;
   swipeInputMode: SwipeInputMode;
@@ -117,6 +134,7 @@ export interface StoredPdfRecord {
   blob: ArrayBuffer | Blob;
   lastPage: number;
   lastZoom: number | null;
+  lastModeId?: string;
   lastOpenedAt: number;
   createdAt: number;
 }
@@ -127,6 +145,7 @@ export interface SavedPdfSummary {
   size: number;
   lastPage: number;
   lastZoom: number | null;
+  lastModeId?: string;
   lastOpenedAt: number;
   createdAt: number;
   threadCount: number;
@@ -135,6 +154,9 @@ export interface SavedPdfSummary {
 export interface SendMessageOptions {
   presets?: string[];
   quotedText?: string;
+  briefMode?: boolean;
+  modeId?: string;
+  modelId?: string;
 }
 
 export interface ThreadRequestState {
@@ -145,6 +167,9 @@ export interface ThreadRequestState {
   status: 'pending' | 'error';
   startedAt: number;
   model: string;
+  modeId?: string;
+  modeName?: string;
+  briefMode?: boolean;
   promptText: string;
   presets?: string[];
   quotedText?: string;
@@ -152,4 +177,3 @@ export interface ThreadRequestState {
   errorMessage?: string;
   errorCode?: string;
 }
-

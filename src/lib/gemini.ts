@@ -5,6 +5,7 @@ import type {
   HighlightThread,
   ResolvedStudyContext,
 } from '../types';
+import { BRIEF_MODE_DIRECTIVE } from './modes';
 import { formatUserTurnForApi } from './presets';
 import { sanitizeApiKey } from './settings';
 
@@ -285,6 +286,7 @@ export interface SendMessageParams {
   userText: string;
   presets?: string[];
   quotedText?: string;
+  briefMode?: boolean;
   useWebSearch: boolean;
   signal?: AbortSignal;
 }
@@ -310,6 +312,7 @@ export async function sendHighlightMessage(params: SendMessageParams): Promise<S
     userText,
     presets,
     quotedText,
+    briefMode,
     useWebSearch,
     signal,
   } = params;
@@ -324,11 +327,14 @@ export async function sendHighlightMessage(params: SendMessageParams): Promise<S
 
   const cleanModel = modelId.trim().replace(/^models\//, '') || 'gemini-2.5-flash';
   const contextParts = buildContextParts(thread, studyContext);
-  const assembledCurrentTurn = formatUserTurnForApi({
+  const rawTurnText = formatUserTurnForApi({
     text: userText,
     presets,
     quotedText,
   });
+  const assembledCurrentTurn = briefMode
+    ? `${rawTurnText}\n\n${BRIEF_MODE_DIRECTIVE}`
+    : rawTurnText;
 
   const contents: GeminiContent[] = [];
 
@@ -378,9 +384,11 @@ export async function sendHighlightMessage(params: SendMessageParams): Promise<S
   const formattingRules =
     'Formatting rules: Never wrap gene names, proteins, Greek letters, ions, or clinical arrows in $ LaTeX syntax (no $APC$, no $\\beta$, no $\\rightarrow$). Use plain Unicode symbols (α, β, γ, δ, ε, κ, λ, μ, Δ, →, ←, ↔, ↑, ↓, ≥, ≤, ±, ×, ≈, Na⁺, K⁺, Ca²⁺, H⁺, HCO₃⁻) and standard Markdown italics (*APC*, *KRAS*, *TP53*). Reserve $$...$$ strictly for genuine multi-term mathematical equations. When using Markdown tables, keep every cell concise and scannable with short column headers and avoid raw HTML tags such as <br> where clean Markdown punctuation or bulleted sections work.';
 
-  const combinedSystemPrompt = systemPrompt.trim()
-    ? `${systemPrompt.trim()}\n\n${formattingRules}`
-    : formattingRules;
+  const systemSections = [systemPrompt.trim(), formattingRules];
+  if (briefMode) {
+    systemSections.push(BRIEF_MODE_DIRECTIVE);
+  }
+  const combinedSystemPrompt = systemSections.filter(Boolean).join('\n\n');
 
   const requestBody: Record<string, unknown> = {
     system_instruction: {

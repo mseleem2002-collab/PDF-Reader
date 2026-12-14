@@ -4,11 +4,15 @@ import {
   ChevronDown,
   ChevronUp,
   CornerDownRight,
+  Cpu,
   GitBranch,
   Globe,
+  Layers,
   Send,
+  Settings2,
   Sparkles,
   X,
+  Zap,
 } from 'lucide-react';
 import {
   MAX_PRESETS_PER_MESSAGE,
@@ -16,45 +20,55 @@ import {
   sortPresetsChronologically,
   type PresetId,
 } from '../lib/presets';
-import type { SendMessageOptions } from '../types';
+import type { GeminiModelInfo, SendMessageOptions, StudyMode } from '../types';
 
 export interface ChatComposerHandle {
-  focusInput: () => void;
+  focus: () => void;
+  setDraftText: (text: string) => void;
   getDraftText: () => string;
 }
 
 interface ChatComposerProps {
-  threadId: string;
   hasMessages: boolean;
   isSending: boolean;
-  isCompactViewport: boolean;
   usedPresetIds: ReadonlySet<string>;
   quotedText: string | null;
+  modes: StudyMode[];
+  activeMode: StudyMode;
+  availableModels: GeminiModelInfo[];
+  activeModel: string;
+  briefMode: boolean;
+  onSelectMode: (modeId: string) => void;
+  onSelectModel: (modelId: string) => void;
+  onOpenModesManager: () => void;
+  onToggleBriefMode: () => void;
   onClearQuote: () => void;
-  onSubmit: (
-    promptText: string,
-    useWebSearch: boolean,
-    options?: SendMessageOptions
-  ) => void;
+  onSubmit: (userText: string, useWebSearch: boolean, options?: SendMessageOptions) => void;
 }
 
 /**
- * Isolated composer component owning textarea input state, 22-preset chronological
- * multi-select, collapsible preset drawer, and Web/NICE toggle.
- *
- * Keeping input state here ensures typing a follow-up question causes ZERO re-renders
- * of the chat message history (Markdown/KaTeX/Mermaid/SVG) or the PDF viewer.
+ * Isolated chat composer + compact collapsible 22-preset chronological drawer
+ * + independent mid-chat Mode picker, Model picker, Brief toggle, and Web Search toggle.
+ * Owns its own textarea & preset selection state so typing never re-renders the
+ * chat message list, Markdown/KaTeX/Mermaid/SVG output, or the PDF viewer.
  */
 export const ChatComposer = React.memo(
   React.forwardRef<ChatComposerHandle, ChatComposerProps>(
     (
       {
-        threadId,
         hasMessages,
         isSending,
-        isCompactViewport,
         usedPresetIds,
         quotedText,
+        modes,
+        activeMode,
+        availableModels,
+        activeModel,
+        briefMode,
+        onSelectMode,
+        onSelectModel,
+        onOpenModesManager,
+        onToggleBriefMode,
         onClearQuote,
         onSubmit,
       },
@@ -63,78 +77,67 @@ export const ChatComposer = React.memo(
       const [inputText, setInputText] = useState('');
       const [selectedPresets, setSelectedPresets] = useState<PresetId[]>([]);
       const [presetCapHint, setPresetCapHint] = useState(false);
-      const [useWebSearch, setUseWebSearch] = useState(false); // Strictly OFF by default
+      const [useWebSearch, setUseWebSearch] = useState(false);
       const [isPresetsExpanded, setIsPresetsExpanded] = useState(false);
-      const [prevHasMessages, setPrevHasMessages] = useState(hasMessages);
-
-      // Auto-collapse presets drawer when transitioning from empty thread -> active thread
-      if (hasMessages !== prevHasMessages) {
-        setPrevHasMessages(hasMessages);
-        if (hasMessages) {
-          setIsPresetsExpanded(false);
-        }
-      }
+      const [isModeMenuOpen, setIsModeMenuOpen] = useState(false);
 
       const textareaRef = useRef<HTMLTextAreaElement | null>(null);
-      const capHintTimerRef = useRef<number | null>(null);
+      const capTimerRef = useRef<number | null>(null);
 
       useImperativeHandle(
         ref,
         () => ({
-          focusInput() {
+          focus: () => {
             textareaRef.current?.focus();
           },
-          getDraftText() {
-            return inputText;
+          setDraftText: (text: string) => {
+            setInputText(text);
           },
+          getDraftText: () => textareaRef.current?.value ?? inputText,
         }),
         [inputText]
       );
 
-      // Focus textarea when opening an empty thread on desktop
-      useEffect(() => {
-        if (!hasMessages && !isCompactViewport) {
-          textareaRef.current?.focus();
-        }
-      }, [threadId, hasMessages, isCompactViewport]);
-
-      // Auto-resize compact textarea only as the user types
+      // Auto-grow textarea cleanly while typing (stays slim single-row when empty)
       useEffect(() => {
         const el = textareaRef.current;
         if (!el) return;
         el.style.height = 'auto';
-        el.style.height = `${Math.min(116, Math.max(36, el.scrollHeight))}px`;
+        const nextHeight = Math.min(el.scrollHeight, 116);
+        el.style.height = `${Math.max(34, nextHeight)}px`;
       }, [inputText]);
 
       useEffect(() => {
         return () => {
-          if (capHintTimerRef.current !== null) {
-            window.clearTimeout(capHintTimerRef.current);
-          }
+          if (capTimerRef.current) window.clearTimeout(capTimerRef.current);
         };
       }, []);
 
+      const showCapNotice = () => {
+        setPresetCapHint(true);
+        if (capTimerRef.current) window.clearTimeout(capTimerRef.current);
+        capTimerRef.current = window.setTimeout(() => setPresetCapHint(false), 2600);
+      };
+
       const togglePreset = (presetId: PresetId) => {
+        if (isSending) return;
         setSelectedPresets((prev) => {
           if (prev.includes(presetId)) {
             setPresetCapHint(false);
             return prev.filter((id) => id !== presetId);
           }
-          // Auto is mutually exclusive with manual angle chips
+          // Toggling Auto deselects manual chips; tapping any manual chip deselects Auto
           if (presetId === 'auto_decide') {
             setPresetCapHint(false);
             return ['auto_decide'];
           }
-          const manualOnly = prev.filter((id) => id !== 'auto_decide');
-          if (manualOnly.length >= MAX_PRESETS_PER_MESSAGE) {
-            setPresetCapHint(true);
-            if (capHintTimerRef.current !== null) window.clearTimeout(capHintTimerRef.current);
-            capHintTimerRef.current = window.setTimeout(() => setPresetCapHint(false), 2800);
-            return manualOnly;
+          const withoutAuto = prev.filter((id) => id !== 'auto_decide');
+          if (withoutAuto.length >= MAX_PRESETS_PER_MESSAGE) {
+            showCapNotice();
+            return withoutAuto;
           }
           setPresetCapHint(false);
-          // Always keep selected presets sorted strictly by 1 -> 22 chronological order
-          return sortPresetsChronologically([...manualOnly, presetId]);
+          return sortPresetsChronologically([...withoutAuto, presetId]);
         });
       };
 
@@ -154,6 +157,7 @@ export const ChatComposer = React.memo(
         onSubmit(trimmed, useWebSearch, {
           ...(presetsToSend.length > 0 ? { presets: presetsToSend } : {}),
           ...(quotedText?.trim() ? { quotedText: quotedText.trim() } : {}),
+          briefMode,
         });
       };
 
@@ -167,6 +171,11 @@ export const ChatComposer = React.memo(
           }
         }
       };
+
+      // Include current activeModel in the dropdown even if set via manualModelOverride
+      const modelOptions = availableModels.some((m) => m.id === activeModel)
+        ? availableModels
+        : [{ id: activeModel, displayName: activeModel }, ...availableModels];
 
       const renderPresetChip = (preset: (typeof QUESTION_PRESETS)[number]) => {
         const isSelected = selectedPresets.includes(preset.id);
@@ -263,10 +272,7 @@ export const ChatComposer = React.memo(
                 ) : (
                   <button
                     type="button"
-                    onClick={() => {
-                      setSelectedPresets([]);
-                      setPresetCapHint(false);
-                    }}
+                    onClick={() => setSelectedPresets([])}
                     className="text-[var(--text-muted)] hover:text-[var(--text-primary)]"
                   >
                     Clear
@@ -275,12 +281,9 @@ export const ChatComposer = React.memo(
               </div>
             )}
 
-            {/* Active threads collapse presets to a slim 1-line bar (Presets ▾ + Auto + Diagram + Summary figure) */}
             {hasMessages && !isPresetsExpanded ? (
-              <div
-                id="presets-collapsed-bar"
-                className="flex items-center gap-1.5 overflow-x-auto pb-0.5"
-              >
+              /* Active thread: slim single-line drawer toggle + quick 1-tap Auto, Diagram & Summary figure */
+              <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
                 <button
                   type="button"
                   id="presets-drawer-toggle"
@@ -290,7 +293,7 @@ export const ChatComposer = React.memo(
                 >
                   <span>Presets</span>
                   {selectedPresets.length > 0 && (
-                    <span className="rounded-full bg-[var(--accent)] px-1.5 font-mono-code text-[10px] font-semibold text-white">
+                    <span className="rounded-full bg-[#0f766e] px-1.5 text-[9.5px] font-semibold text-white">
                       {selectedPresets.length}
                     </span>
                   )}
@@ -299,10 +302,10 @@ export const ChatComposer = React.memo(
 
                 <button
                   type="button"
-                  data-quick-preset="auto_decide"
+                  id="quick-preset-auto-btn"
                   disabled={isSending}
                   onClick={() => dispatchSend(['auto_decide'])}
-                  title="Send immediately with Auto"
+                  title="Send Auto right away"
                   className="inline-flex shrink-0 items-center gap-1 rounded-full border border-[var(--accent)]/40 bg-[var(--accent-soft)] px-2 py-0.5 text-[11px] font-medium text-[var(--accent)] transition-colors hover:border-[var(--accent)] disabled:opacity-45"
                 >
                   <Sparkles className="h-2.5 w-2.5 shrink-0" />
@@ -311,10 +314,10 @@ export const ChatComposer = React.memo(
 
                 <button
                   type="button"
-                  data-quick-preset="diagram"
+                  id="quick-preset-diagram-btn"
                   disabled={isSending}
                   onClick={() => dispatchSend(['diagram'])}
-                  title="Generate the best-fitting visual diagram immediately"
+                  title="Generate a matching visual diagram right away"
                   className="inline-flex shrink-0 items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-2 py-0.5 text-[11px] font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--accent)] hover:bg-[var(--accent-soft)] hover:text-[var(--accent)] disabled:opacity-45"
                 >
                   <GitBranch className="h-2.5 w-2.5 shrink-0" />
@@ -323,10 +326,10 @@ export const ChatComposer = React.memo(
 
                 <button
                   type="button"
-                  data-quick-preset="summary_figure"
+                  id="quick-preset-figure-btn"
                   disabled={isSending}
                   onClick={() => dispatchSend(['summary_figure'])}
-                  title="Generate a concise Summary figure immediately"
+                  title="Generate a concise summary revision figure right away"
                   className="inline-flex shrink-0 items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-2 py-0.5 text-[11px] font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--accent)] hover:bg-[var(--accent-soft)] hover:text-[var(--accent)] disabled:opacity-45"
                 >
                   <GitBranch className="h-2.5 w-2.5 shrink-0" />
@@ -334,25 +337,24 @@ export const ChatComposer = React.memo(
                 </button>
               </div>
             ) : !hasMessages && !isPresetsExpanded ? (
-              /* Brand-new empty thread: tidy single scrollable row of all 22 presets + All ▾ expander */
-              <div className="flex items-center gap-1">
-                <div className="flex min-w-0 flex-1 flex-nowrap items-center gap-1 overflow-x-auto pb-0.5">
-                  {QUESTION_PRESETS.map(renderPresetChip)}
+              /* Brand-new empty thread: single horizontally scrollable flat strip + All ▾ expander */
+              <div className="flex items-center gap-1.5">
+                <div className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto pb-0.5">
+                  {QUESTION_PRESETS.slice(0, 7).map(renderPresetChip)}
                 </div>
                 <button
                   type="button"
                   id="presets-drawer-toggle"
                   aria-expanded={false}
                   onClick={() => setIsPresetsExpanded(true)}
-                  title="Expand all 22 presets"
-                  className="inline-flex shrink-0 items-center gap-0.5 rounded-full border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2 py-0.5 text-[10.5px] font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--accent)] hover:text-[var(--accent)]"
+                  className="inline-flex shrink-0 items-center gap-0.5 rounded-full border border-[var(--border-strong)] bg-[var(--bg-subtle)] px-2 py-0.5 text-[10.5px] font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--accent)] hover:text-[var(--accent)]"
                 >
                   <span>All</span>
                   <ChevronDown className="h-3 w-3" />
                 </button>
               </div>
             ) : (
-              /* Expanded flat 22-preset list (no category headers/buckets) */
+              /* Expanded flat 22-preset list (strictly ungrouped 1 -> 22, identical across all Modes) */
               <div className="space-y-1">
                 <div className="flex items-center justify-between px-0.5">
                   <span className="text-[10px] font-semibold tracking-wide text-[var(--text-muted)] uppercase">
@@ -376,6 +378,120 @@ export const ChatComposer = React.memo(
             )}
           </div>
 
+          {/* Independent Mid-Chat Mode & Model Pickers */}
+          <div className="mb-1.5 flex items-center gap-1.5">
+            {/* Independent Mode Picker */}
+            <div className="relative min-w-0">
+              <button
+                type="button"
+                id="chat-mode-picker-btn"
+                aria-haspopup="menu"
+                aria-expanded={isModeMenuOpen}
+                onClick={() => setIsModeMenuOpen((v) => !v)}
+                title={`Active Mode: ${activeMode.name} (switches Mode independently without changing Model)`}
+                className="inline-flex max-w-[165px] items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-2 py-1 text-[11px] font-medium text-[var(--text-primary)] transition-colors hover:border-[var(--accent)]"
+              >
+                <Layers className="h-3 w-3 shrink-0 text-[var(--accent)]" />
+                <span data-active-mode-label="true" className="truncate">
+                  {activeMode.name}
+                </span>
+                <ChevronDown className="h-3 w-3 shrink-0 opacity-65" />
+              </button>
+
+              {isModeMenuOpen && (
+                <>
+                  <div
+                    className="fixed inset-0 z-40"
+                    onClick={() => setIsModeMenuOpen(false)}
+                    aria-hidden="true"
+                  />
+                  <div
+                    id="chat-mode-picker-menu"
+                    role="menu"
+                    aria-label="Select Mode"
+                    className="animate-popup-in absolute bottom-full left-0 z-50 mb-1.5 w-64 max-w-[calc(100vw-24px)] rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-1.5 shadow-xl"
+                  >
+                    <p className="px-2 py-1 text-[10px] font-semibold tracking-wide text-[var(--text-muted)] uppercase">
+                      Mode (per PDF · independent of Model)
+                    </p>
+                    <div className="max-h-56 space-y-0.5 overflow-y-auto">
+                      {modes.map((m) => {
+                        const isSelected = m.id === activeMode.id;
+                        return (
+                          <button
+                            key={m.id}
+                            type="button"
+                            role="menuitemradio"
+                            aria-checked={isSelected}
+                            data-chat-mode-option={m.id}
+                            onClick={() => {
+                              onSelectMode(m.id);
+                              setIsModeMenuOpen(false);
+                            }}
+                            className={`flex w-full items-start gap-2 rounded-lg px-2 py-1.5 text-left transition-colors ${
+                              isSelected
+                                ? 'bg-[var(--accent-soft)] text-[var(--accent)]'
+                                : 'text-[var(--text-primary)] hover:bg-[var(--bg-subtle)]'
+                            }`}
+                          >
+                            <span className="mt-0.5 flex h-3.5 w-3.5 shrink-0 items-center justify-center">
+                              {isSelected && <Check className="h-3.5 w-3.5" />}
+                            </span>
+                            <span className="min-w-0 flex-1">
+                              <span className="block truncate text-xs font-semibold">
+                                {m.name}
+                              </span>
+                              {m.description && (
+                                <span className="line-clamp-2 block text-[10px] leading-snug text-[var(--text-muted)]">
+                                  {m.description}
+                                </span>
+                              )}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                    <div className="mt-1 border-t border-[var(--border-subtle)] pt-1">
+                      <button
+                        type="button"
+                        id="chat-manage-modes-btn"
+                        onClick={() => {
+                          setIsModeMenuOpen(false);
+                          onOpenModesManager();
+                        }}
+                        className="flex w-full items-center gap-1.5 rounded-lg px-2 py-1.5 text-xs font-medium text-[var(--accent)] hover:bg-[var(--accent-soft)]"
+                      >
+                        <Settings2 className="h-3.5 w-3.5" />
+                        <span>Manage Modes…</span>
+                      </button>
+                    </div>
+                  </div>
+                </>
+              )}
+            </div>
+
+            {/* Independent Model Picker */}
+            <label
+              className="relative flex min-w-0 flex-1 items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-2 py-1 text-[11px] text-[var(--text-secondary)] focus-within:border-[var(--accent)]"
+              title="Switch Gemini Model independently without changing Mode"
+            >
+              <Cpu className="h-3 w-3 shrink-0 opacity-75" />
+              <select
+                id="chat-model-select"
+                aria-label="Select Gemini model"
+                value={activeModel}
+                onChange={(e) => onSelectModel(e.target.value)}
+                className="min-w-0 flex-1 cursor-pointer truncate bg-transparent font-mono-code text-[11px] text-[var(--text-primary)] focus:outline-none"
+              >
+                {modelOptions.map((m) => (
+                  <option key={m.id} value={m.id}>
+                    {m.id}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </div>
+
           {/* Compact Auto-Growing Input Box */}
           <div className="rounded-xl border border-[var(--border-strong)] bg-[var(--bg-subtle)] transition-colors focus-within:border-[var(--accent)]">
             <textarea
@@ -397,29 +513,51 @@ export const ChatComposer = React.memo(
               disabled={isSending}
               className="block max-h-[116px] w-full resize-none bg-transparent px-3 pt-1.5 pb-1 text-[13.5px] leading-snug text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none disabled:opacity-60"
             />
-            <div className="flex items-center justify-between gap-2 px-2 pb-1.5">
-              {/* Optional Web / NICE Check toggle (strictly OFF by default) */}
-              <button
-                type="button"
-                id="web-nice-check-toggle"
-                role="switch"
-                aria-checked={useWebSearch}
-                onClick={() => setUseWebSearch((v) => !v)}
-                title="Optional Google Search grounding for UK/NICE guideline verification (OFF by default to protect Free Tier quota)"
-                className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10.5px] font-medium transition-colors ${
-                  useWebSearch
-                    ? 'bg-[var(--accent)] text-white'
-                    : 'bg-[var(--bg-surface)] text-[var(--text-secondary)] ring-1 ring-[var(--border-subtle)] hover:text-[var(--text-primary)]'
-                }`}
-              >
-                <Globe className="h-3 w-3" />
-                <span>Web / NICE</span>
-                <span className="text-[9.5px] opacity-80">{useWebSearch ? 'ON' : 'OFF'}</span>
-              </button>
+            <div className="flex items-center justify-between gap-1.5 px-2 pb-1.5">
+              <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                {/* Optional Web Search toggle (strictly OFF by default) */}
+                <button
+                  type="button"
+                  id="web-nice-check-toggle"
+                  data-web-search-toggle="true"
+                  role="switch"
+                  aria-checked={useWebSearch}
+                  onClick={() => setUseWebSearch((v) => !v)}
+                  title="Optional Google Search grounding for live guideline/web verification (OFF by default to protect Free Tier quota)"
+                  className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10.5px] font-medium transition-colors ${
+                    useWebSearch
+                      ? 'bg-[var(--accent)] text-white'
+                      : 'bg-[var(--bg-surface)] text-[var(--text-secondary)] ring-1 ring-[var(--border-subtle)] hover:text-[var(--text-primary)]'
+                  }`}
+                >
+                  <Globe className="h-3 w-3" />
+                  <span>Web Search</span>
+                  <span className="text-[9.5px] opacity-80">{useWebSearch ? 'ON' : 'OFF'}</span>
+                </button>
 
-              <div className="flex items-center gap-2">
+                {/* Persistent Brief Modifier toggle (independent of Mode, Model, and Presets) */}
+                <button
+                  type="button"
+                  id="brief-mode-toggle"
+                  role="switch"
+                  aria-checked={briefMode}
+                  onClick={onToggleBriefMode}
+                  title="Brief mode: compress any preset or custom question into 1–3 crisp sentences or 2–5 ultra-short bullets"
+                  className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10.5px] font-medium transition-colors ${
+                    briefMode
+                      ? 'bg-amber-600 text-white dark:bg-amber-500 dark:text-neutral-950'
+                      : 'bg-[var(--bg-surface)] text-[var(--text-secondary)] ring-1 ring-[var(--border-subtle)] hover:text-[var(--text-primary)]'
+                  }`}
+                >
+                  <Zap className="h-3 w-3" />
+                  <span>Brief</span>
+                  <span className="text-[9.5px] opacity-80">{briefMode ? 'ON' : 'OFF'}</span>
+                </button>
+              </div>
+
+              <div className="flex shrink-0 items-center gap-2">
                 <span className="hidden text-[10px] text-[var(--text-muted)] sm:inline">
-                  Enter to send
+                  Enter
                 </span>
                 <button
                   type="button"

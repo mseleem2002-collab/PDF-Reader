@@ -1,6 +1,8 @@
 import React, { useMemo, useState } from 'react';
 import {
   AlertTriangle,
+  Eye,
+  EyeOff,
   Image as ImageIcon,
   Loader2,
   MessageSquare,
@@ -27,6 +29,7 @@ interface ThreadsSidebarProps {
   onClose: () => void;
   onSelectThread: (thread: HighlightThread) => void;
   onDeleteThread: (threadId: string) => void;
+  onToggleHideThread: (threadId: string) => void;
 }
 
 function formatRelativeDate(ts: number): string {
@@ -52,8 +55,9 @@ export const ThreadsSidebar: React.FC<ThreadsSidebarProps> = ({
   onClose,
   onSelectThread,
   onDeleteThread,
+  onToggleHideThread,
 }) => {
-  const [filterScope, setFilterScope] = useState<'page' | 'all'>('all');
+  const [filterScope, setFilterScope] = useState<'page' | 'all' | 'hidden'>('all');
   const [query, setQuery] = useState('');
   const [confirmId, setConfirmId] = useState<string | null>(null);
 
@@ -62,17 +66,28 @@ export const ThreadsSidebar: React.FC<ThreadsSidebarProps> = ({
     [threads, currentPage]
   );
 
+  const hiddenCount = useMemo(
+    () => threads.filter((t) => Boolean(t.isHidden)).length,
+    [threads]
+  );
+
+  const effectiveScope = filterScope === 'hidden' && hiddenCount === 0 ? 'all' : filterScope;
+
   const orderedItems = useMemo(() => {
     const q = query.trim().toLowerCase();
     const visible = threads
-      .filter((t) => (filterScope === 'page' ? t.pageNumber === currentPage : true))
+      .filter((t) => {
+        if (effectiveScope === 'page') return t.pageNumber === currentPage;
+        if (effectiveScope === 'hidden') return Boolean(t.isHidden);
+        return true;
+      })
       .filter((t) => {
         if (!q) return true;
         if (t.selectedText.toLowerCase().includes(q)) return true;
         return t.messages.some((m) => m.text.toLowerCase().includes(q));
       });
     return buildSidebarHierarchyList(visible, hierarchyMap);
-  }, [threads, filterScope, currentPage, query, hierarchyMap]);
+  }, [threads, effectiveScope, currentPage, query, hierarchyMap]);
 
   if (!isOpen) return null;
 
@@ -95,6 +110,7 @@ export const ThreadsSidebar: React.FC<ThreadsSidebarProps> = ({
             <h2 className="text-sm font-semibold text-[var(--text-primary)]">Saved Threads</h2>
             <p className="text-[11px] text-[var(--text-muted)]">
               {threads.length} saved in this PDF
+              {hiddenCount > 0 ? ` · ${hiddenCount} hidden` : ''}
             </p>
           </div>
           <button
@@ -107,33 +123,52 @@ export const ThreadsSidebar: React.FC<ThreadsSidebarProps> = ({
           </button>
         </div>
 
-        {/* Filter toggle: This Page vs All Pages */}
+        {/* Filter toggle: This Page vs All Pages (+ Hidden filter when any highlights are hidden) */}
         <div className="space-y-2 border-b border-[var(--border-subtle)] px-3 py-2.5">
-          <div className="grid grid-cols-2 rounded-lg bg-[var(--bg-subtle)] p-0.5 text-xs">
+          <div
+            className={`grid rounded-lg bg-[var(--bg-subtle)] p-0.5 text-xs ${
+              hiddenCount > 0 ? 'grid-cols-3' : 'grid-cols-2'
+            }`}
+          >
             <button
               type="button"
               id="sidebar-filter-page"
               onClick={() => setFilterScope('page')}
               className={`rounded-md py-1.5 font-medium transition-colors ${
-                filterScope === 'page'
+                effectiveScope === 'page'
                   ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-xs'
                   : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
               }`}
             >
-              This Page ({pageCount})
+              Page ({pageCount})
             </button>
             <button
               type="button"
               id="sidebar-filter-all"
               onClick={() => setFilterScope('all')}
               className={`rounded-md py-1.5 font-medium transition-colors ${
-                filterScope === 'all'
+                effectiveScope === 'all'
                   ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-xs'
                   : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
               }`}
             >
-              All Pages ({threads.length})
+              All ({threads.length})
             </button>
+            {hiddenCount > 0 && (
+              <button
+                type="button"
+                id="sidebar-filter-hidden"
+                onClick={() => setFilterScope('hidden')}
+                className={`inline-flex items-center justify-center gap-1 rounded-md py-1.5 font-medium transition-colors ${
+                  effectiveScope === 'hidden'
+                    ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-xs'
+                    : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                }`}
+              >
+                <EyeOff className="h-3 w-3 shrink-0" />
+                <span>{hiddenCount}</span>
+              </button>
+            )}
           </div>
 
           <div className="relative">
@@ -153,9 +188,11 @@ export const ThreadsSidebar: React.FC<ThreadsSidebarProps> = ({
           {orderedItems.length === 0 ? (
             <div className="rounded-lg border border-dashed border-[var(--border-subtle)] px-4 py-8 text-center">
               <p className="text-xs font-medium text-[var(--text-secondary)]">
-                {filterScope === 'page'
+                {effectiveScope === 'page'
                   ? `No saved threads on Page ${currentPage}`
-                  : 'No saved threads yet'}
+                  : effectiveScope === 'hidden'
+                    ? 'No hidden highlights'
+                    : 'No saved threads yet'}
               </p>
               <p className="mt-1 text-[11px] leading-relaxed text-[var(--text-muted)]">
                 Highlight text or drag a box around a diagram to start a persistent Gemini thread.
@@ -232,6 +269,16 @@ export const ThreadsSidebar: React.FC<ThreadsSidebarProps> = ({
                               L{depth}
                             </span>
                           )}
+                          {thread.isHidden && (
+                            <span
+                              data-sidebar-hidden-badge={thread.id}
+                              className="inline-flex shrink-0 items-center gap-0.5 whitespace-nowrap rounded-full bg-neutral-500/15 px-1.5 py-0.5 text-[9.5px] font-semibold text-[var(--text-secondary)]"
+                              title="Hidden from PDF canvas"
+                            >
+                              <EyeOff className="h-2.5 w-2.5 shrink-0" />
+                              Hidden
+                            </span>
+                          )}
                           {isPending && (
                             <span
                               data-sidebar-pending={thread.id}
@@ -291,8 +338,36 @@ export const ThreadsSidebar: React.FC<ThreadsSidebarProps> = ({
                       )}
                     </button>
 
-                    {/* Footer Delete Action */}
-                    <div className="flex items-center justify-end border-t border-[var(--border-subtle)]/60 px-2.5 py-1">
+                    {/* Footer Hide/Show & Delete Actions */}
+                    <div className="flex items-center justify-between border-t border-[var(--border-subtle)]/60 px-2.5 py-1">
+                      <button
+                        type="button"
+                        data-sidebar-toggle-hide={thread.id}
+                        onClick={() => onToggleHideThread(thread.id)}
+                        title={
+                          thread.isHidden
+                            ? 'Show this highlight on the PDF page'
+                            : 'Hide this highlight from the PDF page'
+                        }
+                        className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10.5px] font-medium transition-colors ${
+                          thread.isHidden
+                            ? 'bg-[var(--accent-soft)] text-[var(--accent)] hover:opacity-85'
+                            : 'text-[var(--text-muted)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]'
+                        }`}
+                      >
+                        {thread.isHidden ? (
+                          <>
+                            <Eye className="h-3 w-3" />
+                            <span>Show</span>
+                          </>
+                        ) : (
+                          <>
+                            <EyeOff className="h-3 w-3" />
+                            <span>Hide</span>
+                          </>
+                        )}
+                      </button>
+
                       {isConfirming ? (
                         <div className="flex items-center gap-2 text-[11px]">
                           <span className="text-red-600 dark:text-red-400">Delete?</span>

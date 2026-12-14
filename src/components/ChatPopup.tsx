@@ -6,9 +6,12 @@ import {
   ChevronDown,
   ChevronRight,
   ChevronUp,
+  Eye,
+  EyeOff,
   GripHorizontal,
   Image as ImageIcon,
   Layers,
+  List,
   Loader2,
   Maximize2,
   Minimize2,
@@ -17,6 +20,7 @@ import {
   Quote,
   RefreshCw,
   Settings,
+  SlidersHorizontal,
   Sparkles,
   Square,
   Trash2,
@@ -29,7 +33,7 @@ import {
   sortOverlappingThreadsForSwitcher,
   type HighlightHierarchyNode,
 } from '../lib/hierarchy';
-import { resolveCanonicalPresetId } from '../lib/presets';
+import { formatUserMessagePreview, resolveCanonicalPresetId } from '../lib/presets';
 import { getActiveModelId } from '../lib/settings';
 import type {
   AppSettings,
@@ -37,6 +41,7 @@ import type {
   ChatMessage,
   HighlightThread,
   SendMessageOptions,
+  StudyMode,
   ThreadContextSnapshot,
   ThreadRequestState,
 } from '../types';
@@ -50,12 +55,79 @@ const VIEWPORT_PAD = 12;
 const TOP_SAFE_PAD = 64;
 const MIN_SIDEBAR_WIDTH = 340;
 const DEFAULT_SIDEBAR_WIDTH = 460;
+const LEGACY_MODE_FILTER_KEY = '__legacy_unspecified__';
 
 interface ReplyTextSelection {
   text: string;
   messageId: string;
   buttonX: number;
   buttonY: number;
+}
+
+interface ChatTurn {
+  index: number;
+  userMsg?: ChatMessage;
+  modelMsg?: ChatMessage;
+  anchorMessageId: string;
+  summaryText: string;
+  hasQuote: boolean;
+}
+
+function getMessageModeFilterKey(msg: ChatMessage): string {
+  if (msg.modeId && msg.modeId.trim()) return msg.modeId.trim();
+  if (msg.modeName && msg.modeName.trim()) return msg.modeName.trim();
+  return LEGACY_MODE_FILTER_KEY;
+}
+
+function getMessageModelFilterKey(msg: ChatMessage): string {
+  return (msg.modelUsed || msg.model || '').trim();
+}
+
+function buildChatTurns(messages: ChatMessage[]): ChatTurn[] {
+  const turns: ChatTurn[] = [];
+  let i = 0;
+  while (i < messages.length) {
+    const cur = messages[i];
+    if (cur.role === 'user') {
+      const next = messages[i + 1];
+      if (next && next.role === 'model') {
+        turns.push({
+          index: turns.length + 1,
+          userMsg: cur,
+          modelMsg: next,
+          anchorMessageId: cur.id,
+          summaryText: formatUserMessagePreview(cur),
+          hasQuote: Boolean(cur.quotedText?.trim() || next.quotedExcerpt?.trim()),
+        });
+        i += 2;
+        continue;
+      }
+      turns.push({
+        index: turns.length + 1,
+        userMsg: cur,
+        anchorMessageId: cur.id,
+        summaryText: formatUserMessagePreview(cur),
+        hasQuote: Boolean(cur.quotedText?.trim()),
+      });
+      i += 1;
+      continue;
+    }
+
+    // Standalone assistant reply (e.g., user deleted the triggering prompt)
+    const label =
+      cur.addressedLabel?.trim() ||
+      cur.text.replace(/[#*_`>]+/g, '').replace(/\s+/g, ' ').trim().slice(0, 80) ||
+      'Assistant reply';
+    turns.push({
+      index: turns.length + 1,
+      modelMsg: cur,
+      anchorMessageId: cur.id,
+      summaryText: label,
+      hasQuote: Boolean(cur.quotedExcerpt?.trim()),
+    });
+    i += 1;
+  }
+  return turns;
 }
 
 interface ChatPopupProps {
@@ -66,6 +138,8 @@ interface ChatPopupProps {
   contextPreview: ThreadContextSnapshot | null;
   anchor: AnchorBox | null;
   settings: AppSettings;
+  modes: StudyMode[];
+  activeMode: StudyMode;
   isDocked: boolean;
   sidebarWidth: number;
   onChangeSidebarWidth: (width: number) => void;
@@ -73,6 +147,7 @@ interface ChatPopupProps {
   onSwitchThread?: (threadId: string) => void;
   onClose: () => void;
   onDeleteThread: (threadId: string) => void;
+  onToggleHideThread: (threadId: string) => void;
   onDeleteMessage: (threadId: string, messageId: string) => void;
   onSendMessage: (
     threadId: string,
@@ -83,6 +158,9 @@ interface ChatPopupProps {
   onCancelRequest: (threadId: string) => void;
   onDismissError: (threadId: string) => void;
   onChangeAutoSendMode: (mode: AutoSendMode) => void;
+  onSelectMode: (modeId: string) => void;
+  onOpenModesManager: () => void;
+  onToggleBriefMode: () => void;
   onQuickSwitchModel: (modelId: string) => void;
   onOpenSettings: () => void;
 }
@@ -147,6 +225,8 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
   contextPreview,
   anchor,
   settings,
+  modes,
+  activeMode,
   isDocked,
   sidebarWidth,
   onChangeSidebarWidth,
@@ -154,11 +234,15 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
   onSwitchThread,
   onClose,
   onDeleteThread,
+  onToggleHideThread,
   onDeleteMessage,
   onSendMessage,
   onCancelRequest,
   onDismissError,
   onChangeAutoSendMode,
+  onSelectMode,
+  onOpenModesManager,
+  onToggleBriefMode,
   onQuickSwitchModel,
   onOpenSettings,
 }) => {
@@ -169,11 +253,20 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
   // Highlighted Excerpt collapsed by default to maximize reading height
   const [isPreviewExpanded, setIsPreviewExpanded] = useState(false);
   const [isContextOpen, setIsContextOpen] = useState(false);
+  const [isChatLogOpen, setIsChatLogOpen] = useState(false);
+  const [isFilterOpen, setIsFilterOpen] = useState(false);
   const [isAutoSendMenuOpen, setIsAutoSendMenuOpen] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [lightboxOpen, setLightboxOpen] = useState(false);
   const [isResizing, setIsResizing] = useState(false);
   const [deliveredMessageId, setDeliveredMessageId] = useState<string | null>(null);
+  const [jumpHighlightId, setJumpHighlightId] = useState<string | null>(null);
+
+  // Two strictly independent filter groups: Mode filters and Model filters
+  const [selectedModeFilters, setSelectedModeFilters] = useState<string[]>([]);
+  const [selectedModelFilters, setSelectedModelFilters] = useState<string[]>([]);
+  // Keep newly sent turns visible even when active filters wouldn't match them
+  const [pinnedAfterTimestamp, setPinnedAfterTimestamp] = useState<number | null>(null);
 
   const [pos, setPos] = useState(() => {
     const w = Math.min(
@@ -198,6 +291,7 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
   const replySelectionRef = useRef<ReplyTextSelection | null>(null);
   const interactingWithQuoteRef = useRef(false);
   const replySelDebounceRef = useRef<number | null>(null);
+  const jumpTimerRef = useRef<number | null>(null);
   const isNearBottomRef = useRef<boolean>(true);
   const prevMsgSnapshotRef = useRef<{ count: number; lastId: string | null }>({
     count: thread.messages.length,
@@ -211,6 +305,111 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
   const threadNode = hierarchyMap.get(thread.id);
   const threadDepth = threadNode?.depth ?? 0;
   const threadColor = threadNode?.color ?? getDepthColorToken(threadDepth);
+
+  // Structured chronological turns for both Chat Log and contextual Mode/Model filtering
+  const chatTurns = useMemo(() => buildChatTurns(thread.messages), [thread.messages]);
+
+  const modeFilterOptions = useMemo(() => {
+    const seen = new Map<string, string>();
+    for (const msg of thread.messages) {
+      if (msg.role !== 'model') continue;
+      const key = getMessageModeFilterKey(msg);
+      if (!seen.has(key)) {
+        seen.set(
+          key,
+          key === LEGACY_MODE_FILTER_KEY ? 'Unspecified (legacy)' : msg.modeName || key
+        );
+      }
+    }
+    return Array.from(seen.entries()).map(([key, label]) => ({ key, label }));
+  }, [thread.messages]);
+
+  const modelFilterOptions = useMemo(() => {
+    const seen = new Set<string>();
+    for (const msg of thread.messages) {
+      if (msg.role !== 'model') continue;
+      const key = getMessageModelFilterKey(msg);
+      if (key) seen.add(key);
+    }
+    return Array.from(seen);
+  }, [thread.messages]);
+
+  const activeModeFilters = useMemo(() => {
+    const valid = new Set(modeFilterOptions.map((o) => o.key));
+    return selectedModeFilters.filter((k) => valid.has(k));
+  }, [selectedModeFilters, modeFilterOptions]);
+
+  const activeModelFilters = useMemo(() => {
+    const valid = new Set(modelFilterOptions);
+    return selectedModelFilters.filter((k) => valid.has(k));
+  }, [selectedModelFilters, modelFilterOptions]);
+
+  const isFiltering = activeModeFilters.length > 0 || activeModelFilters.length > 0;
+  const activeFilterCount = activeModeFilters.length + activeModelFilters.length;
+
+  const turnVisibility = useMemo(() => {
+    const matchesByAnchor = new Map<string, boolean>();
+    const visibleMessages: ChatMessage[] = [];
+    let totalReplies = 0;
+    let matchingReplies = 0;
+    let hasPinnedNewTurn = false;
+
+    for (const turn of chatTurns) {
+      if (turn.modelMsg) totalReplies++;
+
+      let matches = true;
+      if (isFiltering) {
+        if (turn.modelMsg) {
+          const modeOk =
+            activeModeFilters.length === 0 ||
+            activeModeFilters.includes(getMessageModeFilterKey(turn.modelMsg));
+          const modelOk =
+            activeModelFilters.length === 0 ||
+            activeModelFilters.includes(getMessageModelFilterKey(turn.modelMsg));
+          matches = modeOk && modelOk;
+        } else {
+          matches = false;
+        }
+      }
+
+      const isPinnedNew =
+        isFiltering &&
+        pinnedAfterTimestamp !== null &&
+        ((turn.userMsg && turn.userMsg.timestamp >= pinnedAfterTimestamp) ||
+          (turn.modelMsg && turn.modelMsg.timestamp >= pinnedAfterTimestamp));
+
+      if (turn.modelMsg && matches) matchingReplies++;
+      if (isPinnedNew && !matches) hasPinnedNewTurn = true;
+
+      const showTurn = !isFiltering || matches || Boolean(isPinnedNew);
+      matchesByAnchor.set(turn.anchorMessageId, matches);
+      if (showTurn) {
+        if (turn.userMsg) visibleMessages.push(turn.userMsg);
+        if (turn.modelMsg) visibleMessages.push(turn.modelMsg);
+      }
+    }
+
+    return {
+      matchesByAnchor,
+      visibleMessages,
+      totalReplies,
+      matchingReplies,
+      hasPinnedNewTurn,
+    };
+  }, [chatTurns, isFiltering, activeModeFilters, activeModelFilters, pinnedAfterTimestamp]);
+
+  const activeFilterSummaryLabel = useMemo(() => {
+    if (!isFiltering) return '';
+    const modeLabelMap = new Map(modeFilterOptions.map((o) => [o.key, o.label]));
+    const parts: string[] = [];
+    if (activeModeFilters.length > 0) {
+      parts.push(activeModeFilters.map((k) => modeLabelMap.get(k) || k).join(', '));
+    }
+    if (activeModelFilters.length > 0) {
+      parts.push(activeModelFilters.join(', '));
+    }
+    return parts.join(' · ');
+  }, [isFiltering, modeFilterOptions, activeModeFilters, activeModelFilters]);
 
   const orderedOverlapping = useMemo(() => {
     if (!overlappingThreads || overlappingThreads.length < 2) return [];
@@ -460,7 +659,7 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
     setQuotedText(snap.text);
     window.getSelection()?.removeAllRanges();
     window.setTimeout(() => {
-      composerRef.current?.focusInput();
+      composerRef.current?.focus();
     }, 20);
   }, []);
 
@@ -469,6 +668,70 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
     updateReplySelection(null);
     window.getSelection()?.removeAllRanges();
   }, [updateReplySelection]);
+
+  useEffect(() => {
+    return () => {
+      if (jumpTimerRef.current !== null) window.clearTimeout(jumpTimerRef.current);
+    };
+  }, []);
+
+  const clearAllFilters = useCallback(() => {
+    setSelectedModeFilters([]);
+    setSelectedModelFilters([]);
+    setPinnedAfterTimestamp(null);
+  }, []);
+
+  const toggleModeFilter = useCallback((modeKey: string) => {
+    setPinnedAfterTimestamp(null);
+    setSelectedModeFilters((prev) =>
+      prev.includes(modeKey) ? prev.filter((k) => k !== modeKey) : [...prev, modeKey]
+    );
+  }, []);
+
+  const toggleModelFilter = useCallback((modelKey: string) => {
+    setPinnedAfterTimestamp(null);
+    setSelectedModelFilters((prev) =>
+      prev.includes(modelKey) ? prev.filter((k) => k !== modelKey) : [...prev, modelKey]
+    );
+  }, []);
+
+  const jumpToMessage = useCallback(
+    (messageId: string, clearFiltersFirst = false) => {
+      setIsChatLogOpen(false);
+      if (clearFiltersFirst) {
+        setSelectedModeFilters([]);
+        setSelectedModelFilters([]);
+        setPinnedAfterTimestamp(null);
+      }
+      const performScroll = () => {
+        const container = messagesContainerRef.current;
+        const targetEl = container?.querySelector(
+          `[data-message-id="${CSS.escape(messageId)}"]`
+        ) as HTMLElement | null;
+        if (container && targetEl) {
+          const containerRect = container.getBoundingClientRect();
+          const targetRect = targetEl.getBoundingClientRect();
+          const nextTop = Math.max(
+            0,
+            container.scrollTop + (targetRect.top - containerRect.top) - 10
+          );
+          container.scrollTo({ top: nextTop, behavior: 'smooth' });
+        }
+        setJumpHighlightId(messageId);
+        if (jumpTimerRef.current !== null) window.clearTimeout(jumpTimerRef.current);
+        jumpTimerRef.current = window.setTimeout(() => {
+          setJumpHighlightId((cur) => (cur === messageId ? null : cur));
+        }, 1700);
+      };
+
+      if (clearFiltersFirst) {
+        requestAnimationFrame(() => requestAnimationFrame(performScroll));
+      } else {
+        requestAnimationFrame(performScroll);
+      }
+    },
+    []
+  );
 
   // Dragging handlers for opt-in desktop floating popup
   const handleHeaderPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -548,9 +811,15 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
     (promptText: string, webSearchFlag: boolean, options?: SendMessageOptions) => {
       setQuotedText(null);
       updateReplySelection(null);
-      onSendMessage(thread.id, promptText, webSearchFlag, options);
+      if (isFiltering) {
+        setPinnedAfterTimestamp((prev) => prev ?? Date.now() - 1000);
+      }
+      onSendMessage(thread.id, promptText, webSearchFlag, {
+        ...options,
+        briefMode: options?.briefMode ?? settings.briefMode,
+      });
     },
-    [thread.id, onSendMessage, updateReplySelection]
+    [thread.id, onSendMessage, updateReplySelection, isFiltering, settings.briefMode]
   );
 
   const handleQuickSimpler = useCallback(
@@ -561,23 +830,30 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
         plainSnippet.length > 140 ? `${plainSnippet.slice(0, 140).trim()}…` : plainSnippet;
       setQuotedText(null);
       updateReplySelection(null);
+      if (isFiltering) {
+        setPinnedAfterTimestamp((prev) => prev ?? Date.now() - 1000);
+      }
       onSendMessage(thread.id, 'Re-explain this in simpler, plain English.', false, {
         presets: ['simplify'],
         quotedText: compactQuote || undefined,
+        briefMode: settings.briefMode,
       });
     },
-    [isSending, thread.id, onSendMessage, updateReplySelection]
+    [isSending, thread.id, onSendMessage, updateReplySelection, isFiltering, settings.briefMode]
   );
 
   const handleRetryDiagram = useCallback(() => {
     if (isSending) return;
+    if (isFiltering) {
+      setPinnedAfterTimestamp((prev) => prev ?? Date.now() - 1000);
+    }
     onSendMessage(
       thread.id,
       'Regenerate the visual diagram using clean, valid Mermaid syntax (or a simple self-contained SVG with explicit viewBox) with zero LaTeX or unescaped special characters.',
       false,
       { presets: ['diagram'] }
     );
-  }, [isSending, thread.id, onSendMessage]);
+  }, [isSending, thread.id, onSendMessage, isFiltering]);
 
   const handleDeleteSingleMessage = useCallback(
     (messageId: string) => {
@@ -716,15 +992,63 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
               />
               <span>L{threadDepth}</span>
             </span>
-            <h2 className="shrink-0 text-xs font-semibold text-[var(--text-primary)]">
+            <h2 className="truncate text-xs font-semibold text-[var(--text-primary)]">
               p.{thread.pageNumber} · {thread.type === 'box' ? 'Region' : 'Highlight'}
             </h2>
-            <span className="hidden truncate font-mono-code text-[10px] text-[var(--text-muted)] sm:inline">
-              {activeModel}
-            </span>
           </div>
 
           <div className="flex shrink-0 items-center gap-0.5">
+            {/* Summarized Chat Log / Outline toggle */}
+            {chatTurns.length > 0 && (
+              <button
+                type="button"
+                id="popup-chat-log-btn"
+                aria-expanded={isChatLogOpen}
+                onClick={() => {
+                  setIsChatLogOpen((v) => !v);
+                  setIsFilterOpen(false);
+                }}
+                title="Chat Log — jump directly to any turn"
+                className={`inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-[10.5px] font-medium transition-colors ${
+                  isChatLogOpen
+                    ? 'bg-[var(--accent-soft)] text-[var(--accent)] ring-1 ring-[var(--accent)]/35'
+                    : 'text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]'
+                }`}
+              >
+                <List className="h-3.5 w-3.5 shrink-0" />
+                <span className="font-mono-code text-[10px]">{chatTurns.length}</span>
+              </button>
+            )}
+
+            {/* Independent Mode & Model Filter toggle */}
+            {turnVisibility.totalReplies > 0 && (
+              <button
+                type="button"
+                id="popup-filter-btn"
+                aria-expanded={isFilterOpen}
+                onClick={() => {
+                  setIsFilterOpen((v) => !v);
+                  setIsChatLogOpen(false);
+                }}
+                title="Filter replies by Mode and/or Model"
+                className={`inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-[10.5px] font-medium transition-colors ${
+                  isFilterOpen || isFiltering
+                    ? 'bg-[var(--accent-soft)] text-[var(--accent)] ring-1 ring-[var(--accent)]/35'
+                    : 'text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]'
+                }`}
+              >
+                <SlidersHorizontal className="h-3.5 w-3.5 shrink-0" />
+                {activeFilterCount > 0 && (
+                  <span
+                    data-filter-active-count="true"
+                    className="rounded-full bg-[#0f766e] px-1.5 font-mono-code text-[9.5px] font-semibold text-white"
+                  >
+                    {activeFilterCount}
+                  </span>
+                )}
+              </button>
+            )}
+
             {activeContext && (
               <button
                 type="button"
@@ -738,7 +1062,7 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
                 }`}
               >
                 <Layers className="h-3 w-3 shrink-0" />
-                <span className="hidden sm:inline">Context</span>
+                <span className="hidden xl:inline">Context</span>
               </button>
             )}
 
@@ -764,7 +1088,7 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
               >
                 <Zap className="h-3 w-3 shrink-0" />
                 {settings.autoSendOnNewHighlight !== 'off' && (
-                  <span className="hidden sm:inline">
+                  <span className="hidden xl:inline">
                     {settings.autoSendOnNewHighlight === 'auto_decide' ? 'Auto' : 'Clarify'}
                   </span>
                 )}
@@ -840,6 +1164,30 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
                 </>
               )}
             </div>
+
+            {/* Individual Persistent Hide / Show Highlight toggle (Level 2) */}
+            <button
+              type="button"
+              id="popup-toggle-hide-highlight-btn"
+              aria-pressed={Boolean(thread.isHidden)}
+              onClick={() => onToggleHideThread(thread.id)}
+              title={
+                thread.isHidden
+                  ? 'Show highlight on PDF canvas'
+                  : 'Hide this highlight on PDF canvas (stays hidden even when Show All is ON)'
+              }
+              className={`rounded-md p-1.5 transition-colors ${
+                thread.isHidden
+                  ? 'bg-amber-500/15 text-amber-700 hover:bg-amber-500/25 dark:text-amber-300'
+                  : 'text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]'
+              }`}
+            >
+              {thread.isHidden ? (
+                <EyeOff className="h-3.5 w-3.5" />
+              ) : (
+                <Eye className="h-3.5 w-3.5" />
+              )}
+            </button>
 
             {/* Wide / Expand Toggle (when docked as right sidebar) */}
             {layoutMode === 'sidebar' && (
@@ -1112,6 +1460,245 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
           )}
         </div>
 
+        {/* Summarized Chat Log / Jump-to-Message Outline Panel */}
+        {isChatLogOpen && chatTurns.length > 0 && (
+          <div
+            id="chat-log-panel"
+            role="region"
+            aria-label="Chat Log Outline"
+            className="animate-popup-in shrink-0 border-b border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-3 py-2"
+          >
+            <div className="mb-1.5 flex items-center justify-between gap-2">
+              <span className="text-[10.5px] font-semibold tracking-wide text-[var(--text-secondary)] uppercase">
+                Chat Log ({chatTurns.length} {chatTurns.length === 1 ? 'turn' : 'turns'})
+              </span>
+              <button
+                type="button"
+                onClick={() => setIsChatLogOpen(false)}
+                aria-label="Close Chat Log"
+                className="rounded p-0.5 text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+            <div className="max-h-52 space-y-1 overflow-y-auto pr-0.5">
+              {chatTurns.map((turn) => {
+                const matchesFilter = turnVisibility.matchesByAnchor.get(turn.anchorMessageId) ?? true;
+                const isFilteredOut = isFiltering && !matchesFilter;
+                const replyModel = turn.modelMsg
+                  ? turn.modelMsg.modelUsed || turn.modelMsg.model
+                  : undefined;
+                const replyMode = turn.modelMsg?.modeName;
+                const replyBrief = Boolean(turn.modelMsg?.briefMode);
+
+                return (
+                  <button
+                    key={turn.anchorMessageId}
+                    type="button"
+                    data-chat-log-item={turn.anchorMessageId}
+                    data-log-filtered-out={isFilteredOut ? 'true' : undefined}
+                    onClick={() => jumpToMessage(turn.anchorMessageId, isFilteredOut)}
+                    className={`flex w-full items-start gap-2 rounded-lg border px-2.5 py-1.5 text-left transition-colors ${
+                      isFilteredOut
+                        ? 'border-dashed border-[var(--border-subtle)] bg-[var(--bg-surface)]/50 opacity-55 hover:border-[var(--accent)] hover:opacity-100'
+                        : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:border-[var(--accent)]'
+                    }`}
+                  >
+                    <span className="mt-0.5 inline-flex h-4 min-w-[18px] shrink-0 items-center justify-center rounded bg-[var(--bg-subtle)] px-1 font-mono-code text-[10px] font-semibold text-[var(--text-secondary)]">
+                      {turn.index}
+                    </span>
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-1">
+                        {turn.hasQuote && (
+                          <Quote className="h-2.5 w-2.5 shrink-0 text-[var(--accent)]" />
+                        )}
+                        <span className="truncate text-[11.5px] font-medium text-[var(--text-primary)]">
+                          {turn.summaryText}
+                        </span>
+                      </div>
+                      <div className="mt-0.5 flex flex-wrap items-center gap-1 text-[9.5px] text-[var(--text-muted)]">
+                        {replyMode && (
+                          <span className="rounded bg-[var(--bg-subtle)] px-1.5 py-0.2 font-medium text-[var(--text-secondary)]">
+                            {replyMode}
+                          </span>
+                        )}
+                        {replyModel && (
+                          <span className="rounded bg-[var(--bg-subtle)] px-1.5 py-0.2 font-mono-code">
+                            {replyModel}
+                          </span>
+                        )}
+                        {replyBrief && (
+                          <span className="rounded bg-[var(--accent-soft)] px-1.5 py-0.2 font-semibold text-[var(--accent)]">
+                            Brief
+                          </span>
+                        )}
+                        {isFilteredOut && (
+                          <span className="italic text-amber-600 dark:text-amber-400">
+                            Filtered out · tap to clear &amp; jump
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+        {/* Independent Mode & Model Filter Panel */}
+        {isFilterOpen && turnVisibility.totalReplies > 0 && (
+          <div
+            id="chat-filter-panel"
+            role="region"
+            aria-label="Filter Chat Replies"
+            className="animate-popup-in shrink-0 space-y-2 border-b border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-3 py-2.5 text-[11px]"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[10.5px] font-semibold tracking-wide text-[var(--text-secondary)] uppercase">
+                Filter Replies (Independent Mode &amp; Model)
+              </span>
+              <div className="flex items-center gap-2">
+                {isFiltering && (
+                  <button
+                    type="button"
+                    onClick={clearAllFilters}
+                    className="text-[10.5px] font-semibold text-[var(--accent)] hover:underline"
+                  >
+                    Reset all
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setIsFilterOpen(false)}
+                  aria-label="Close Filters"
+                  className="rounded p-0.5 text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            </div>
+
+            {/* Group 1: Filter by Mode */}
+            {modeFilterOptions.length > 0 && (
+              <div data-filter-group="mode" className="space-y-1">
+                <p className="text-[10px] font-semibold text-[var(--text-muted)]">Mode</p>
+                <div className="flex flex-wrap gap-1">
+                  <button
+                    type="button"
+                    data-filter-mode-chip="all"
+                    aria-pressed={activeModeFilters.length === 0}
+                    onClick={() => {
+                      setPinnedAfterTimestamp(null);
+                      setSelectedModeFilters([]);
+                    }}
+                    className={`rounded-full border px-2 py-0.5 text-[10.5px] font-medium transition-colors ${
+                      activeModeFilters.length === 0
+                        ? 'border-[#0f766e] bg-[#0f766e] text-white'
+                        : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--accent)]'
+                    }`}
+                  >
+                    All Modes
+                  </button>
+                  {modeFilterOptions.map((opt) => {
+                    const selected = activeModeFilters.includes(opt.key);
+                    return (
+                      <button
+                        key={opt.key}
+                        type="button"
+                        data-filter-mode-chip={opt.key}
+                        aria-pressed={selected}
+                        onClick={() => toggleModeFilter(opt.key)}
+                        className={`rounded-full border px-2 py-0.5 text-[10.5px] font-medium transition-colors ${
+                          selected
+                            ? 'border-[#0f766e] bg-[#0f766e] text-white'
+                            : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--accent)]'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            {/* Group 2: Filter by Model */}
+            {modelFilterOptions.length > 0 && (
+              <div data-filter-group="model" className="space-y-1">
+                <p className="text-[10px] font-semibold text-[var(--text-muted)]">Model</p>
+                <div className="flex flex-wrap gap-1">
+                  <button
+                    type="button"
+                    data-filter-model-chip="all"
+                    aria-pressed={activeModelFilters.length === 0}
+                    onClick={() => {
+                      setPinnedAfterTimestamp(null);
+                      setSelectedModelFilters([]);
+                    }}
+                    className={`rounded-full border px-2 py-0.5 text-[10.5px] font-medium transition-colors ${
+                      activeModelFilters.length === 0
+                        ? 'border-[#0f766e] bg-[#0f766e] text-white'
+                        : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--accent)]'
+                    }`}
+                  >
+                    All Models
+                  </button>
+                  {modelFilterOptions.map((modelName) => {
+                    const selected = activeModelFilters.includes(modelName);
+                    return (
+                      <button
+                        key={modelName}
+                        type="button"
+                        data-filter-model-chip={modelName}
+                        aria-pressed={selected}
+                        onClick={() => toggleModelFilter(modelName)}
+                        className={`rounded-full border px-2 py-0.5 font-mono-code text-[10.5px] font-medium transition-colors ${
+                          selected
+                            ? 'border-[#0f766e] bg-[#0f766e] text-white'
+                            : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--accent)]'
+                        }`}
+                      >
+                        {modelName}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Active Filter Banner inside the chat pane */}
+        {isFiltering && (
+          <div
+            id="chat-active-filter-banner"
+            className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--accent)]/30 bg-[var(--accent-soft)] px-3 py-1.5 text-[11px]"
+          >
+            <div className="min-w-0 flex-1 text-[var(--text-primary)]">
+              <span className="font-semibold text-[var(--accent)]">Filtered:</span>{' '}
+              <span className="font-medium">{activeFilterSummaryLabel}</span>{' '}
+              <span className="text-[var(--text-muted)]">
+                ({turnVisibility.matchingReplies} of {turnVisibility.totalReplies}{' '}
+                {turnVisibility.totalReplies === 1 ? 'reply' : 'replies'})
+              </span>
+              {turnVisibility.hasPinnedNewTurn && (
+                <span className="ml-1.5 text-[10px] text-[var(--accent)]">
+                  · showing new reply
+                </span>
+              )}
+            </div>
+            <button
+              type="button"
+              id="chat-clear-filters-btn"
+              onClick={clearAllFilters}
+              className="shrink-0 rounded-full bg-[var(--bg-surface)] px-2.5 py-0.5 text-[10.5px] font-semibold text-[var(--accent)] ring-1 ring-[var(--accent)]/35 transition-colors hover:bg-[var(--accent)] hover:text-white"
+            >
+              Clear filters
+            </button>
+          </div>
+        )}
+
         {/* Scrollable Conversation Messages Area (~70%+ of sidebar height) + Floating Delivery Pill */}
         <div className="relative flex min-h-0 flex-1 flex-col">
           <div
@@ -1170,13 +1757,26 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
                     question below.
                   </p>
                 </div>
+              ) : turnVisibility.visibleMessages.length === 0 ? (
+                <div className="rounded-xl border border-dashed border-[var(--border-subtle)] px-4 py-8 text-center">
+                  <p className="text-xs font-medium text-[var(--text-secondary)]">
+                    No replies match the active Mode &amp; Model filters.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={clearAllFilters}
+                    className="mt-2 rounded-full bg-[#0f766e] px-3 py-1 text-[11px] font-semibold text-white hover:bg-[#0d645d]"
+                  >
+                    Clear filters
+                  </button>
+                </div>
               ) : (
-                thread.messages.map((msg, idx) => {
+                turnVisibility.visibleMessages.map((msg, idx) => {
                   let previousUserMsg: ChatMessage | undefined;
                   if (msg.role === 'model') {
                     for (let j = idx - 1; j >= 0; j--) {
-                      if (thread.messages[j].role === 'user') {
-                        previousUserMsg = thread.messages[j];
+                      if (turnVisibility.visibleMessages[j].role === 'user') {
+                        previousUserMsg = turnVisibility.visibleMessages[j];
                         break;
                       }
                     }
@@ -1189,6 +1789,7 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
                       activeModel={activeModel}
                       theme={settings.theme}
                       isSending={isSending}
+                      isJumpHighlighted={jumpHighlightId === msg.id}
                       onQuickSimpler={handleQuickSimpler}
                       onRetryDiagram={handleRetryDiagram}
                       onDeleteMessage={handleDeleteSingleMessage}
@@ -1422,12 +2023,19 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
         {/* Isolated Composer Component (typing never re-renders chat history or PDF viewer) */}
         <ChatComposer
           ref={composerRef}
-          threadId={thread.id}
           hasMessages={thread.messages.length > 0}
           isSending={isSending}
-          isCompactViewport={isSlideOverDrawer}
           usedPresetIds={usedPresetIds}
           quotedText={quotedText}
+          modes={modes}
+          activeMode={activeMode}
+          availableModels={settings.availableModels}
+          activeModel={activeModel}
+          briefMode={settings.briefMode}
+          onSelectMode={onSelectMode}
+          onSelectModel={onQuickSwitchModel}
+          onOpenModesManager={onOpenModesManager}
+          onToggleBriefMode={onToggleBriefMode}
           onClearQuote={handleClearQuote}
           onSubmit={handleSubmitFromComposer}
         />

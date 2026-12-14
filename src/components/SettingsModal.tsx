@@ -7,24 +7,26 @@ import {
   EyeOff,
   Highlighter,
   KeyRound,
+  Layers,
   Loader2,
   PenTool,
   RefreshCw,
-  RotateCcw,
   Sparkles,
   Upload,
   X,
   Zap,
 } from 'lucide-react';
 import { fetchAvailableModels, GeminiApiError } from '../lib/gemini';
-import { DEFAULT_SYSTEM_PROMPT, sanitizeApiKey } from '../lib/settings';
+import { sanitizeApiKey } from '../lib/settings';
 import type { AppSettings, AutoSendMode, ImportSummary, SwipeInputMode } from '../types';
 import { CloudSyncPanel, type CloudSyncPanelProps } from './CloudSyncModal';
+import { ModesManagerPanel, type ModesManagerPanelProps } from './ModesManager';
 
 interface SettingsModalProps {
   isOpen: boolean;
   settings: AppSettings;
   cloudSync: Omit<CloudSyncPanelProps, 'idPrefix'>;
+  modesManager: ModesManagerPanelProps;
   onUpdateSettings: (next: AppSettings) => void;
   onClose: () => void;
   onExportBackup: () => Promise<void>;
@@ -35,6 +37,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   isOpen,
   settings,
   cloudSync,
+  modesManager,
   onUpdateSettings,
   onClose,
   onExportBackup,
@@ -415,35 +418,16 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </div>
           </section>
 
-          {/* Editable Tutor System Prompt */}
-          <section className="space-y-2 border-t border-[var(--border-subtle)] pt-4">
-            <div className="flex items-center justify-between">
-              <label
-                htmlFor="tutor-system-prompt"
-                className="text-xs font-semibold text-[var(--text-primary)]"
-              >
-                Tutor System Prompt
-              </label>
-              <button
-                type="button"
-                onClick={() =>
-                  onUpdateSettings({ ...settings, systemPrompt: DEFAULT_SYSTEM_PROMPT })
-                }
-                className="inline-flex items-center gap-1 text-[11px] font-medium text-[var(--text-secondary)] hover:text-[var(--accent)]"
-              >
-                <RotateCcw className="h-3 w-3" />
-                Reset to Default
-              </button>
+          {/* Modes (Base System Prompts) */}
+          <section
+            id="settings-modes-section"
+            className="space-y-2 border-t border-[var(--border-subtle)] pt-4"
+          >
+            <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--text-primary)]">
+              <Layers className="h-3.5 w-3.5 text-[var(--accent)]" />
+              <h3>Modes</h3>
             </div>
-            <textarea
-              id="tutor-system-prompt"
-              rows={5}
-              value={settings.systemPrompt}
-              onChange={(e) =>
-                onUpdateSettings({ ...settings, systemPrompt: e.target.value })
-              }
-              className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-subtle)] p-2.5 text-xs leading-relaxed text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
-            />
+            <ModesManagerPanel {...modesManager} />
           </section>
 
           {/* Backup & Multi-Device Portability */}

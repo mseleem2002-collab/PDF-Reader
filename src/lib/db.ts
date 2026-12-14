@@ -5,10 +5,11 @@ import type {
   ImportSummary,
   SavedPdfSummary,
   StoredPdfRecord,
+  StudyMode,
 } from '../types';
 
 const DB_NAME = 'pdf-study-reader-db';
-const DB_VERSION = 2;
+const DB_VERSION = 3;
 const LAST_OPENED_PDF_KEY = 'marginmd_last_opened_pdf_fingerprint_v1';
 
 interface StudyReaderDB extends DBSchema {
@@ -26,6 +27,13 @@ interface StudyReaderDB extends DBSchema {
     value: StoredPdfRecord;
     indexes: {
       'by-last-opened': number;
+    };
+  };
+  modes: {
+    key: string;
+    value: StudyMode;
+    indexes: {
+      'by-updated': number;
     };
   };
 }
@@ -46,6 +54,10 @@ function getDb(): Promise<IDBPDatabase<StudyReaderDB>> {
         if (!db.objectStoreNames.contains('pdfs')) {
           const pdfStore = db.createObjectStore('pdfs', { keyPath: 'pdfFingerprint' });
           pdfStore.createIndex('by-last-opened', 'lastOpenedAt');
+        }
+        if (!db.objectStoreNames.contains('modes')) {
+          const modeStore = db.createObjectStore('modes', { keyPath: 'id' });
+          modeStore.createIndex('by-updated', 'updatedAt');
         }
       },
     });
@@ -129,7 +141,12 @@ export async function getStoredPdf(pdfFingerprint: string): Promise<StoredPdfRec
 
 export async function updatePdfReadingState(
   pdfFingerprint: string,
-  updates: { lastPage?: number; lastZoom?: number | null; lastOpenedAt?: number }
+  updates: {
+    lastPage?: number;
+    lastZoom?: number | null;
+    lastModeId?: string;
+    lastOpenedAt?: number;
+  }
 ): Promise<void> {
   try {
     const db = await getDb();
@@ -144,6 +161,7 @@ export async function updatePdfReadingState(
       ...existing,
       lastPage: updates.lastPage !== undefined ? updates.lastPage : existing.lastPage,
       lastZoom: updates.lastZoom !== undefined ? updates.lastZoom : existing.lastZoom,
+      lastModeId: updates.lastModeId !== undefined ? updates.lastModeId : existing.lastModeId,
       lastOpenedAt: updates.lastOpenedAt !== undefined ? updates.lastOpenedAt : existing.lastOpenedAt,
     });
     await tx.done;
@@ -174,6 +192,7 @@ export async function listSavedPdfs(): Promise<SavedPdfSummary[]> {
       size: rec.size,
       lastPage: rec.lastPage,
       lastZoom: rec.lastZoom,
+      lastModeId: rec.lastModeId,
       lastOpenedAt: rec.lastOpenedAt,
       createdAt: rec.createdAt,
       threadCount: threadCounts.get(rec.pdfFingerprint) ?? 0,
@@ -367,6 +386,12 @@ export async function mergeIncomingThread(incoming: HighlightThread): Promise<{
   const incomingAddedDeletes = Array.from(effectiveDeleted).some((id) => !localDeleted.has(id));
   const newerUpdatedAt = Math.max(existing.updatedAt, incoming.updatedAt || 0);
 
+  const localHidden = Boolean(existing.isHidden);
+  const incomingHidden = Boolean(incoming.isHidden);
+  const resolvedHidden = incomingIsNewer ? incomingHidden : localHidden;
+  const hiddenChangedLocally = resolvedHidden !== localHidden;
+  const hiddenChangedRemotely = resolvedHidden !== incomingHidden;
+
   const mergedThread: HighlightThread = {
     ...existing,
     selectedText: existing.selectedText || incoming.selectedText || '',
@@ -374,6 +399,7 @@ export async function mergeIncomingThread(incoming: HighlightThread): Promise<{
     contextSnapshot: existing.contextSnapshot ?? incoming.contextSnapshot,
     updatedAt: newerUpdatedAt,
     messages: mergedMessages,
+    ...(resolvedHidden ? { isHidden: true } : { isHidden: undefined }),
     ...(effectiveDeleted.size > 0
       ? { deletedMessageIds: Array.from(effectiveDeleted) }
       : { deletedMessageIds: undefined }),
@@ -382,6 +408,7 @@ export async function mergeIncomingThread(incoming: HighlightThread): Promise<{
   const localChanged =
     messagesChanged ||
     incomingAddedDeletes ||
+    hiddenChangedLocally ||
     newerUpdatedAt > existing.updatedAt ||
     (!existing.cropDataUrl && Boolean(incoming.cropDataUrl)) ||
     (!existing.selectedText && Boolean(incoming.selectedText)) ||
@@ -394,6 +421,7 @@ export async function mergeIncomingThread(incoming: HighlightThread): Promise<{
   const remoteMissingData =
     localHasExtraMsgs ||
     localHasExtraDeletes ||
+    hiddenChangedRemotely ||
     existing.updatedAt > (incoming.updatedAt || 0) ||
     (!incoming.cropDataUrl && Boolean(existing.cropDataUrl));
 
@@ -480,4 +508,46 @@ export async function importAndMergeThreads(rawJson: string): Promise<ImportSumm
 
   await tx.done;
   return { added, merged, unchanged, totalImported: validIncoming.length };
+}
+
+// --- Study Modes Persistence (IndexedDB `modes` store) ---
+
+export async function getAllStoredModes(): Promise<StudyMode[]> {
+  try {
+    const db = await getDb();
+    return await db.getAll('modes');
+  } catch {
+    return [];
+  }
+}
+
+export async function saveStudyMode(mode: StudyMode): Promise<void> {
+  const db = await getDb();
+  await db.put('modes', mode);
+}
+
+export async function deleteStoredStudyMode(modeId: string): Promise<void> {
+  const db = await getDb();
+  await db.delete('modes', modeId);
+}
+
+export async function mergeIncomingStudyMode(incoming: StudyMode): Promise<{
+  localChanged: boolean;
+  remoteMissingData: boolean;
+  mode: StudyMode;
+}> {
+  const db = await getDb();
+  const existing = await db.get('modes', incoming.id);
+  if (!existing) {
+    await db.put('modes', incoming);
+    return { localChanged: true, remoteMissingData: false, mode: incoming };
+  }
+  if ((incoming.updatedAt || 0) > (existing.updatedAt || 0)) {
+    await db.put('modes', incoming);
+    return { localChanged: true, remoteMissingData: false, mode: incoming };
+  }
+  if ((existing.updatedAt || 0) > (incoming.updatedAt || 0)) {
+    return { localChanged: false, remoteMissingData: true, mode: existing };
+  }
+  return { localChanged: false, remoteMissingData: false, mode: existing };
 }

@@ -1,10 +1,13 @@
 import type { User } from '@supabase/supabase-js';
-import type { HighlightThread, StoredPdfRecord } from '../types';
+import type { HighlightThread, StoredPdfRecord, StudyMode } from '../types';
 import {
+  deleteStoredStudyMode,
   deleteThread as dbDeleteThread,
+  getAllStoredModes,
   getAllThreads,
   getStoredPdf,
   listSavedPdfs,
+  mergeIncomingStudyMode,
   mergeIncomingThread,
   savePdfRecord,
   updatePdfReadingState,
@@ -18,7 +21,20 @@ export interface CloudSyncSummary {
   pulledThreads: number;
   pushedPdfs: number;
   pulledPdfs: number;
+  pushedModes?: number;
+  pulledModes?: number;
   syncedAt: number;
+}
+
+interface RemoteStudyModeRow {
+  user_id: string;
+  id: string;
+  name: string;
+  description: string;
+  prompt: string;
+  is_built_in: boolean;
+  updated_at: number;
+  deleted_at: number | null;
 }
 
 interface RemoteThreadRow {
@@ -524,11 +540,146 @@ export async function performFullCloudSync(): Promise<CloudSyncSummary> {
     pushedPdfs++;
   }
 
+  // --- 3. Sync Study Modes (gracefully skipped if user has not yet created the study_modes table) ---
+  let pushedModes = 0;
+  let pulledModes = 0;
+  try {
+    const { data: remoteModeData, error: modeFetchErr } = await supabase
+      .from('study_modes')
+      .select('*')
+      .eq('user_id', userId);
+
+    if (!modeFetchErr) {
+      const remoteModes = (remoteModeData ?? []) as RemoteStudyModeRow[];
+      const remoteModesById = new Map<string, RemoteStudyModeRow>();
+      for (const row of remoteModes) {
+        remoteModesById.set(row.id, row);
+      }
+
+      const localModes = await getAllStoredModes();
+      const localModesById = new Map<string, StudyMode>();
+      for (const m of localModes) {
+        localModesById.set(m.id, m);
+      }
+
+      const modesToPush: RemoteStudyModeRow[] = [];
+
+      for (const row of remoteModes) {
+        const local = localModesById.get(row.id);
+        if (row.deleted_at !== null && row.deleted_at !== undefined) {
+          if (local && row.deleted_at >= (local.updatedAt || 0)) {
+            await deleteStoredStudyMode(row.id);
+            pulledModes++;
+          }
+          continue;
+        }
+        const incomingMode: StudyMode = {
+          id: row.id,
+          name: row.name,
+          description: row.description || '',
+          prompt: row.prompt,
+          isBuiltIn: Boolean(row.is_built_in),
+          updatedAt: row.updated_at || Date.now(),
+          deletedAt: null,
+        };
+        const res = await mergeIncomingStudyMode(incomingMode);
+        if (res.localChanged) pulledModes++;
+        if (res.remoteMissingData) {
+          modesToPush.push({
+            user_id: userId,
+            id: res.mode.id,
+            name: res.mode.name,
+            description: res.mode.description,
+            prompt: res.mode.prompt,
+            is_built_in: Boolean(res.mode.isBuiltIn),
+            updated_at: res.mode.updatedAt || Date.now(),
+            deleted_at: res.mode.deletedAt ?? null,
+          });
+        }
+      }
+
+      for (const local of localModes) {
+        if (!remoteModesById.has(local.id) && !local.deletedAt) {
+          modesToPush.push({
+            user_id: userId,
+            id: local.id,
+            name: local.name,
+            description: local.description,
+            prompt: local.prompt,
+            is_built_in: Boolean(local.isBuiltIn),
+            updated_at: local.updatedAt || Date.now(),
+            deleted_at: null,
+          });
+        }
+      }
+
+      if (modesToPush.length > 0) {
+        const { error: modeUpsertErr } = await supabase
+          .from('study_modes')
+          .upsert(modesToPush, { onConflict: 'user_id,id' });
+        if (!modeUpsertErr) {
+          pushedModes += modesToPush.length;
+        }
+      }
+    }
+  } catch {
+    // Gracefully skip study_modes sync if table is not yet provisioned in Supabase
+  }
+
   return {
     pushedThreads,
     pulledThreads,
     pushedPdfs,
     pulledPdfs,
+    pushedModes,
+    pulledModes,
     syncedAt: Date.now(),
   };
+}
+
+/**
+ * Best-effort background upsert of a custom or edited StudyMode to Supabase.
+ */
+export async function pushStudyModeToCloud(mode: StudyMode): Promise<void> {
+  const supabase = getSupabaseClient();
+  const auth = await getSignedInUser();
+  if (!supabase || !auth) return;
+
+  try {
+    await supabase.from('study_modes').upsert(
+      {
+        user_id: auth.userId,
+        id: mode.id,
+        name: mode.name,
+        description: mode.description,
+        prompt: mode.prompt,
+        is_built_in: Boolean(mode.isBuiltIn),
+        updated_at: mode.updatedAt || Date.now(),
+        deleted_at: null,
+      },
+      { onConflict: 'user_id,id' }
+    );
+  } catch {
+    // Ignore if offline or study_modes table not yet migrated
+  }
+}
+
+/**
+ * Best-effort soft delete of a custom StudyMode (or reset of a built-in override) in Supabase.
+ */
+export async function softDeleteStudyModeInCloud(modeId: string): Promise<void> {
+  const supabase = getSupabaseClient();
+  const auth = await getSignedInUser();
+  if (!supabase || !auth) return;
+
+  const now = Date.now();
+  try {
+    await supabase
+      .from('study_modes')
+      .update({ deleted_at: now, updated_at: now })
+      .eq('user_id', auth.userId)
+      .eq('id', modeId);
+  } catch {
+    // Ignore transient errors
+  }
 }

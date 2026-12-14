@@ -9,6 +9,8 @@ import {
   Cloud,
   CloudOff,
   Download,
+  Eye,
+  EyeOff,
   FileUp,
   Highlighter,
   Loader2,
@@ -31,6 +33,7 @@ import {
 import { ChatPopup } from './components/ChatPopup';
 import { CloudSyncModal } from './components/CloudSyncModal';
 import { LibraryModal, SavedPdfList } from './components/LibraryModal';
+import { ModesManagerModal } from './components/ModesManager';
 import type { AnchorBox } from './components/PdfPage';
 import { PdfViewer, type PdfViewerHandle } from './components/PdfViewer';
 import { SettingsModal } from './components/SettingsModal';
@@ -41,10 +44,12 @@ import {
   performFullCloudSync,
   pushPdfReadingStateToCloud,
   pushPdfToCloud,
+  pushStudyModeToCloud,
   pushThreadToCloud,
   signInWithEmail,
   signOutCloud,
   signUpWithEmail,
+  softDeleteStudyModeInCloud,
   softDeleteThreadInCloud,
   subscribeToCloudAuth,
   updateCloudPassword,
@@ -61,8 +66,10 @@ import {
 } from './lib/context';
 import {
   deleteStoredPdf,
+  deleteStoredStudyMode,
   deleteThread as dbDeleteThread,
   exportAllThreadsJson,
+  getAllStoredModes,
   getLastOpenedPdfFingerprint,
   getStoredPdf,
   getThread as dbGetThread,
@@ -70,6 +77,7 @@ import {
   importAndMergeThreads,
   listSavedPdfs,
   savePdfRecord,
+  saveStudyMode,
   saveThread as dbSaveThread,
   setLastOpenedPdfFingerprint,
   updatePdfReadingState,
@@ -77,6 +85,12 @@ import {
 import { computePdfFingerprint } from './lib/fingerprint';
 import { GeminiApiError, sendHighlightMessage } from './lib/gemini';
 import { computeHierarchyForAllPages, getDepthColorToken } from './lib/hierarchy';
+import {
+  DEFAULT_MODE_ID,
+  findActiveMode,
+  getBuiltInModeDefault,
+  resolveOrderedModes,
+} from './lib/modes';
 import {
   generateId,
   loadPdfDocument,
@@ -89,7 +103,13 @@ import {
   MAX_PRESETS_PER_MESSAGE,
   sortPresetsChronologically,
 } from './lib/presets';
-import { getActiveModelId, loadSettings, saveSettings } from './lib/settings';
+import {
+  getActiveModelId,
+  getSavedModeForPdf,
+  loadSettings,
+  saveSettings,
+  setSavedModeForPdf,
+} from './lib/settings';
 import { getSupabaseConfigStatus } from './lib/supabase';
 import type {
   AppSettings,
@@ -102,6 +122,7 @@ import type {
   SavedPdfSummary,
   SelectionMode,
   SendMessageOptions,
+  StudyMode,
   SwipeInputMode,
   ThreadContextSnapshot,
   ThreadRequestState,
@@ -189,9 +210,18 @@ export function App() {
   );
   const [isSidebarOpen, setIsSidebarOpen] = useState(false);
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
+  const [isModesManagerOpen, setIsModesManagerOpen] = useState(false);
+  const [hideAllHighlights, setHideAllHighlights] = useState(false);
+  const [storedModes, setStoredModes] = useState<StudyMode[]>([]);
   const [toast, setToast] = useState<AppToast | null>(null);
   const [isCompactToolbar, setIsCompactToolbar] = useState<boolean>(() =>
-    typeof window !== 'undefined' ? window.innerWidth < 1420 : false
+    typeof window !== 'undefined' ? window.innerWidth < 1480 : false
+  );
+
+  const modes = useMemo(() => resolveOrderedModes(storedModes), [storedModes]);
+  const activeMode = useMemo(
+    () => findActiveMode(modes, settings.activeModeId),
+    [modes, settings.activeModeId]
   );
 
   // Global background AI request queue & unread notifications (survives popup close/page navigation)
@@ -263,12 +293,12 @@ export function App() {
     return () => window.removeEventListener('beforeunload', handleBeforeUnload);
   }, [pendingThreadIds.size]);
 
-  // Move Topic pill & Swipe input toggle into a dedicated full-width sub-bar below 1420px (iPad / tablet / compact desktop)
+  // Move Topic pill & Swipe input toggle into a dedicated full-width sub-bar below 1480px (iPad / tablet / compact desktop)
   useEffect(() => {
     const mq =
-      typeof window.matchMedia === 'function' ? window.matchMedia('(max-width: 1419px)') : null;
+      typeof window.matchMedia === 'function' ? window.matchMedia('(max-width: 1479px)') : null;
     const syncBreakpoint = () => {
-      setIsCompactToolbar(window.innerWidth < 1420);
+      setIsCompactToolbar(window.innerWidth < 1480);
     };
     mq?.addEventListener('change', syncBreakpoint);
     window.addEventListener('resize', syncBreakpoint);
@@ -312,6 +342,147 @@ export function App() {
     }
   }, []);
 
+  const refreshModes = useCallback(async () => {
+    try {
+      const stored = await getAllStoredModes();
+      setStoredModes(stored);
+    } catch {
+      // Ignore transient IndexedDB read errors
+    }
+  }, []);
+
+  // Hydrate custom/edited Modes from IndexedDB on mount
+  useEffect(() => {
+    let cancelled = false;
+    void getAllStoredModes()
+      .then((stored) => {
+        if (!cancelled) setStoredModes(stored);
+      })
+      .catch(() => {
+        // Ignore transient IndexedDB read errors
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const handleSelectMode = useCallback((modeId: string) => {
+    // Switching Mode NEVER touches selectedModel or manualModelOverride
+    setSettings((prev) => ({
+      ...prev,
+      activeModeId: modeId,
+    }));
+    const activePdf = pdfStateRef.current;
+    if (activePdf) {
+      setSavedModeForPdf(activePdf.fingerprint, modeId);
+      void updatePdfReadingState(activePdf.fingerprint, { lastModeId: modeId });
+    }
+  }, []);
+
+  const handleSaveMode = useCallback(
+    async (input: {
+      id?: string;
+      name: string;
+      description: string;
+      prompt: string;
+      isBuiltIn?: boolean;
+    }): Promise<StudyMode> => {
+      const isNew = !input.id;
+      const mode: StudyMode = {
+        id: input.id || `custom_${generateId()}`,
+        name: input.name.trim(),
+        description: input.description.trim(),
+        prompt: input.prompt.trim(),
+        isBuiltIn: Boolean(input.isBuiltIn),
+        updatedAt: Date.now(),
+        deletedAt: null,
+      };
+      await saveStudyMode(mode);
+      void pushStudyModeToCloud(mode);
+      await refreshModes();
+      if (isNew) {
+        handleSelectMode(mode.id);
+        showToast(`Created Mode "${mode.name}".`);
+      } else {
+        showToast(`Saved Mode "${mode.name}".`);
+      }
+      return mode;
+    },
+    [refreshModes, handleSelectMode, showToast]
+  );
+
+  const handleDuplicateMode = useCallback(
+    async (source: StudyMode) => {
+      const copy: StudyMode = {
+        id: `custom_${generateId()}`,
+        name: `${source.name} (Copy)`,
+        description: source.description,
+        prompt: source.prompt,
+        isBuiltIn: false,
+        updatedAt: Date.now(),
+        deletedAt: null,
+      };
+      await saveStudyMode(copy);
+      void pushStudyModeToCloud(copy);
+      await refreshModes();
+      showToast(`Duplicated "${source.name}" as "${copy.name}".`);
+    },
+    [refreshModes, showToast]
+  );
+
+  const handleDeleteMode = useCallback(
+    async (modeId: string) => {
+      await deleteStoredStudyMode(modeId);
+      void softDeleteStudyModeInCloud(modeId);
+      await refreshModes();
+      setSettings((prev) =>
+        prev.activeModeId === modeId ? { ...prev, activeModeId: DEFAULT_MODE_ID } : prev
+      );
+      showToast('Custom Mode deleted.');
+    },
+    [refreshModes, showToast]
+  );
+
+  const handleResetBuiltInMode = useCallback(
+    async (modeId: string) => {
+      const def = getBuiltInModeDefault(modeId);
+      if (!def) return;
+      await deleteStoredStudyMode(modeId);
+      void softDeleteStudyModeInCloud(modeId);
+      await refreshModes();
+      showToast(`Reset "${def.name}" to default.`);
+    },
+    [refreshModes, showToast]
+  );
+
+  const handleToggleBriefMode = useCallback(() => {
+    setSettings((prev) => ({
+      ...prev,
+      briefMode: !prev.briefMode,
+    }));
+  }, []);
+
+  const modesManagerProps = useMemo(
+    () => ({
+      modes,
+      activeModeId: activeMode.id,
+      onSelectMode: handleSelectMode,
+      onSaveMode: handleSaveMode,
+      onDuplicateMode: handleDuplicateMode,
+      onDeleteMode: handleDeleteMode,
+      onResetBuiltInMode: handleResetBuiltInMode,
+    }),
+    [
+      modes,
+      activeMode.id,
+      handleSelectMode,
+      handleSaveMode,
+      handleDuplicateMode,
+      handleDeleteMode,
+      handleResetBuiltInMode,
+    ]
+  );
+
   const handleSyncNow = useCallback(
     async (options?: { silent?: boolean }) => {
       if (cloudSyncInFlightRef.current) return;
@@ -323,22 +494,24 @@ export function App() {
         setLastCloudSyncSummary(summary);
         setCloudSyncStatus('synced');
 
-        // Refresh active PDF threads and Saved Library after pulling cloud updates
+        // Refresh active PDF threads, Saved Library, and Modes after pulling cloud updates
         const activePdf = pdfStateRef.current;
         if (activePdf) {
           const refreshedThreads = await getThreadsForPdf(activePdf.fingerprint);
           setThreads(refreshedThreads);
         }
-        await refreshSavedPdfs();
+        await Promise.all([refreshSavedPdfs(), refreshModes()]);
 
         if (!options?.silent) {
           const threadUpdates = summary.pushedThreads + summary.pulledThreads;
           const pdfUpdates = summary.pushedPdfs + summary.pulledPdfs;
+          const modeUpdates = (summary.pushedModes ?? 0) + (summary.pulledModes ?? 0);
+          const totalUpdates = threadUpdates + pdfUpdates + modeUpdates;
           showToast(
-            threadUpdates + pdfUpdates > 0
-              ? `Cloud Sync complete (${threadUpdates} thread, ${pdfUpdates} PDF update${
-                  threadUpdates + pdfUpdates === 1 ? '' : 's'
-                }).`
+            totalUpdates > 0
+              ? `Cloud Sync complete (${threadUpdates} thread, ${pdfUpdates} PDF${
+                  modeUpdates > 0 ? `, ${modeUpdates} mode` : ''
+                } update${totalUpdates === 1 ? '' : 's'}).`
               : 'Cloud Sync complete — already up to date.'
           );
         }
@@ -353,7 +526,7 @@ export function App() {
         cloudSyncInFlightRef.current = false;
       }
     },
-    [refreshSavedPdfs, showToast]
+    [refreshSavedPdfs, refreshModes, showToast]
   );
 
   // Hydrate Supabase auth session on startup and subscribe to auth changes
@@ -486,6 +659,7 @@ export function App() {
       name: string;
       restorePage?: number;
       restoreZoom?: number | null;
+      restoreModeId?: string;
       showReconnectToast?: boolean;
     }) => {
       const {
@@ -494,6 +668,7 @@ export function App() {
         name,
         restorePage = 1,
         restoreZoom = null,
+        restoreModeId,
         showReconnectToast = true,
       } = params;
 
@@ -527,6 +702,14 @@ export function App() {
         initialPage: clampedPage,
         defaultPageSize: { width: vp.width, height: vp.height },
       });
+
+      // Restore this PDF's remembered Mode automatically (never touches selected Model)
+      const savedPdfMode = restoreModeId || getSavedModeForPdf(fingerprint);
+      if (savedPdfMode) {
+        setSettings((prev) =>
+          prev.activeModeId === savedPdfMode ? prev : { ...prev, activeModeId: savedPdfMode }
+        );
+      }
 
       setCurrentPage(clampedPage);
       setPageInputDraft(null);
@@ -579,11 +762,12 @@ export function App() {
           file.arrayBuffer(),
         ]);
 
-        // Preserve saved reading position if this exact PDF was already cached
+        // Preserve saved reading position & per-PDF Mode if this exact PDF was already cached
         const existingRecord = await getStoredPdf(fingerprint);
         const now = Date.now();
         const restorePage = existingRecord?.lastPage ?? 1;
         const restoreZoom = existingRecord?.lastZoom ?? null;
+        const restoreModeId = existingRecord?.lastModeId ?? getSavedModeForPdf(fingerprint) ?? undefined;
 
         await mountPdfDocument({
           buffer,
@@ -591,6 +775,7 @@ export function App() {
           name: file.name,
           restorePage,
           restoreZoom,
+          restoreModeId,
           showReconnectToast: true,
         });
 
@@ -601,6 +786,7 @@ export function App() {
           blob: buffer.slice(0),
           lastPage: restorePage,
           lastZoom: restoreZoom,
+          lastModeId: restoreModeId ?? settings.activeModeId,
           lastOpenedAt: now,
           createdAt: existingRecord?.createdAt ?? now,
         };
@@ -628,7 +814,7 @@ export function App() {
         setIsLoadingPdf(false);
       }
     },
-    [mountPdfDocument, refreshSavedPdfs]
+    [mountPdfDocument, refreshSavedPdfs, settings.activeModeId]
   );
 
   const openSavedPdfByFingerprint = useCallback(
@@ -663,6 +849,7 @@ export function App() {
           name: record.name,
           restorePage: record.lastPage,
           restoreZoom: record.lastZoom,
+          restoreModeId: record.lastModeId,
           showReconnectToast: !options?.silent,
         });
 
@@ -1082,6 +1269,32 @@ export function App() {
     [showToast]
   );
 
+  const handleToggleHideThread = useCallback(
+    (threadId: string) => {
+      const target = threadsRef.current.find((t) => t.id === threadId);
+      if (!target) return;
+      const nextHidden = !target.isHidden;
+      const updatedThread: HighlightThread = {
+        ...target,
+        isHidden: nextHidden ? true : undefined,
+        updatedAt: Date.now(),
+      };
+      threadsRef.current = threadsRef.current.map((t) =>
+        t.id === threadId ? updatedThread : t
+      );
+      setThreads((prev) => prev.map((t) => (t.id === threadId ? updatedThread : t)));
+      void dbSaveThread(updatedThread).then(() => {
+        void pushThreadToCloud(updatedThread);
+      });
+      showToast(
+        nextHidden
+          ? 'Highlight hidden from PDF page (re-enable anytime in Threads).'
+          : 'Highlight restored on PDF page.'
+      );
+    },
+    [showToast]
+  );
+
   // Persist chat layout mode (sidebar vs opt-in floating) and resizable sidebar width
   useEffect(() => {
     const timer = window.setTimeout(() => {
@@ -1156,7 +1369,7 @@ export function App() {
    * - Immediately persists the user's message to IndexedDB and marks threadId as `pending`.
    * - Runs Gemini in the background even if the user closes the popup, switches highlights, or changes pages.
    * - Supports concurrent requests across multiple threads.
-   * - Persists replies directly to IndexedDB and fires unread badge + clickable toast when closed.
+   * - Persists replies directly to IndexedDB with immutable Mode/Model/Brief metadata and fires unread badge + toast when closed.
    */
   const handleSendMessage = useCallback(
     (
@@ -1178,12 +1391,17 @@ export function App() {
       const targetThread = threadsRef.current.find((t) => t.id === threadId);
       if (!targetThread || !currentPdf) return;
 
-      const modelId = getActiveModelId(settings);
+      const resolvedMode =
+        (options?.modeId ? modes.find((m) => m.id === options.modeId) : undefined) ?? activeMode;
+      const modelId = options?.modelId?.trim() || getActiveModelId(settings);
+      const briefFlag = options?.briefMode ?? settings.briefMode;
       const outlineSnapshot = pdfOutlineRef.current;
       const cacheSnapshot = pdfContextCacheRef.current;
       const pinnedTopicSnapshot = pinnedTopic;
       const apiKeySnapshot = settings.apiKey;
-      const systemPromptSnapshot = settings.systemPrompt;
+      const systemPromptSnapshot = resolvedMode.prompt;
+      const modeIdSnapshot = resolvedMode.id;
+      const modeNameSnapshot = resolvedMode.name;
 
       // Avoid duplicating the user message when retrying a failed turn
       const lastMsg = targetThread.messages[targetThread.messages.length - 1];
@@ -1242,6 +1460,9 @@ export function App() {
           status: 'pending',
           startedAt: now,
           model: modelId,
+          modeId: modeIdSnapshot,
+          modeName: modeNameSnapshot,
+          briefMode: briefFlag || undefined,
           promptText: trimmed,
           ...(presets.length > 0 ? { presets } : {}),
           ...(quotedText ? { quotedText } : {}),
@@ -1281,6 +1502,7 @@ export function App() {
             userText: trimmed,
             presets: presets.length > 0 ? presets : undefined,
             quotedText,
+            briefMode: briefFlag,
             useWebSearch,
             signal: controller.signal,
           });
@@ -1302,6 +1524,10 @@ export function App() {
             text: result.text,
             timestamp: replyTs,
             model: result.model,
+            modelUsed: result.model,
+            modeId: modeIdSnapshot,
+            modeName: modeNameSnapshot,
+            ...(briefFlag ? { briefMode: true } : {}),
             groundingSources:
               result.groundingSources.length > 0 ? result.groundingSources : undefined,
             ...(addressedLabel ? { addressedLabel } : {}),
@@ -1375,6 +1601,9 @@ export function App() {
               status: 'error',
               startedAt: now,
               model: modelId,
+              modeId: modeIdSnapshot,
+              modeName: modeNameSnapshot,
+              briefMode: briefFlag || undefined,
               promptText: trimmed,
               ...(presets.length > 0 ? { presets } : {}),
               ...(quotedText ? { quotedText } : {}),
@@ -1398,7 +1627,7 @@ export function App() {
         }
       })();
     },
-    [settings, pinnedTopic, showToast, handleJumpToThreadById]
+    [settings, modes, activeMode, pinnedTopic, showToast, handleJumpToThreadById]
   );
 
   useEffect(() => {
@@ -2024,6 +2253,33 @@ export function App() {
                 </button>
               </div>
 
+              {/* Level 1 Global Visual Toggle: Hide All Highlights / Show Highlights */}
+              <button
+                type="button"
+                id="toolbar-toggle-highlights-btn"
+                aria-pressed={hideAllHighlights}
+                onClick={() => setHideAllHighlights((v) => !v)}
+                title={
+                  hideAllHighlights
+                    ? 'Show highlights on PDF pages (individually hidden highlights stay hidden)'
+                    : 'Hide all highlights temporarily for clean unmarked reading'
+                }
+                className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border px-2 py-1 text-xs font-medium transition-colors ${
+                  hideAllHighlights
+                    ? 'border-amber-500/50 bg-amber-500/15 text-amber-800 dark:text-amber-200'
+                    : 'border-[var(--border-subtle)] bg-[var(--bg-subtle)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]'
+                }`}
+              >
+                {hideAllHighlights ? (
+                  <EyeOff className="h-3.5 w-3.5 shrink-0" />
+                ) : (
+                  <Eye className="h-3.5 w-3.5 shrink-0" />
+                )}
+                <span className="hidden xl:inline">
+                  {hideAllHighlights ? 'Hidden' : 'Highlights'}
+                </span>
+              </button>
+
               {/* Swipe Input Source Toggle directly beside Swipe button on desktop (>= 1100px) */}
               {!isCompactToolbar && renderSwipeInputToggle('inline')}
             </div>
@@ -2213,6 +2469,7 @@ export function App() {
             onClose={() => setIsSidebarOpen(false)}
             onSelectThread={handleSelectThreadFromSidebar}
             onDeleteThread={(id) => void handleDeleteThread(id)}
+            onToggleHideThread={handleToggleHideThread}
           />
         )}
 
@@ -2227,6 +2484,7 @@ export function App() {
             selectionMode={selectionMode}
             swipeInputMode={settings.swipeInputMode}
             threads={threads}
+            hideAllHighlights={hideAllHighlights}
             activeThreadId={activeThreadId}
             pendingThreadIds={pendingThreadIds}
             unreadThreadIds={unreadThreadIds}
@@ -2375,6 +2633,8 @@ export function App() {
             contextPreview={activeContextPreview}
             anchor={popupAnchor}
             settings={settings}
+            modes={modes}
+            activeMode={activeMode}
             isDocked={isPopupDocked}
             sidebarWidth={sidebarWidth}
             onChangeSidebarWidth={setSidebarWidth}
@@ -2389,11 +2649,15 @@ export function App() {
               setPopupAnchor(null);
             }}
             onDeleteThread={(id) => void handleDeleteThread(id)}
+            onToggleHideThread={handleToggleHideThread}
             onDeleteMessage={handleDeleteMessage}
             onSendMessage={handleSendMessage}
             onCancelRequest={handleCancelRequest}
             onDismissError={handleDismissRequestError}
             onChangeAutoSendMode={handleChangeAutoSendMode}
+            onSelectMode={handleSelectMode}
+            onOpenModesManager={() => setIsModesManagerOpen(true)}
+            onToggleBriefMode={handleToggleBriefMode}
             onQuickSwitchModel={handleQuickSwitchModel}
             onOpenSettings={() => setIsSettingsOpen(true)}
           />
@@ -2464,11 +2728,19 @@ export function App() {
         {...cloudSyncPanelProps}
       />
 
+      {/* Dedicated Manage Modes Modal (opened from chat Mode picker) */}
+      <ModesManagerModal
+        isOpen={isModesManagerOpen}
+        onClose={() => setIsModesManagerOpen(false)}
+        {...modesManagerProps}
+      />
+
       {/* Settings Modal */}
       <SettingsModal
         isOpen={isSettingsOpen}
         settings={settings}
         cloudSync={cloudSyncPanelProps}
+        modesManager={modesManagerProps}
         onUpdateSettings={setSettings}
         onClose={() => setIsSettingsOpen(false)}
         onExportBackup={handleExportBackup}
