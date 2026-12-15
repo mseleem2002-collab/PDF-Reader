@@ -1,9 +1,12 @@
 /* MarginMD PC Gemini Web Relay — Manifest V3 Background Service Worker
  *
- * Maintains a Supabase Realtime WebSocket + Presence connection outside the
- * gemini.google.com page CSP, dispatches queued `bridge_jobs` to an active
- * Gemini Web tab, and writes Markdown responses back to Supabase.
+ * Uses the official bundled `@supabase/realtime-js` (`RealtimeClient`) outside
+ * `gemini.google.com`'s page CSP so wire frames (`realtime:` topic prefix,
+ * `join_ref`, `presence.enabled: true`, `phoenix` heartbeats, and `postgres_changes`)
+ * match MarginMD's `@supabase/supabase-js` client byte-for-byte.
  */
+
+import { RealtimeClient } from './vendor/realtime-js.js';
 
 const DEFAULT_SELECTORS = {
   composer:
@@ -42,22 +45,18 @@ const MAX_JOB_LOG = 15;
 
 let config = { ...DEFAULT_CONFIG };
 let tokenHash = '';
-let ws = null;
+let realtimeClient = null;
+let presenceChannel = null;
+let jobsChannel = null;
 let wsConnected = false;
 let channelJoined = false;
-let heartbeatTimer = null;
-let reconnectTimer = null;
-let msgRef = 1;
+let isTearingDown = false;
 let isBusy = false;
 let currentActiveModel = '';
 let lastError = '';
+let reconnectTimer = null;
 const processingJobIds = new Set();
 const instanceKey = `ext_${Math.random().toString(36).slice(2, 10)}`;
-
-function nextRef() {
-  msgRef += 1;
-  return String(msgRef);
-}
 
 async function sha256Hex(raw) {
   const clean = (raw || '').trim();
@@ -73,14 +72,11 @@ function normalizeBaseUrl(url) {
   return (url || '').trim().replace(/\/+$/, '');
 }
 
-function toRealtimeWsUrl(supabaseUrl, anonKey) {
+function toRealtimeEndpoint(supabaseUrl) {
   const base = normalizeBaseUrl(supabaseUrl);
   const wsBase = base.replace(/^https:\/\//i, 'wss://').replace(/^http:\/\//i, 'ws://');
-  return `${wsBase}/realtime/v1/websocket?apikey=${encodeURIComponent(anonKey)}&vsn=1.0.0`;
-}
-
-function presenceTopic() {
-  return `realtime:marginmd-relay-presence:${tokenHash}`;
+  // RealtimeClient / Phoenix Socket appends `/websocket?apikey=...&vsn=2.0.0` automatically
+  return `${wsBase}/realtime/v1`;
 }
 
 async function loadStoredConfig() {
@@ -106,7 +102,7 @@ async function appendJobLog(entry) {
 async function saveRuntimeStatus() {
   const status = !config.enabled
     ? 'paused'
-    : !wsConnected
+    : !wsConnected || !channelJoined
       ? 'offline'
       : isBusy
         ? 'busy'
@@ -137,63 +133,26 @@ function updateBadge(status) {
   chrome.action.setBadgeBackgroundColor({ color: cfg.color }).catch(() => {});
 }
 
-function sendWs(payload) {
-  if (!ws || ws.readyState !== WebSocket.OPEN) return false;
+async function pushPresenceTrack() {
+  if (!presenceChannel || !channelJoined || !tokenHash) return;
   try {
-    ws.send(JSON.stringify(payload));
-    return true;
-  } catch {
-    return false;
+    await presenceChannel.track({
+      role: 'extension',
+      status: isBusy ? 'busy' : 'online',
+      activeModel: currentActiveModel || undefined,
+      updatedAt: Date.now(),
+    });
+  } catch (err) {
+    lastError = err instanceof Error ? err.message : 'Presence track failed';
+    await saveRuntimeStatus();
   }
 }
 
-function pushPresenceTrack() {
-  if (!wsConnected || !channelJoined || !tokenHash) return;
-  sendWs({
-    topic: presenceTopic(),
-    event: 'presence',
-    payload: {
-      type: 'presence',
-      event: 'track',
-      payload: {
-        role: 'extension',
-        status: isBusy ? 'busy' : 'online',
-        activeModel: currentActiveModel || undefined,
-        updatedAt: Date.now(),
-      },
-    },
-    ref: nextRef(),
-  });
-}
-
-function stopTimers() {
-  if (heartbeatTimer) {
-    clearInterval(heartbeatTimer);
-    heartbeatTimer = null;
-  }
+function clearReconnectTimer() {
   if (reconnectTimer) {
     clearTimeout(reconnectTimer);
     reconnectTimer = null;
   }
-}
-
-function disconnectRealtime() {
-  stopTimers();
-  wsConnected = false;
-  channelJoined = false;
-  if (ws) {
-    try {
-      ws.onopen = null;
-      ws.onmessage = null;
-      ws.onerror = null;
-      ws.onclose = null;
-      ws.close();
-    } catch {
-      // Ignore close error
-    }
-    ws = null;
-  }
-  void saveRuntimeStatus();
 }
 
 function scheduleReconnect() {
@@ -204,116 +163,159 @@ function scheduleReconnect() {
   }, 5000);
 }
 
+async function disconnectRealtime() {
+  clearReconnectTimer();
+  isTearingDown = true;
+  wsConnected = false;
+  channelJoined = false;
+
+  const client = realtimeClient;
+  realtimeClient = null;
+  presenceChannel = null;
+  jobsChannel = null;
+
+  if (client) {
+    try {
+      await client.removeAllChannels();
+    } catch {
+      // Ignore channel cleanup errors
+    }
+    try {
+      await client.disconnect();
+    } catch {
+      // Ignore disconnect errors
+    }
+  }
+  isTearingDown = false;
+  await saveRuntimeStatus();
+}
+
 async function connectRealtime() {
   await loadStoredConfig();
   if (!config.enabled || !config.supabaseUrl || !config.supabaseAnonKey || !tokenHash) {
-    disconnectRealtime();
+    await disconnectRealtime();
     return;
   }
 
-  if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) {
+  if (realtimeClient && realtimeClient.isConnected() && channelJoined) {
+    await pushPresenceTrack();
     return;
   }
 
-  disconnectRealtime();
+  await disconnectRealtime();
   lastError = '';
 
   try {
-    const url = toRealtimeWsUrl(config.supabaseUrl, config.supabaseAnonKey);
-    ws = new WebSocket(url);
-  } catch (err) {
-    lastError = err instanceof Error ? err.message : 'Failed opening WebSocket';
-    await saveRuntimeStatus();
-    scheduleReconnect();
-    return;
-  }
+    const endpoint = toRealtimeEndpoint(config.supabaseUrl);
+    const client = new RealtimeClient(endpoint, {
+      params: { apikey: config.supabaseAnonKey },
+      heartbeatIntervalMs: 25_000,
+      transport: WebSocket,
+    });
+    client.setAuth(config.supabaseAnonKey);
+    realtimeClient = client;
 
-  ws.onopen = async () => {
-    wsConnected = true;
-    channelJoined = false;
-    lastError = '';
+    client.onOpen(() => {
+      if (realtimeClient !== client || isTearingDown) return;
+      wsConnected = true;
+      lastError = '';
+      void saveRuntimeStatus();
+    });
+
+    client.onClose(() => {
+      if (realtimeClient !== client || isTearingDown) return;
+      wsConnected = false;
+      channelJoined = false;
+      void saveRuntimeStatus();
+    });
+
+    client.onError((err) => {
+      if (realtimeClient !== client || isTearingDown) return;
+      lastError = err instanceof Error ? err.message : 'Supabase Realtime socket error';
+      void saveRuntimeStatus();
+    });
 
     // Refresh active model label from any open Gemini tab before announcing presence
     await refreshActiveGeminiModelLabel();
 
-    sendWs({
-      topic: presenceTopic(),
-      event: 'phx_join',
-      payload: {
-        config: {
-          broadcast: { ack: false, self: false },
-          presence: { key: instanceKey },
-          postgres_changes: [
-            {
-              event: 'INSERT',
-              schema: 'public',
-              table: 'bridge_jobs',
-              filter: `pairing_token_hash=eq.${tokenHash}`,
-            },
-          ],
-        },
-        access_token: config.supabaseAnonKey,
+    // 1. Dedicated Presence channel matching MarginMD frontend (`realtime:marginmd-relay-presence:<tokenHash>`)
+    const pChan = client.channel(`marginmd-relay-presence:${tokenHash}`, {
+      config: {
+        broadcast: { ack: false, self: false },
+        presence: { enabled: true, key: instanceKey },
       },
-      ref: nextRef(),
+    });
+    presenceChannel = pChan;
+
+    pChan.on('presence', { event: 'sync' }, () => {
+      // Presence state synced
     });
 
-    heartbeatTimer = setInterval(() => {
-      sendWs({
-        topic: 'phoenix',
-        event: 'heartbeat',
-        payload: {},
-        ref: nextRef(),
-      });
-    }, 25_000);
-
-    await saveRuntimeStatus();
-    // Catch any queued jobs created while reconnecting
-    void pollQueuedJobs();
-  };
-
-  ws.onmessage = (evt) => {
-    let msg;
-    try {
-      msg = JSON.parse(String(evt.data));
-    } catch {
-      return;
-    }
-
-    if (msg.event === 'phx_reply' && msg.topic === presenceTopic()) {
-      if (msg.payload && msg.payload.status === 'ok') {
+    pChan.subscribe(async (status, err) => {
+      if (realtimeClient !== client || isTearingDown) return;
+      if (status === 'SUBSCRIBED') {
+        wsConnected = true;
         channelJoined = true;
-        pushPresenceTrack();
-        void saveRuntimeStatus();
-      } else {
+        lastError = '';
+        await pushPresenceTrack();
+        await saveRuntimeStatus();
+        // Catch any queued jobs created while offline/reconnecting
+        void pollQueuedJobs();
+        return;
+      }
+      if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
+        channelJoined = false;
         lastError =
-          (msg.payload && msg.payload.response && msg.payload.response.reason) ||
-          'Channel join rejected';
-        void saveRuntimeStatus();
+          (err && err.message) ||
+          (status === 'TIMED_OUT' ? 'Presence channel join timed out' : 'Presence channel error');
+        await saveRuntimeStatus();
+        scheduleReconnect();
+        return;
       }
-      return;
-    }
-
-    if (msg.event === 'postgres_changes' && msg.payload && msg.payload.data) {
-      const record = msg.payload.data.record;
-      if (record && record.id && record.status === 'queued') {
-        void handleBridgeJob(record);
+      if (status === 'CLOSED') {
+        channelJoined = false;
+        await saveRuntimeStatus();
       }
-    }
-  };
+    });
 
-  ws.onerror = () => {
-    lastError = 'Supabase Realtime socket error';
-    void saveRuntimeStatus();
-  };
+    // 2. Separate postgres_changes channel for immediate `bridge_jobs` INSERT wakeup
+    // Kept separate so Presence remains Online even if table replication is temporarily unconfigured
+    const jChan = client.channel(`marginmd-relay-jobs:${tokenHash}`, {
+      config: {
+        broadcast: { ack: false, self: false },
+        presence: { enabled: false, key: '' },
+      },
+    });
+    jobsChannel = jChan;
 
-  ws.onclose = () => {
-    wsConnected = false;
-    channelJoined = false;
-    stopTimers();
-    ws = null;
-    void saveRuntimeStatus();
+    jChan.on(
+      'postgres_changes',
+      {
+        event: 'INSERT',
+        schema: 'public',
+        table: 'bridge_jobs',
+        filter: `pairing_token_hash=eq.${tokenHash}`,
+      },
+      (payload) => {
+        const record = payload && payload.new;
+        if (record && record.id && record.status === 'queued') {
+          void handleBridgeJob(record);
+        }
+      }
+    );
+
+    jChan.subscribe((status, err) => {
+      if (realtimeClient !== client || isTearingDown) return;
+      if (status === 'CHANNEL_ERROR' && err && err.message) {
+        // Non-fatal: backup REST polling on keepalive alarm will still process queued jobs
+        console.warn('[MarginMD Relay] bridge_jobs postgres_changes warning:', err.message);
+      }
+    });
+  } catch (err) {
+    lastError = err instanceof Error ? err.message : 'Failed initializing Realtime client';
+    await saveRuntimeStatus();
     scheduleReconnect();
-  };
+  }
 }
 
 async function supabaseRest(path, options = {}) {
@@ -361,7 +363,6 @@ async function pollQueuedJobs() {
 async function findGeminiTab() {
   const tabs = await chrome.tabs.query({ url: ['https://gemini.google.com/*'] });
   if (!tabs || tabs.length === 0) return null;
-  // Prefer an active tab in the focused window, otherwise most recently active Gemini tab
   const active = tabs.find((t) => t.active);
   return active || tabs[0];
 }
@@ -371,7 +372,6 @@ async function ensureContentScriptReady(tabId) {
     const res = await chrome.tabs.sendMessage(tabId, { type: 'PING_MARGINMD_RELAY' });
     if (res && res.ok) return true;
   } catch {
-    // Inject content script programmatically if tab was already open before install/reload
     try {
       await chrome.scripting.executeScript({
         target: { tabId },
@@ -436,13 +436,12 @@ async function handleBridgeJob(job) {
   if (!job || !job.id || processingJobIds.has(job.id) || isBusy) return;
   processingJobIds.add(job.id);
   isBusy = true;
-  pushPresenceTrack();
+  await pushPresenceTrack();
   await saveRuntimeStatus();
 
   try {
     const claimed = await claimJob(job.id);
     if (!claimed) {
-      // Already claimed or cancelled
       return;
     }
 
@@ -526,24 +525,23 @@ async function handleBridgeJob(job) {
   } finally {
     processingJobIds.delete(job.id);
     isBusy = false;
-    pushPresenceTrack();
+    await pushPresenceTrack();
     await saveRuntimeStatus();
-    // Check if another job arrived while busy
     void pollQueuedJobs();
   }
 }
 
-// Keep MV3 service worker responsive via lightweight periodic alarm (no DB writes unless polling queued jobs)
+// Keep MV3 service worker responsive via lightweight periodic alarm (zero DB writes unless jobs are queued)
 chrome.alarms.create(KEEPALIVE_ALARM, { periodInMinutes: 0.5 });
 chrome.alarms.onAlarm.addListener((alarm) => {
   if (alarm.name !== KEEPALIVE_ALARM) return;
   void loadStoredConfig().then(async () => {
     if (!config.enabled) return;
-    if (!wsConnected) {
+    if (!realtimeClient || !realtimeClient.isConnected() || !channelJoined) {
       await connectRealtime();
     } else {
       await refreshActiveGeminiModelLabel();
-      pushPresenceTrack();
+      await pushPresenceTrack();
       await pollQueuedJobs();
     }
   });
@@ -563,7 +561,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   if (msg.type === 'CONFIG_UPDATED') {
     void loadStoredConfig()
       .then(async () => {
-        disconnectRealtime();
+        await disconnectRealtime();
         if (config.enabled) {
           await connectRealtime();
         }
@@ -585,7 +583,13 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
         hasGeminiTab: Boolean(tab),
         activeModel,
         runtime: stored.relayRuntime || {
-          status: config.enabled ? (wsConnected ? 'online' : 'offline') : 'paused',
+          status: config.enabled
+            ? wsConnected && channelJoined
+              ? isBusy
+                ? 'busy'
+                : 'online'
+              : 'offline'
+            : 'paused',
           wsConnected,
           channelJoined,
           isBusy,
@@ -615,7 +619,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
         selectors: config.selectors,
       });
       currentActiveModel = (res && res.activeModel) || '';
-      pushPresenceTrack();
+      await pushPresenceTrack();
       await saveRuntimeStatus();
       sendResponse({
         ok: true,

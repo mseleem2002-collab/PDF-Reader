@@ -72,7 +72,10 @@ export function subscribeRelayPresence(params: {
     if (disposed || !tokenHash) return;
 
     channel = supabase.channel(`marginmd-relay-presence:${tokenHash}`, {
-      config: { presence: { key: `client_${Date.now().toString(36)}` } },
+      config: {
+        broadcast: { ack: false, self: false },
+        presence: { enabled: true, key: `client_${Date.now().toString(36)}` },
+      },
     });
 
     const evaluateState = () => {
@@ -104,7 +107,14 @@ export function subscribeRelayPresence(params: {
       .on('presence', { event: 'sync' }, evaluateState)
       .on('presence', { event: 'join' }, evaluateState)
       .on('presence', { event: 'leave' }, evaluateState)
-      .subscribe();
+      .subscribe((status) => {
+        if (disposed) return;
+        if (status === 'SUBSCRIBED') {
+          evaluateState();
+        } else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT' || status === 'CLOSED') {
+          onStatusChange('offline');
+        }
+      });
   });
 
   return () => {

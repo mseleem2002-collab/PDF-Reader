@@ -194,10 +194,11 @@ create trigger trg_bridge_jobs_updated_at
   for each row
   execute function public.set_bridge_jobs_updated_at();
 
--- Enable RLS for bridge_jobs.
+-- Enable RLS and explicit table grants for bridge_jobs.
 -- Note: The companion Chrome extension operates using the Supabase anon key + the
 -- user's high-entropy SHA-256 `pairing_token_hash` (64 hex chars). Policies below
 -- enforce a valid SHA-256 hex token hash and prevent mismatched authenticated user_id writes.
+grant select, insert, update, delete on table public.bridge_jobs to anon, authenticated;
 alter table public.bridge_jobs enable row level security;
 
 drop policy if exists "bridge_jobs_paired_select" on public.bridge_jobs;
