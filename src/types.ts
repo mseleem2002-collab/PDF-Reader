@@ -47,6 +47,8 @@ export interface ChatMessage {
   fallbackReason?: string;
   /** External bridge or PC relay source badge label */
   sourceLabel?: string;
+  resolvedThinking?: string;
+  routingMode?: string;
   modeId?: string;
   modeName?: string;
   briefMode?: boolean;
@@ -294,15 +296,53 @@ export interface ExternalBridgeSettings {
   wrapper: PromptWrapperConfig;
 }
 
-// --- PC Gemini Web Remote Relay ---
+// --- PC Gemini Web Remote Relay & Smart Auto Router ---
 
-export type RelayModelChoice = 'tab_default' | 'fast' | 'thinking' | 'pro';
+export type ThinkingLevel = 'low' | 'medium' | 'high' | 'xhigh';
+export type ThinkingSelection = 'auto' | 'extension_default' | 'tab_default' | ThinkingLevel;
+export type PresetThinkingOverride = 'follow' | ThinkingLevel;
+export type SmartRouterTier = 'quick' | 'standard' | 'deep';
+
+export type RelayModelChoice =
+  | 'auto_smart'
+  | 'extension_default'
+  | 'tab_default'
+  | 'gemini_auto'
+  | 'hydrogen'
+  | 'neon'
+  | 'carbon'
+  | 'fast'
+  | 'thinking'
+  | 'pro';
+
+export type RelayPartitionMode = 'temporary' | 'notebook' | 'bound_rotate';
 export type RelayPresenceStatus = 'offline' | 'online' | 'busy';
+
+export interface RelayTierRoute {
+  model: Exclude<RelayModelChoice, 'auto_smart'>;
+  thinking: ThinkingLevel;
+}
+
+export interface ApiTierRoute {
+  /** Empty string = keep the currently selected primary Direct API agent */
+  agentId: string;
+  thinking: ThinkingLevel;
+}
+
+export interface SmartRouterSettings {
+  relayTiers: Record<SmartRouterTier, RelayTierRoute>;
+  apiTiers: Record<SmartRouterTier, ApiTierRoute>;
+}
 
 export interface PcRelaySettings {
   enabled: boolean;
   pairingToken: string;
   defaultModelChoice: RelayModelChoice;
+  defaultThinkingChoice: ThinkingSelection;
+  partitionMode: RelayPartitionMode;
+  notebookUrl: string;
+  notebookRotateEvery: number;
+  boundRotateEvery: number;
   timeoutSeconds: number;
   queueMode: 'sequential' | 'single';
   pruneRetentionHours: 24 | 48 | 168;
@@ -316,7 +356,10 @@ export interface BridgeJobRecord {
   status: 'queued' | 'running' | 'completed' | 'failed' | 'cancelled';
   prompt: string;
   requested_model: RelayModelChoice;
+  requested_thinking?: string | null;
   resolved_model?: string | null;
+  resolved_thinking?: string | null;
+  routing_mode?: string | null;
   response_markdown?: string | null;
   error_message?: string | null;
   created_at: string;
@@ -339,6 +382,7 @@ export interface StoredPresetConfig {
   hidden?: boolean;
   order: number;
   overrideAgentId?: string | null;
+  overrideThinking?: PresetThinkingOverride;
   overrideBrief?: PresetOverrideTriState;
   overrideWebSearch?: PresetOverrideTriState;
   updatedAt: number;
@@ -414,9 +458,12 @@ export interface PreferencesConfig {
   /** Section 1: APIs, Pipeline & Prompts */
   providers: ProviderConfig[];
   activeAgentId: string;
+  activeThinking: ThinkingSelection;
+  activeRelayModel: RelayModelChoice;
   visionAgentId: string;
   syncApiKeysToCloud: boolean;
   pipeline: PipelineSettings;
+  smartRouter: SmartRouterSettings;
 
   /** Section 2: Limits & Usage */
   limits: LimitsSettings;
@@ -539,6 +586,8 @@ export interface SendMessageOptions {
   modeId?: string;
   modelId?: string;
   agentId?: string;
+  thinkingLevel?: ThinkingSelection;
+  relayModelChoice?: RelayModelChoice;
   /** Skip fallback chain (e.g. when user clicks "Retry with original agent") */
   disableFallback?: boolean;
 }

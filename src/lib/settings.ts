@@ -12,8 +12,10 @@ import type {
   PromptWrapperConfig,
   ProviderConfig,
   ProviderKind,
+  SmartRouterSettings,
   UnifiedAgentOption,
 } from '../types';
+import { getDefaultSmartRouterSettings } from './smartRouter';
 import { BRIEF_MODE_DIRECTIVE, BUILT_IN_MODES, DEFAULT_MODE_ID } from './modes';
 
 const SETTINGS_STORAGE_KEY = 'marginmd_settings_v1';
@@ -263,7 +265,12 @@ export function getDefaultPcRelaySettings(): PcRelaySettings {
   return {
     enabled: false,
     pairingToken: '',
-    defaultModelChoice: 'tab_default',
+    defaultModelChoice: 'auto_smart',
+    defaultThinkingChoice: 'auto',
+    partitionMode: 'temporary',
+    notebookUrl: '',
+    notebookRotateEvery: 5,
+    boundRotateEvery: 10,
     timeoutSeconds: 120,
     queueMode: 'sequential',
     pruneRetentionHours: 48,
@@ -355,9 +362,12 @@ export function getDefaultPreferences(
   return {
     providers: [createDefaultGeminiProvider(legacyApiKey, legacyModels)],
     activeAgentId: defaultAgentId,
+    activeThinking: 'auto',
+    activeRelayModel: 'auto_smart',
     visionAgentId: defaultAgentId,
     syncApiKeysToCloud: false,
     pipeline: getDefaultPipelineSettings(),
+    smartRouter: getDefaultSmartRouterSettings(),
     limits: getDefaultLimitsSettings(),
     fallback: getDefaultFallbackSettings(),
     pcRelay: getDefaultPcRelaySettings(),
@@ -646,6 +656,37 @@ export function mergePreferencesWithDefaults(
     ...(raw.ocr ?? {}),
   };
 
+  const smartRouter: SmartRouterSettings = {
+    relayTiers: {
+      quick: {
+        ...def.smartRouter.relayTiers.quick,
+        ...(raw.smartRouter?.relayTiers?.quick ?? {}),
+      },
+      standard: {
+        ...def.smartRouter.relayTiers.standard,
+        ...(raw.smartRouter?.relayTiers?.standard ?? {}),
+      },
+      deep: {
+        ...def.smartRouter.relayTiers.deep,
+        ...(raw.smartRouter?.relayTiers?.deep ?? {}),
+      },
+    },
+    apiTiers: {
+      quick: {
+        ...def.smartRouter.apiTiers.quick,
+        ...(raw.smartRouter?.apiTiers?.quick ?? {}),
+      },
+      standard: {
+        ...def.smartRouter.apiTiers.standard,
+        ...(raw.smartRouter?.apiTiers?.standard ?? {}),
+      },
+      deep: {
+        ...def.smartRouter.apiTiers.deep,
+        ...(raw.smartRouter?.apiTiers?.deep ?? {}),
+      },
+    },
+  };
+
   return {
     ...def,
     ...raw,
@@ -654,11 +695,14 @@ export function mergePreferencesWithDefaults(
       typeof raw.activeAgentId === 'string' && raw.activeAgentId.trim()
         ? raw.activeAgentId.trim()
         : def.activeAgentId,
+    activeThinking: raw.activeThinking ?? def.activeThinking,
+    activeRelayModel: raw.activeRelayModel ?? def.activeRelayModel,
     visionAgentId:
       typeof raw.visionAgentId === 'string' && raw.visionAgentId.trim()
         ? raw.visionAgentId.trim()
         : def.visionAgentId,
     pipeline,
+    smartRouter,
     limits,
     fallback,
     pcRelay,

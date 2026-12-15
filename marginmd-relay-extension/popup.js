@@ -7,31 +7,57 @@ const DEFAULT_SELECTORS = {
     'button[aria-label*="Send message"], button[aria-label="Send"], button.send-button, button[data-mat-icon-name="send"]',
   stopButton:
     'button[aria-label*="Stop generating"], button[aria-label*="Stop response"], button[aria-label="Stop"], mat-icon[data-mat-icon-name="stop"]',
+  tempChatButton:
+    'button[aria-label*="Temporary chat"], button[data-test-id*="temporary-chat"], button[aria-label*="temporary"]',
   modelPickerButton:
     'button[data-test-id="bard-mode-menu-button"], button[aria-label*="Switch model"], button[aria-label*="Choose your model"], bard-mode-switcher button',
   modelOptionItem:
     'button[role="menuitem"], button[role="menuitemradio"], [role="option"], .mat-mdc-menu-item',
-  responseContainer:
-    'model-response .markdown-main-panel, model-response message-content .markdown, model-response .model-response-text, message-content .markdown',
   activeModelLabel:
     'button[data-test-id="bard-mode-menu-button"], bard-mode-switcher button, .logo-pill-label-container, [data-test-id="model-selector-label"]',
+  thinkingPickerButton:
+    'button[aria-label*="Thinking"], button[data-test-id*="thinking"], button[aria-label*="Reasoning"]',
+  thinkingOptionItem:
+    'button[role="menuitem"], button[role="menuitemradio"], [role="option"], .mat-mdc-menu-item',
+  activeThinkingLabel:
+    'button[aria-label*="Thinking"], button[data-test-id*="thinking"], [data-test-id="thinking-level-label"]',
+  responseContainer:
+    'model-response .markdown-main-panel, model-response message-content .markdown, model-response .model-response-text, message-content .markdown',
 };
 
 const DEFAULT_MODEL_LABELS = {
+  gemini_auto: 'Auto',
+  hydrogen: 'Hydrogen',
+  neon: 'Neon',
+  carbon: 'Carbon',
   fast: 'Fast',
   thinking: 'Thinking',
   pro: 'Pro',
+};
+
+const DEFAULT_THINKING_LABELS = {
+  low: 'Low',
+  medium: 'Medium',
+  high: 'High',
+  xhigh: 'xHigh',
 };
 
 const $ = (id) => document.getElementById(id);
 
 let currentBoundTabId = null;
 let currentBoundTabUrl = '';
+let currentThreadJobCount = 0;
 
 function setFeedback(text, isError = false) {
   const el = $('feedback');
   el.textContent = text || '';
   el.className = isError ? 'feedback error' : 'feedback';
+}
+
+function updatePartitionFieldVisibility() {
+  const mode = $('partition-mode-select').value;
+  $('notebook-fields').classList.toggle('hidden', mode !== 'notebook');
+  $('bound-rotate-fields').classList.toggle('hidden', mode !== 'bound_rotate');
 }
 
 function renderStatus(res) {
@@ -51,19 +77,19 @@ function renderStatus(res) {
   const boundMeta = $('bound-tab-meta');
   currentBoundTabId = res.boundTabId ?? res.config?.boundTabId ?? null;
   currentBoundTabUrl = res.boundTabUrl || res.config?.boundTabUrl || '';
+  currentThreadJobCount = Number(res.config?.threadJobCount) || 0;
 
   if (res.hasBoundTab) {
-    tabStatus.textContent = res.activeModel
-      ? `Bound Relay tab ready · ${res.activeModel}`
+    const modelBits = [res.activeModel, res.activeThinking].filter(Boolean).join(' · ');
+    tabStatus.textContent = modelBits
+      ? `Bound Relay tab ready · ${modelBits}`
       : 'Bound Relay tab open';
     const shortUrl = currentBoundTabUrl.replace(/^https:\/\//i, '');
-    boundMeta.textContent = `Bound Tab #${res.boundTabId} · ${shortUrl || 'gemini.google.com/app'}`;
-  } else if (currentBoundTabUrl) {
-    tabStatus.textContent = 'Dedicated Relay tab closed (click Open / Bind)';
-    boundMeta.textContent = `Saved chat: ${currentBoundTabUrl.replace(/^https:\/\//i, '')} (closed)`;
+    boundMeta.textContent = `Bound Tab #${res.boundTabId} · ${shortUrl || 'gemini.google.com/app'} (jobs on thread: ${currentThreadJobCount})`;
   } else {
-    tabStatus.textContent = 'No dedicated Relay tab bound yet';
-    boundMeta.textContent = 'Not bound — personal Gemini tabs are never touched.';
+    tabStatus.textContent = 'Auto-opens dedicated Relay tab on next job';
+    boundMeta.textContent =
+      'No tab currently open — personal Gemini tabs are never touched.';
   }
 
   if (runtime.lastError && status === 'offline') {
@@ -120,22 +146,54 @@ function populateForm(cfg) {
   $('supabase-url').value = cfg.supabaseUrl || '';
   $('supabase-anon').value = cfg.supabaseAnonKey || '';
   $('pairing-token').value = cfg.pairingToken || '';
-  $('chat-mode-select').value = cfg.chatMode === 'new_chat' ? 'new_chat' : 'reuse';
-  $('timeout-seconds').value = String(Math.max(30, Math.min(300, Number(cfg.timeoutSeconds) || 120)));
 
-  const labels = { ...DEFAULT_MODEL_LABELS, ...(cfg.modelLabels || {}) };
-  $('label-fast').value = labels.fast;
-  $('label-thinking').value = labels.thinking;
-  $('label-pro').value = labels.pro;
+  const pMode =
+    cfg.partitionMode === 'notebook' || cfg.partitionMode === 'bound_rotate'
+      ? cfg.partitionMode
+      : 'temporary';
+  $('partition-mode-select').value = pMode;
+  $('notebook-url').value = cfg.notebookUrl || '';
+  $('notebook-rotate-every').value = String(
+    Math.max(1, Math.min(100, Number(cfg.notebookRotateEvery) || 5))
+  );
+  $('bound-rotate-every').value = String(
+    Math.max(1, Math.min(100, Number(cfg.boundRotateEvery) || 10))
+  );
+  updatePartitionFieldVisibility();
+
+  $('default-model-select').value = cfg.defaultModel || 'tab_default';
+  $('default-thinking-select').value = cfg.defaultThinking || 'tab_default';
+  $('allow-override-toggle').checked = cfg.allowAppOverride !== false;
+  $('timeout-seconds').value = String(
+    Math.max(30, Math.min(300, Number(cfg.timeoutSeconds) || 120))
+  );
+
+  const mLabels = { ...DEFAULT_MODEL_LABELS, ...(cfg.modelLabels || {}) };
+  $('label-gemini-auto').value = mLabels.gemini_auto;
+  $('label-hydrogen').value = mLabels.hydrogen;
+  $('label-neon').value = mLabels.neon;
+  $('label-carbon').value = mLabels.carbon;
+  $('label-fast').value = mLabels.fast;
+  $('label-pro').value = mLabels.pro;
+
+  const tLabels = { ...DEFAULT_THINKING_LABELS, ...(cfg.thinkingLabels || {}) };
+  $('tlabel-low').value = tLabels.low;
+  $('tlabel-medium').value = tLabels.medium;
+  $('tlabel-high').value = tLabels.high;
+  $('tlabel-xhigh').value = tLabels.xhigh;
 
   const sel = { ...DEFAULT_SELECTORS, ...(cfg.selectors || {}) };
   $('sel-composer').value = sel.composer;
   $('sel-send').value = sel.sendButton;
   $('sel-stop').value = sel.stopButton;
+  $('sel-temp-chat').value = sel.tempChatButton;
   $('sel-response').value = sel.responseContainer;
   $('sel-picker').value = sel.modelPickerButton;
   $('sel-option').value = sel.modelOptionItem;
   $('sel-model-label').value = sel.activeModelLabel;
+  $('sel-think-picker').value = sel.thinkingPickerButton;
+  $('sel-think-option').value = sel.thinkingOptionItem;
+  $('sel-think-label').value = sel.activeThinkingLabel;
 }
 
 function readFormConfig() {
@@ -146,21 +204,45 @@ function readFormConfig() {
     pairingToken: $('pairing-token').value.trim(),
     boundTabId: currentBoundTabId,
     boundTabUrl: currentBoundTabUrl,
-    chatMode: $('chat-mode-select').value === 'new_chat' ? 'new_chat' : 'reuse',
+    threadJobCount: currentThreadJobCount,
+    partitionMode: $('partition-mode-select').value,
+    notebookUrl: $('notebook-url').value.trim(),
+    notebookRotateEvery: Math.max(1, Math.min(100, Number($('notebook-rotate-every').value) || 5)),
+    boundRotateEvery: Math.max(1, Math.min(100, Number($('bound-rotate-every').value) || 10)),
+    defaultModel: $('default-model-select').value,
+    defaultThinking: $('default-thinking-select').value,
+    allowAppOverride: $('allow-override-toggle').checked,
     timeoutSeconds: Math.max(30, Math.min(300, Number($('timeout-seconds').value) || 120)),
     modelLabels: {
+      gemini_auto: $('label-gemini-auto').value.trim() || DEFAULT_MODEL_LABELS.gemini_auto,
+      hydrogen: $('label-hydrogen').value.trim() || DEFAULT_MODEL_LABELS.hydrogen,
+      neon: $('label-neon').value.trim() || DEFAULT_MODEL_LABELS.neon,
+      carbon: $('label-carbon').value.trim() || DEFAULT_MODEL_LABELS.carbon,
       fast: $('label-fast').value.trim() || DEFAULT_MODEL_LABELS.fast,
-      thinking: $('label-thinking').value.trim() || DEFAULT_MODEL_LABELS.thinking,
+      thinking: DEFAULT_MODEL_LABELS.thinking,
       pro: $('label-pro').value.trim() || DEFAULT_MODEL_LABELS.pro,
+    },
+    thinkingLabels: {
+      low: $('tlabel-low').value.trim() || DEFAULT_THINKING_LABELS.low,
+      medium: $('tlabel-medium').value.trim() || DEFAULT_THINKING_LABELS.medium,
+      high: $('tlabel-high').value.trim() || DEFAULT_THINKING_LABELS.high,
+      xhigh: $('tlabel-xhigh').value.trim() || DEFAULT_THINKING_LABELS.xhigh,
     },
     selectors: {
       composer: $('sel-composer').value.trim() || DEFAULT_SELECTORS.composer,
       sendButton: $('sel-send').value.trim() || DEFAULT_SELECTORS.sendButton,
       stopButton: $('sel-stop').value.trim() || DEFAULT_SELECTORS.stopButton,
+      tempChatButton: $('sel-temp-chat').value.trim() || DEFAULT_SELECTORS.tempChatButton,
       responseContainer: $('sel-response').value.trim() || DEFAULT_SELECTORS.responseContainer,
       modelPickerButton: $('sel-picker').value.trim() || DEFAULT_SELECTORS.modelPickerButton,
       modelOptionItem: $('sel-option').value.trim() || DEFAULT_SELECTORS.modelOptionItem,
       activeModelLabel: $('sel-model-label').value.trim() || DEFAULT_SELECTORS.activeModelLabel,
+      thinkingPickerButton:
+        $('sel-think-picker').value.trim() || DEFAULT_SELECTORS.thinkingPickerButton,
+      thinkingOptionItem:
+        $('sel-think-option').value.trim() || DEFAULT_SELECTORS.thinkingOptionItem,
+      activeThinkingLabel:
+        $('sel-think-label').value.trim() || DEFAULT_SELECTORS.activeThinkingLabel,
     },
   };
 }
@@ -198,8 +280,25 @@ document.addEventListener('DOMContentLoaded', () => {
     );
   });
 
-  $('chat-mode-select').addEventListener('change', () => {
-    void saveAndNotify('Chat isolation mode updated.');
+  $('partition-mode-select').addEventListener('change', () => {
+    updatePartitionFieldVisibility();
+    void saveAndNotify('Partition mode saved.');
+  });
+
+  $('default-model-select').addEventListener('change', () => {
+    void saveAndNotify('Default Model saved.');
+  });
+
+  $('default-thinking-select').addEventListener('change', () => {
+    void saveAndNotify('Default Thinking level saved.');
+  });
+
+  $('allow-override-toggle').addEventListener('change', () => {
+    void saveAndNotify(
+      $('allow-override-toggle').checked
+        ? 'MarginMD app overrides enabled.'
+        : 'Extension popup Model & Thinking locked.'
+    );
   });
 
   $('save-btn').addEventListener('click', () => {
@@ -249,7 +348,7 @@ document.addEventListener('DOMContentLoaded', () => {
       const res = await chrome.runtime.sendMessage({ type: 'TEST_GEMINI_TAB' });
       if (res && res.ok) {
         setFeedback(
-          `Relay Tab OK · Model: ${res.activeModel} · Composer: ${res.composerFound ? 'Found' : 'Not found'} · Replies: ${res.responseCount}`,
+          `Relay Tab OK · Model: ${res.activeModel} · Thinking: ${res.activeThinking} · Composer: ${res.composerFound ? 'Found' : 'Not found'} · Replies: ${res.responseCount}`,
           !res.composerFound
         );
       } else {
@@ -269,7 +368,8 @@ document.addEventListener('DOMContentLoaded', () => {
       if (res && res.ok) {
         const snippet =
           res.markdown.length > 420 ? `${res.markdown.slice(0, 420)}\n…` : res.markdown;
-        preview.textContent = `[${res.resolvedModel} · ${res.charCount} chars · actions:${res.hasActionButtons ? 'yes' : 'no'} · streaming:${res.isGenerating ? 'yes' : 'no'}]\n\n${snippet}`;
+        const thinkPart = res.resolvedThinking ? ` · ${res.resolvedThinking}` : '';
+        preview.textContent = `[${res.resolvedModel}${thinkPart} · ${res.charCount} chars · actions:${res.hasActionButtons ? 'yes' : 'no'} · streaming:${res.isGenerating ? 'yes' : 'no'}]\n\n${snippet}`;
         preview.classList.remove('hidden');
         setFeedback(`Scraped ${res.charCount} chars cleanly from reply #${res.responseCount}.`);
       } else {
@@ -284,16 +384,27 @@ document.addEventListener('DOMContentLoaded', () => {
 
   $('reset-selectors-btn').addEventListener('click', () => {
     $('timeout-seconds').value = '120';
+    $('label-gemini-auto').value = DEFAULT_MODEL_LABELS.gemini_auto;
+    $('label-hydrogen').value = DEFAULT_MODEL_LABELS.hydrogen;
+    $('label-neon').value = DEFAULT_MODEL_LABELS.neon;
+    $('label-carbon').value = DEFAULT_MODEL_LABELS.carbon;
     $('label-fast').value = DEFAULT_MODEL_LABELS.fast;
-    $('label-thinking').value = DEFAULT_MODEL_LABELS.thinking;
     $('label-pro').value = DEFAULT_MODEL_LABELS.pro;
+    $('tlabel-low').value = DEFAULT_THINKING_LABELS.low;
+    $('tlabel-medium').value = DEFAULT_THINKING_LABELS.medium;
+    $('tlabel-high').value = DEFAULT_THINKING_LABELS.high;
+    $('tlabel-xhigh').value = DEFAULT_THINKING_LABELS.xhigh;
     $('sel-composer').value = DEFAULT_SELECTORS.composer;
     $('sel-send').value = DEFAULT_SELECTORS.sendButton;
     $('sel-stop').value = DEFAULT_SELECTORS.stopButton;
+    $('sel-temp-chat').value = DEFAULT_SELECTORS.tempChatButton;
     $('sel-response').value = DEFAULT_SELECTORS.responseContainer;
     $('sel-picker').value = DEFAULT_SELECTORS.modelPickerButton;
     $('sel-option').value = DEFAULT_SELECTORS.modelOptionItem;
     $('sel-model-label').value = DEFAULT_SELECTORS.activeModelLabel;
+    $('sel-think-picker').value = DEFAULT_SELECTORS.thinkingPickerButton;
+    $('sel-think-option').value = DEFAULT_SELECTORS.thinkingOptionItem;
+    $('sel-think-label').value = DEFAULT_SELECTORS.activeThinkingLabel;
     setFeedback('Defaults restored. Click Save & Connect to apply.');
   });
 

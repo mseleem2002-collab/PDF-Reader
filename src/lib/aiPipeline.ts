@@ -7,7 +7,10 @@ import type {
   HighlightThread,
   PipelineSettings,
   ProviderConfig,
+  RelayModelChoice,
   ResolvedStudyContext,
+  ThinkingLevel,
+  ThinkingSelection,
 } from '../types';
 import { BRIEF_MODE_DIRECTIVE } from './modes';
 import { formatUserTurnForApi } from './presets';
@@ -18,6 +21,7 @@ import {
   PROVIDER_CATALOG,
   sanitizeApiKey,
 } from './settings';
+import { clampThinkingLevelForDirectModel } from './smartRouter';
 import { recordApiCallOutcome } from './usageLimits';
 
 export const CORE_FORMATTING_RULES =
@@ -459,8 +463,12 @@ function resolveTemperature(pipeline: PipelineSettings): number | undefined {
 
 function resolveReasoningLevel(
   pipeline: PipelineSettings,
-  briefMode?: boolean
-): 'auto' | 'low' | 'high' {
+  briefMode?: boolean,
+  explicitThinking?: 'auto' | ThinkingLevel
+): 'auto' | ThinkingLevel {
+  if (explicitThinking && explicitThinking !== 'auto') {
+    return explicitThinking;
+  }
   if (pipeline.reasoningPreference === 'low') return 'low';
   if (pipeline.reasoningPreference === 'high') return 'high';
   if (pipeline.reasoningPreference === 'low_on_brief') {
@@ -471,20 +479,33 @@ function resolveReasoningLevel(
 
 function buildGeminiThinkingConfig(
   modelId: string,
-  reasoningLevel: 'auto' | 'low' | 'high'
+  reasoningLevel: 'auto' | ThinkingLevel
 ): Record<string, unknown> | undefined {
   if (reasoningLevel === 'auto') return undefined;
+  const clamped = clampThinkingLevelForDirectModel(modelId, reasoningLevel);
   const lower = modelId.toLowerCase();
-  // Gemini 3 and Gemini 4 models use thinkingLevel (NEVER send thinkingBudget to Gemini 4!)
-  if (/gemini-?[34]/i.test(lower)) {
+  // Gemini 3 and Gemini 4 (including Hydrogen/Neon/Carbon) use thinkingLevel — NEVER send thinkingBudget to Gemini 4, and NEVER send minimal to gemini-4-hydrogen!
+  if (/gemini-?[34]|hydrogen|neon|carbon/i.test(lower)) {
+    const levelMap: Record<ThinkingLevel, string> = {
+      low: 'LOW',
+      medium: 'MEDIUM',
+      high: 'HIGH',
+      xhigh: lower.includes('hydrogen') || lower.includes('neon') ? 'XHIGH' : 'HIGH',
+    };
     return {
-      thinkingLevel: reasoningLevel === 'low' ? 'LOW' : 'HIGH',
+      thinkingLevel: levelMap[clamped],
     };
   }
   // Gemini 2.5 thinking models accept thinkingBudget
   if (/gemini-?2\.5/i.test(lower)) {
+    const budgetMap: Record<ThinkingLevel, number> = {
+      low: 1024,
+      medium: 4096,
+      high: 8192,
+      xhigh: 16384,
+    };
     return {
-      thinkingBudget: reasoningLevel === 'low' ? 1024 : 8192,
+      thinkingBudget: budgetMap[clamped],
     };
   }
   return undefined;
@@ -584,6 +605,7 @@ function formatDomainTitle(uri: string): string {
 interface SingleCallResult {
   text: string;
   model: string;
+  resolvedThinking?: string;
   providerId: string;
   providerLabel: string;
   agentId: string;
@@ -602,6 +624,7 @@ async function executeDirectProviderCall(params: {
   turns: UnifiedConversationTurn[];
   pipeline: PipelineSettings;
   briefMode?: boolean;
+  explicitThinkingLevel?: 'auto' | ThinkingLevel;
   useWebSearch: boolean;
   signal?: AbortSignal;
   onTokenDelta?: (fullTextSoFar: string) => void;
@@ -614,6 +637,7 @@ async function executeDirectProviderCall(params: {
     turns,
     pipeline,
     briefMode,
+    explicitThinkingLevel,
     useWebSearch,
     signal,
     onTokenDelta,
@@ -634,7 +658,10 @@ async function executeDirectProviderCall(params: {
     ''
   );
   const temperature = resolveTemperature(pipeline);
-  const reasoningLevel = resolveReasoningLevel(pipeline, briefMode);
+  const rawReasoning = resolveReasoningLevel(pipeline, briefMode, explicitThinkingLevel);
+  const reasoningLevel: 'auto' | ThinkingLevel =
+    rawReasoning === 'auto' ? 'auto' : clampThinkingLevelForDirectModel(cleanModel, rawReasoning);
+  const resolvedThinking = reasoningLevel === 'auto' ? undefined : reasoningLevel;
   const stream = Boolean(pipeline.streamingEnabled && onTokenDelta);
   const agentId = `api:${provider.id}:${cleanModel}`;
   const providerLabel = provider.label || PROVIDER_CATALOG[provider.kind].defaultLabel;
@@ -781,6 +808,7 @@ async function executeDirectProviderCall(params: {
     return {
       text: trimmedText,
       model: cleanModel,
+      resolvedThinking,
       providerId: provider.id,
       providerLabel,
       agentId,
@@ -810,9 +838,21 @@ async function executeDirectProviderCall(params: {
       return { role: t.role, content: t.text };
     });
 
+    const supportsAnthropicThinking = /claude-(3-7|4|sonnet-4|opus-4)/i.test(cleanModel);
+    const thinkingBudget =
+      supportsAnthropicThinking && reasoningLevel !== 'auto' && reasoningLevel !== 'low'
+        ? reasoningLevel === 'medium'
+          ? 2048
+          : reasoningLevel === 'high'
+            ? 6144
+            : 12288
+        : null;
+    const baseMaxTokens =
+      pipeline.maxOutputTokens && pipeline.maxOutputTokens > 0 ? pipeline.maxOutputTokens : 4096;
+
     const body: Record<string, unknown> = {
       model: cleanModel,
-      max_tokens: pipeline.maxOutputTokens && pipeline.maxOutputTokens > 0 ? pipeline.maxOutputTokens : 4096,
+      max_tokens: thinkingBudget ? Math.max(baseMaxTokens, thinkingBudget + 2048) : baseMaxTokens,
       system: [
         {
           type: 'text',
@@ -823,7 +863,11 @@ async function executeDirectProviderCall(params: {
       messages,
       stream,
     };
-    if (temperature !== undefined) body.temperature = temperature;
+    if (thinkingBudget) {
+      body.thinking = { type: 'enabled', budget_tokens: thinkingBudget };
+    } else if (temperature !== undefined) {
+      body.temperature = temperature;
+    }
 
     const response = await performProviderFetch({
       provider,
@@ -908,6 +952,7 @@ async function executeDirectProviderCall(params: {
     return {
       text: trimmedText,
       model: cleanModel,
+      resolvedThinking: thinkingBudget ? reasoningLevel : undefined,
       providerId: provider.id,
       providerLabel,
       agentId,
@@ -948,9 +993,20 @@ async function executeDirectProviderCall(params: {
   if (pipeline.maxOutputTokens && pipeline.maxOutputTokens > 0) {
     body.max_tokens = pipeline.maxOutputTokens;
   }
-  if (reasoningLevel !== 'auto' && (/^o[134]/i.test(cleanModel) || provider.kind === 'openrouter')) {
-    if (/^o[134]/i.test(cleanModel)) {
-      body.reasoning_effort = reasoningLevel === 'low' ? 'low' : 'high';
+  if (reasoningLevel !== 'auto') {
+    const lowerModel = cleanModel.toLowerCase();
+    // DeepSeek native thinking toggle (avoid toggling fixed deepseek-reasoner)
+    if (provider.kind === 'deepseek' || (lowerModel.includes('deepseek') && !lowerModel.includes('reasoner'))) {
+      if (!lowerModel.includes('reasoner')) {
+        body.thinking = { type: reasoningLevel === 'low' ? 'disabled' : 'enabled' };
+      }
+    } else if (/^(o[134]|gpt-5)/i.test(cleanModel) || (provider.kind === 'openrouter' && /o[134]|gpt-5|thinking|reason/i.test(lowerModel))) {
+      body.reasoning_effort =
+        reasoningLevel === 'low'
+          ? 'low'
+          : reasoningLevel === 'medium'
+            ? 'medium'
+            : 'high';
     }
   }
   if (stream) {
@@ -1059,6 +1115,7 @@ async function executeDirectProviderCall(params: {
   return {
     text: trimmedText,
     model: cleanModel,
+    resolvedThinking,
     providerId: provider.id,
     providerLabel,
     agentId,
@@ -1192,6 +1249,10 @@ export interface DispatchPipelineParams {
   presets?: string[];
   quotedText?: string;
   briefMode?: boolean;
+  explicitThinkingLevel?: 'auto' | ThinkingLevel;
+  relayRequestedModel?: RelayModelChoice;
+  relayRequestedThinking?: ThinkingSelection;
+  routingMode?: string;
   useWebSearch: boolean;
   requiresVision?: boolean;
   disableFallback?: boolean;
@@ -1200,7 +1261,15 @@ export interface DispatchPipelineParams {
   onTokenDelta?: (fullTextSoFar: string) => void;
   onStatusNotice?: (notice: string | null) => void;
   /** Optional executor injected by PC Relay module so fallback chain can invoke PC Relay cleanly */
-  executePcRelay?: (prompt: string, signal?: AbortSignal) => Promise<{ text: string; resolvedModel: string }>;
+  executePcRelay?: (
+    prompt: string,
+    signal?: AbortSignal,
+    relayMeta?: {
+      requestedModel?: RelayModelChoice;
+      requestedThinking?: ThinkingSelection;
+      routingMode?: string;
+    }
+  ) => Promise<{ text: string; resolvedModel: string; resolvedThinking?: string }>;
 }
 
 export interface DispatchPipelineResult extends SingleCallResult {
@@ -1231,6 +1300,10 @@ export async function dispatchAiPipeline(
     presets,
     quotedText,
     briefMode,
+    explicitThinkingLevel,
+    relayRequestedModel,
+    relayRequestedThinking,
+    routingMode,
     useWebSearch,
     requiresVision = false,
     disableFallback = false,
@@ -1268,7 +1341,7 @@ export async function dispatchAiPipeline(
     if (!parsed) return null;
     if (parsed.category === 'relay') {
       return {
-        modelId: prefs.pcRelay.defaultModelChoice,
+        modelId: relayRequestedModel ?? prefs.pcRelay.defaultModelChoice,
         label: 'PC Relay · Gemini Web',
         isRelay: true,
         supportsVision: false,
@@ -1309,10 +1382,15 @@ export async function dispatchAiPipeline(
           throw new AiPipelineError('PC Remote Relay is unavailable.', 'relay_offline');
         }
         const compiledPrompt = `${systemInstruction}\n\n${turns.map((t) => t.text).join('\n\n')}`;
-        const relayRes = await executePcRelay(compiledPrompt, tCtrl.signal);
+        const relayRes = await executePcRelay(compiledPrompt, tCtrl.signal, {
+          requestedModel: relayRequestedModel,
+          requestedThinking: relayRequestedThinking,
+          routingMode,
+        });
         return {
           text: relayRes.text,
           model: relayRes.resolvedModel,
+          resolvedThinking: relayRes.resolvedThinking,
           providerId: 'pc_relay',
           providerLabel: 'PC Relay',
           agentId: PC_RELAY_AGENT_ID,
@@ -1326,6 +1404,7 @@ export async function dispatchAiPipeline(
         turns,
         pipeline,
         briefMode,
+        explicitThinkingLevel,
         useWebSearch,
         signal: tCtrl.signal,
         onTokenDelta,

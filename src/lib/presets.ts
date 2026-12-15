@@ -1,4 +1,8 @@
-import type { PresetOverrideTriState, StoredPresetConfig } from '../types';
+import type {
+  PresetOverrideTriState,
+  PresetThinkingOverride,
+  StoredPresetConfig,
+} from '../types';
 
 export const MAX_PRESETS_PER_MESSAGE = 3;
 
@@ -40,6 +44,7 @@ export interface QuestionPreset {
   highlightInstruction: string;
   quoteInstruction: string;
   overrideAgentId?: string | null;
+  overrideThinking?: PresetThinkingOverride;
   overrideBrief?: PresetOverrideTriState;
   overrideWebSearch?: PresetOverrideTriState;
   updatedAt?: number;
@@ -356,6 +361,7 @@ export function isBuiltInPresetModified(preset: QuestionPreset): boolean {
       preset.quoteInstruction.trim() !== def.quoteInstruction.trim() ||
       Boolean(preset.hidden) !== Boolean(def.hidden) ||
       Boolean(preset.overrideAgentId) ||
+      (preset.overrideThinking && preset.overrideThinking !== 'follow') ||
       (preset.overrideBrief && preset.overrideBrief !== 'current') ||
       (preset.overrideWebSearch && preset.overrideWebSearch !== 'current')
   );
@@ -375,6 +381,7 @@ export function resolveOrderedPresets(storedPresets: StoredPresetConfig[]): Ques
       order: idx,
       hidden: false,
       overrideAgentId: null,
+      overrideThinking: 'follow',
       overrideBrief: 'current',
       overrideWebSearch: 'current',
     });
@@ -401,6 +408,7 @@ export function resolveOrderedPresets(storedPresets: StoredPresetConfig[]): Ques
         hidden: Boolean(stored.hidden),
         order: typeof stored.order === 'number' ? stored.order : builtIn.order ?? 0,
         overrideAgentId: stored.overrideAgentId ?? null,
+        overrideThinking: stored.overrideThinking ?? 'follow',
         overrideBrief: stored.overrideBrief ?? 'current',
         overrideWebSearch: stored.overrideWebSearch ?? 'current',
         updatedAt: stored.updatedAt,
@@ -421,6 +429,7 @@ export function resolveOrderedPresets(storedPresets: StoredPresetConfig[]): Ques
         hidden: Boolean(stored.hidden),
         order: typeof stored.order === 'number' ? stored.order : 1000,
         overrideAgentId: stored.overrideAgentId ?? null,
+        overrideThinking: stored.overrideThinking ?? 'follow',
         overrideBrief: stored.overrideBrief ?? 'current',
         overrideWebSearch: stored.overrideWebSearch ?? 'current',
         updatedAt: stored.updatedAt,
@@ -489,11 +498,13 @@ export function resolvePresetOverrides(
   customList?: readonly QuestionPreset[]
 ): {
   agentId?: string;
+  thinkingLevel?: 'low' | 'medium' | 'high' | 'xhigh';
   briefMode?: boolean;
   useWebSearch?: boolean;
 } {
   const sorted = sortPresetsChronologically(presetIds, customList);
   let agentId: string | undefined;
+  let thinkingLevel: 'low' | 'medium' | 'high' | 'xhigh' | undefined;
   let briefMode: boolean | undefined;
   let useWebSearch: boolean | undefined;
 
@@ -503,6 +514,9 @@ export function resolvePresetOverrides(
     if (!agentId && p.overrideAgentId) {
       agentId = p.overrideAgentId;
     }
+    if (!thinkingLevel && p.overrideThinking && p.overrideThinking !== 'follow') {
+      thinkingLevel = p.overrideThinking;
+    }
     if (briefMode === undefined && p.overrideBrief && p.overrideBrief !== 'current') {
       briefMode = p.overrideBrief === 'on';
     }
@@ -511,7 +525,7 @@ export function resolvePresetOverrides(
     }
   }
 
-  return { agentId, briefMode, useWebSearch };
+  return { agentId, thinkingLevel, briefMode, useWebSearch };
 }
 
 export interface UserTurnPayloadInput {

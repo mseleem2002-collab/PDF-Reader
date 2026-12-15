@@ -23,13 +23,16 @@ import {
   type PresetId,
   type QuestionPreset,
 } from '../lib/presets';
+import { formatThinkingLabel } from '../lib/smartRouter';
 import { evaluateAgentHealth, subscribeUsageRecords } from '../lib/usageLimits';
 import type {
   LimitsSettings,
   LocalUsageRecord,
+  RelayModelChoice,
   RelayPresenceStatus,
   SendMessageOptions,
   StudyMode,
+  ThinkingSelection,
   UnifiedAgentOption,
 } from '../types';
 
@@ -51,11 +54,15 @@ interface ChatComposerProps {
   activeMode: StudyMode;
   agentOptions: UnifiedAgentOption[];
   activeAgentId: string;
+  activeRelayModel?: RelayModelChoice;
+  activeThinking?: ThinkingSelection;
   limitsSettings?: LimitsSettings;
   relayPresence?: RelayPresenceStatus;
   briefMode: boolean;
   onSelectMode: (modeId: string) => void;
   onSelectAgent: (agentId: string) => void;
+  onSelectRelayModel?: (model: RelayModelChoice) => void;
+  onSelectThinking?: (thinking: ThinkingSelection) => void;
   onOpenModesManager: () => void;
   onOpenPresetManager?: () => void;
   onToggleBriefMode: () => void;
@@ -66,7 +73,7 @@ interface ChatComposerProps {
 /**
  * Isolated chat composer + customizable collapsible preset drawer
  * + independent mid-chat Mode picker, Unified Agent/Model picker (with live quota dots & Relay presence),
- * Brief toggle, and Web Search toggle.
+ * compact side-by-side Model/Thinking controls, Brief toggle, and Web Search toggle.
  */
 export const ChatComposer = React.memo(
   React.forwardRef<ChatComposerHandle, ChatComposerProps>(
@@ -83,11 +90,15 @@ export const ChatComposer = React.memo(
         activeMode,
         agentOptions,
         activeAgentId,
+        activeRelayModel = 'auto_smart',
+        activeThinking = 'auto',
         limitsSettings,
         relayPresence = 'offline',
         briefMode,
         onSelectMode,
         onSelectAgent,
+        onSelectRelayModel,
+        onSelectThinking,
         onOpenModesManager,
         onOpenPresetManager,
         onToggleBriefMode,
@@ -216,11 +227,12 @@ export const ChatComposer = React.memo(
         ).slice(0, MAX_PRESETS_PER_MESSAGE);
         if ((!trimmed && presetsToSend.length === 0) || isSending) return;
 
-        // Resolve optional per-preset overrides (Agent, Brief, Web Search)
+        // Resolve optional per-preset overrides (Agent, Thinking, Brief, Web Search)
         const overrides = resolvePresetOverrides(presetsToSend, presets);
         const effectiveBrief = overrides.briefMode ?? briefMode;
         const effectiveWebSearch = overrides.useWebSearch ?? useWebSearch;
         const effectiveAgentId = overrides.agentId || activeAgentId;
+        const effectiveThinking: ThinkingSelection = overrides.thinkingLevel ?? activeThinking;
 
         setInputText('');
         setSelectedPresets([]);
@@ -234,6 +246,8 @@ export const ChatComposer = React.memo(
           ...(quotedText?.trim() ? { quotedText: quotedText.trim() } : {}),
           briefMode: effectiveBrief,
           agentId: effectiveAgentId,
+          thinkingLevel: effectiveThinking,
+          relayModelChoice: activeRelayModel,
         });
       };
 
@@ -709,6 +723,61 @@ export const ChatComposer = React.memo(
               )}
             </div>
           </div>
+
+          {/* Compact Side-by-Side Model & Thinking Controls (PC Relay & Direct APIs) */}
+          {activeAgentObj.category !== 'external' && (onSelectThinking || onSelectRelayModel) && (
+            <div className="mb-1.5 flex flex-wrap items-center gap-1.5">
+              {activeAgentObj.category === 'relay' && onSelectRelayModel && (
+                <label className="inline-flex min-w-0 flex-1 items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-2 py-0.5 text-[10.5px] text-[var(--text-secondary)]">
+                  <span className="shrink-0 font-semibold text-[var(--text-muted)]">Model</span>
+                  <select
+                    aria-label="PC Relay Gemini Web Model"
+                    value={activeRelayModel}
+                    onChange={(e) => onSelectRelayModel(e.target.value as RelayModelChoice)}
+                    className="min-w-0 flex-1 bg-transparent font-medium text-[var(--text-primary)] focus:outline-none"
+                  >
+                    <option value="auto_smart">Auto (Smart)</option>
+                    <option value="extension_default">Use Extension Default</option>
+                    <option value="tab_default">Tab Default</option>
+                    <option value="gemini_auto">Gemini Auto</option>
+                    <option value="hydrogen">Hydrogen</option>
+                    <option value="neon">Neon</option>
+                    <option value="carbon">Carbon</option>
+                    <option value="fast">Fast</option>
+                    <option value="thinking">Thinking</option>
+                    <option value="pro">Pro</option>
+                  </select>
+                </label>
+              )}
+
+              {onSelectThinking && (
+                <label
+                  title={`Thinking depth: ${formatThinkingLabel(activeThinking)}`}
+                  className="inline-flex min-w-0 flex-1 items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-2 py-0.5 text-[10.5px] text-[var(--text-secondary)]"
+                >
+                  <span className="shrink-0 font-semibold text-[var(--text-muted)]">Thinking</span>
+                  <select
+                    aria-label="Thinking Level"
+                    value={activeThinking}
+                    onChange={(e) => onSelectThinking(e.target.value as ThinkingSelection)}
+                    className="min-w-0 flex-1 bg-transparent font-medium text-[var(--text-primary)] focus:outline-none"
+                  >
+                    <option value="auto">Auto (Smart)</option>
+                    {activeAgentObj.category === 'relay' && (
+                      <>
+                        <option value="extension_default">Use Extension Default</option>
+                        <option value="tab_default">Tab Default</option>
+                      </>
+                    )}
+                    <option value="low">Low</option>
+                    <option value="medium">Medium</option>
+                    <option value="high">High</option>
+                    <option value="xhigh">xHigh</option>
+                  </select>
+                </label>
+              )}
+            </div>
+          )}
 
           {/* Compact Auto-Growing Input Box */}
           <div className="rounded-xl border border-[var(--border-strong)] bg-[var(--bg-subtle)] transition-colors focus-within:border-[var(--accent)]">

@@ -164,12 +164,19 @@ create table if not exists public.bridge_jobs (
     check (status in ('queued', 'running', 'completed', 'failed', 'cancelled')),
   prompt text not null,
   requested_model text not null default 'tab_default',
+  requested_thinking text,
   resolved_model text,
+  resolved_thinking text,
+  routing_mode text,
   response_markdown text,
   error_message text,
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now()
 );
+
+alter table public.bridge_jobs add column if not exists requested_thinking text;
+alter table public.bridge_jobs add column if not exists resolved_thinking text;
+alter table public.bridge_jobs add column if not exists routing_mode text;
 
 create index if not exists idx_bridge_jobs_pair_status_created
   on public.bridge_jobs (pairing_token_hash, status, created_at asc);

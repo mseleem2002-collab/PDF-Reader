@@ -21,7 +21,7 @@ import {
   Trash2,
   Upload,
 } from 'lucide-react';
-import { generatePairingToken } from '../lib/pcRelay';
+import { broadcastRelayPartitionConfig, generatePairingToken } from '../lib/pcRelay';
 import type { QuestionPreset } from '../lib/presets';
 import {
   getDefaultFallbackSettings,
@@ -34,6 +34,7 @@ import {
   getDefaultPromptWrapper,
   stripSecretsFromPreferences,
 } from '../lib/settings';
+import { getDefaultSmartRouterSettings } from '../lib/smartRouter';
 import type {
   AppSettings,
   BadgeConnectorBehavior,
@@ -49,15 +50,19 @@ import type {
   PreferencesConfig,
   ReasoningPreference,
   RelayModelChoice,
+  RelayPartitionMode,
   RelayPresenceStatus,
   ReplySelectionActionPref,
   SelectionMode,
   SideQuestionLayoutPref,
+  SmartRouterTier,
   StoredPresetConfig,
   StudyMode,
   SwipeInputMode,
   SwipeSnapSensitivity,
   TemperatureMode,
+  ThinkingLevel,
+  ThinkingSelection,
   UnifiedAgentOption,
 } from '../types';
 import { CloudSyncPanel, type CloudSyncPanelProps } from './CloudSyncModal';
@@ -743,6 +748,101 @@ export const PreferencesHub: React.FC<PreferencesHubProps> = ({
                     </div>
                   </div>
                 )}
+                {/* Smart Auto Router — Direct APIs Tier Mapping */}
+                <div className="space-y-2.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)] p-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <div>
+                      <p className="text-xs font-semibold text-[var(--text-primary)]">
+                        Smart Auto Router (Direct APIs)
+                      </p>
+                      <p className="text-[11px] text-[var(--text-muted)]">
+                        When chat Thinking is set to <strong>Auto (Smart)</strong>, MarginMD classifies
+                        each question locally (zero extra API call) into Quick, Standard, or Deep.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        updatePrefs({
+                          smartRouter: {
+                            ...prefs.smartRouter,
+                            apiTiers: getDefaultSmartRouterSettings().apiTiers,
+                          },
+                        })
+                      }
+                      className="shrink-0 text-[11px] font-medium text-[var(--accent)] hover:underline"
+                    >
+                      Reset
+                    </button>
+                  </div>
+                  <div className="space-y-1.5">
+                    {(['quick', 'standard', 'deep'] as SmartRouterTier[]).map((tier) => {
+                      const cfg = prefs.smartRouter.apiTiers[tier];
+                      const tierTitle =
+                        tier === 'quick'
+                          ? 'Quick (Brief / definitions)'
+                          : tier === 'standard'
+                            ? 'Standard (general study)'
+                            : 'Deep (complex / vignettes / images)';
+                      return (
+                        <div
+                          key={tier}
+                          className="grid grid-cols-1 items-center gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5 sm:grid-cols-3"
+                        >
+                          <span className="text-[11px] font-semibold text-[var(--text-primary)]">
+                            {tierTitle}
+                          </span>
+                          <select
+                            aria-label={`Direct API agent for ${tier}`}
+                            value={cfg.agentId}
+                            onChange={(e) =>
+                              updatePrefs({
+                                smartRouter: {
+                                  ...prefs.smartRouter,
+                                  apiTiers: {
+                                    ...prefs.smartRouter.apiTiers,
+                                    [tier]: { ...cfg, agentId: e.target.value },
+                                  },
+                                },
+                              })
+                            }
+                            className="rounded border border-[var(--border-strong)] bg-[var(--bg-subtle)] px-2 py-1 text-[11px] text-[var(--text-primary)]"
+                          >
+                            <option value="">Active chat API agent</option>
+                            {agentOptions
+                              .filter((o) => o.category === 'api')
+                              .map((o) => (
+                                <option key={o.agentId} value={o.agentId}>
+                                  {o.providerLabel} · {o.displayName}
+                                </option>
+                              ))}
+                          </select>
+                          <select
+                            aria-label={`Direct API thinking level for ${tier}`}
+                            value={cfg.thinking}
+                            onChange={(e) =>
+                              updatePrefs({
+                                smartRouter: {
+                                  ...prefs.smartRouter,
+                                  apiTiers: {
+                                    ...prefs.smartRouter.apiTiers,
+                                    [tier]: { ...cfg, thinking: e.target.value as ThinkingLevel },
+                                  },
+                                },
+                              })
+                            }
+                            className="rounded border border-[var(--border-strong)] bg-[var(--bg-subtle)] px-2 py-1 text-[11px] text-[var(--text-primary)]"
+                          >
+                            <option value="low">Thinking: Low</option>
+                            <option value="medium">Thinking: Medium</option>
+                            <option value="high">Thinking: High</option>
+                            <option value="xhigh">Thinking: xHigh</option>
+                          </select>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
               </div>
             </div>
           )}
@@ -873,27 +973,252 @@ export const PreferencesHub: React.FC<PreferencesHubProps> = ({
                 </div>
               </div>
 
+              {/* Chat Partition Mode (Dedicated Relay Tab Isolation) */}
+              <div className="space-y-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)] p-3">
+                <div>
+                  <p className="text-xs font-semibold text-[var(--text-primary)]">
+                    Relay Tab Chat Partition Mode
+                  </p>
+                  <p className="text-[11px] text-[var(--text-muted)]">
+                    Keeps your personal Gemini tabs untouched. Syncs automatically to the PC extension
+                    when connected (or configure directly in the extension popup).
+                  </p>
+                </div>
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                  {(
+                    [
+                      {
+                        id: 'temporary',
+                        title: 'Temporary Chat per job',
+                        desc: 'Default · Lowest quota burn & zero sidebar clutter',
+                      },
+                      {
+                        id: 'notebook',
+                        title: 'Dedicated Gemini Notebook',
+                        desc: 'Segregated folder · Auto-rotates every N jobs',
+                      },
+                      {
+                        id: 'bound_rotate',
+                        title: 'Bound Chat + Auto-Rotate',
+                        desc: 'Reuses bound chat up to N jobs, then rotates',
+                      },
+                    ] as Array<{ id: RelayPartitionMode; title: string; desc: string }>
+                  ).map((opt) => {
+                    const active = prefs.pcRelay.partitionMode === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => {
+                          const nextRelay = { ...prefs.pcRelay, partitionMode: opt.id };
+                          updatePrefs({ pcRelay: nextRelay });
+                          void broadcastRelayPartitionConfig({
+                            pairingToken: nextRelay.pairingToken,
+                            partitionMode: nextRelay.partitionMode,
+                            notebookUrl: nextRelay.notebookUrl,
+                            notebookRotateEvery: nextRelay.notebookRotateEvery,
+                            boundRotateEvery: nextRelay.boundRotateEvery,
+                          });
+                        }}
+                        className={`rounded-lg border p-2 text-left transition-colors ${
+                          active
+                            ? 'border-[var(--accent)] bg-[var(--accent-soft)]'
+                            : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:border-[var(--border-strong)]'
+                        }`}
+                      >
+                        <div className="text-[11px] font-semibold text-[var(--text-primary)]">
+                          {opt.title}
+                        </div>
+                        <div className="mt-0.5 text-[10px] leading-snug text-[var(--text-muted)]">
+                          {opt.desc}
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {prefs.pcRelay.partitionMode === 'notebook' && (
+                  <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+                    <label className="space-y-1 text-xs sm:col-span-2">
+                      <span className="block font-medium text-[var(--text-secondary)]">
+                        Gemini Notebook Base URL (e.g., MarginMD Relay notebook)
+                      </span>
+                      <input
+                        type="url"
+                        value={prefs.pcRelay.notebookUrl}
+                        onChange={(e) => {
+                          const nextRelay = { ...prefs.pcRelay, notebookUrl: e.target.value };
+                          updatePrefs({ pcRelay: nextRelay });
+                          void broadcastRelayPartitionConfig({
+                            pairingToken: nextRelay.pairingToken,
+                            partitionMode: nextRelay.partitionMode,
+                            notebookUrl: nextRelay.notebookUrl,
+                            notebookRotateEvery: nextRelay.notebookRotateEvery,
+                            boundRotateEvery: nextRelay.boundRotateEvery,
+                          });
+                        }}
+                        placeholder="https://gemini.google.com/..."
+                        className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-1.5 font-mono-code text-xs text-[var(--text-primary)]"
+                      />
+                    </label>
+                    <label className="space-y-1 text-xs">
+                      <span className="block font-medium text-[var(--text-secondary)]">
+                        Rotate Thread Every N Jobs
+                      </span>
+                      <div className="flex items-center gap-1">
+                        {[1, 5, 10].map((n) => (
+                          <button
+                            key={n}
+                            type="button"
+                            onClick={() => {
+                              const nextRelay = { ...prefs.pcRelay, notebookRotateEvery: n };
+                              updatePrefs({ pcRelay: nextRelay });
+                              void broadcastRelayPartitionConfig({
+                                pairingToken: nextRelay.pairingToken,
+                                partitionMode: nextRelay.partitionMode,
+                                notebookUrl: nextRelay.notebookUrl,
+                                notebookRotateEvery: nextRelay.notebookRotateEvery,
+                                boundRotateEvery: nextRelay.boundRotateEvery,
+                              });
+                            }}
+                            className={`rounded border px-2 py-1 text-[11px] font-semibold ${
+                              prefs.pcRelay.notebookRotateEvery === n
+                                ? 'border-[var(--accent)] bg-[#0f766e] text-white'
+                                : 'border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--text-secondary)]'
+                            }`}
+                          >
+                            {n}
+                          </button>
+                        ))}
+                        <input
+                          type="number"
+                          min={1}
+                          max={100}
+                          value={prefs.pcRelay.notebookRotateEvery}
+                          onChange={(e) => {
+                            const val = Math.max(1, Math.min(100, Number(e.target.value) || 5));
+                            const nextRelay = { ...prefs.pcRelay, notebookRotateEvery: val };
+                            updatePrefs({ pcRelay: nextRelay });
+                            void broadcastRelayPartitionConfig({
+                              pairingToken: nextRelay.pairingToken,
+                              partitionMode: nextRelay.partitionMode,
+                              notebookUrl: nextRelay.notebookUrl,
+                              notebookRotateEvery: nextRelay.notebookRotateEvery,
+                              boundRotateEvery: nextRelay.boundRotateEvery,
+                            });
+                          }}
+                          className="w-14 rounded border border-[var(--border-strong)] bg-[var(--bg-surface)] px-1.5 py-1 font-mono-code text-xs text-[var(--text-primary)]"
+                        />
+                      </div>
+                    </label>
+                  </div>
+                )}
+
+                {prefs.pcRelay.partitionMode === 'bound_rotate' && (
+                  <label className="block space-y-1 text-xs">
+                    <span className="block font-medium text-[var(--text-secondary)]">
+                      Auto-Rotate Bound Chat Every N Jobs (default 10)
+                    </span>
+                    <div className="flex items-center gap-1.5">
+                      {[1, 5, 10, 20].map((n) => (
+                        <button
+                          key={n}
+                          type="button"
+                          onClick={() => {
+                            const nextRelay = { ...prefs.pcRelay, boundRotateEvery: n };
+                            updatePrefs({ pcRelay: nextRelay });
+                            void broadcastRelayPartitionConfig({
+                              pairingToken: nextRelay.pairingToken,
+                              partitionMode: nextRelay.partitionMode,
+                              notebookUrl: nextRelay.notebookUrl,
+                              notebookRotateEvery: nextRelay.notebookRotateEvery,
+                              boundRotateEvery: nextRelay.boundRotateEvery,
+                            });
+                          }}
+                          className={`rounded border px-2 py-1 text-[11px] font-semibold ${
+                            prefs.pcRelay.boundRotateEvery === n
+                              ? 'border-[var(--accent)] bg-[#0f766e] text-white'
+                              : 'border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--text-secondary)]'
+                          }`}
+                        >
+                          {n}
+                        </button>
+                      ))}
+                      <input
+                        type="number"
+                        min={1}
+                        max={100}
+                        value={prefs.pcRelay.boundRotateEvery}
+                        onChange={(e) => {
+                          const val = Math.max(1, Math.min(100, Number(e.target.value) || 10));
+                          const nextRelay = { ...prefs.pcRelay, boundRotateEvery: val };
+                          updatePrefs({ pcRelay: nextRelay });
+                          void broadcastRelayPartitionConfig({
+                            pairingToken: nextRelay.pairingToken,
+                            partitionMode: nextRelay.partitionMode,
+                            notebookUrl: nextRelay.notebookUrl,
+                            notebookRotateEvery: nextRelay.notebookRotateEvery,
+                            boundRotateEvery: nextRelay.boundRotateEvery,
+                          });
+                        }}
+                        className="w-16 rounded border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2 py-1 font-mono-code text-xs text-[var(--text-primary)]"
+                      />
+                    </div>
+                  </label>
+                )}
+              </div>
+
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <label className="space-y-1 text-xs">
                   <span className="block font-medium text-[var(--text-secondary)]">
                     Default Relay Model Choice
                   </span>
                   <select
-                    value={prefs.pcRelay.defaultModelChoice}
-                    onChange={(e) =>
+                    value={prefs.activeRelayModel}
+                    onChange={(e) => {
+                      const val = e.target.value as RelayModelChoice;
                       updatePrefs({
-                        pcRelay: {
-                          ...prefs.pcRelay,
-                          defaultModelChoice: e.target.value as RelayModelChoice,
-                        },
-                      })
-                    }
+                        activeRelayModel: val,
+                        pcRelay: { ...prefs.pcRelay, defaultModelChoice: val },
+                      });
+                    }}
                     className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-subtle)] px-2.5 py-1.5 text-xs text-[var(--text-primary)]"
                   >
-                    <option value="tab_default">Tab Default (most resilient)</option>
+                    <option value="auto_smart">Auto (Smart — recommended)</option>
+                    <option value="extension_default">Use Extension Default</option>
+                    <option value="tab_default">Tab Default</option>
+                    <option value="gemini_auto">Gemini Auto</option>
+                    <option value="hydrogen">Hydrogen</option>
+                    <option value="neon">Neon</option>
+                    <option value="carbon">Carbon</option>
                     <option value="fast">Fast</option>
                     <option value="thinking">Thinking</option>
                     <option value="pro">Pro</option>
+                  </select>
+                </label>
+
+                <label className="space-y-1 text-xs">
+                  <span className="block font-medium text-[var(--text-secondary)]">
+                    Default Thinking Level
+                  </span>
+                  <select
+                    value={prefs.activeThinking}
+                    onChange={(e) => {
+                      const val = e.target.value as ThinkingSelection;
+                      updatePrefs({
+                        activeThinking: val,
+                        pcRelay: { ...prefs.pcRelay, defaultThinkingChoice: val },
+                      });
+                    }}
+                    className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-subtle)] px-2.5 py-1.5 text-xs text-[var(--text-primary)]"
+                  >
+                    <option value="auto">Auto (Smart — recommended)</option>
+                    <option value="extension_default">Use Extension Default</option>
+                    <option value="tab_default">Tab Default</option>
+                    <option value="low">Low</option>
+                    <option value="medium">Medium</option>
+                    <option value="high">High</option>
+                    <option value="xhigh">xHigh</option>
                   </select>
                 </label>
 
@@ -937,7 +1262,7 @@ export const PreferencesHub: React.FC<PreferencesHubProps> = ({
                   />
                 </label>
 
-                <label className="space-y-1 text-xs">
+                <label className="space-y-1 text-xs sm:col-span-2">
                   <span className="block font-medium text-[var(--text-secondary)]">
                     Auto-Prune Completed Jobs
                   </span>
@@ -958,6 +1283,109 @@ export const PreferencesHub: React.FC<PreferencesHubProps> = ({
                     <option value={168}>After 7 days</option>
                   </select>
                 </label>
+              </div>
+
+              {/* Smart Auto Router — PC Relay Tiers */}
+              <div className="space-y-2.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)] p-3">
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <p className="text-xs font-semibold text-[var(--text-primary)]">
+                      Smart Auto Router (PC Relay Tiers)
+                    </p>
+                    <p className="text-[11px] text-[var(--text-muted)]">
+                      Customize which Gemini Web Model + Thinking Level is selected automatically for
+                      Quick, Standard, and Deep clinical prompts.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      updatePrefs({
+                        smartRouter: {
+                          ...prefs.smartRouter,
+                          relayTiers: getDefaultSmartRouterSettings().relayTiers,
+                        },
+                      })
+                    }
+                    className="shrink-0 text-[11px] font-medium text-[var(--accent)] hover:underline"
+                  >
+                    Reset
+                  </button>
+                </div>
+                <div className="space-y-1.5">
+                  {(['quick', 'standard', 'deep'] as SmartRouterTier[]).map((tier) => {
+                    const cfg = prefs.smartRouter.relayTiers[tier];
+                    const tierTitle =
+                      tier === 'quick'
+                        ? 'Quick (Brief / lookup)'
+                        : tier === 'standard'
+                          ? 'Standard (general study)'
+                          : 'Deep (complex / vignettes)';
+                    return (
+                      <div
+                        key={tier}
+                        className="grid grid-cols-1 items-center gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5 sm:grid-cols-3"
+                      >
+                        <span className="text-[11px] font-semibold text-[var(--text-primary)]">
+                          {tierTitle}
+                        </span>
+                        <select
+                          aria-label={`PC Relay model for ${tier}`}
+                          value={cfg.model}
+                          onChange={(e) =>
+                            updatePrefs({
+                              smartRouter: {
+                                ...prefs.smartRouter,
+                                relayTiers: {
+                                  ...prefs.smartRouter.relayTiers,
+                                  [tier]: {
+                                    ...cfg,
+                                    model: e.target.value as Exclude<RelayModelChoice, 'auto_smart'>,
+                                  },
+                                },
+                              },
+                            })
+                          }
+                          className="rounded border border-[var(--border-strong)] bg-[var(--bg-subtle)] px-2 py-1 text-[11px] text-[var(--text-primary)]"
+                        >
+                          <option value="hydrogen">Hydrogen</option>
+                          <option value="neon">Neon</option>
+                          <option value="carbon">Carbon</option>
+                          <option value="gemini_auto">Gemini Auto</option>
+                          <option value="fast">Fast</option>
+                          <option value="thinking">Thinking</option>
+                          <option value="pro">Pro</option>
+                          <option value="tab_default">Tab Default</option>
+                          <option value="extension_default">Extension Default</option>
+                        </select>
+                        <select
+                          aria-label={`PC Relay thinking for ${tier}`}
+                          value={cfg.thinking}
+                          onChange={(e) =>
+                            updatePrefs({
+                              smartRouter: {
+                                ...prefs.smartRouter,
+                                relayTiers: {
+                                  ...prefs.smartRouter.relayTiers,
+                                  [tier]: {
+                                    ...cfg,
+                                    thinking: e.target.value as ThinkingLevel,
+                                  },
+                                },
+                              },
+                            })
+                          }
+                          className="rounded border border-[var(--border-strong)] bg-[var(--bg-subtle)] px-2 py-1 text-[11px] text-[var(--text-primary)]"
+                        >
+                          <option value="low">Low</option>
+                          <option value="medium">Medium</option>
+                          <option value="high">High</option>
+                          <option value="xhigh">xHigh</option>
+                        </select>
+                      </div>
+                    );
+                  })}
+                </div>
               </div>
 
               {showAdvanced && (

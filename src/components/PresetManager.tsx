@@ -20,6 +20,7 @@ import {
 } from '../lib/presets';
 import type {
   PresetOverrideTriState,
+  PresetThinkingOverride,
   StoredPresetConfig,
   UnifiedAgentOption,
 } from '../types';
@@ -45,6 +46,7 @@ interface PresetDraft {
   hidden: boolean;
   order: number;
   overrideAgentId: string;
+  overrideThinking: PresetThinkingOverride;
   overrideBrief: PresetOverrideTriState;
   overrideWebSearch: PresetOverrideTriState;
 }
@@ -87,6 +89,7 @@ export const PresetManagerPanel: React.FC<PresetManagerPanelProps> = ({
       hidden: false,
       order: presets.length,
       overrideAgentId: '',
+      overrideThinking: 'follow',
       overrideBrief: 'current',
       overrideWebSearch: 'current',
     });
@@ -105,6 +108,7 @@ export const PresetManagerPanel: React.FC<PresetManagerPanelProps> = ({
       hidden: Boolean(preset.hidden),
       order: preset.order ?? presets.findIndex((p) => p.id === preset.id),
       overrideAgentId: preset.overrideAgentId || '',
+      overrideThinking: preset.overrideThinking ?? 'follow',
       overrideBrief: preset.overrideBrief ?? 'current',
       overrideWebSearch: preset.overrideWebSearch ?? 'current',
     });
@@ -123,6 +127,7 @@ export const PresetManagerPanel: React.FC<PresetManagerPanelProps> = ({
       hidden: false,
       order: presets.length,
       overrideAgentId: source.overrideAgentId ?? null,
+      overrideThinking: source.overrideThinking ?? 'follow',
       overrideBrief: source.overrideBrief ?? 'current',
       overrideWebSearch: source.overrideWebSearch ?? 'current',
       updatedAt: Date.now(),
@@ -143,6 +148,7 @@ export const PresetManagerPanel: React.FC<PresetManagerPanelProps> = ({
       hidden: !preset.hidden,
       order: preset.order ?? index,
       overrideAgentId: preset.overrideAgentId ?? null,
+      overrideThinking: preset.overrideThinking ?? 'follow',
       overrideBrief: preset.overrideBrief ?? 'current',
       overrideWebSearch: preset.overrideWebSearch ?? 'current',
       updatedAt: Date.now(),
@@ -191,6 +197,7 @@ export const PresetManagerPanel: React.FC<PresetManagerPanelProps> = ({
         hidden: draft.hidden,
         order: draft.order,
         overrideAgentId: draft.overrideAgentId || null,
+        overrideThinking: draft.overrideThinking,
         overrideBrief: draft.overrideBrief,
         overrideWebSearch: draft.overrideWebSearch,
         updatedAt: Date.now(),
@@ -334,9 +341,9 @@ export const PresetManagerPanel: React.FC<PresetManagerPanelProps> = ({
           <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2.5">
             <p className="mb-2 flex items-center gap-1 text-[10.5px] font-semibold tracking-wide text-[var(--text-muted)] uppercase">
               <Sliders className="h-3 w-3" />
-              Optional Per-Preset Overrides (default: Use current)
+              Optional Per-Preset Overrides (default: Follow Chat Bar / Auto)
             </p>
-            <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4">
               <label className="space-y-1 text-[11px]">
                 <span className="block font-medium text-[var(--text-secondary)]">Agent / Model</span>
                 <select
@@ -344,12 +351,32 @@ export const PresetManagerPanel: React.FC<PresetManagerPanelProps> = ({
                   onChange={(e) => setDraft({ ...draft, overrideAgentId: e.target.value })}
                   className="w-full rounded-md border border-[var(--border-strong)] bg-[var(--bg-subtle)] px-2 py-1 text-[11px] text-[var(--text-primary)]"
                 >
-                  <option value="">Use current</option>
+                  <option value="">Follow Chat Bar / Auto</option>
                   {agentOptions.map((opt) => (
                     <option key={opt.agentId} value={opt.agentId}>
                       {opt.providerLabel} · {opt.displayName}
                     </option>
                   ))}
+                </select>
+              </label>
+
+              <label className="space-y-1 text-[11px]">
+                <span className="block font-medium text-[var(--text-secondary)]">Thinking Level</span>
+                <select
+                  value={draft.overrideThinking}
+                  onChange={(e) =>
+                    setDraft({
+                      ...draft,
+                      overrideThinking: e.target.value as PresetThinkingOverride,
+                    })
+                  }
+                  className="w-full rounded-md border border-[var(--border-strong)] bg-[var(--bg-subtle)] px-2 py-1 text-[11px] text-[var(--text-primary)]"
+                >
+                  <option value="follow">Follow Chat Bar / Auto</option>
+                  <option value="low">Low</option>
+                  <option value="medium">Medium</option>
+                  <option value="high">High</option>
+                  <option value="xhigh">xHigh</option>
                 </select>
               </label>
 
@@ -428,6 +455,7 @@ export const PresetManagerPanel: React.FC<PresetManagerPanelProps> = ({
           const modified = Boolean(preset.isBuiltIn && isBuiltInPresetModified(preset));
           const hasOverride =
             Boolean(preset.overrideAgentId) ||
+            Boolean(preset.overrideThinking && preset.overrideThinking !== 'follow') ||
             (preset.overrideBrief && preset.overrideBrief !== 'current') ||
             (preset.overrideWebSearch && preset.overrideWebSearch !== 'current');
 

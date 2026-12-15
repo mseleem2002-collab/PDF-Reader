@@ -107,6 +107,7 @@ import {
   saveStudyMode,
   saveThread as dbSaveThread,
   setLastOpenedPdfFingerprint,
+  subscribeStorageSync,
   updatePdfReadingState,
 } from './lib/db';
 import {
@@ -170,6 +171,11 @@ import {
   saveSettings,
   setSavedModeForPdf,
 } from './lib/settings';
+import {
+  buildAutoFooterBadge,
+  classifyQuestionTier,
+  resolveSmartRoutePlan,
+} from './lib/smartRouter';
 import { getSupabaseConfigStatus } from './lib/supabase';
 import type {
   AppSettings,
@@ -180,6 +186,7 @@ import type {
   NormalizedRect,
   OutlineEntry,
   PreferencesConfig,
+  RelayModelChoice,
   RelayPresenceStatus,
   SavedPdfSummary,
   SelectionMode,
@@ -189,6 +196,7 @@ import type {
   StoredPresetConfig,
   StudyMode,
   SwipeInputMode,
+  ThinkingSelection,
   ThreadContextSnapshot,
   ThreadRequestState,
   TopicSource,
@@ -778,6 +786,64 @@ export function App() {
     },
     []
   );
+
+  const handleSelectRelayModel = useCallback((model: RelayModelChoice) => {
+    setSettings((prev) => ({
+      ...prev,
+      preferences: {
+        ...prev.preferences,
+        activeRelayModel: model,
+        pcRelay: {
+          ...prev.preferences.pcRelay,
+          defaultModelChoice: model,
+        },
+        updatedAt: Date.now(),
+      },
+    }));
+  }, []);
+
+  const handleSelectThinking = useCallback((thinking: ThinkingSelection) => {
+    setSettings((prev) => ({
+      ...prev,
+      preferences: {
+        ...prev.preferences,
+        activeThinking: thinking,
+        pcRelay: {
+          ...prev.preferences.pcRelay,
+          defaultThinkingChoice: thinking,
+        },
+        updatedAt: Date.now(),
+      },
+    }));
+  }, []);
+
+  // Multi-tab BroadcastChannel sync so deletes/updates in another open tab keep this tab fresh
+  useEffect(() => {
+    return subscribeStorageSync((evt) => {
+      if (evt.domain === 'pdfs') {
+        void refreshSavedPdfs();
+      } else if (evt.domain === 'modes') {
+        void refreshModes();
+      } else if (evt.domain === 'presets') {
+        void refreshPresets();
+      } else if (evt.domain === 'threads') {
+        const curPdf = pdfStateRef.current;
+        if (curPdf && (!evt.pdfFingerprint || evt.pdfFingerprint === curPdf.fingerprint)) {
+          void getThreadsForPdf(curPdf.fingerprint).then((refreshed) => {
+            setThreads(refreshed);
+          });
+        }
+        void refreshSavedPdfs();
+      } else if (evt.domain === 'side_questions') {
+        const activeTid = activeThreadIdRef.current;
+        if (activeTid) {
+          void getSideQuestionsForThread(activeTid).then((list) => {
+            setActiveSideQuestions(list);
+          });
+        }
+      }
+    });
+  }, [refreshModes, refreshPresets, refreshSavedPdfs]);
 
   const modesManagerProps = useMemo(
     () => ({
@@ -2209,9 +2275,37 @@ export function App() {
             setActiveContextPreview(snapshot);
           }
 
+          const classification = classifyQuestionTier({
+            briefMode: briefFlag,
+            selectedText: threadWithUserMsg.selectedText,
+            userText: trimmed,
+            presets: chosenPresets,
+            hasImage: Boolean(
+              threadWithUserMsg.cropDataUrl || studyContext.usedFullPageFallback
+            ),
+            threadDepth: historyForAi.length,
+          });
+          const parsedReqAgent = parseAgentId(requestedAgentId);
+          const routePlan = resolveSmartRoutePlan({
+            primaryAgentId: requestedAgentId,
+            isRelayAgent: parsedReqAgent?.category === 'relay',
+            chatBarRelayModel: options?.relayModelChoice ?? curSettings.preferences.activeRelayModel,
+            chatBarThinking: options?.thinkingLevel ?? curSettings.preferences.activeThinking,
+            presetAgentOverride: options?.agentId && options.agentId !== getActiveAgentId(curSettings) ? options.agentId : undefined,
+            presetThinkingOverride:
+              options?.thinkingLevel &&
+              options.thinkingLevel !== 'auto' &&
+              options.thinkingLevel !== 'extension_default' &&
+              options.thinkingLevel !== 'tab_default'
+                ? options.thinkingLevel
+                : 'follow',
+            smartRouter: curSettings.preferences.smartRouter,
+            classification,
+          });
+
           const result = await dispatchAiPipeline({
             settings: curSettings,
-            primaryAgentId: requestedAgentId,
+            primaryAgentId: routePlan.effectiveAgentId,
             modePrompt: systemPromptSnapshot,
             thread: threadWithUserMsg,
             studyContext,
@@ -2220,6 +2314,10 @@ export function App() {
             presets: chosenPresets.length > 0 ? chosenPresets : undefined,
             quotedText,
             briefMode: briefFlag,
+            explicitThinkingLevel: routePlan.directThinkingLevel,
+            relayRequestedModel: routePlan.requestedRelayModel,
+            relayRequestedThinking: routePlan.requestedRelayThinking,
+            routingMode: routePlan.routingMode,
             useWebSearch,
             requiresVision: Boolean(
               threadWithUserMsg.cropDataUrl || studyContext.usedFullPageFallback
@@ -2234,7 +2332,7 @@ export function App() {
                 return { ...prev, [threadId]: { ...cur, statusNotice: notice || undefined } };
               });
             },
-            executePcRelay: async (compiledPrompt, relaySignal) => {
+            executePcRelay: async (compiledPrompt, relaySignal, relayMeta) => {
               const relayWrapped = compileWrappedPrompt({
                 wrapper: curSettings.preferences.pcRelay.wrapper,
                 modeName: modeNameSnapshot,
@@ -2251,6 +2349,9 @@ export function App() {
                 relaySettings: curSettings.preferences.pcRelay,
                 presenceStatus: relayPresenceRef.current,
                 prompt: relayWrapped || compiledPrompt,
+                requestedModel: relayMeta?.requestedModel ?? routePlan.requestedRelayModel,
+                requestedThinking: relayMeta?.requestedThinking ?? routePlan.requestedRelayThinking,
+                routingMode: relayMeta?.routingMode ?? routePlan.routingMode,
                 signal: relaySignal,
                 onStatusNotice: (msg) => {
                   setRequestStates((prev) => {
@@ -2260,7 +2361,11 @@ export function App() {
                   });
                 },
               });
-              return { text: r.text, resolvedModel: r.resolvedModel };
+              return {
+                text: r.text,
+                resolvedModel: r.resolvedModel,
+                resolvedThinking: r.resolvedThinking,
+              };
             },
           });
 
@@ -2271,6 +2376,19 @@ export function App() {
           const presetLabels = getPresetLabels(chosenPresets, presets);
           const addressedLabel =
             trimmed || (presetLabels.length > 0 ? presetLabels.join(' · ') : undefined);
+          const isRelayReply = result.providerId === 'pc_relay';
+          const effectiveThinkingStamp =
+            result.resolvedThinking ||
+            (routePlan.directThinkingLevel !== 'auto' ? routePlan.directThinkingLevel : undefined);
+          const stampedSourceLabel =
+            isRelayReply || routePlan.autoRouted
+              ? buildAutoFooterBadge({
+                  autoRouted: routePlan.autoRouted,
+                  isRelay: isRelayReply,
+                  resolvedModel: result.model,
+                  resolvedThinking: effectiveThinkingStamp,
+                })
+              : undefined;
 
           const modelMsg: ChatMessage = {
             id: generateId(),
@@ -2282,6 +2400,9 @@ export function App() {
             providerId: result.providerId,
             providerLabel: result.providerLabel,
             agentId: result.agentId,
+            ...(stampedSourceLabel ? { sourceLabel: stampedSourceLabel } : {}),
+            ...(effectiveThinkingStamp ? { resolvedThinking: effectiveThinkingStamp } : {}),
+            ...(routePlan.routingMode ? { routingMode: routePlan.routingMode } : {}),
             ...(result.fallbackTriggered
               ? {
                   fallbackTriggered: true,
@@ -2632,9 +2753,35 @@ export function App() {
             ocrTextByPage,
           });
 
+          const sqClassification = classifyQuestionTier({
+            briefMode: briefFlag,
+            selectedText: sq.quotedText,
+            userText: trimmed,
+            presets: chosenPresets,
+            hasImage: false,
+            threadDepth: sq.messages.length,
+          });
+          const parsedSqAgent = parseAgentId(requestedAgentId);
+          const sqRoutePlan = resolveSmartRoutePlan({
+            primaryAgentId: requestedAgentId,
+            isRelayAgent: parsedSqAgent?.category === 'relay',
+            chatBarRelayModel: options?.relayModelChoice ?? curSettings.preferences.activeRelayModel,
+            chatBarThinking: options?.thinkingLevel ?? curSettings.preferences.activeThinking,
+            presetAgentOverride: options?.agentId && options.agentId !== getActiveAgentId(curSettings) ? options.agentId : undefined,
+            presetThinkingOverride:
+              options?.thinkingLevel &&
+              options.thinkingLevel !== 'auto' &&
+              options.thinkingLevel !== 'extension_default' &&
+              options.thinkingLevel !== 'tab_default'
+                ? options.thinkingLevel
+                : 'follow',
+            smartRouter: curSettings.preferences.smartRouter,
+            classification: sqClassification,
+          });
+
           const res = await dispatchAiPipeline({
             settings: curSettings,
-            primaryAgentId: requestedAgentId,
+            primaryAgentId: sqRoutePlan.effectiveAgentId,
             modePrompt: resolvedMode.prompt,
             thread: parentThread,
             studyContext,
@@ -2642,6 +2789,10 @@ export function App() {
             userText: trimmed,
             presets: chosenPresets.length > 0 ? chosenPresets : undefined,
             briefMode: briefFlag,
+            explicitThinkingLevel: sqRoutePlan.directThinkingLevel,
+            relayRequestedModel: sqRoutePlan.requestedRelayModel,
+            relayRequestedThinking: sqRoutePlan.requestedRelayThinking,
+            routingMode: sqRoutePlan.routingMode,
             useWebSearch,
             sideQuestionContext: {
               quotedText: sq.quotedText,
@@ -2656,11 +2807,14 @@ export function App() {
                 return { ...prev, [sqId]: { ...cur, statusNotice: notice || undefined } };
               });
             },
-            executePcRelay: async (compiledPrompt, relaySignal) => {
+            executePcRelay: async (compiledPrompt, relaySignal, relayMeta) => {
               const r = await executePcRelayJob({
                 relaySettings: curSettings.preferences.pcRelay,
                 presenceStatus: relayPresenceRef.current,
                 prompt: compiledPrompt,
+                requestedModel: relayMeta?.requestedModel ?? sqRoutePlan.requestedRelayModel,
+                requestedThinking: relayMeta?.requestedThinking ?? sqRoutePlan.requestedRelayThinking,
+                routingMode: relayMeta?.routingMode ?? sqRoutePlan.routingMode,
                 signal: relaySignal,
                 onStatusNotice: (msg) => {
                   setSqRequestStates((prev) => {
@@ -2670,13 +2824,32 @@ export function App() {
                   });
                 },
               });
-              return { text: r.text, resolvedModel: r.resolvedModel };
+              return {
+                text: r.text,
+                resolvedModel: r.resolvedModel,
+                resolvedThinking: r.resolvedThinking,
+              };
             },
           });
 
           const latestSq = (await dbGetSideQuestion(sqId)) ?? updatedSq;
           const replyTs = Date.now();
           const presetLabels = getPresetLabels(chosenPresets, presets);
+          const isSqRelay = res.providerId === 'pc_relay';
+          const sqThinkingStamp =
+            res.resolvedThinking ||
+            (sqRoutePlan.directThinkingLevel !== 'auto'
+              ? sqRoutePlan.directThinkingLevel
+              : undefined);
+          const sqSourceLabel =
+            isSqRelay || sqRoutePlan.autoRouted
+              ? buildAutoFooterBadge({
+                  autoRouted: sqRoutePlan.autoRouted,
+                  isRelay: isSqRelay,
+                  resolvedModel: res.model,
+                  resolvedThinking: sqThinkingStamp,
+                })
+              : undefined;
           const modelMsg: ChatMessage = {
             id: generateId(),
             role: 'model',
@@ -2687,6 +2860,9 @@ export function App() {
             providerId: res.providerId,
             providerLabel: res.providerLabel,
             agentId: res.agentId,
+            ...(sqSourceLabel ? { sourceLabel: sqSourceLabel } : {}),
+            ...(sqThinkingStamp ? { resolvedThinking: sqThinkingStamp } : {}),
+            ...(sqRoutePlan.routingMode ? { routingMode: sqRoutePlan.routingMode } : {}),
             ...(res.fallbackTriggered
               ? {
                   fallbackTriggered: true,
@@ -3463,6 +3639,8 @@ export function App() {
       onOpenPresetManager={() => setIsPresetManagerOpen(true)}
       onToggleBriefMode={handleToggleBriefMode}
       onSelectAgent={handleSelectAgent}
+      onSelectRelayModel={handleSelectRelayModel}
+      onSelectThinking={handleSelectThinking}
       onOpenSettings={() => {
         setSettingsInitialSection('apis');
         setIsSettingsOpen(true);

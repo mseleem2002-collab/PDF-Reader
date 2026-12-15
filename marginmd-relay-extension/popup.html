@@ -30,10 +30,10 @@
         </label>
       </section>
 
-      <!-- Dedicated Relay Tab & Chat Isolation -->
+      <!-- Dedicated Relay Tab & Partition Modes -->
       <section class="card form-card">
         <div class="log-header" style="margin-bottom: 0">
-          <span class="label-strong">Dedicated Relay Tab</span>
+          <span class="label-strong">Dedicated Relay Tab &amp; Partition</span>
           <button id="unbind-tab-btn" type="button" class="btn-link">Unbind</button>
         </div>
         <div id="bound-tab-meta" class="muted">
@@ -50,11 +50,33 @@
         </div>
 
         <div class="field">
-          <label for="chat-mode-select">Chat Isolation Mode</label>
-          <select id="chat-mode-select">
-            <option value="reuse">Reuse bound Relay chat (default)</option>
-            <option value="new_chat">New chat per job (inside bound tab)</option>
+          <label for="partition-mode-select">Chat Partition Mode</label>
+          <select id="partition-mode-select">
+            <option value="temporary">Temporary Chat per job (Default · zero clutter)</option>
+            <option value="notebook">Dedicated Gemini Notebook (auto-rotate)</option>
+            <option value="bound_rotate">Bound Chat with Auto-Rotate</option>
           </select>
+        </div>
+
+        <div id="notebook-fields" class="form-card hidden" style="padding: 0; border: none">
+          <div class="field">
+            <label for="notebook-url">Gemini Notebook Base URL</label>
+            <input
+              id="notebook-url"
+              type="url"
+              placeholder="https://gemini.google.com/..."
+              autocomplete="off"
+            />
+          </div>
+          <div class="field">
+            <label for="notebook-rotate-every">Rotate Notebook Thread Every N Jobs (default 5)</label>
+            <input id="notebook-rotate-every" type="number" min="1" max="100" value="5" />
+          </div>
+        </div>
+
+        <div id="bound-rotate-fields" class="field hidden">
+          <label for="bound-rotate-every">Auto-Rotate Bound Chat Every N Jobs (default 10)</label>
+          <input id="bound-rotate-every" type="number" min="1" max="100" value="10" />
         </div>
 
         <div class="btn-row">
@@ -66,6 +88,49 @@
         <pre id="scrape-preview" class="scrape-preview hidden"></pre>
       </section>
 
+      <!-- Default Model & Thinking Controls -->
+      <section class="card form-card">
+        <div class="label-strong">Model &amp; Thinking Controls</div>
+        <div class="btn-row" style="margin-top: 0">
+          <div class="field" style="flex: 1">
+            <label for="default-model-select">Default Model</label>
+            <select id="default-model-select">
+              <option value="tab_default">Tab Default</option>
+              <option value="gemini_auto">Gemini Auto</option>
+              <option value="hydrogen">Hydrogen</option>
+              <option value="neon">Neon</option>
+              <option value="carbon">Carbon</option>
+              <option value="fast">Fast</option>
+              <option value="thinking">Thinking</option>
+              <option value="pro">Pro</option>
+            </select>
+          </div>
+          <div class="field" style="flex: 1">
+            <label for="default-thinking-select">Default Thinking</label>
+            <select id="default-thinking-select">
+              <option value="tab_default">Tab Default</option>
+              <option value="low">Low</option>
+              <option value="medium">Medium</option>
+              <option value="high">High</option>
+              <option value="xhigh">xHigh</option>
+            </select>
+          </div>
+        </div>
+        <label class="toggle-row" style="cursor: pointer">
+          <div>
+            <div class="label-strong" style="font-size: 11px">Allow MarginMD app to override</div>
+            <div class="muted" style="font-size: 10px">
+              When OFF, enforces this popup's Model &amp; Thinking on every job
+            </div>
+          </div>
+          <label class="switch">
+            <input id="allow-override-toggle" type="checkbox" checked />
+            <span class="slider"></span>
+          </label>
+        </label>
+      </section>
+
+      <!-- Supabase Pairing -->
       <section class="card form-card">
         <div class="field">
           <label for="supabase-url">Supabase Project URL</label>
@@ -102,7 +167,7 @@
       </section>
 
       <details class="card advanced-card">
-        <summary>Advanced: Timeout, Model Labels &amp; CSS Selectors</summary>
+        <summary>Advanced: Timeout, Model/Thinking Labels &amp; CSS Selectors</summary>
         <div class="adv-body">
           <div class="field">
             <label for="timeout-seconds">Job Timeout (30–300s, default 120s)</label>
@@ -111,17 +176,48 @@
 
           <div class="grid-3">
             <div class="field">
-              <label for="label-fast">Fast Label</label>
+              <label for="label-gemini-auto">Gemini Auto</label>
+              <input id="label-gemini-auto" type="text" placeholder="Auto" />
+            </div>
+            <div class="field">
+              <label for="label-hydrogen">Hydrogen</label>
+              <input id="label-hydrogen" type="text" placeholder="Hydrogen" />
+            </div>
+            <div class="field">
+              <label for="label-neon">Neon</label>
+              <input id="label-neon" type="text" placeholder="Neon" />
+            </div>
+            <div class="field">
+              <label for="label-carbon">Carbon</label>
+              <input id="label-carbon" type="text" placeholder="Carbon" />
+            </div>
+            <div class="field">
+              <label for="label-fast">Fast</label>
               <input id="label-fast" type="text" placeholder="Fast" />
             </div>
             <div class="field">
-              <label for="label-thinking">Thinking Label</label>
-              <input id="label-thinking" type="text" placeholder="Thinking" />
-            </div>
-            <div class="field">
-              <label for="label-pro">Pro Label</label>
+              <label for="label-pro">Pro</label>
               <input id="label-pro" type="text" placeholder="Pro" />
             </div>
+          </div>
+
+          <div class="grid-3">
+            <div class="field">
+              <label for="tlabel-low">Think: Low</label>
+              <input id="tlabel-low" type="text" placeholder="Low" />
+            </div>
+            <div class="field">
+              <label for="tlabel-medium">Think: Med</label>
+              <input id="tlabel-medium" type="text" placeholder="Medium" />
+            </div>
+            <div class="field">
+              <label for="tlabel-high">Think: High</label>
+              <input id="tlabel-high" type="text" placeholder="High" />
+            </div>
+          </div>
+          <div class="field">
+            <label for="tlabel-xhigh">Think: xHigh</label>
+            <input id="tlabel-xhigh" type="text" placeholder="xHigh" />
           </div>
 
           <div class="field">
@@ -135,6 +231,10 @@
           <div class="field">
             <label for="sel-stop">Stop Button Selector</label>
             <input id="sel-stop" type="text" />
+          </div>
+          <div class="field">
+            <label for="sel-temp-chat">Temporary Chat Button Selector</label>
+            <input id="sel-temp-chat" type="text" />
           </div>
           <div class="field">
             <label for="sel-response">Response Container Selector</label>
@@ -151,6 +251,18 @@
           <div class="field">
             <label for="sel-model-label">Active Model Label Selector</label>
             <input id="sel-model-label" type="text" />
+          </div>
+          <div class="field">
+            <label for="sel-think-picker">Thinking Picker Button Selector</label>
+            <input id="sel-think-picker" type="text" />
+          </div>
+          <div class="field">
+            <label for="sel-think-option">Thinking Menu Option Selector</label>
+            <input id="sel-think-option" type="text" />
+          </div>
+          <div class="field">
+            <label for="sel-think-label">Active Thinking Label Selector</label>
+            <input id="sel-think-label" type="text" />
           </div>
 
           <button id="reset-selectors-btn" type="button" class="btn-link">

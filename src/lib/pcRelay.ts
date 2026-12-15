@@ -3,7 +3,9 @@ import type {
   BridgeJobRecord,
   PcRelaySettings,
   RelayModelChoice,
+  RelayPartitionMode,
   RelayPresenceStatus,
+  ThinkingSelection,
 } from '../types';
 import { AiPipelineError } from './aiPipeline';
 import { getSupabaseClient } from './supabase';
@@ -22,7 +24,6 @@ export async function hashPairingToken(rawToken: string): Promise<string> {
       .map((b) => b.toString(16).padStart(2, '0'))
       .join('');
   }
-  // Fallback deterministic hash if subtle crypto unavailable
   let h = 2166136261;
   for (let i = 0; i < clean.length; i++) {
     h ^= clean.charCodeAt(i);
@@ -42,6 +43,9 @@ export function generatePairingToken(): string {
     .map((b) => b.toString(16).padStart(2, '0'))
     .join('')}`;
 }
+
+let activePresenceChannel: RealtimeChannel | null = null;
+let activePresenceTokenHash = '';
 
 /**
  * Subscribes to Supabase Realtime Presence for the PC Relay extension (`Online / Busy / Offline`)
@@ -77,6 +81,8 @@ export function subscribeRelayPresence(params: {
         presence: { enabled: true, key: `client_${Date.now().toString(36)}` },
       },
     });
+    activePresenceChannel = channel;
+    activePresenceTokenHash = tokenHash;
 
     const evaluateState = () => {
       if (!channel) return;
@@ -120,10 +126,45 @@ export function subscribeRelayPresence(params: {
   return () => {
     disposed = true;
     if (channel) {
+      if (activePresenceChannel === channel) {
+        activePresenceChannel = null;
+        activePresenceTokenHash = '';
+      }
       void supabase.removeChannel(channel);
       channel = null;
     }
   };
+}
+
+/**
+ * Broadcasts partition mode settings (`temporary` / `notebook` / `bound_rotate`) to the connected
+ * PC Relay extension over the existing Realtime Presence channel (zero DB writes).
+ */
+export async function broadcastRelayPartitionConfig(params: {
+  pairingToken: string;
+  partitionMode: RelayPartitionMode;
+  notebookUrl: string;
+  notebookRotateEvery: number;
+  boundRotateEvery: number;
+}): Promise<void> {
+  if (!activePresenceChannel || !params.pairingToken.trim()) return;
+  try {
+    const tokenHash = await hashPairingToken(params.pairingToken);
+    if (!tokenHash || tokenHash !== activePresenceTokenHash) return;
+    await activePresenceChannel.send({
+      type: 'broadcast',
+      event: 'relay_config_sync',
+      payload: {
+        partitionMode: params.partitionMode,
+        notebookUrl: params.notebookUrl.trim(),
+        notebookRotateEvery: Math.max(1, Math.min(100, Math.round(params.notebookRotateEvery) || 5)),
+        boundRotateEvery: Math.max(1, Math.min(100, Math.round(params.boundRotateEvery) || 10)),
+        updatedAt: Date.now(),
+      },
+    });
+  } catch {
+    // Best-effort sync; extension also stores its own local partition settings
+  }
 }
 
 /**
@@ -155,22 +196,28 @@ let activeRelayJobCount = 0;
 
 /**
  * Dispatches a prompt to the PC Gemini Web companion extension via Supabase `bridge_jobs`
- * and Realtime subscriptions (`queued` -> `running` -> `completed` / `failed` / `cancelled`).
+ * and Realtime subscriptions (`queued` -> `running` -> `completed` / `failed` / `cancelled`),
+ * sending `requested_model`, `requested_thinking`, and `routing_mode` and reading back
+ * `resolved_model` and `resolved_thinking`.
  */
 export async function executePcRelayJob(params: {
   relaySettings: PcRelaySettings;
   presenceStatus: RelayPresenceStatus;
   prompt: string;
   requestedModel?: RelayModelChoice;
+  requestedThinking?: ThinkingSelection;
+  routingMode?: string;
   signal?: AbortSignal;
   onStatusNotice?: (msg: string) => void;
   onJobId?: (jobId: string) => void;
-}): Promise<{ text: string; resolvedModel: string; jobId: string }> {
+}): Promise<{ text: string; resolvedModel: string; resolvedThinking?: string; jobId: string }> {
   const {
     relaySettings,
     presenceStatus,
     prompt,
     requestedModel = relaySettings.defaultModelChoice,
+    requestedThinking = relaySettings.defaultThinkingChoice,
+    routingMode = 'manual',
     signal,
     onStatusNotice,
     onJobId,
@@ -202,7 +249,12 @@ export async function executePcRelayJob(params: {
     );
   }
 
-  const runJob = async (): Promise<{ text: string; resolvedModel: string; jobId: string }> => {
+  const runJob = async (): Promise<{
+    text: string;
+    resolvedModel: string;
+    resolvedThinking?: string;
+    jobId: string;
+  }> => {
     activeRelayJobCount++;
     const tokenHash = await hashPairingToken(relaySettings.pairingToken);
     const { data: sessionData } = await supabase.auth.getSession();
@@ -214,8 +266,20 @@ export async function executePcRelayJob(params: {
     let timeoutTimer: number | null = null;
 
     try {
+      // Sync current partition mode config to PC extension right before queuing (zero DB writes)
+      void broadcastRelayPartitionConfig({
+        pairingToken: relaySettings.pairingToken,
+        partitionMode: relaySettings.partitionMode,
+        notebookUrl: relaySettings.notebookUrl,
+        notebookRotateEvery: relaySettings.notebookRotateEvery,
+        boundRotateEvery: relaySettings.boundRotateEvery,
+      });
+
       onStatusNotice?.('PC Relay: Queued for PC…');
-      const { data: inserted, error: insertErr } = await supabase
+      let inserted: BridgeJobRecord | null = null;
+      let insertErr: { message?: string } | null = null;
+
+      const fullInsert = await supabase
         .from('bridge_jobs')
         .insert({
           user_id: userId,
@@ -223,9 +287,31 @@ export async function executePcRelayJob(params: {
           status: 'queued',
           prompt,
           requested_model: requestedModel,
+          requested_thinking: requestedThinking,
+          routing_mode: routingMode,
         })
         .select('*')
         .single();
+
+      if (fullInsert.error && /column .* does not exist/i.test(fullInsert.error.message || '')) {
+        // Graceful fallback if user has not yet run the thinking/routing_mode SQL migration
+        const legacyInsert = await supabase
+          .from('bridge_jobs')
+          .insert({
+            user_id: userId,
+            pairing_token_hash: tokenHash,
+            status: 'queued',
+            prompt,
+            requested_model: requestedModel,
+          })
+          .select('*')
+          .single();
+        inserted = (legacyInsert.data as BridgeJobRecord | null) ?? null;
+        insertErr = legacyInsert.error;
+      } else {
+        inserted = (fullInsert.data as BridgeJobRecord | null) ?? null;
+        insertErr = fullInsert.error;
+      }
 
       if (insertErr || !inserted) {
         throw new AiPipelineError(
@@ -234,8 +320,7 @@ export async function executePcRelayJob(params: {
         );
       }
 
-      const row = inserted as BridgeJobRecord;
-      jobId = row.id;
+      jobId = inserted.id;
       onJobId?.(jobId);
       onStatusNotice?.('PC Relay: Queued → Waiting for PC…');
 
@@ -249,119 +334,122 @@ export async function executePcRelayJob(params: {
           .eq('id', jobId);
       };
 
-      return await new Promise<{ text: string; resolvedModel: string; jobId: string }>(
-        (resolve, reject) => {
-          let settled = false;
+      return await new Promise<{
+        text: string;
+        resolvedModel: string;
+        resolvedThinking?: string;
+        jobId: string;
+      }>((resolve, reject) => {
+        let settled = false;
 
-          const finish = (fn: () => void) => {
-            if (settled) return;
-            settled = true;
-            if (pollTimer !== null) window.clearInterval(pollTimer);
-            if (timeoutTimer !== null) window.clearTimeout(timeoutTimer);
-            signal?.removeEventListener('abort', onAbort);
-            if (jobChannel) {
-              void supabase.removeChannel(jobChannel);
-              jobChannel = null;
-            }
-            fn();
-          };
+        const finish = (fn: () => void) => {
+          if (settled) return;
+          settled = true;
+          if (pollTimer !== null) window.clearInterval(pollTimer);
+          if (timeoutTimer !== null) window.clearTimeout(timeoutTimer);
+          signal?.removeEventListener('abort', onAbort);
+          if (jobChannel) {
+            void supabase.removeChannel(jobChannel);
+            jobChannel = null;
+          }
+          fn();
+        };
 
-          const handleRowUpdate = (updated: BridgeJobRecord) => {
-            if (updated.status === 'queued') {
-              onStatusNotice?.('PC Relay: Queued → Waiting for PC…');
-              return;
-            }
-            if (updated.status === 'running') {
-              onStatusNotice?.('PC Relay: Running on PC (Gemini Web)…');
-              return;
-            }
-            if (updated.status === 'completed') {
-              const md = (updated.response_markdown || '').trim();
-              if (!md) {
-                finish(() =>
-                  reject(new AiPipelineError('PC Relay returned an empty reply.', 'api_error'))
-                );
-                return;
-              }
-              const resolvedModel = updated.resolved_model?.trim()
-                ? `PC Relay · ${updated.resolved_model.trim()}`
-                : 'PC Relay · Gemini Web';
-              finish(() => resolve({ text: md, resolvedModel, jobId }));
-              return;
-            }
-            if (updated.status === 'failed') {
+        const handleRowUpdate = (updated: BridgeJobRecord) => {
+          if (updated.status === 'queued') {
+            onStatusNotice?.('PC Relay: Queued → Waiting for PC…');
+            return;
+          }
+          if (updated.status === 'running') {
+            onStatusNotice?.('PC Relay: Running on PC (Gemini Web)…');
+            return;
+          }
+          if (updated.status === 'completed') {
+            const md = (updated.response_markdown || '').trim();
+            if (!md) {
               finish(() =>
-                reject(
-                  new AiPipelineError(
-                    updated.error_message || 'PC Relay extension reported a failure.',
-                    'api_error'
-                  )
-                )
+                reject(new AiPipelineError('PC Relay returned an empty reply.', 'api_error'))
               );
               return;
             }
-            if (updated.status === 'cancelled') {
-              finish(() => reject(new AiPipelineError('PC Relay job cancelled.', 'aborted')));
-            }
-          };
-
-          const onAbort = () => {
-            cancelRemoteJob();
-            finish(() => reject(new AiPipelineError('Request cancelled.', 'aborted')));
-          };
-          if (signal?.aborted) {
-            onAbort();
+            const resolvedModel = updated.resolved_model?.trim()
+              ? updated.resolved_model.trim()
+              : 'Gemini Web';
+            const resolvedThinking = updated.resolved_thinking?.trim() || undefined;
+            finish(() => resolve({ text: md, resolvedModel, resolvedThinking, jobId }));
             return;
           }
-          signal?.addEventListener('abort', onAbort, { once: true });
-
-          timeoutTimer = window.setTimeout(() => {
-            cancelRemoteJob();
+          if (updated.status === 'failed') {
             finish(() =>
               reject(
                 new AiPipelineError(
-                  `PC Relay timed out after ${effectiveTimeoutSec}s.`,
-                  'timeout'
+                  updated.error_message || 'PC Relay extension reported a failure.',
+                  'api_error'
                 )
               )
             );
-          }, effectiveTimeoutSec * 1000);
+            return;
+          }
+          if (updated.status === 'cancelled') {
+            finish(() => reject(new AiPipelineError('PC Relay job cancelled.', 'aborted')));
+          }
+        };
 
-          // Realtime listener for immediate transitions
-          jobChannel = supabase
-            .channel(`bridge_job:${jobId}`)
-            .on(
-              'postgres_changes',
-              {
-                event: 'UPDATE',
-                schema: 'public',
-                table: 'bridge_jobs',
-                filter: `id=eq.${jobId}`,
-              },
-              (payload) => {
-                if (payload.new) {
-                  handleRowUpdate(payload.new as BridgeJobRecord);
-                }
-              }
-            )
-            .subscribe();
-
-          // Lightweight backup poll every 2.5s in case mobile browser suspends websocket briefly
-          pollTimer = window.setInterval(() => {
-            void supabase
-              .from('bridge_jobs')
-              .select('*')
-              .eq('id', jobId)
-              .maybeSingle()
-              .then(({ data }) => {
-                if (data) handleRowUpdate(data as BridgeJobRecord);
-              });
-          }, 2500);
+        const onAbort = () => {
+          cancelRemoteJob();
+          finish(() => reject(new AiPipelineError('Request cancelled.', 'aborted')));
+        };
+        if (signal?.aborted) {
+          onAbort();
+          return;
         }
-      );
+        signal?.addEventListener('abort', onAbort, { once: true });
+
+        timeoutTimer = window.setTimeout(() => {
+          cancelRemoteJob();
+          finish(() =>
+            reject(
+              new AiPipelineError(
+                `PC Relay timed out after ${effectiveTimeoutSec}s.`,
+                'timeout'
+              )
+            )
+          );
+        }, effectiveTimeoutSec * 1000);
+
+        // Realtime listener for immediate transitions
+        jobChannel = supabase
+          .channel(`bridge_job:${jobId}`)
+          .on(
+            'postgres_changes',
+            {
+              event: 'UPDATE',
+              schema: 'public',
+              table: 'bridge_jobs',
+              filter: `id=eq.${jobId}`,
+            },
+            (payload) => {
+              if (payload.new) {
+                handleRowUpdate(payload.new as BridgeJobRecord);
+              }
+            }
+          )
+          .subscribe();
+
+        // Lightweight backup poll every 2.5s in case mobile browser suspends websocket briefly
+        pollTimer = window.setInterval(() => {
+          void supabase
+            .from('bridge_jobs')
+            .select('*')
+            .eq('id', jobId)
+            .maybeSingle()
+            .then(({ data }) => {
+              if (data) handleRowUpdate(data as BridgeJobRecord);
+            });
+        }, 2500);
+      });
     } finally {
       activeRelayJobCount = Math.max(0, activeRelayJobCount - 1);
-      // Lightweight background prune after job finishes
       void pruneOldBridgeJobs(relaySettings.pairingToken, relaySettings.pruneRetentionHours);
     }
   };

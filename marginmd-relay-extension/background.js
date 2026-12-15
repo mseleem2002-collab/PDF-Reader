@@ -1,13 +1,15 @@
 /* MarginMD PC Gemini Web Relay — Manifest V3 Background Service Worker
  *
- * - Uses official bundled `@supabase/realtime-js` (`RealtimeClient`) outside
- *   `gemini.google.com`'s CSP for exact wire parity with MarginMD.
- * - Strict Dedicated Relay Tab Isolation: NEVER injects into unbound personal
- *   Gemini tabs; only targets the explicitly bound Relay tab (or opens/reuses it).
- * - Supports `reuse` (Reuse bound Relay chat, default) vs `new_chat` (New chat per job).
- * - Background-driven 1s polling loop (`SUBMIT_GEMINI_PROMPT` -> `POLL_GEMINI_RESPONSE`)
- *   with layered completion detection so background-tab throttling never stalls replies.
- * - 120s default job timeout (configurable 30–300s) and strict duplicate-job prevention.
+ * - Official bundled `@supabase/realtime-js` (`RealtimeClient`) outside `gemini.google.com`'s CSP.
+ * - Dedicated Relay Tab Isolation: NEVER injects into unbound personal Gemini tabs. If the
+ *   bound tab was closed, automatically opens a dedicated Relay tab using the active partition mode.
+ * - 3 Selectable Partition Modes (synced with MarginMD Settings & editable in popup):
+ *     1. `temporary` (Default): Fresh Gemini Temporary Chat per job.
+ *     2. `notebook`: Dedicated Gemini Notebook URL with auto-rotation every N jobs (default 5).
+ *     3. `bound_rotate`: Reuses bound chat up to N jobs (default 10), then rotates.
+ * - Model & Thinking Controls: popup default Model + Thinking Level + `Allow MarginMD app to override`
+ *   toggle (ON by default); writes `resolved_model` & `resolved_thinking` back to `bridge_jobs`.
+ * - Background-driven 1s polling loop with layered completion detection & 120s default timeout.
  */
 
 import { RealtimeClient } from './vendor/realtime-js.js';
@@ -19,20 +21,39 @@ const DEFAULT_SELECTORS = {
     'button[aria-label*="Send message"], button[aria-label="Send"], button.send-button, button[data-mat-icon-name="send"]',
   stopButton:
     'button[aria-label*="Stop generating"], button[aria-label*="Stop response"], button[aria-label="Stop"], mat-icon[data-mat-icon-name="stop"]',
+  tempChatButton:
+    'button[aria-label*="Temporary chat"], button[data-test-id*="temporary-chat"], button[aria-label*="temporary"]',
   modelPickerButton:
     'button[data-test-id="bard-mode-menu-button"], button[aria-label*="Switch model"], button[aria-label*="Choose your model"], bard-mode-switcher button',
   modelOptionItem:
     'button[role="menuitem"], button[role="menuitemradio"], [role="option"], .mat-mdc-menu-item',
-  responseContainer:
-    'model-response .markdown-main-panel, model-response message-content .markdown, model-response .model-response-text, message-content .markdown',
   activeModelLabel:
     'button[data-test-id="bard-mode-menu-button"], bard-mode-switcher button, .logo-pill-label-container, [data-test-id="model-selector-label"]',
+  thinkingPickerButton:
+    'button[aria-label*="Thinking"], button[data-test-id*="thinking"], button[aria-label*="Reasoning"]',
+  thinkingOptionItem:
+    'button[role="menuitem"], button[role="menuitemradio"], [role="option"], .mat-mdc-menu-item',
+  activeThinkingLabel:
+    'button[aria-label*="Thinking"], button[data-test-id*="thinking"], [data-test-id="thinking-level-label"]',
+  responseContainer:
+    'model-response .markdown-main-panel, model-response message-content .markdown, model-response .model-response-text, message-content .markdown',
 };
 
 const DEFAULT_MODEL_LABELS = {
+  gemini_auto: 'Auto',
+  hydrogen: 'Hydrogen',
+  neon: 'Neon',
+  carbon: 'Carbon',
   fast: 'Fast',
   thinking: 'Thinking',
   pro: 'Pro',
+};
+
+const DEFAULT_THINKING_LABELS = {
+  low: 'Low',
+  medium: 'Medium',
+  high: 'High',
+  xhigh: 'xHigh',
 };
 
 const DEFAULT_CONFIG = {
@@ -42,10 +63,18 @@ const DEFAULT_CONFIG = {
   pairingToken: '',
   boundTabId: null,
   boundTabUrl: '',
-  chatMode: 'reuse', // 'reuse' | 'new_chat'
+  partitionMode: 'temporary', // 'temporary' | 'notebook' | 'bound_rotate'
+  notebookUrl: '',
+  notebookRotateEvery: 5,
+  boundRotateEvery: 10,
+  threadJobCount: 0,
+  defaultModel: 'tab_default',
+  defaultThinking: 'tab_default',
+  allowAppOverride: true,
   timeoutSeconds: 120,
   selectors: DEFAULT_SELECTORS,
   modelLabels: DEFAULT_MODEL_LABELS,
+  thinkingLabels: DEFAULT_THINKING_LABELS,
 };
 
 const GEMINI_NEW_CHAT_URL = 'https://gemini.google.com/app';
@@ -61,6 +90,7 @@ let channelJoined = false;
 let isTearingDown = false;
 let isBusy = false;
 let currentActiveModel = '';
+let currentActiveThinking = '';
 let lastError = '';
 let reconnectTimer = null;
 const processingJobIds = new Set();
@@ -93,18 +123,32 @@ function toRealtimeEndpoint(supabaseUrl) {
   return `${wsBase}/realtime/v1`;
 }
 
+function normalizePartitionMode(raw, legacyChatMode) {
+  if (raw === 'temporary' || raw === 'notebook' || raw === 'bound_rotate') return raw;
+  if (legacyChatMode === 'new_chat') return 'temporary';
+  if (legacyChatMode === 'reuse') return 'bound_rotate';
+  return 'temporary';
+}
+
 async function persistConfigPatch(patch) {
   const stored = await chrome.storage.local.get(['relayConfig']);
-  const next = {
+  const merged = {
     ...DEFAULT_CONFIG,
     ...(stored.relayConfig || {}),
     ...patch,
   };
-  await chrome.storage.local.set({ relayConfig: next });
+  await chrome.storage.local.set({ relayConfig: merged });
   config = {
-    ...next,
-    selectors: { ...DEFAULT_SELECTORS, ...(next.selectors || {}) },
-    modelLabels: { ...DEFAULT_MODEL_LABELS, ...(next.modelLabels || {}) },
+    ...merged,
+    partitionMode: normalizePartitionMode(merged.partitionMode, merged.chatMode),
+    notebookRotateEvery: Math.max(1, Math.min(100, Number(merged.notebookRotateEvery) || 5)),
+    boundRotateEvery: Math.max(1, Math.min(100, Number(merged.boundRotateEvery) || 10)),
+    threadJobCount: Math.max(0, Number(merged.threadJobCount) || 0),
+    allowAppOverride: merged.allowAppOverride !== false,
+    timeoutSeconds: Math.max(30, Math.min(300, Number(merged.timeoutSeconds) || 120)),
+    selectors: { ...DEFAULT_SELECTORS, ...(merged.selectors || {}) },
+    modelLabels: { ...DEFAULT_MODEL_LABELS, ...(merged.modelLabels || {}) },
+    thinkingLabels: { ...DEFAULT_THINKING_LABELS, ...(merged.thinkingLabels || {}) },
   };
   return config;
 }
@@ -115,10 +159,15 @@ async function loadStoredConfig() {
   config = {
     ...DEFAULT_CONFIG,
     ...saved,
+    partitionMode: normalizePartitionMode(saved.partitionMode, saved.chatMode),
+    notebookRotateEvery: Math.max(1, Math.min(100, Number(saved.notebookRotateEvery) || 5)),
+    boundRotateEvery: Math.max(1, Math.min(100, Number(saved.boundRotateEvery) || 10)),
+    threadJobCount: Math.max(0, Number(saved.threadJobCount) || 0),
+    allowAppOverride: saved.allowAppOverride !== false,
     timeoutSeconds: Math.max(30, Math.min(300, Number(saved.timeoutSeconds) || 120)),
-    chatMode: saved.chatMode === 'new_chat' ? 'new_chat' : 'reuse',
     selectors: { ...DEFAULT_SELECTORS, ...(saved.selectors || {}) },
     modelLabels: { ...DEFAULT_MODEL_LABELS, ...(saved.modelLabels || {}) },
+    thinkingLabels: { ...DEFAULT_THINKING_LABELS, ...(saved.thinkingLabels || {}) },
   };
   tokenHash = await sha256Hex(config.pairingToken);
   return config;
@@ -150,8 +199,11 @@ async function saveRuntimeStatus() {
       channelJoined,
       isBusy,
       activeModel: currentActiveModel,
+      activeThinking: currentActiveThinking,
       boundTabId: config.boundTabId,
       boundTabUrl: config.boundTabUrl,
+      partitionMode: config.partitionMode,
+      threadJobCount: config.threadJobCount,
       lastError,
       updatedAt: Date.now(),
     },
@@ -178,6 +230,8 @@ async function pushPresenceTrack() {
       role: 'extension',
       status: isBusy ? 'busy' : 'online',
       activeModel: currentActiveModel || undefined,
+      activeThinking: currentActiveThinking || undefined,
+      partitionMode: config.partitionMode,
       updatedAt: Date.now(),
     });
   } catch (err) {
@@ -215,7 +269,7 @@ async function disconnectRealtime() {
     try {
       await client.removeAllChannels();
     } catch {
-      // Ignore channel cleanup errors
+      // Ignore cleanup errors
     }
     try {
       await client.disconnect();
@@ -268,7 +322,7 @@ async function connectRealtime() {
 
     await refreshActiveGeminiModelLabel();
 
-    // 1. Dedicated Presence channel matching MarginMD frontend (`realtime:marginmd-relay-presence:<tokenHash>`)
+    // 1. Dedicated Presence + Config Sync channel (`realtime:marginmd-relay-presence:<tokenHash>`)
     const pChan = client.channel(`marginmd-relay-presence:${tokenHash}`, {
       config: {
         broadcast: { ack: false, self: false },
@@ -279,6 +333,31 @@ async function connectRealtime() {
 
     pChan.on('presence', { event: 'sync' }, () => {
       // Presence state synced
+    });
+
+    // Live sync of Partition Mode / Notebook URL / Rotation Interval from MarginMD Settings
+    pChan.on('broadcast', { event: 'relay_config_sync' }, ({ payload }) => {
+      if (!payload || !config.allowAppOverride) return;
+      const patch = {};
+      if (
+        payload.partitionMode === 'temporary' ||
+        payload.partitionMode === 'notebook' ||
+        payload.partitionMode === 'bound_rotate'
+      ) {
+        patch.partitionMode = payload.partitionMode;
+      }
+      if (typeof payload.notebookUrl === 'string') {
+        patch.notebookUrl = payload.notebookUrl.trim();
+      }
+      if (typeof payload.notebookRotateEvery === 'number') {
+        patch.notebookRotateEvery = Math.max(1, Math.min(100, Math.round(payload.notebookRotateEvery)));
+      }
+      if (typeof payload.boundRotateEvery === 'number') {
+        patch.boundRotateEvery = Math.max(1, Math.min(100, Math.round(payload.boundRotateEvery)));
+      }
+      if (Object.keys(patch).length > 0) {
+        void persistConfigPatch(patch).then(() => saveRuntimeStatus());
+      }
     });
 
     pChan.subscribe(async (status, err) => {
@@ -388,34 +467,29 @@ async function pollQueuedJobs() {
   }
 }
 
-// ---- Strict Dedicated Relay Tab Isolation ----
+// ---- Dedicated Relay Tab Isolation & Partition Modes ----
+
+function getStartUrlForPartitionMode() {
+  if (config.partitionMode === 'notebook' && isGeminiUrl(config.notebookUrl)) {
+    return config.notebookUrl.trim();
+  }
+  if (config.partitionMode === 'bound_rotate' && isGeminiUrl(config.boundTabUrl)) {
+    return config.boundTabUrl;
+  }
+  return GEMINI_NEW_CHAT_URL;
+}
 
 async function getBoundRelayTab() {
-  // 1. Check explicitly remembered boundTabId
   if (typeof config.boundTabId === 'number') {
     try {
       const tab = await chrome.tabs.get(config.boundTabId);
       if (tab && tab.id && isGeminiUrl(tab.url)) {
-        if (tab.url !== config.boundTabUrl) {
-          await persistConfigPatch({ boundTabUrl: tab.url });
-        }
         return tab;
       }
     } catch {
-      // Tab was closed
+      // Bound tab was closed
     }
   }
-
-  // 2. If browser restarted, match ONLY an exact saved dedicated chat URL (never arbitrary personal Gemini tabs)
-  if (config.boundTabUrl && config.boundTabUrl !== GEMINI_NEW_CHAT_URL && isGeminiUrl(config.boundTabUrl)) {
-    const tabs = await chrome.tabs.query({ url: ['https://gemini.google.com/*'] });
-    const exactMatch = (tabs || []).find((t) => t.url === config.boundTabUrl);
-    if (exactMatch && exactMatch.id) {
-      await persistConfigPatch({ boundTabId: exactMatch.id });
-      return exactMatch;
-    }
-  }
-
   return null;
 }
 
@@ -472,6 +546,67 @@ async function waitForComposerReady(tabId, timeoutMs = 15_000) {
   return false;
 }
 
+/**
+ * Returns the bound dedicated Relay tab, or automatically opens a brand-new dedicated Relay tab
+ * using the active partition mode if the bound tab was closed — NEVER touches unbound personal tabs.
+ */
+async function ensureDedicatedRelayTabForJob() {
+  let tab = await getBoundRelayTab();
+  let freshlyOpened = false;
+
+  if (!tab || !tab.id) {
+    const targetUrl = getStartUrlForPartitionMode();
+    const created = await chrome.tabs.create({ url: targetUrl, active: false });
+    await persistConfigPatch({
+      boundTabId: created.id ?? null,
+      boundTabUrl: created.url || targetUrl,
+      threadJobCount: 0,
+    });
+    tab = created;
+    freshlyOpened = true;
+    await waitForTabLoadComplete(tab.id, 15_000);
+    await waitForComposerReady(tab.id, 15_000);
+  }
+
+  // Apply active Partition Mode rotation rules inside the dedicated Relay tab
+  if (config.partitionMode === 'temporary') {
+    // Fresh Temporary Chat per job: always navigate to /app if not freshly opened
+    if (!freshlyOpened) {
+      await chrome.tabs.update(tab.id, { url: GEMINI_NEW_CHAT_URL });
+      await waitForTabLoadComplete(tab.id, 15_000);
+      await waitForComposerReady(tab.id, 15_000);
+    }
+    return { tab, useTemporaryChat: true };
+  }
+
+  if (config.partitionMode === 'notebook') {
+    const notebookBase = isGeminiUrl(config.notebookUrl)
+      ? config.notebookUrl.trim()
+      : GEMINI_NEW_CHAT_URL;
+    const needsRotate =
+      !freshlyOpened &&
+      (config.threadJobCount >= config.notebookRotateEvery ||
+        (config.threadJobCount === 0 && tab.url !== notebookBase));
+    if (needsRotate) {
+      await chrome.tabs.update(tab.id, { url: notebookBase });
+      await persistConfigPatch({ threadJobCount: 0 });
+      await waitForTabLoadComplete(tab.id, 15_000);
+      await waitForComposerReady(tab.id, 15_000);
+    }
+    return { tab, useTemporaryChat: false };
+  }
+
+  // `bound_rotate` fallback: reuse bound chat for up to N jobs, then rotate to fresh chat
+  if (!freshlyOpened && config.threadJobCount >= config.boundRotateEvery) {
+    await chrome.tabs.update(tab.id, { url: GEMINI_NEW_CHAT_URL });
+    await persistConfigPatch({ threadJobCount: 0 });
+    await waitForTabLoadComplete(tab.id, 15_000);
+    await waitForComposerReady(tab.id, 15_000);
+  }
+
+  return { tab, useTemporaryChat: false };
+}
+
 async function openOrBindDedicatedRelayTab() {
   const existing = await getBoundRelayTab();
   if (existing && existing.id) {
@@ -489,15 +624,12 @@ async function openOrBindDedicatedRelayTab() {
     return existing;
   }
 
-  const targetUrl =
-    config.chatMode === 'reuse' && isGeminiUrl(config.boundTabUrl)
-      ? config.boundTabUrl
-      : GEMINI_NEW_CHAT_URL;
-
+  const targetUrl = getStartUrlForPartitionMode();
   const created = await chrome.tabs.create({ url: targetUrl, active: true });
   await persistConfigPatch({
     boundTabId: created.id ?? null,
     boundTabUrl: created.url || targetUrl,
+    threadJobCount: 0,
   });
   await saveRuntimeStatus();
   return created;
@@ -515,6 +647,7 @@ async function bindCurrentActiveTab() {
   await persistConfigPatch({
     boundTabId: active.id,
     boundTabUrl: active.url || GEMINI_NEW_CHAT_URL,
+    threadJobCount: 0,
   });
   await refreshActiveGeminiModelLabel();
   void pushPresenceTrack();
@@ -523,8 +656,9 @@ async function bindCurrentActiveTab() {
 }
 
 async function unbindRelayTab() {
-  await persistConfigPatch({ boundTabId: null, boundTabUrl: '' });
+  await persistConfigPatch({ boundTabId: null, boundTabUrl: '', threadJobCount: 0 });
   currentActiveModel = '';
+  currentActiveThinking = '';
   void pushPresenceTrack();
   await saveRuntimeStatus();
 }
@@ -533,6 +667,7 @@ async function refreshActiveGeminiModelLabel() {
   const tab = await getBoundRelayTab();
   if (!tab || !tab.id) {
     currentActiveModel = '';
+    currentActiveThinking = '';
     return '';
   }
   const ready = await ensureContentScriptReady(tab.id);
@@ -545,10 +680,32 @@ async function refreshActiveGeminiModelLabel() {
     if (res && res.activeModel) {
       currentActiveModel = res.activeModel;
     }
+    if (res && typeof res.activeThinking === 'string') {
+      currentActiveThinking = res.activeThinking;
+    }
   } catch {
     // Ignore transient tab messaging error
   }
   return currentActiveModel;
+}
+
+function resolveEffectiveJobModelAndThinking(claimed) {
+  if (!config.allowAppOverride) {
+    return {
+      requestedModel: config.defaultModel || 'tab_default',
+      requestedThinking: config.defaultThinking || 'tab_default',
+    };
+  }
+
+  const jobModel = claimed.requested_model || 'tab_default';
+  const jobThinking = claimed.requested_thinking || 'tab_default';
+
+  return {
+    requestedModel:
+      jobModel === 'extension_default' ? config.defaultModel || 'tab_default' : jobModel,
+    requestedThinking:
+      jobThinking === 'extension_default' ? config.defaultThinking || 'tab_default' : jobThinking,
+  };
 }
 
 async function claimJob(jobId) {
@@ -579,13 +736,32 @@ async function isJobCancelledRemotely(jobId) {
 }
 
 async function updateJob(jobId, patch) {
-  await supabaseRest(`bridge_jobs?id=eq.${encodeURIComponent(jobId)}`, {
-    method: 'PATCH',
-    body: JSON.stringify({
-      ...patch,
-      updated_at: new Date().toISOString(),
-    }),
-  });
+  const body = {
+    ...patch,
+    updated_at: new Date().toISOString(),
+  };
+  try {
+    await supabaseRest(`bridge_jobs?id=eq.${encodeURIComponent(jobId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    });
+  } catch (err) {
+    // Graceful fallback if user hasn't added `resolved_thinking` column yet
+    if (
+      patch.resolved_thinking !== undefined &&
+      err instanceof Error &&
+      /resolved_thinking/i.test(err.message)
+    ) {
+      const { resolved_thinking: _omitted, ...legacyBody } = body;
+      void _omitted;
+      await supabaseRest(`bridge_jobs?id=eq.${encodeURIComponent(jobId)}`, {
+        method: 'PATCH',
+        body: JSON.stringify(legacyBody),
+      });
+      return;
+    }
+    throw err;
+  }
 }
 
 async function waitForGeminiCompletion({ tabId, jobId, initialCount, prevLastTextHash, timeoutMs }) {
@@ -593,14 +769,13 @@ async function waitForGeminiCompletion({ tabId, jobId, initialCount, prevLastTex
   let lastSnapshotHash = '';
   let lastChangeAt = 0;
   let hasGrown = false;
-  let lastPollCount = 0;
+  let pollTicks = 0;
 
   while (Date.now() < deadline) {
     await sleep(1000);
-    lastPollCount += 1;
+    pollTicks += 1;
 
-    // Check every 5s whether the client cancelled the job remotely
-    if (lastPollCount % 5 === 0) {
+    if (pollTicks % 5 === 0) {
       if (await isJobCancelledRemotely(jobId)) {
         return { ok: false, cancelled: true, error: 'Job cancelled by MarginMD client.' };
       }
@@ -617,7 +792,6 @@ async function waitForGeminiCompletion({ tabId, jobId, initialCount, prevLastTex
         includeMarkdown: false,
       });
     } catch {
-      // Tab may have briefly detached or reloaded; re-attach content script and retry
       await ensureContentScriptReady(tabId);
       continue;
     }
@@ -634,15 +808,13 @@ async function waitForGeminiCompletion({ tabId, jobId, initialCount, prevLastTex
 
     const stableMs = Date.now() - lastChangeAt;
     // Layered completion signals:
-    // (1) Stop button / streaming gone + post-response actions (copy/thumbs/redo) visible + 1.2s stable
+    // (1) Stop button / streaming gone + post-reply action buttons visible + 1.2s stable
     const fastComplete = !poll.isGenerating && poll.hasActionButtons && stableMs >= 1200;
-    // (2) Stop button / streaming gone + 2.6s stable (resilient even if action button labels change)
-    const cleanStabilityComplete = !poll.isGenerating && stableMs >= 2600;
-    // (3) Stability fallback even if stop-button selector misfires after text grew
+    // (2) Stop button / streaming gone + ~3s text-stability fallback
+    const cleanStabilityComplete = !poll.isGenerating && stableMs >= 2800;
+    // (3) Resilient stability fallback even if stop-button selector misfires after text grew
     const fallbackStabilityComplete =
-      hasGrown &&
-      poll.textLength >= 10 &&
-      stableMs >= (poll.hasActionButtons ? 3000 : 6500);
+      hasGrown && poll.textLength >= 10 && stableMs >= (poll.hasActionButtons ? 3000 : 6500);
 
     if (fastComplete || cleanStabilityComplete || fallbackStabilityComplete) {
       const finalPoll = await chrome.tabs.sendMessage(tabId, {
@@ -658,12 +830,13 @@ async function waitForGeminiCompletion({ tabId, jobId, initialCount, prevLastTex
           ok: true,
           markdown: finalPoll.markdown,
           resolvedModel: finalPoll.resolvedModel || currentActiveModel || 'Gemini Web',
+          resolvedThinking: finalPoll.resolvedThinking || currentActiveThinking || '',
         };
       }
     }
   }
 
-  // Last-chance scrape if Gemini actually had stable text right before timeout
+  // Last-chance scrape before timing out
   try {
     const finalPoll = await chrome.tabs.sendMessage(tabId, {
       type: 'POLL_GEMINI_RESPONSE',
@@ -673,11 +846,18 @@ async function waitForGeminiCompletion({ tabId, jobId, initialCount, prevLastTex
       prevLastTextHash,
       includeMarkdown: true,
     });
-    if (finalPoll && finalPoll.ok && finalPoll.hasNewResponse && finalPoll.markdown && !finalPoll.isGenerating) {
+    if (
+      finalPoll &&
+      finalPoll.ok &&
+      finalPoll.hasNewResponse &&
+      finalPoll.markdown &&
+      !finalPoll.isGenerating
+    ) {
       return {
         ok: true,
         markdown: finalPoll.markdown,
         resolvedModel: finalPoll.resolvedModel || currentActiveModel || 'Gemini Web',
+        resolvedThinking: finalPoll.resolvedThinking || currentActiveThinking || '',
       };
     }
   } catch {
@@ -705,11 +885,9 @@ async function handleBridgeJob(job) {
       return;
     }
 
-    // Strict Dedicated Relay Tab check — NEVER inject into unbound personal Gemini tabs
-    let tab = await getBoundRelayTab();
+    const { tab, useTemporaryChat } = await ensureDedicatedRelayTabForJob();
     if (!tab || !tab.id) {
-      const errMsg =
-        'No dedicated Relay tab is bound/open. Click "Open / Bind Relay Tab" in the MarginMD Relay extension popup.';
+      const errMsg = 'Could not open a dedicated Relay tab on gemini.google.com.';
       await updateJob(job.id, { status: 'failed', error_message: errMsg });
       await appendJobLog({
         jobId: job.id,
@@ -718,19 +896,12 @@ async function handleBridgeJob(job) {
         error: errMsg,
       });
       return;
-    }
-
-    // Optional "New chat per job" mode: navigate the dedicated bound tab to a fresh Gemini chat
-    if (config.chatMode === 'new_chat') {
-      await chrome.tabs.update(tab.id, { url: GEMINI_NEW_CHAT_URL });
-      await waitForTabLoadComplete(tab.id, 15_000);
-      await waitForComposerReady(tab.id, 15_000);
     }
 
     const ready = await ensureContentScriptReady(tab.id);
     if (!ready) {
       const errMsg =
-        'Could not attach relay script to the bound Relay tab. Refresh your bound Gemini Relay tab.';
+        'Could not attach relay script to the bound Relay tab. Refresh your dedicated Gemini tab.';
       await updateJob(job.id, { status: 'failed', error_message: errMsg });
       await appendJobLog({
         jobId: job.id,
@@ -741,13 +912,18 @@ async function handleBridgeJob(job) {
       return;
     }
 
+    const { requestedModel, requestedThinking } = resolveEffectiveJobModelAndThinking(claimed);
+
     const submitRes = await chrome.tabs.sendMessage(tab.id, {
       type: 'SUBMIT_GEMINI_PROMPT',
       jobId: job.id,
       prompt: claimed.prompt,
-      requestedModel: claimed.requested_model || 'tab_default',
+      requestedModel,
+      requestedThinking,
+      useTemporaryChat,
       selectors: config.selectors,
       modelLabels: config.modelLabels,
+      thinkingLabels: config.thinkingLabels,
     });
 
     if (!submitRes || !submitRes.ok) {
@@ -756,10 +932,15 @@ async function handleBridgeJob(job) {
       await appendJobLog({
         jobId: job.id,
         status: 'failed',
-        requestedModel: claimed.requested_model || 'tab_default',
+        requestedModel,
         error: errMsg,
       });
       return;
+    }
+
+    // Track per-thread rotation counter for `notebook` and `bound_rotate` modes
+    if (config.partitionMode === 'notebook' || config.partitionMode === 'bound_rotate') {
+      await persistConfigPatch({ threadJobCount: (config.threadJobCount || 0) + 1 });
     }
 
     const timeoutMs = Math.max(30, Math.min(300, Number(config.timeoutSeconds) || 120)) * 1000;
@@ -778,29 +959,44 @@ async function handleBridgeJob(job) {
 
     if (result && result.ok && result.markdown) {
       completedJobIds.add(job.id);
-      currentActiveModel = result.resolvedModel || submitRes.resolvedModel || currentActiveModel || 'Gemini Web';
+      currentActiveModel =
+        result.resolvedModel || submitRes.resolvedModel || currentActiveModel || 'Gemini Web';
+      currentActiveThinking =
+        result.resolvedThinking ||
+        submitRes.resolvedThinking ||
+        (requestedThinking &&
+        requestedThinking !== 'tab_default' &&
+        requestedThinking !== 'extension_default' &&
+        requestedThinking !== 'auto'
+          ? requestedThinking
+          : '');
 
-      // Remember the dedicated chat URL if Gemini navigated to /app/<chatId> in reuse mode
-      try {
-        const updatedTab = await chrome.tabs.get(tab.id);
-        if (updatedTab && isGeminiUrl(updatedTab.url) && updatedTab.url !== config.boundTabUrl) {
-          await persistConfigPatch({ boundTabUrl: updatedTab.url });
+      // Save updated dedicated chat URL in `bound_rotate` mode
+      if (config.partitionMode === 'bound_rotate') {
+        try {
+          const updatedTab = await chrome.tabs.get(tab.id);
+          if (updatedTab && isGeminiUrl(updatedTab.url) && updatedTab.url !== config.boundTabUrl) {
+            await persistConfigPatch({ boundTabUrl: updatedTab.url });
+          }
+        } catch {
+          // Ignore
         }
-      } catch {
-        // Ignore
       }
 
       await updateJob(job.id, {
         status: 'completed',
         response_markdown: result.markdown,
         resolved_model: currentActiveModel,
+        resolved_thinking: currentActiveThinking || null,
         error_message: null,
       });
       await appendJobLog({
         jobId: job.id,
         status: 'completed',
-        requestedModel: claimed.requested_model || 'tab_default',
-        resolvedModel: currentActiveModel,
+        requestedModel,
+        resolvedModel: currentActiveThinking
+          ? `${currentActiveModel} (${currentActiveThinking})`
+          : currentActiveModel,
       });
     } else {
       const errMsg = (result && result.error) || 'Gemini Web did not return a response.';
@@ -811,7 +1007,7 @@ async function handleBridgeJob(job) {
       await appendJobLog({
         jobId: job.id,
         status: 'failed',
-        requestedModel: claimed.requested_model || 'tab_default',
+        requestedModel,
         error: errMsg,
       });
     }
@@ -830,7 +1026,6 @@ async function handleBridgeJob(job) {
     });
   } finally {
     processingJobIds.delete(job.id);
-    // Cap completedJobIds memory size cleanly
     if (completedJobIds.size > 200) {
       const first = completedJobIds.values().next().value;
       if (first) completedJobIds.delete(first);
@@ -842,12 +1037,12 @@ async function handleBridgeJob(job) {
   }
 }
 
-// Track bound tab closure / URL navigation
 if (chrome.tabs && chrome.tabs.onRemoved) {
   chrome.tabs.onRemoved.addListener((tabId) => {
     if (tabId === config.boundTabId) {
-      void persistConfigPatch({ boundTabId: null }).then(() => {
+      void persistConfigPatch({ boundTabId: null, threadJobCount: 0 }).then(() => {
         currentActiveModel = '';
+        currentActiveThinking = '';
         void pushPresenceTrack();
         void saveRuntimeStatus();
       });
@@ -857,13 +1052,17 @@ if (chrome.tabs && chrome.tabs.onRemoved) {
 
 if (chrome.tabs && chrome.tabs.onUpdated) {
   chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
-    if (tabId === config.boundTabId && changeInfo.url && isGeminiUrl(changeInfo.url)) {
+    if (
+      tabId === config.boundTabId &&
+      config.partitionMode === 'bound_rotate' &&
+      changeInfo.url &&
+      isGeminiUrl(changeInfo.url)
+    ) {
       void persistConfigPatch({ boundTabUrl: changeInfo.url });
     }
   });
 }
 
-// Keep MV3 service worker responsive via lightweight periodic alarm
 chrome.alarms.create(KEEPALIVE_ALARM, { periodInMinutes: 0.5 });
 chrome.alarms.onAlarm.addListener((alarm) => {
   if (alarm.name !== KEEPALIVE_ALARM) return;
@@ -948,12 +1147,16 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
         boundTabTitle: boundTab?.title || '',
         boundTabUrl: boundTab?.url || config.boundTabUrl || '',
         activeModel,
+        activeThinking: currentActiveThinking,
         runtime: {
           status: getLiveStatus(),
           wsConnected,
           channelJoined,
           isBusy,
           activeModel: currentActiveModel,
+          activeThinking: currentActiveThinking,
+          partitionMode: config.partitionMode,
+          threadJobCount: config.threadJobCount,
           lastError,
           updatedAt: Date.now(),
         },
@@ -970,7 +1173,8 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
       if (!tab || !tab.id) {
         sendResponse({
           ok: false,
-          error: 'No dedicated Relay tab is bound/open. Click "Open / Bind Relay Tab" first.',
+          error:
+            'No dedicated Relay tab is currently open (one will auto-open on the next job, or click "Open / Bind Relay Tab").',
         });
         return;
       }
@@ -984,11 +1188,13 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
         selectors: config.selectors,
       });
       currentActiveModel = (res && res.activeModel) || '';
+      currentActiveThinking = (res && res.activeThinking) || '';
       void pushPresenceTrack();
       await saveRuntimeStatus();
       sendResponse({
         ok: true,
         activeModel: currentActiveModel || 'Detected (label unknown)',
+        activeThinking: currentActiveThinking || 'N/A',
         composerFound: Boolean(res && res.composerFound),
         responseCount: res?.responseCount ?? 0,
       });
@@ -1024,5 +1230,4 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   return false;
 });
 
-// Boot on service worker start
 void connectRealtime();

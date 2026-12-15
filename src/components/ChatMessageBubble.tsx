@@ -323,11 +323,17 @@ export const ChatMessageBubble: React.FC<ChatMessageBubbleProps> = React.memo(
       Boolean(addressingInfo?.distinctQuestion) &&
       (addressingInfo?.distinctQuestion.length ?? 0) > 68;
     const rawModelLabel = msg.modelUsed || msg.model || activeModel;
-    const displayProviderModel = msg.sourceLabel
-      ? msg.sourceLabel
-      : msg.providerLabel && !rawModelLabel.startsWith(msg.providerLabel)
+    const baseModelLabel =
+      msg.providerLabel && !rawModelLabel.startsWith(msg.providerLabel)
         ? `${msg.providerLabel} / ${rawModelLabel}`
         : rawModelLabel;
+    const thinkingSuffix =
+      msg.resolvedThinking && !baseModelLabel.toLowerCase().includes(`(${msg.resolvedThinking.toLowerCase()})`)
+        ? ` (${msg.resolvedThinking === 'xhigh' ? 'xHigh' : msg.resolvedThinking.charAt(0).toUpperCase() + msg.resolvedThinking.slice(1)})`
+        : '';
+    const displayProviderModel = msg.sourceLabel
+      ? msg.sourceLabel
+      : `${baseModelLabel}${thinkingSuffix}`;
 
     return (
       <div

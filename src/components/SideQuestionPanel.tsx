@@ -21,11 +21,13 @@ import type {
   AppSettings,
   ChatMessage,
   HighlightThread,
+  RelayModelChoice,
   RelayPresenceStatus,
   SendMessageOptions,
   SideQuestionLayoutPref,
   SideQuestionThread,
   StudyMode,
+  ThinkingSelection,
   ThreadRequestState,
   UnifiedAgentOption,
 } from '../types';
@@ -63,6 +65,8 @@ interface SideQuestionPanelProps {
   onCopyOrMoveToMain: (sq: SideQuestionThread, move: boolean) => void;
   onSelectMode: (modeId: string) => void;
   onSelectAgent: (agentId: string) => void;
+  onSelectRelayModel?: (model: RelayModelChoice) => void;
+  onSelectThinking?: (thinking: ThinkingSelection) => void;
   onOpenModesManager: () => void;
   onOpenPresetManager: () => void;
   onToggleBriefMode: () => void;
@@ -94,6 +98,8 @@ export const SideQuestionPanel: React.FC<SideQuestionPanelProps> = ({
   onCopyOrMoveToMain,
   onSelectMode,
   onSelectAgent,
+  onSelectRelayModel,
+  onSelectThinking,
   onOpenModesManager,
   onOpenPresetManager,
   onToggleBriefMode,
@@ -508,11 +514,15 @@ export const SideQuestionPanel: React.FC<SideQuestionPanelProps> = ({
         activeMode={activeMode}
         agentOptions={agentOptions}
         activeAgentId={activeAgentId}
+        activeRelayModel={prefs.activeRelayModel}
+        activeThinking={prefs.activeThinking}
         limitsSettings={prefs.limits}
         relayPresence={relayPresence}
         briefMode={settings.briefMode}
         onSelectMode={onSelectMode}
         onSelectAgent={onSelectAgent}
+        onSelectRelayModel={onSelectRelayModel}
+        onSelectThinking={onSelectThinking}
         onOpenModesManager={onOpenModesManager}
         onOpenPresetManager={onOpenPresetManager}
         onToggleBriefMode={onToggleBriefMode}

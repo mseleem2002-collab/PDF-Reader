@@ -57,11 +57,13 @@ import type {
   AutoSendMode,
   ChatMessage,
   HighlightThread,
+  RelayModelChoice,
   RelayPresenceStatus,
   SendMessageOptions,
   SideQuestionLayoutPref,
   SideQuestionThread,
   StudyMode,
+  ThinkingSelection,
   ThreadContextSnapshot,
   ThreadRequestState,
   UnifiedAgentOption,
@@ -231,6 +233,8 @@ interface ChatPopupProps {
   onOpenPresetManager: () => void;
   onToggleBriefMode: () => void;
   onSelectAgent: (agentId: string) => void;
+  onSelectRelayModel?: (model: RelayModelChoice) => void;
+  onSelectThinking?: (thinking: ThinkingSelection) => void;
   onOpenSettings: () => void;
 }
 
@@ -331,6 +335,8 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
   onOpenPresetManager,
   onToggleBriefMode,
   onSelectAgent,
+  onSelectRelayModel,
+  onSelectThinking,
   onOpenSettings,
 }) => {
   const prefs = settings.preferences;
@@ -1386,6 +1392,8 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
               }}
               onSelectMode={onSelectMode}
               onSelectAgent={onSelectAgent}
+              onSelectRelayModel={onSelectRelayModel}
+              onSelectThinking={onSelectThinking}
               onOpenModesManager={onOpenModesManager}
               onOpenPresetManager={onOpenPresetManager}
               onToggleBriefMode={onToggleBriefMode}
@@ -2574,11 +2582,15 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
               activeMode={activeMode}
               agentOptions={agentOptions}
               activeAgentId={activeAgentId}
+              activeRelayModel={prefs.activeRelayModel}
+              activeThinking={prefs.activeThinking}
               limitsSettings={prefs.limits}
               relayPresence={relayPresence}
               briefMode={settings.briefMode}
               onSelectMode={onSelectMode}
               onSelectAgent={onSelectAgent}
+              onSelectRelayModel={onSelectRelayModel}
+              onSelectThinking={onSelectThinking}
               onOpenModesManager={onOpenModesManager}
               onOpenPresetManager={onOpenPresetManager}
               onToggleBriefMode={onToggleBriefMode}
@@ -2640,6 +2652,8 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
               }}
               onSelectMode={onSelectMode}
               onSelectAgent={onSelectAgent}
+              onSelectRelayModel={onSelectRelayModel}
+              onSelectThinking={onSelectThinking}
               onOpenModesManager={onOpenModesManager}
               onOpenPresetManager={onOpenPresetManager}
               onToggleBriefMode={onToggleBriefMode}
@@ -2686,6 +2700,8 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
           }}
           onSelectMode={onSelectMode}
           onSelectAgent={onSelectAgent}
+          onSelectRelayModel={onSelectRelayModel}
+          onSelectThinking={onSelectThinking}
           onOpenModesManager={onOpenModesManager}
           onOpenPresetManager={onOpenPresetManager}
           onToggleBriefMode={onToggleBriefMode}

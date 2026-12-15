@@ -15,6 +15,25 @@ import type {
 const DB_NAME = 'pdf-study-reader-db';
 const DB_VERSION = 4;
 const LAST_OPENED_PDF_KEY = 'marginmd_last_opened_pdf_fingerprint_v1';
+const STORAGE_SYNC_CHANNEL_NAME = 'marginmd-storage-sync';
+const TAB_INSTANCE_ID = `tab_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+
+export type StorageSyncDomain =
+  | 'threads'
+  | 'pdfs'
+  | 'modes'
+  | 'presets'
+  | 'side_questions'
+  | 'ocr_pages';
+
+export interface StorageSyncEvent {
+  domain: StorageSyncDomain;
+  action: 'upsert' | 'delete' | 'bulk';
+  key?: string;
+  pdfFingerprint?: string;
+  senderId: string;
+  timestamp: number;
+}
 
 interface StudyReaderDB extends DBSchema {
   threads: {
@@ -75,11 +94,108 @@ interface StudyReaderDB extends DBSchema {
 }
 
 let dbPromise: Promise<IDBPDatabase<StudyReaderDB>> | null = null;
+let activeDbInstance: IDBPDatabase<StudyReaderDB> | null = null;
 let storagePersistRequested = false;
+let syncChannel: BroadcastChannel | null = null;
+
+function getSyncChannel(): BroadcastChannel | null {
+  if (typeof BroadcastChannel === 'undefined') return null;
+  if (!syncChannel) {
+    try {
+      syncChannel = new BroadcastChannel(STORAGE_SYNC_CHANNEL_NAME);
+    } catch {
+      return null;
+    }
+  }
+  return syncChannel;
+}
+
+function broadcastStorageChange(
+  domain: StorageSyncDomain,
+  action: 'upsert' | 'delete' | 'bulk',
+  extra?: { key?: string; pdfFingerprint?: string }
+): void {
+  const ch = getSyncChannel();
+  if (!ch) return;
+  const evt: StorageSyncEvent = {
+    domain,
+    action,
+    key: extra?.key,
+    pdfFingerprint: extra?.pdfFingerprint,
+    senderId: TAB_INSTANCE_ID,
+    timestamp: Date.now(),
+  };
+  try {
+    ch.postMessage(evt);
+  } catch {
+    // Ignore detached channel errors
+  }
+}
+
+/**
+ * Subscribes to same-origin `BroadcastChannel("marginmd-storage-sync")` events
+ * from other open MarginMD tabs so deletes/updates stay synchronized.
+ */
+export function subscribeStorageSync(listener: (event: StorageSyncEvent) => void): () => void {
+  const ch = getSyncChannel();
+  if (!ch) return () => {};
+  const handler = (msg: MessageEvent) => {
+    const data = msg.data as StorageSyncEvent | undefined;
+    if (!data || typeof data !== 'object' || data.senderId === TAB_INSTANCE_ID) return;
+    listener(data);
+  };
+  ch.addEventListener('message', handler);
+  return () => {
+    ch.removeEventListener('message', handler);
+  };
+}
+
+function resetDbHandle(closeExisting = true): void {
+  const prev = activeDbInstance;
+  activeDbInstance = null;
+  dbPromise = null;
+  if (closeExisting && prev) {
+    try {
+      prev.close();
+    } catch {
+      // Ignore already-closed handle errors
+    }
+  }
+}
+
+function getErrorInfo(err: unknown): { name: string; message: string } {
+  if (err && typeof err === 'object') {
+    const e = err as { name?: unknown; message?: unknown };
+    return {
+      name: typeof e.name === 'string' ? e.name : 'Error',
+      message: typeof e.message === 'string' ? e.message : String(err),
+    };
+  }
+  return { name: 'Error', message: String(err) };
+}
+
+function isRetryableIdbError(err: unknown): boolean {
+  const { name, message } = getErrorInfo(err);
+  if (
+    name === 'UnknownError' ||
+    name === 'InvalidStateError' ||
+    name === 'TransactionInactiveError'
+  ) {
+    return true;
+  }
+  const lower = message.toLowerCase();
+  return (
+    lower.includes('failed to delete record from object store') ||
+    lower.includes('database connection is closing') ||
+    lower.includes('connection was closed') ||
+    lower.includes('transaction is not active') ||
+    lower.includes('version change')
+  );
+}
 
 function getDb(): Promise<IDBPDatabase<StudyReaderDB>> {
   if (!dbPromise) {
-    dbPromise = openDB<StudyReaderDB>(DB_NAME, DB_VERSION, {
+    const opened = openDB<StudyReaderDB>(DB_NAME, DB_VERSION, {
       upgrade(db) {
         if (!db.objectStoreNames.contains('threads')) {
           const store = db.createObjectStore('threads', { keyPath: 'id' });
@@ -116,9 +232,89 @@ function getDb(): Promise<IDBPDatabase<StudyReaderDB>> {
           usageStore.createIndex('by-provider', 'providerId');
         }
       },
-    });
+      blocking() {
+        // Newer tab requested a version upgrade: close immediately so it isn't blocked
+        resetDbHandle(true);
+      },
+      terminated() {
+        // iPad Safari / WebKit abnormally closed the IDB connection in background
+        resetDbHandle(false);
+      },
+    })
+      .then((db) => {
+        activeDbInstance = db;
+        db.onversionchange = () => {
+          try {
+            db.close();
+          } catch {
+            // Ignore
+          }
+          if (activeDbInstance === db) {
+            activeDbInstance = null;
+          }
+          dbPromise = null;
+        };
+        db.onclose = () => {
+          if (activeDbInstance === db) {
+            activeDbInstance = null;
+          }
+          dbPromise = null;
+        };
+        return db;
+      })
+      .catch((err) => {
+        resetDbHandle(false);
+        throw err;
+      });
+
+    dbPromise = opened;
   }
   return dbPromise;
+}
+
+/**
+ * Executes an IndexedDB operation with a single automatic handle-reset + retry
+ * when stale WebKit/Safari connections or multi-tab version changes occur.
+ */
+async function withDbRetry<T>(
+  opName: string,
+  storeName: string,
+  fn: (db: IDBPDatabase<StudyReaderDB>) => Promise<T>
+): Promise<T> {
+  try {
+    const db = await getDb();
+    return await fn(db);
+  } catch (err) {
+    const { name, message } = getErrorInfo(err);
+    if (isRetryableIdbError(err)) {
+      console.warn(
+        `[MarginMD IDB] ${opName} on "${storeName}" hit ${name}: ${message}. Resetting DB handle and retrying once…`
+      );
+      resetDbHandle(true);
+      try {
+        const freshDb = await getDb();
+        return await fn(freshDb);
+      } catch (retryErr) {
+        const retryInfo = getErrorInfo(retryErr);
+        console.error(
+          `[MarginMD IDB] ${opName} retry failed on "${storeName}" (${retryInfo.name}): ${retryInfo.message}`
+        );
+        throw retryErr;
+      }
+    }
+    console.error(`[MarginMD IDB] ${opName} failed on "${storeName}" (${name}): ${message}`);
+    throw err;
+  }
+}
+
+function assertValidKey(key: string, storeName: string, opName: string): string {
+  const clean = typeof key === 'string' ? key.trim() : '';
+  if (!clean) {
+    const err = new Error(`Invalid empty key for ${opName} on store "${storeName}".`);
+    console.error(`[MarginMD IDB] ${opName} on "${storeName}": ${err.message}`);
+    throw err;
+  }
+  return key;
 }
 
 /**
@@ -179,8 +375,15 @@ export type SavePdfResult =
 export async function savePdfRecord(record: StoredPdfRecord): Promise<SavePdfResult> {
   requestPersistentStorageSilently();
   try {
-    const db = await getDb();
-    await db.put('pdfs', record);
+    await withDbRetry('put', 'pdfs', async (db) => {
+      const tx = db.transaction('pdfs', 'readwrite');
+      await tx.store.put(record);
+      await tx.done;
+    });
+    broadcastStorageChange('pdfs', 'upsert', {
+      key: record.pdfFingerprint,
+      pdfFingerprint: record.pdfFingerprint,
+    });
     return { saved: true };
   } catch (err) {
     const quotaExceeded = isQuotaExceededError(err);
@@ -191,8 +394,8 @@ export async function savePdfRecord(record: StoredPdfRecord): Promise<SavePdfRes
 }
 
 export async function getStoredPdf(pdfFingerprint: string): Promise<StoredPdfRecord | undefined> {
-  const db = await getDb();
-  return db.get('pdfs', pdfFingerprint);
+  if (!pdfFingerprint) return undefined;
+  return withDbRetry('get', 'pdfs', (db) => db.get('pdfs', pdfFingerprint));
 }
 
 export async function updatePdfReadingState(
@@ -204,128 +407,154 @@ export async function updatePdfReadingState(
     lastOpenedAt?: number;
   }
 ): Promise<void> {
+  if (!pdfFingerprint) return;
   try {
-    const db = await getDb();
-    const tx = db.transaction('pdfs', 'readwrite');
-    const store = tx.objectStore('pdfs');
-    const existing = await store.get(pdfFingerprint);
-    if (!existing) {
+    await withDbRetry('updateReadingState', 'pdfs', async (db) => {
+      const tx = db.transaction('pdfs', 'readwrite');
+      const store = tx.objectStore('pdfs');
+      const existing = await store.get(pdfFingerprint);
+      if (!existing) {
+        await tx.done;
+        return;
+      }
+      await store.put({
+        ...existing,
+        lastPage: updates.lastPage !== undefined ? updates.lastPage : existing.lastPage,
+        lastZoom: updates.lastZoom !== undefined ? updates.lastZoom : existing.lastZoom,
+        lastModeId: updates.lastModeId !== undefined ? updates.lastModeId : existing.lastModeId,
+        lastOpenedAt:
+          updates.lastOpenedAt !== undefined ? updates.lastOpenedAt : existing.lastOpenedAt,
+      });
       await tx.done;
-      return;
-    }
-    await store.put({
-      ...existing,
-      lastPage: updates.lastPage !== undefined ? updates.lastPage : existing.lastPage,
-      lastZoom: updates.lastZoom !== undefined ? updates.lastZoom : existing.lastZoom,
-      lastModeId: updates.lastModeId !== undefined ? updates.lastModeId : existing.lastModeId,
-      lastOpenedAt: updates.lastOpenedAt !== undefined ? updates.lastOpenedAt : existing.lastOpenedAt,
     });
-    await tx.done;
   } catch {
     // Ignore transient storage errors while updating reading position
   }
 }
 
 export async function listSavedPdfs(): Promise<SavedPdfSummary[]> {
-  const db = await getDb();
-  const tx = db.transaction(['pdfs', 'threads'], 'readonly');
+  return withDbRetry('listSavedPdfs', 'pdfs+threads', async (db) => {
+    const tx = db.transaction(['pdfs', 'threads'], 'readonly');
 
-  const threadCounts = new Map<string, number>();
-  let threadCursor = await tx.objectStore('threads').index('by-pdf').openKeyCursor();
-  while (threadCursor) {
-    const fp = threadCursor.key;
-    threadCounts.set(fp, (threadCounts.get(fp) ?? 0) + 1);
-    threadCursor = await threadCursor.continue();
-  }
+    const threadCounts = new Map<string, number>();
+    let threadCursor = await tx.objectStore('threads').index('by-pdf').openKeyCursor();
+    while (threadCursor) {
+      const fp = threadCursor.key;
+      threadCounts.set(fp, (threadCounts.get(fp) ?? 0) + 1);
+      threadCursor = await threadCursor.continue();
+    }
 
-  const summaries: SavedPdfSummary[] = [];
-  let pdfCursor = await tx.objectStore('pdfs').index('by-last-opened').openCursor(null, 'prev');
-  while (pdfCursor) {
-    const rec = pdfCursor.value;
-    summaries.push({
-      pdfFingerprint: rec.pdfFingerprint,
-      name: rec.name,
-      size: rec.size,
-      lastPage: rec.lastPage,
-      lastZoom: rec.lastZoom,
-      lastModeId: rec.lastModeId,
-      lastOpenedAt: rec.lastOpenedAt,
-      createdAt: rec.createdAt,
-      threadCount: threadCounts.get(rec.pdfFingerprint) ?? 0,
-    });
-    pdfCursor = await pdfCursor.continue();
-  }
+    const summaries: SavedPdfSummary[] = [];
+    let pdfCursor = await tx.objectStore('pdfs').index('by-last-opened').openCursor(null, 'prev');
+    while (pdfCursor) {
+      const rec = pdfCursor.value;
+      summaries.push({
+        pdfFingerprint: rec.pdfFingerprint,
+        name: rec.name,
+        size: rec.size,
+        lastPage: rec.lastPage,
+        lastZoom: rec.lastZoom,
+        lastModeId: rec.lastModeId,
+        lastOpenedAt: rec.lastOpenedAt,
+        createdAt: rec.createdAt,
+        threadCount: threadCounts.get(rec.pdfFingerprint) ?? 0,
+      });
+      pdfCursor = await pdfCursor.continue();
+    }
 
-  await tx.done;
-  return summaries;
+    await tx.done;
+    return summaries;
+  });
 }
 
 export async function deleteStoredPdf(
   pdfFingerprint: string,
   options?: { deleteThreads?: boolean }
 ): Promise<void> {
-  const db = await getDb();
+  const validFp = assertValidKey(pdfFingerprint, 'pdfs', 'deleteStoredPdf');
   const stores: Array<'pdfs' | 'threads' | 'side_questions' | 'ocr_pages'> = options?.deleteThreads
     ? ['pdfs', 'threads', 'side_questions', 'ocr_pages']
     : ['pdfs', 'ocr_pages'];
-  const tx = db.transaction(stores, 'readwrite');
-  await tx.objectStore('pdfs').delete(pdfFingerprint);
 
-  // Clean local OCR cache for deleted PDF
-  const ocrIdx = tx.objectStore('ocr_pages').index('by-pdf');
-  let ocrCursor = await ocrIdx.openCursor(pdfFingerprint);
-  while (ocrCursor) {
-    await ocrCursor.delete();
-    ocrCursor = await ocrCursor.continue();
-  }
+  await withDbRetry('deleteStoredPdf', stores.join('+'), async (db) => {
+    const tx = db.transaction(stores, 'readwrite');
+    await tx.objectStore('pdfs').delete(validFp);
 
-  if (options?.deleteThreads) {
-    const idx = tx.objectStore('threads').index('by-pdf');
-    let cursor = await idx.openCursor(pdfFingerprint);
-    while (cursor) {
-      await cursor.delete();
-      cursor = await cursor.continue();
+    // Clean local OCR cache for deleted PDF
+    const ocrIdx = tx.objectStore('ocr_pages').index('by-pdf');
+    let ocrCursor = await ocrIdx.openCursor(validFp);
+    while (ocrCursor) {
+      await ocrCursor.delete();
+      ocrCursor = await ocrCursor.continue();
     }
-    const sqIdx = tx.objectStore('side_questions').index('by-pdf');
-    let sqCursor = await sqIdx.openCursor(pdfFingerprint);
-    while (sqCursor) {
-      await sqCursor.delete();
-      sqCursor = await sqCursor.continue();
+
+    if (options?.deleteThreads) {
+      const idx = tx.objectStore('threads').index('by-pdf');
+      let cursor = await idx.openCursor(validFp);
+      while (cursor) {
+        await cursor.delete();
+        cursor = await cursor.continue();
+      }
+      const sqIdx = tx.objectStore('side_questions').index('by-pdf');
+      let sqCursor = await sqIdx.openCursor(validFp);
+      while (sqCursor) {
+        await sqCursor.delete();
+        sqCursor = await sqCursor.continue();
+      }
     }
-  }
 
-  await tx.done;
+    await tx.done;
+  });
 
-  if (getLastOpenedPdfFingerprint() === pdfFingerprint) {
+  if (getLastOpenedPdfFingerprint() === validFp) {
     setLastOpenedPdfFingerprint(null);
+  }
+  broadcastStorageChange('pdfs', 'delete', { key: validFp, pdfFingerprint: validFp });
+  if (options?.deleteThreads) {
+    broadcastStorageChange('threads', 'bulk', { pdfFingerprint: validFp });
+    broadcastStorageChange('side_questions', 'bulk', { pdfFingerprint: validFp });
   }
 }
 
 export async function getThreadsForPdf(pdfFingerprint: string): Promise<HighlightThread[]> {
-  const db = await getDb();
-  const threads = await db.getAllFromIndex('threads', 'by-pdf', pdfFingerprint);
+  if (!pdfFingerprint) return [];
+  const threads = await withDbRetry('getAllFromIndex', 'threads', (db) =>
+    db.getAllFromIndex('threads', 'by-pdf', pdfFingerprint)
+  );
   return threads.sort((a, b) => a.pageNumber - b.pageNumber || a.createdAt - b.createdAt);
 }
 
 export async function getAllThreads(): Promise<HighlightThread[]> {
-  const db = await getDb();
-  const threads = await db.getAll('threads');
+  const threads = await withDbRetry('getAll', 'threads', (db) => db.getAll('threads'));
   return threads.sort((a, b) => b.updatedAt - a.updatedAt);
 }
 
 export async function getThread(id: string): Promise<HighlightThread | undefined> {
-  const db = await getDb();
-  return db.get('threads', id);
+  if (!id) return undefined;
+  return withDbRetry('get', 'threads', (db) => db.get('threads', id));
 }
 
 export async function saveThread(thread: HighlightThread): Promise<void> {
-  const db = await getDb();
-  await db.put('threads', thread);
+  assertValidKey(thread.id, 'threads', 'saveThread');
+  await withDbRetry('put', 'threads', async (db) => {
+    const tx = db.transaction('threads', 'readwrite');
+    await tx.store.put(thread);
+    await tx.done;
+  });
+  broadcastStorageChange('threads', 'upsert', {
+    key: thread.id,
+    pdfFingerprint: thread.pdfFingerprint,
+  });
 }
 
 export async function deleteThread(id: string): Promise<void> {
-  const db = await getDb();
-  await db.delete('threads', id);
+  const validId = assertValidKey(id, 'threads', 'deleteThread');
+  await withDbRetry('delete', 'threads', async (db) => {
+    const tx = db.transaction('threads', 'readwrite');
+    await tx.store.delete(validId);
+    await tx.done;
+  });
+  broadcastStorageChange('threads', 'delete', { key: validId });
 }
 
 export interface BackupPayload {
@@ -406,99 +635,116 @@ export async function mergeIncomingThread(incoming: HighlightThread): Promise<{
   localChanged: boolean;
   remoteMissingData: boolean;
 }> {
-  const db = await getDb();
-  const existing = await db.get('threads', incoming.id);
+  const res = await withDbRetry('mergeIncomingThread', 'threads', async (db) => {
+    const existing = await db.get('threads', incoming.id);
 
-  if (!existing) {
-    const deletedSet = new Set(Array.isArray(incoming.deletedMessageIds) ? incoming.deletedMessageIds : []);
-    const filteredMessages = (Array.isArray(incoming.messages) ? incoming.messages : []).filter(
-      (m) => !deletedSet.has(m.id)
+    if (!existing) {
+      const deletedSet = new Set(
+        Array.isArray(incoming.deletedMessageIds) ? incoming.deletedMessageIds : []
+      );
+      const filteredMessages = (Array.isArray(incoming.messages) ? incoming.messages : []).filter(
+        (m) => !deletedSet.has(m.id)
+      );
+      const normalized: HighlightThread = {
+        ...incoming,
+        rects: Array.isArray(incoming.rects) ? incoming.rects : [],
+        box: incoming.box ?? null,
+        selectedText: typeof incoming.selectedText === 'string' ? incoming.selectedText : '',
+        cropDataUrl: typeof incoming.cropDataUrl === 'string' ? incoming.cropDataUrl : null,
+        createdAt: typeof incoming.createdAt === 'number' ? incoming.createdAt : Date.now(),
+        updatedAt: typeof incoming.updatedAt === 'number' ? incoming.updatedAt : Date.now(),
+        messages: filteredMessages,
+        ...(deletedSet.size > 0 ? { deletedMessageIds: Array.from(deletedSet) } : {}),
+      };
+      const tx = db.transaction('threads', 'readwrite');
+      await tx.store.put(normalized);
+      await tx.done;
+      return { thread: normalized, localChanged: true, remoteMissingData: false };
+    }
+
+    const localDeleted = new Set(
+      Array.isArray(existing.deletedMessageIds) ? existing.deletedMessageIds : []
     );
-    const normalized: HighlightThread = {
-      ...incoming,
-      rects: Array.isArray(incoming.rects) ? incoming.rects : [],
-      box: incoming.box ?? null,
-      selectedText: typeof incoming.selectedText === 'string' ? incoming.selectedText : '',
-      cropDataUrl: typeof incoming.cropDataUrl === 'string' ? incoming.cropDataUrl : null,
-      createdAt: typeof incoming.createdAt === 'number' ? incoming.createdAt : Date.now(),
-      updatedAt: typeof incoming.updatedAt === 'number' ? incoming.updatedAt : Date.now(),
-      messages: filteredMessages,
-      ...(deletedSet.size > 0 ? { deletedMessageIds: Array.from(deletedSet) } : {}),
+    const incomingDeleted = new Set(
+      Array.isArray(incoming.deletedMessageIds) ? incoming.deletedMessageIds : []
+    );
+
+    const incomingIsNewer = (incoming.updatedAt || 0) > existing.updatedAt;
+    const effectiveDeleted = new Set<string>([...localDeleted, ...incomingDeleted]);
+    if (incomingIsNewer) {
+      for (const m of incoming.messages ?? []) {
+        if (!incomingDeleted.has(m.id)) effectiveDeleted.delete(m.id);
+      }
+    } else {
+      for (const m of existing.messages ?? []) {
+        if (!localDeleted.has(m.id)) effectiveDeleted.delete(m.id);
+      }
+    }
+
+    const { merged: mergedMessages, changed: messagesChanged } = mergeThreadMessages(
+      existing.messages,
+      Array.isArray(incoming.messages) ? incoming.messages : [],
+      effectiveDeleted
+    );
+    const incomingMsgIds = new Set(
+      (incoming.messages ?? []).filter((m) => !effectiveDeleted.has(m.id)).map((m) => m.id)
+    );
+    const localHasExtraMsgs = mergedMessages.some((m) => !incomingMsgIds.has(m.id));
+    const localHasExtraDeletes = Array.from(effectiveDeleted).some((id) => !incomingDeleted.has(id));
+    const incomingAddedDeletes = Array.from(effectiveDeleted).some((id) => !localDeleted.has(id));
+    const newerUpdatedAt = Math.max(existing.updatedAt, incoming.updatedAt || 0);
+
+    const localHidden = Boolean(existing.isHidden);
+    const incomingHidden = Boolean(incoming.isHidden);
+    const resolvedHidden = incomingIsNewer ? incomingHidden : localHidden;
+    const hiddenChangedLocally = resolvedHidden !== localHidden;
+    const hiddenChangedRemotely = resolvedHidden !== incomingHidden;
+
+    const mergedThread: HighlightThread = {
+      ...existing,
+      selectedText: existing.selectedText || incoming.selectedText || '',
+      cropDataUrl: existing.cropDataUrl || incoming.cropDataUrl || null,
+      contextSnapshot: existing.contextSnapshot ?? incoming.contextSnapshot,
+      updatedAt: newerUpdatedAt,
+      messages: mergedMessages,
+      ...(resolvedHidden ? { isHidden: true } : { isHidden: undefined }),
+      ...(effectiveDeleted.size > 0
+        ? { deletedMessageIds: Array.from(effectiveDeleted) }
+        : { deletedMessageIds: undefined }),
     };
-    await db.put('threads', normalized);
-    return { thread: normalized, localChanged: true, remoteMissingData: false };
-  }
 
-  const localDeleted = new Set(Array.isArray(existing.deletedMessageIds) ? existing.deletedMessageIds : []);
-  const incomingDeleted = new Set(
-    Array.isArray(incoming.deletedMessageIds) ? incoming.deletedMessageIds : []
-  );
+    const localChanged =
+      messagesChanged ||
+      incomingAddedDeletes ||
+      hiddenChangedLocally ||
+      newerUpdatedAt > existing.updatedAt ||
+      (!existing.cropDataUrl && Boolean(incoming.cropDataUrl)) ||
+      (!existing.selectedText && Boolean(incoming.selectedText)) ||
+      (!existing.contextSnapshot && Boolean(incoming.contextSnapshot));
 
-  const incomingIsNewer = (incoming.updatedAt || 0) > existing.updatedAt;
-  const effectiveDeleted = new Set<string>([...localDeleted, ...incomingDeleted]);
-  if (incomingIsNewer) {
-    for (const m of incoming.messages ?? []) {
-      if (!incomingDeleted.has(m.id)) effectiveDeleted.delete(m.id);
+    if (localChanged) {
+      const tx = db.transaction('threads', 'readwrite');
+      await tx.store.put(mergedThread);
+      await tx.done;
     }
-  } else {
-    for (const m of existing.messages ?? []) {
-      if (!localDeleted.has(m.id)) effectiveDeleted.delete(m.id);
-    }
+
+    const remoteMissingData =
+      localHasExtraMsgs ||
+      localHasExtraDeletes ||
+      hiddenChangedRemotely ||
+      existing.updatedAt > (incoming.updatedAt || 0) ||
+      (!incoming.cropDataUrl && Boolean(existing.cropDataUrl));
+
+    return { thread: mergedThread, localChanged, remoteMissingData };
+  });
+
+  if (res.localChanged) {
+    broadcastStorageChange('threads', 'upsert', {
+      key: res.thread.id,
+      pdfFingerprint: res.thread.pdfFingerprint,
+    });
   }
-
-  const { merged: mergedMessages, changed: messagesChanged } = mergeThreadMessages(
-    existing.messages,
-    Array.isArray(incoming.messages) ? incoming.messages : [],
-    effectiveDeleted
-  );
-  const incomingMsgIds = new Set(
-    (incoming.messages ?? []).filter((m) => !effectiveDeleted.has(m.id)).map((m) => m.id)
-  );
-  const localHasExtraMsgs = mergedMessages.some((m) => !incomingMsgIds.has(m.id));
-  const localHasExtraDeletes = Array.from(effectiveDeleted).some((id) => !incomingDeleted.has(id));
-  const incomingAddedDeletes = Array.from(effectiveDeleted).some((id) => !localDeleted.has(id));
-  const newerUpdatedAt = Math.max(existing.updatedAt, incoming.updatedAt || 0);
-
-  const localHidden = Boolean(existing.isHidden);
-  const incomingHidden = Boolean(incoming.isHidden);
-  const resolvedHidden = incomingIsNewer ? incomingHidden : localHidden;
-  const hiddenChangedLocally = resolvedHidden !== localHidden;
-  const hiddenChangedRemotely = resolvedHidden !== incomingHidden;
-
-  const mergedThread: HighlightThread = {
-    ...existing,
-    selectedText: existing.selectedText || incoming.selectedText || '',
-    cropDataUrl: existing.cropDataUrl || incoming.cropDataUrl || null,
-    contextSnapshot: existing.contextSnapshot ?? incoming.contextSnapshot,
-    updatedAt: newerUpdatedAt,
-    messages: mergedMessages,
-    ...(resolvedHidden ? { isHidden: true } : { isHidden: undefined }),
-    ...(effectiveDeleted.size > 0
-      ? { deletedMessageIds: Array.from(effectiveDeleted) }
-      : { deletedMessageIds: undefined }),
-  };
-
-  const localChanged =
-    messagesChanged ||
-    incomingAddedDeletes ||
-    hiddenChangedLocally ||
-    newerUpdatedAt > existing.updatedAt ||
-    (!existing.cropDataUrl && Boolean(incoming.cropDataUrl)) ||
-    (!existing.selectedText && Boolean(incoming.selectedText)) ||
-    (!existing.contextSnapshot && Boolean(incoming.contextSnapshot));
-
-  if (localChanged) {
-    await db.put('threads', mergedThread);
-  }
-
-  const remoteMissingData =
-    localHasExtraMsgs ||
-    localHasExtraDeletes ||
-    hiddenChangedRemotely ||
-    existing.updatedAt > (incoming.updatedAt || 0) ||
-    (!incoming.cropDataUrl && Boolean(existing.cropDataUrl));
-
-  return { thread: mergedThread, localChanged, remoteMissingData };
+  return res;
 }
 
 /**
@@ -535,55 +781,57 @@ export async function importAndMergeThreads(rawJson: string): Promise<ImportSumm
     throw new Error('No valid highlight threads were found in this backup file.');
   }
 
-  const db = await getDb();
-  const tx = db.transaction('threads', 'readwrite');
-  const store = tx.objectStore('threads');
+  const summary = await withDbRetry('importAndMergeThreads', 'threads', async (db) => {
+    const tx = db.transaction('threads', 'readwrite');
+    const store = tx.objectStore('threads');
 
-  let added = 0;
-  let merged = 0;
-  let unchanged = 0;
+    let added = 0;
+    let merged = 0;
+    let unchanged = 0;
 
-  for (const incoming of validIncoming) {
-    const existing = await store.get(incoming.id);
-    if (!existing) {
-      await store.put({
-        ...incoming,
-        rects: Array.isArray(incoming.rects) ? incoming.rects : [],
-        box: incoming.box ?? null,
-        selectedText: typeof incoming.selectedText === 'string' ? incoming.selectedText : '',
-        cropDataUrl: typeof incoming.cropDataUrl === 'string' ? incoming.cropDataUrl : null,
-        createdAt: typeof incoming.createdAt === 'number' ? incoming.createdAt : Date.now(),
-        updatedAt: typeof incoming.updatedAt === 'number' ? incoming.updatedAt : Date.now(),
-      });
-      added++;
-    } else {
-      const { merged: mergedMessages, changed } = mergeThreadMessages(
-        existing.messages,
-        incoming.messages
-      );
-      const newerUpdatedAt = Math.max(existing.updatedAt, incoming.updatedAt || 0);
-      const needsUpdate =
-        changed ||
-        newerUpdatedAt > existing.updatedAt ||
-        (!existing.cropDataUrl && Boolean(incoming.cropDataUrl)) ||
-        (!existing.selectedText && Boolean(incoming.selectedText));
-
-      if (needsUpdate) {
+    for (const incoming of validIncoming) {
+      const existing = await store.get(incoming.id);
+      if (!existing) {
         await store.put({
-          ...existing,
-          selectedText: existing.selectedText || incoming.selectedText || '',
-          cropDataUrl: existing.cropDataUrl || incoming.cropDataUrl || null,
-          updatedAt: newerUpdatedAt,
-          messages: mergedMessages,
+          ...incoming,
+          rects: Array.isArray(incoming.rects) ? incoming.rects : [],
+          box: incoming.box ?? null,
+          selectedText: typeof incoming.selectedText === 'string' ? incoming.selectedText : '',
+          cropDataUrl: typeof incoming.cropDataUrl === 'string' ? incoming.cropDataUrl : null,
+          createdAt: typeof incoming.createdAt === 'number' ? incoming.createdAt : Date.now(),
+          updatedAt: typeof incoming.updatedAt === 'number' ? incoming.updatedAt : Date.now(),
         });
-        merged++;
+        added++;
       } else {
-        unchanged++;
+        const { merged: mergedMessages, changed } = mergeThreadMessages(
+          existing.messages,
+          incoming.messages
+        );
+        const newerUpdatedAt = Math.max(existing.updatedAt, incoming.updatedAt || 0);
+        const needsUpdate =
+          changed ||
+          newerUpdatedAt > existing.updatedAt ||
+          (!existing.cropDataUrl && Boolean(incoming.cropDataUrl)) ||
+          (!existing.selectedText && Boolean(incoming.selectedText));
+
+        if (needsUpdate) {
+          await store.put({
+            ...existing,
+            selectedText: existing.selectedText || incoming.selectedText || '',
+            cropDataUrl: existing.cropDataUrl || incoming.cropDataUrl || null,
+            updatedAt: newerUpdatedAt,
+            messages: mergedMessages,
+          });
+          merged++;
+        } else {
+          unchanged++;
+        }
       }
     }
-  }
 
-  await tx.done;
+    await tx.done;
+    return { added, merged, unchanged, totalImported: validIncoming.length };
+  });
 
   for (const sq of incomingSideQuestions) {
     if (sq && typeof sq.id === 'string' && typeof sq.parentThreadId === 'string') {
@@ -591,28 +839,38 @@ export async function importAndMergeThreads(rawJson: string): Promise<ImportSumm
     }
   }
 
-  return { added, merged, unchanged, totalImported: validIncoming.length };
+  broadcastStorageChange('threads', 'bulk');
+  return summary;
 }
 
 // --- Study Modes Persistence (IndexedDB `modes` store) ---
 
 export async function getAllStoredModes(): Promise<StudyMode[]> {
   try {
-    const db = await getDb();
-    return await db.getAll('modes');
+    return await withDbRetry('getAll', 'modes', (db) => db.getAll('modes'));
   } catch {
     return [];
   }
 }
 
 export async function saveStudyMode(mode: StudyMode): Promise<void> {
-  const db = await getDb();
-  await db.put('modes', mode);
+  assertValidKey(mode.id, 'modes', 'saveStudyMode');
+  await withDbRetry('put', 'modes', async (db) => {
+    const tx = db.transaction('modes', 'readwrite');
+    await tx.store.put(mode);
+    await tx.done;
+  });
+  broadcastStorageChange('modes', 'upsert', { key: mode.id });
 }
 
 export async function deleteStoredStudyMode(modeId: string): Promise<void> {
-  const db = await getDb();
-  await db.delete('modes', modeId);
+  const validId = assertValidKey(modeId, 'modes', 'deleteStoredStudyMode');
+  await withDbRetry('delete', 'modes', async (db) => {
+    const tx = db.transaction('modes', 'readwrite');
+    await tx.store.delete(validId);
+    await tx.done;
+  });
+  broadcastStorageChange('modes', 'delete', { key: validId });
 }
 
 export async function mergeIncomingStudyMode(incoming: StudyMode): Promise<{
@@ -620,28 +878,36 @@ export async function mergeIncomingStudyMode(incoming: StudyMode): Promise<{
   remoteMissingData: boolean;
   mode: StudyMode;
 }> {
-  const db = await getDb();
-  const existing = await db.get('modes', incoming.id);
-  if (!existing) {
-    await db.put('modes', incoming);
-    return { localChanged: true, remoteMissingData: false, mode: incoming };
+  const res = await withDbRetry('mergeIncomingStudyMode', 'modes', async (db) => {
+    const existing = await db.get('modes', incoming.id);
+    if (!existing) {
+      const tx = db.transaction('modes', 'readwrite');
+      await tx.store.put(incoming);
+      await tx.done;
+      return { localChanged: true, remoteMissingData: false, mode: incoming };
+    }
+    if ((incoming.updatedAt || 0) > (existing.updatedAt || 0)) {
+      const tx = db.transaction('modes', 'readwrite');
+      await tx.store.put(incoming);
+      await tx.done;
+      return { localChanged: true, remoteMissingData: false, mode: incoming };
+    }
+    if ((existing.updatedAt || 0) > (incoming.updatedAt || 0)) {
+      return { localChanged: false, remoteMissingData: true, mode: existing };
+    }
+    return { localChanged: false, remoteMissingData: false, mode: existing };
+  });
+  if (res.localChanged) {
+    broadcastStorageChange('modes', 'upsert', { key: res.mode.id });
   }
-  if ((incoming.updatedAt || 0) > (existing.updatedAt || 0)) {
-    await db.put('modes', incoming);
-    return { localChanged: true, remoteMissingData: false, mode: incoming };
-  }
-  if ((existing.updatedAt || 0) > (incoming.updatedAt || 0)) {
-    return { localChanged: false, remoteMissingData: true, mode: existing };
-  }
-  return { localChanged: false, remoteMissingData: false, mode: existing };
+  return res;
 }
 
 // --- Custom & Edited Presets Persistence (IndexedDB `presets` store) ---
 
 export async function getAllStoredPresets(): Promise<StoredPresetConfig[]> {
   try {
-    const db = await getDb();
-    const list = await db.getAll('presets');
+    const list = await withDbRetry('getAll', 'presets', (db) => db.getAll('presets'));
     return list.sort((a, b) => a.order - b.order);
   } catch {
     return [];
@@ -649,34 +915,48 @@ export async function getAllStoredPresets(): Promise<StoredPresetConfig[]> {
 }
 
 export async function saveStoredPreset(preset: StoredPresetConfig): Promise<void> {
-  const db = await getDb();
-  await db.put('presets', preset);
+  assertValidKey(preset.id, 'presets', 'saveStoredPreset');
+  await withDbRetry('put', 'presets', async (db) => {
+    const tx = db.transaction('presets', 'readwrite');
+    await tx.store.put(preset);
+    await tx.done;
+  });
+  broadcastStorageChange('presets', 'upsert', { key: preset.id });
 }
 
 export async function saveAllStoredPresets(presets: StoredPresetConfig[]): Promise<void> {
-  const db = await getDb();
-  const tx = db.transaction('presets', 'readwrite');
-  for (const p of presets) {
-    await tx.store.put(p);
-  }
-  await tx.done;
+  await withDbRetry('putAll', 'presets', async (db) => {
+    const tx = db.transaction('presets', 'readwrite');
+    for (const p of presets) {
+      if (p.id) await tx.store.put(p);
+    }
+    await tx.done;
+  });
+  broadcastStorageChange('presets', 'bulk');
 }
 
 export async function deleteStoredPreset(presetId: string): Promise<void> {
-  const db = await getDb();
-  await db.delete('presets', presetId);
+  const validId = assertValidKey(presetId, 'presets', 'deleteStoredPreset');
+  await withDbRetry('delete', 'presets', async (db) => {
+    const tx = db.transaction('presets', 'readwrite');
+    await tx.store.delete(validId);
+    await tx.done;
+  });
+  broadcastStorageChange('presets', 'delete', { key: validId });
 }
 
 export async function clearBuiltInPresetOverrides(): Promise<void> {
-  const db = await getDb();
-  const all = await db.getAll('presets');
-  const tx = db.transaction('presets', 'readwrite');
-  for (const p of all) {
-    if (p.isBuiltIn) {
-      await tx.store.delete(p.id);
+  await withDbRetry('clearBuiltInPresetOverrides', 'presets', async (db) => {
+    const all = await db.getAll('presets');
+    const tx = db.transaction('presets', 'readwrite');
+    for (const p of all) {
+      if (p.isBuiltIn && p.id) {
+        await tx.store.delete(p.id);
+      }
     }
-  }
-  await tx.done;
+    await tx.done;
+  });
+  broadcastStorageChange('presets', 'bulk');
 }
 
 export async function mergeIncomingPreset(incoming: StoredPresetConfig): Promise<{
@@ -684,28 +964,36 @@ export async function mergeIncomingPreset(incoming: StoredPresetConfig): Promise
   remoteMissingData: boolean;
   preset: StoredPresetConfig;
 }> {
-  const db = await getDb();
-  const existing = await db.get('presets', incoming.id);
-  if (!existing) {
-    await db.put('presets', incoming);
-    return { localChanged: true, remoteMissingData: false, preset: incoming };
+  const res = await withDbRetry('mergeIncomingPreset', 'presets', async (db) => {
+    const existing = await db.get('presets', incoming.id);
+    if (!existing) {
+      const tx = db.transaction('presets', 'readwrite');
+      await tx.store.put(incoming);
+      await tx.done;
+      return { localChanged: true, remoteMissingData: false, preset: incoming };
+    }
+    if ((incoming.updatedAt || 0) > (existing.updatedAt || 0)) {
+      const tx = db.transaction('presets', 'readwrite');
+      await tx.store.put(incoming);
+      await tx.done;
+      return { localChanged: true, remoteMissingData: false, preset: incoming };
+    }
+    if ((existing.updatedAt || 0) > (incoming.updatedAt || 0)) {
+      return { localChanged: false, remoteMissingData: true, preset: existing };
+    }
+    return { localChanged: false, remoteMissingData: false, preset: existing };
+  });
+  if (res.localChanged) {
+    broadcastStorageChange('presets', 'upsert', { key: res.preset.id });
   }
-  if ((incoming.updatedAt || 0) > (existing.updatedAt || 0)) {
-    await db.put('presets', incoming);
-    return { localChanged: true, remoteMissingData: false, preset: incoming };
-  }
-  if ((existing.updatedAt || 0) > (incoming.updatedAt || 0)) {
-    return { localChanged: false, remoteMissingData: true, preset: existing };
-  }
-  return { localChanged: false, remoteMissingData: false, preset: existing };
+  return res;
 }
 
 // --- Side-Questions Persistence (IndexedDB `side_questions` store) ---
 
 export async function getAllSideQuestions(): Promise<SideQuestionThread[]> {
   try {
-    const db = await getDb();
-    const all = await db.getAll('side_questions');
+    const all = await withDbRetry('getAll', 'side_questions', (db) => db.getAll('side_questions'));
     return all.filter((sq) => !sq.deletedAt).sort((a, b) => a.createdAt - b.createdAt);
   } catch {
     return [];
@@ -715,9 +1003,11 @@ export async function getAllSideQuestions(): Promise<SideQuestionThread[]> {
 export async function getSideQuestionsForThread(
   parentThreadId: string
 ): Promise<SideQuestionThread[]> {
+  if (!parentThreadId) return [];
   try {
-    const db = await getDb();
-    const list = await db.getAllFromIndex('side_questions', 'by-parent-thread', parentThreadId);
+    const list = await withDbRetry('getAllFromIndex', 'side_questions', (db) =>
+      db.getAllFromIndex('side_questions', 'by-parent-thread', parentThreadId)
+    );
     return list.filter((sq) => !sq.deletedAt).sort((a, b) => a.createdAt - b.createdAt);
   } catch {
     return [];
@@ -725,18 +1015,31 @@ export async function getSideQuestionsForThread(
 }
 
 export async function getSideQuestion(id: string): Promise<SideQuestionThread | undefined> {
-  const db = await getDb();
-  return db.get('side_questions', id);
+  if (!id) return undefined;
+  return withDbRetry('get', 'side_questions', (db) => db.get('side_questions', id));
 }
 
 export async function saveSideQuestion(sq: SideQuestionThread): Promise<void> {
-  const db = await getDb();
-  await db.put('side_questions', sq);
+  assertValidKey(sq.id, 'side_questions', 'saveSideQuestion');
+  await withDbRetry('put', 'side_questions', async (db) => {
+    const tx = db.transaction('side_questions', 'readwrite');
+    await tx.store.put(sq);
+    await tx.done;
+  });
+  broadcastStorageChange('side_questions', 'upsert', {
+    key: sq.id,
+    pdfFingerprint: sq.pdfFingerprint,
+  });
 }
 
 export async function deleteSideQuestion(id: string): Promise<void> {
-  const db = await getDb();
-  await db.delete('side_questions', id);
+  const validId = assertValidKey(id, 'side_questions', 'deleteSideQuestion');
+  await withDbRetry('delete', 'side_questions', async (db) => {
+    const tx = db.transaction('side_questions', 'readwrite');
+    await tx.store.delete(validId);
+    await tx.done;
+  });
+  broadcastStorageChange('side_questions', 'delete', { key: validId });
 }
 
 export async function mergeIncomingSideQuestion(incoming: SideQuestionThread): Promise<{
@@ -744,45 +1047,57 @@ export async function mergeIncomingSideQuestion(incoming: SideQuestionThread): P
   localChanged: boolean;
   remoteMissingData: boolean;
 }> {
-  const db = await getDb();
-  const existing = await db.get('side_questions', incoming.id);
-  if (!existing) {
-    await db.put('side_questions', incoming);
-    return { sq: incoming, localChanged: true, remoteMissingData: false };
-  }
-  const localDeleted = new Set(existing.deletedMessageIds ?? []);
-  const incomingDeleted = new Set(incoming.deletedMessageIds ?? []);
-  const incomingIsNewer = (incoming.updatedAt || 0) > existing.updatedAt;
-  const effectiveDeleted = new Set<string>([...localDeleted, ...incomingDeleted]);
-  if (incomingIsNewer) {
-    for (const m of incoming.messages ?? []) {
-      if (!incomingDeleted.has(m.id)) effectiveDeleted.delete(m.id);
+  const res = await withDbRetry('mergeIncomingSideQuestion', 'side_questions', async (db) => {
+    const existing = await db.get('side_questions', incoming.id);
+    if (!existing) {
+      const tx = db.transaction('side_questions', 'readwrite');
+      await tx.store.put(incoming);
+      await tx.done;
+      return { sq: incoming, localChanged: true, remoteMissingData: false };
     }
-  } else {
-    for (const m of existing.messages ?? []) {
-      if (!localDeleted.has(m.id)) effectiveDeleted.delete(m.id);
+    const localDeleted = new Set(existing.deletedMessageIds ?? []);
+    const incomingDeleted = new Set(incoming.deletedMessageIds ?? []);
+    const incomingIsNewer = (incoming.updatedAt || 0) > existing.updatedAt;
+    const effectiveDeleted = new Set<string>([...localDeleted, ...incomingDeleted]);
+    if (incomingIsNewer) {
+      for (const m of incoming.messages ?? []) {
+        if (!incomingDeleted.has(m.id)) effectiveDeleted.delete(m.id);
+      }
+    } else {
+      for (const m of existing.messages ?? []) {
+        if (!localDeleted.has(m.id)) effectiveDeleted.delete(m.id);
+      }
     }
+    const { merged, changed } = mergeThreadMessages(
+      existing.messages,
+      incoming.messages ?? [],
+      effectiveDeleted
+    );
+    const newerUpdatedAt = Math.max(existing.updatedAt, incoming.updatedAt || 0);
+    const mergedSq: SideQuestionThread = {
+      ...existing,
+      messages: merged,
+      updatedAt: newerUpdatedAt,
+      deletedMessageIds: effectiveDeleted.size > 0 ? Array.from(effectiveDeleted) : undefined,
+    };
+    const localChanged = changed || newerUpdatedAt > existing.updatedAt;
+    if (localChanged) {
+      const tx = db.transaction('side_questions', 'readwrite');
+      await tx.store.put(mergedSq);
+      await tx.done;
+    }
+    const incomingIds = new Set((incoming.messages ?? []).map((m) => m.id));
+    const remoteMissingData =
+      merged.some((m) => !incomingIds.has(m.id)) || existing.updatedAt > (incoming.updatedAt || 0);
+    return { sq: mergedSq, localChanged, remoteMissingData };
+  });
+  if (res.localChanged) {
+    broadcastStorageChange('side_questions', 'upsert', {
+      key: res.sq.id,
+      pdfFingerprint: res.sq.pdfFingerprint,
+    });
   }
-  const { merged, changed } = mergeThreadMessages(
-    existing.messages,
-    incoming.messages ?? [],
-    effectiveDeleted
-  );
-  const newerUpdatedAt = Math.max(existing.updatedAt, incoming.updatedAt || 0);
-  const mergedSq: SideQuestionThread = {
-    ...existing,
-    messages: merged,
-    updatedAt: newerUpdatedAt,
-    deletedMessageIds: effectiveDeleted.size > 0 ? Array.from(effectiveDeleted) : undefined,
-  };
-  const localChanged = changed || newerUpdatedAt > existing.updatedAt;
-  if (localChanged) {
-    await db.put('side_questions', mergedSq);
-  }
-  const incomingIds = new Set((incoming.messages ?? []).map((m) => m.id));
-  const remoteMissingData =
-    merged.some((m) => !incomingIds.has(m.id)) || existing.updatedAt > (incoming.updatedAt || 0);
-  return { sq: mergedSq, localChanged, remoteMissingData };
+  return res;
 }
 
 // --- Local-First OCR Pages Persistence (IndexedDB `ocr_pages` store) ---
@@ -795,72 +1110,99 @@ export async function getStoredOcrPage(
   pdfFingerprint: string,
   pageNumber: number
 ): Promise<StoredOcrPage | undefined> {
+  if (!pdfFingerprint) return undefined;
   try {
-    const db = await getDb();
-    return await db.get('ocr_pages', makeOcrPageKey(pdfFingerprint, pageNumber));
+    return await withDbRetry('get', 'ocr_pages', (db) =>
+      db.get('ocr_pages', makeOcrPageKey(pdfFingerprint, pageNumber))
+    );
   } catch {
     return undefined;
   }
 }
 
 export async function getAllOcrPagesForPdf(pdfFingerprint: string): Promise<StoredOcrPage[]> {
+  if (!pdfFingerprint) return [];
   try {
-    const db = await getDb();
-    return await db.getAllFromIndex('ocr_pages', 'by-pdf', pdfFingerprint);
+    return await withDbRetry('getAllFromIndex', 'ocr_pages', (db) =>
+      db.getAllFromIndex('ocr_pages', 'by-pdf', pdfFingerprint)
+    );
   } catch {
     return [];
   }
 }
 
 export async function saveStoredOcrPage(record: StoredOcrPage): Promise<void> {
-  const db = await getDb();
-  await db.put('ocr_pages', record);
+  assertValidKey(record.id, 'ocr_pages', 'saveStoredOcrPage');
+  await withDbRetry('put', 'ocr_pages', async (db) => {
+    const tx = db.transaction('ocr_pages', 'readwrite');
+    await tx.store.put(record);
+    await tx.done;
+  });
+  broadcastStorageChange('ocr_pages', 'upsert', {
+    key: record.id,
+    pdfFingerprint: record.pdfFingerprint,
+  });
 }
 
 export async function deleteStoredOcrPage(
   pdfFingerprint: string,
   pageNumber: number
 ): Promise<void> {
-  const db = await getDb();
-  await db.delete('ocr_pages', makeOcrPageKey(pdfFingerprint, pageNumber));
+  const key = assertValidKey(
+    makeOcrPageKey(pdfFingerprint, pageNumber),
+    'ocr_pages',
+    'deleteStoredOcrPage'
+  );
+  await withDbRetry('delete', 'ocr_pages', async (db) => {
+    const tx = db.transaction('ocr_pages', 'readwrite');
+    await tx.store.delete(key);
+    await tx.done;
+  });
+  broadcastStorageChange('ocr_pages', 'delete', { key, pdfFingerprint });
 }
 
 export async function clearOcrPagesForPdf(pdfFingerprint: string): Promise<void> {
-  const db = await getDb();
-  const tx = db.transaction('ocr_pages', 'readwrite');
-  const idx = tx.store.index('by-pdf');
-  let cursor = await idx.openCursor(pdfFingerprint);
-  while (cursor) {
-    await cursor.delete();
-    cursor = await cursor.continue();
-  }
-  await tx.done;
+  const validFp = assertValidKey(pdfFingerprint, 'ocr_pages', 'clearOcrPagesForPdf');
+  await withDbRetry('clearOcrPagesForPdf', 'ocr_pages', async (db) => {
+    const tx = db.transaction('ocr_pages', 'readwrite');
+    const idx = tx.store.index('by-pdf');
+    let cursor = await idx.openCursor(validFp);
+    while (cursor) {
+      await cursor.delete();
+      cursor = await cursor.continue();
+    }
+    await tx.done;
+  });
+  broadcastStorageChange('ocr_pages', 'bulk', { pdfFingerprint: validFp });
 }
 
 // --- Local API Usage & Limits Store (IndexedDB `api_usage` store) ---
 
 export async function getAllUsageRecords(): Promise<LocalUsageRecord[]> {
   try {
-    const db = await getDb();
-    return await db.getAll('api_usage');
+    return await withDbRetry('getAll', 'api_usage', (db) => db.getAll('api_usage'));
   } catch {
     return [];
   }
 }
 
 export async function getUsageRecord(key: string): Promise<LocalUsageRecord | undefined> {
+  if (!key) return undefined;
   try {
-    const db = await getDb();
-    return await db.get('api_usage', key);
+    return await withDbRetry('get', 'api_usage', (db) => db.get('api_usage', key));
   } catch {
     return undefined;
   }
 }
 
 export async function saveUsageRecord(record: LocalUsageRecord): Promise<void> {
+  if (!record.key) return;
   try {
-    const db = await getDb();
-    await db.put('api_usage', record);
+    await withDbRetry('put', 'api_usage', async (db) => {
+      const tx = db.transaction('api_usage', 'readwrite');
+      await tx.store.put(record);
+      await tx.done;
+    });
   } catch {
     // Ignore transient storage errors
   }
@@ -868,8 +1210,11 @@ export async function saveUsageRecord(record: LocalUsageRecord): Promise<void> {
 
 export async function clearAllUsageRecords(): Promise<void> {
   try {
-    const db = await getDb();
-    await db.clear('api_usage');
+    await withDbRetry('clear', 'api_usage', async (db) => {
+      const tx = db.transaction('api_usage', 'readwrite');
+      await tx.store.clear();
+      await tx.done;
+    });
   } catch {
     // Ignore
   }

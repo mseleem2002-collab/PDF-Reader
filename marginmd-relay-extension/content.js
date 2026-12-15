@@ -1,14 +1,16 @@
 /* MarginMD PC Gemini Web Relay — Content Script (https://gemini.google.com/*)
  *
- * - Strictly snapshots existing response nodes before submitting so only the
- *   newly generated answer is tracked (never scrapes older turns or thinking traces).
- * - Prevents duplicate submissions per jobId via an in-memory Set.
- * - Supports background-driven polling (SUBMIT_GEMINI_PROMPT + POLL_GEMINI_RESPONSE)
- *   so background-tab timer throttling never stalls completion detection.
- * - Uses layered completion signals: new response text, stop/streaming gone,
- *   post-response action buttons (copy/thumbs/redo), and text stability fallback.
- * - Serializes DOM cleanly to Markdown (headings, lists, bold/italic, code blocks,
- *   and Markdown tables) and supports 1-click SCRAPE_LAST_REPLY testing.
+ * - Supports Temporary Chat activation, Model switching (Gemini Auto / Hydrogen /
+ *   Neon / Carbon / Fast / Thinking / Pro), and Thinking Level switching
+ *   (Low / Medium / High / xHigh) with graceful fallback if unavailable on the account.
+ * - Reads back both `resolvedModel` and `resolvedThinking`.
+ * - Strictly snapshots & tags pre-existing model response nodes before submitting.
+ * - Prevents duplicate submissions per `jobId`.
+ * - Supports background-driven polling (`SUBMIT_GEMINI_PROMPT` + `POLL_GEMINI_RESPONSE`)
+ *   with layered completion signals (text + action buttons + stop gone + stability fallback).
+ * - Cleanly serializes DOM to Markdown (headings, lists, bold/italic, code blocks, tables)
+ *   while skipping `<model-thoughts>` drawers and UI chrome.
+ * - Supports 1-click `SCRAPE_LAST_REPLY` testing from the extension popup.
  */
 
 (() => {
@@ -90,32 +92,71 @@
     return style.display !== 'none' && style.visibility !== 'hidden' && style.opacity !== '0';
   }
 
-  function cleanModelLabel(raw) {
+  function cleanLabel(raw, fallback = '') {
     const text = String(raw || '')
-      .replace(/arrow_drop_down|expand_more|keyboard_arrow_down|check/gi, '')
+      .replace(/arrow_drop_down|expand_more|keyboard_arrow_down|check|chevron_right/gi, '')
       .replace(/\s+/g, ' ')
       .trim();
-    if (!text) return 'Gemini Web';
+    if (!text) return fallback;
     return text.length > 48 ? text.slice(0, 48).trim() : text;
   }
 
   function readActiveModelLabel(selectors) {
     const el = queryFirst(selectors && selectors.activeModelLabel);
     if (el) {
-      const txt = cleanModelLabel(el.textContent || el.getAttribute('aria-label') || '');
-      if (txt && txt !== 'Gemini Web') return txt;
+      const txt = cleanLabel(el.textContent || el.getAttribute('aria-label') || '', '');
+      if (txt) return txt;
     }
     const fallbackBtn = document.querySelector(
       'header button[aria-haspopup="menu"], bard-mode-switcher button, button[data-test-id="bard-mode-menu-button"]'
     );
     if (fallbackBtn) {
-      return cleanModelLabel(fallbackBtn.textContent || '');
+      return cleanLabel(fallbackBtn.textContent || '', 'Gemini Web');
     }
     return 'Gemini Web';
   }
 
+  function readActiveThinkingLabel(selectors) {
+    const el = queryFirst(selectors && selectors.activeThinkingLabel);
+    if (el) {
+      const txt = cleanLabel(el.textContent || el.getAttribute('aria-label') || '', '');
+      if (txt) return txt;
+    }
+    const fallback = document.querySelector(
+      'button[aria-label*="Thinking"], button[data-test-id*="thinking"], button[aria-label*="Reasoning"]'
+    );
+    if (fallback) {
+      const txt = cleanLabel(fallback.textContent || fallback.getAttribute('aria-label') || '', '');
+      const m = txt.match(/\b(xhigh|high|medium|low)\b/i);
+      if (m) return m[1];
+      return txt;
+    }
+    return '';
+  }
+
+  async function ensureTemporaryChat(selectors) {
+    // Check if already in Temporary Chat mode
+    const alreadyTemp = Boolean(
+      document.querySelector(
+        '[data-test-id="temporary-chat-banner"], [aria-label*="Temporary chat"][aria-pressed="true"], .temporary-chat-indicator'
+      ) || /temporary/i.test(window.location.pathname + window.location.search)
+    );
+    if (alreadyTemp) return true;
+
+    const btn = queryFirst(selectors && selectors.tempChatButton);
+    if (btn && isElementVisible(btn)) {
+      try {
+        btn.click();
+        await sleep(500);
+        return true;
+      } catch {
+        // Fallback gracefully to fresh /app chat
+      }
+    }
+    return false;
+  }
+
   function getResponseWrappers(selectors) {
-    // Prefer semantic turn wrappers so each model turn is counted once
     for (const sel of RESPONSE_WRAPPER_FALLBACKS) {
       try {
         const els = Array.from(document.querySelectorAll(sel)).filter(
@@ -126,7 +167,6 @@
         // Ignore selector error
       }
     }
-    // Fallback to user's custom responseContainer selector
     if (selectors && selectors.responseContainer) {
       return queryAllCombined(selectors.responseContainer).filter(
         (el) => !el.closest('model-thoughts') && !el.closest('.thoughts-container')
@@ -137,22 +177,21 @@
 
   function resolveAnswerBodyElement(wrapper, selectors) {
     if (!wrapper) return null;
-    // Try custom selector inside wrapper first
     if (selectors && selectors.responseContainer) {
       const innerCustom = queryAllCombined(selectors.responseContainer, wrapper).filter(
         (el) => !el.closest('model-thoughts') && !el.closest('.thoughts-container')
       );
       if (innerCustom.length > 0) return innerCustom[innerCustom.length - 1];
     }
-    // Try known Gemini answer body containers inside the turn wrapper
     for (const sel of ANSWER_BODY_SELECTORS) {
       try {
         const matches = Array.from(wrapper.querySelectorAll(sel)).filter(
           (el) => !el.closest('model-thoughts') && !el.closest('.thoughts-container')
         );
         if (matches.length > 0) {
-          // Pick the match with the longest non-thought text
-          matches.sort((a, b) => (b.textContent || '').trim().length - (a.textContent || '').trim().length);
+          matches.sort(
+            (a, b) => (b.textContent || '').trim().length - (a.textContent || '').trim().length
+          );
           return matches[0];
         }
       } catch {
@@ -167,7 +206,6 @@
     try {
       const candidates = Array.from(wrapper.querySelectorAll(ACTION_BUTTON_SELECTORS));
       if (candidates.some((btn) => isElementVisible(btn))) return true;
-      // Some Gemini layouts place message-actions as the immediate sibling of message-content
       const parent = wrapper.parentElement;
       if (parent) {
         const siblingBtns = Array.from(parent.querySelectorAll(ACTION_BUTTON_SELECTORS));
@@ -191,7 +229,12 @@
 
   async function maybeSwitchModel(requestedModel, selectors, modelLabels) {
     const current = readActiveModelLabel(selectors);
-    if (!requestedModel || requestedModel === 'tab_default') {
+    if (
+      !requestedModel ||
+      requestedModel === 'tab_default' ||
+      requestedModel === 'extension_default' ||
+      requestedModel === 'auto_smart'
+    ) {
       return current;
     }
 
@@ -229,6 +272,55 @@
       // Graceful fallback to active tab model
     }
     return readActiveModelLabel(selectors);
+  }
+
+  async function maybeSwitchThinking(requestedThinking, selectors, thinkingLabels) {
+    const current = readActiveThinkingLabel(selectors);
+    if (
+      !requestedThinking ||
+      requestedThinking === 'tab_default' ||
+      requestedThinking === 'extension_default' ||
+      requestedThinking === 'auto'
+    ) {
+      return current;
+    }
+
+    const desiredLabel = (thinkingLabels && thinkingLabels[requestedThinking]) || requestedThinking;
+    if (!desiredLabel) return current;
+
+    if (current && current.toLowerCase().includes(desiredLabel.toLowerCase())) {
+      return current;
+    }
+
+    const pickerBtn = queryFirst(selectors && selectors.thinkingPickerButton);
+    if (!pickerBtn) {
+      return current || requestedThinking;
+    }
+
+    try {
+      pickerBtn.click();
+      await sleep(400);
+
+      const items = queryAllCombined(selectors && selectors.thinkingOptionItem);
+      // Match exact word first (so "high" does not accidentally click "xhigh")
+      const lowerDesired = desiredLabel.toLowerCase();
+      const exactRegex = new RegExp(`\\b${lowerDesired.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i');
+      const match =
+        items.find((item) => exactRegex.test(item.textContent || '')) ||
+        items.find((item) => (item.textContent || '').toLowerCase().includes(lowerDesired));
+
+      if (match) {
+        match.click();
+        await sleep(400);
+        return readActiveThinkingLabel(selectors) || desiredLabel;
+      }
+
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      await sleep(150);
+    } catch {
+      // Graceful fallback if account/tier lacks thinking selector
+    }
+    return readActiveThinkingLabel(selectors) || current;
   }
 
   function injectPromptIntoComposer(composer, promptText) {
@@ -464,13 +556,27 @@
     return `${str.length}:${(h >>> 0).toString(16)}`;
   }
 
-  async function submitGeminiPrompt({ jobId, prompt, requestedModel, selectors, modelLabels }) {
+  async function submitGeminiPrompt({
+    jobId,
+    prompt,
+    requestedModel,
+    requestedThinking,
+    useTemporaryChat,
+    selectors,
+    modelLabels,
+    thinkingLabels,
+  }) {
     if (jobId && submittedJobIds.has(jobId)) {
       return {
         ok: true,
         duplicateSkipped: true,
         resolvedModel: readActiveModelLabel(selectors),
+        resolvedThinking: readActiveThinkingLabel(selectors),
       };
+    }
+
+    if (useTemporaryChat) {
+      await ensureTemporaryChat(selectors);
     }
 
     const composer = queryFirst(selectors && selectors.composer);
@@ -483,6 +589,11 @@
     }
 
     const resolvedModel = await maybeSwitchModel(requestedModel, selectors, modelLabels);
+    const resolvedThinking = await maybeSwitchThinking(
+      requestedThinking,
+      selectors,
+      thinkingLabels
+    );
 
     // Strictly snapshot & tag all pre-existing model response nodes before sending
     const existingWrappers = getResponseWrappers(selectors);
@@ -491,7 +602,9 @@
     }
     const initialCount = existingWrappers.length;
     const prevLastBody =
-      initialCount > 0 ? resolveAnswerBodyElement(existingWrappers[initialCount - 1], selectors) : null;
+      initialCount > 0
+        ? resolveAnswerBodyElement(existingWrappers[initialCount - 1], selectors)
+        : null;
     const prevLastText = prevLastBody ? extractResponseMarkdown(prevLastBody) : '';
 
     if (jobId) submittedJobIds.add(jobId);
@@ -525,6 +638,7 @@
     return {
       ok: true,
       resolvedModel,
+      resolvedThinking,
       initialCount,
       prevLastTextHash: quickHash(prevLastText),
       submittedAt: Date.now(),
@@ -533,7 +647,6 @@
 
   function pollGeminiResponse({ selectors, initialCount, prevLastTextHash, includeMarkdown }) {
     const wrappers = getResponseWrappers(selectors);
-    // Prefer newly inserted response elements that weren't tagged before submit
     let targetWrapper = wrappers.findLast((el) => el.getAttribute('data-mmd-seen') !== '1') || null;
     if (!targetWrapper && wrappers.length > (initialCount || 0)) {
       targetWrapper = wrappers[wrappers.length - 1];
@@ -557,6 +670,7 @@
         isGenerating: generating,
         hasActionButtons: false,
         resolvedModel: readActiveModelLabel(selectors),
+        resolvedThinking: readActiveThinkingLabel(selectors),
       };
     }
 
@@ -573,6 +687,7 @@
       isGenerating: generating,
       hasActionButtons: hasActions,
       resolvedModel: readActiveModelLabel(selectors),
+      resolvedThinking: readActiveThinkingLabel(selectors),
       markdown: includeMarkdown ? md : undefined,
     };
   }
@@ -602,6 +717,7 @@
       hasActionButtons: hasPostResponseActions(lastWrapper),
       isGenerating: isGenerating(selectors),
       resolvedModel: readActiveModelLabel(selectors),
+      resolvedThinking: readActiveThinkingLabel(selectors),
     };
   }
 
@@ -618,6 +734,7 @@
       sendResponse({
         ok: true,
         activeModel: readActiveModelLabel(selectors),
+        activeThinking: readActiveThinkingLabel(selectors),
         composerFound: Boolean(queryFirst(selectors.composer)),
         responseCount: getResponseWrappers(selectors).length,
       });
