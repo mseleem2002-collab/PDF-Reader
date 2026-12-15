@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Sparkles, X } from 'lucide-react';
 import { detectTouchDevice } from '../lib/device';
 import { normalizeAndMergeClientRects } from '../lib/pdf';
+import { normalizeMedicalSelectionSpaces } from '../lib/wordBoxes';
 import type { NormalizedRect, SelectionMode } from '../types';
 import type { AnchorBox } from './PdfPage';
 
@@ -21,6 +22,7 @@ interface StoredSelectionRange {
 
 interface SelectionActionBarProps {
   selectionMode: SelectionMode;
+  normalizeSpaces?: boolean;
   scrollContainerRef: React.RefObject<HTMLDivElement | null>;
   onCreateTextThread: (
     pageNumber: number,
@@ -31,19 +33,14 @@ interface SelectionActionBarProps {
 }
 
 /**
- * Isolated child component owning the Text-mode "Ask Gemini" action trigger (desktop floating pill
+ * Isolated child component owning the Text-mode "Ask AI" action trigger (desktop floating pill
  * or iPadOS/touch fixed bottom bar).
- *
- * Key iPadOS Safari performance guarantees:
- * 1. Holds selection preview state completely locally so dragging selection handles NEVER re-renders
- *    PdfViewer or any PdfPage / canvas component.
- * 2. During `selectionchange` (throttled/debounced ~200ms), NEVER calls `range.getClientRects()` or
- *    runs spatial/surrounding-paragraph math — only checks `sel.toString().trim()` and saves a
- *    lightweight cloned `Range` ref.
- * 3. Computes normalized `rects` + anchor geometry ONCE when the user taps "Ask Gemini".
+ * - Supports both native PDF.js `.textLayer` AND invisible `.ocr-text-layer` selections.
+ * - Normalizes missing whitespace across punctuation/span boundaries when enabled.
+ * - Prevents premature selection clearing on touch/lift in Text mode on iPad Safari.
  */
 export const SelectionActionBar: React.FC<SelectionActionBarProps> = React.memo(
-  ({ selectionMode, scrollContainerRef, onCreateTextThread }) => {
+  ({ selectionMode, normalizeSpaces = true, scrollContainerRef, onCreateTextThread }) => {
     const [preview, setPreview] = useState<LightSelectionPreview | null>(null);
     const [isTouchDevice, setIsTouchDevice] = useState<boolean>(() => detectTouchDevice());
     const [keyboardOffset, setKeyboardOffset] = useState<number>(() => {
@@ -56,6 +53,7 @@ export const SelectionActionBar: React.FC<SelectionActionBarProps> = React.memo(
     const interactingRef = useRef(false);
     const isTouchRef = useRef(isTouchDevice);
     const debounceTimerRef = useRef<number | null>(null);
+    const lastValidSelectionAtRef = useRef<number>(0);
 
     useEffect(() => {
       isTouchRef.current = isTouchDevice;
@@ -66,7 +64,6 @@ export const SelectionActionBar: React.FC<SelectionActionBarProps> = React.memo(
       setPreview((prev) => (prev === null ? prev : null));
     }, []);
 
-    // Keep touch/iPadOS detection responsive
     useEffect(() => {
       const mq =
         typeof window.matchMedia === 'function' ? window.matchMedia('(pointer: coarse)') : null;
@@ -87,7 +84,6 @@ export const SelectionActionBar: React.FC<SelectionActionBarProps> = React.memo(
       };
     }, []);
 
-    // Respect visualViewport when an on-screen keyboard opens on iPadOS / iOS
     useEffect(() => {
       const vv = window.visualViewport;
       if (!vv) return;
@@ -103,18 +99,26 @@ export const SelectionActionBar: React.FC<SelectionActionBarProps> = React.memo(
       };
     }, []);
 
-    // Lightweight selection check: NEVER calls getClientRects() during drag ticks!
     const evaluateLightSelection = useCallback(() => {
       if (selectionMode !== 'text') return;
       if (interactingRef.current) return;
 
       const sel = window.getSelection();
       if (!sel || sel.isCollapsed || sel.rangeCount === 0) {
+        // iPad Safari guard: don't prematurely clear the bottom action bar during brief touch-lift ticks
+        if (
+          isTouchRef.current &&
+          storedRangeRef.current &&
+          performance.now() - lastValidSelectionAtRef.current < 480
+        ) {
+          return;
+        }
         clearSelectionState();
         return;
       }
 
-      const selectedText = sel.toString().replace(/\s+/g, ' ').trim();
+      const rawText = sel.toString().replace(/\s+/g, ' ').trim();
+      const selectedText = normalizeSpaces ? normalizeMedicalSelectionSpaces(rawText) : rawText;
       if (!selectedText) {
         clearSelectionState();
         return;
@@ -127,19 +131,20 @@ export const SelectionActionBar: React.FC<SelectionActionBarProps> = React.memo(
       const startEl = toElement(range.startContainer);
       const endEl = toElement(range.endContainer);
 
-      // Strict scoping: ignore any selection inside the chat popup or outside a PDF page textLayer
       if (
         !startEl ||
         !endEl ||
         startEl.closest('#gemini-chat-popup') ||
-        endEl.closest('#gemini-chat-popup')
+        endEl.closest('#gemini-chat-popup') ||
+        startEl.closest('[data-side-question-panel]') ||
+        endEl.closest('[data-side-question-panel]')
       ) {
         clearSelectionState();
         return;
       }
 
-      const startTextLayer = startEl.closest('.textLayer');
-      const endTextLayer = endEl.closest('.textLayer');
+      const startTextLayer = startEl.closest('.textLayer, .ocr-text-layer');
+      const endTextLayer = endEl.closest('.textLayer, .ocr-text-layer');
       const pageContainer = startEl.closest('.pdf-page-container') as HTMLDivElement | null;
       const endPageContainer = endEl.closest('.pdf-page-container') as HTMLDivElement | null;
       if (
@@ -159,7 +164,7 @@ export const SelectionActionBar: React.FC<SelectionActionBarProps> = React.memo(
         return;
       }
 
-      // Store a lightweight Range clone (zero getClientRects() calls until the user actually taps Ask Gemini!)
+      lastValidSelectionAtRef.current = performance.now();
       storedRangeRef.current = {
         range: range.cloneRange(),
         pageContainer,
@@ -167,7 +172,6 @@ export const SelectionActionBar: React.FC<SelectionActionBarProps> = React.memo(
         selectedText,
       };
 
-      // On touch/iPadOS, the bar is fixed at the bottom so we skip bounding-rect layout reads entirely
       let buttonX = 0;
       let buttonY = 0;
       if (!isTouchRef.current) {
@@ -201,7 +205,7 @@ export const SelectionActionBar: React.FC<SelectionActionBarProps> = React.memo(
         }
         return { pageNumber, previewText, buttonX, buttonY };
       });
-    }, [selectionMode, clearSelectionState]);
+    }, [selectionMode, normalizeSpaces, clearSelectionState]);
 
     useEffect(() => {
       if (selectionMode !== 'text') {
@@ -216,7 +220,6 @@ export const SelectionActionBar: React.FC<SelectionActionBarProps> = React.memo(
         if (debounceTimerRef.current !== null) {
           window.clearTimeout(debounceTimerRef.current);
         }
-        // Debounce ~210ms on touch (iPadOS handle drag) so Safari never stutters mid-drag
         const delay = isTouchRef.current ? 210 : 140;
         debounceTimerRef.current = window.setTimeout(() => {
           debounceTimerRef.current = null;
@@ -229,11 +232,10 @@ export const SelectionActionBar: React.FC<SelectionActionBarProps> = React.memo(
           window.clearTimeout(debounceTimerRef.current);
           debounceTimerRef.current = null;
         }
-        window.setTimeout(evaluateLightSelection, 24);
+        window.setTimeout(evaluateLightSelection, isTouchRef.current ? 75 : 24);
       };
 
       const onScroll = () => {
-        // On desktop dismiss the floating button while scrolling; on touch keep fixed bottom bar alive
         if (!isTouchRef.current) {
           clearSelectionState();
         }
@@ -279,7 +281,6 @@ export const SelectionActionBar: React.FC<SelectionActionBarProps> = React.memo(
       };
     }, [selectionMode, scrollContainerRef, evaluateLightSelection, clearSelectionState]);
 
-    // Compute normalized rects + anchor ONCE when the user taps "Ask Gemini"
     const triggerConfirmAskGemini = useCallback(() => {
       const stored = storedRangeRef.current;
       if (!stored) return;
@@ -343,7 +344,7 @@ export const SelectionActionBar: React.FC<SelectionActionBarProps> = React.memo(
           }}
         >
           <Sparkles className="h-3.5 w-3.5" />
-          <span>Ask Gemini</span>
+          <span>Ask AI</span>
         </button>
       );
     }
@@ -399,7 +400,7 @@ export const SelectionActionBar: React.FC<SelectionActionBarProps> = React.memo(
           className="inline-flex shrink-0 items-center gap-1.5 rounded-xl bg-[#0f766e] px-3.5 py-2.5 text-xs font-semibold text-white shadow-xs transition-colors hover:bg-[#0d645d] active:scale-[0.98]"
         >
           <Sparkles className="h-3.5 w-3.5" />
-          <span>Ask Gemini</span>
+          <span>Ask AI</span>
         </button>
 
         <button

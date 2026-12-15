@@ -3,13 +3,17 @@ import type {
   ChatMessage,
   HighlightThread,
   ImportSummary,
+  LocalUsageRecord,
   SavedPdfSummary,
+  SideQuestionThread,
+  StoredOcrPage,
   StoredPdfRecord,
+  StoredPresetConfig,
   StudyMode,
 } from '../types';
 
 const DB_NAME = 'pdf-study-reader-db';
-const DB_VERSION = 3;
+const DB_VERSION = 4;
 const LAST_OPENED_PDF_KEY = 'marginmd_last_opened_pdf_fingerprint_v1';
 
 interface StudyReaderDB extends DBSchema {
@@ -36,6 +40,38 @@ interface StudyReaderDB extends DBSchema {
       'by-updated': number;
     };
   };
+  presets: {
+    key: string;
+    value: StoredPresetConfig;
+    indexes: {
+      'by-order': number;
+      'by-updated': number;
+    };
+  };
+  side_questions: {
+    key: string;
+    value: SideQuestionThread;
+    indexes: {
+      'by-parent-thread': string;
+      'by-parent-message': string;
+      'by-pdf': string;
+      'by-updated': number;
+    };
+  };
+  ocr_pages: {
+    key: string;
+    value: StoredOcrPage;
+    indexes: {
+      'by-pdf': string;
+    };
+  };
+  api_usage: {
+    key: string;
+    value: LocalUsageRecord;
+    indexes: {
+      'by-provider': string;
+    };
+  };
 }
 
 let dbPromise: Promise<IDBPDatabase<StudyReaderDB>> | null = null;
@@ -58,6 +94,26 @@ function getDb(): Promise<IDBPDatabase<StudyReaderDB>> {
         if (!db.objectStoreNames.contains('modes')) {
           const modeStore = db.createObjectStore('modes', { keyPath: 'id' });
           modeStore.createIndex('by-updated', 'updatedAt');
+        }
+        if (!db.objectStoreNames.contains('presets')) {
+          const presetStore = db.createObjectStore('presets', { keyPath: 'id' });
+          presetStore.createIndex('by-order', 'order');
+          presetStore.createIndex('by-updated', 'updatedAt');
+        }
+        if (!db.objectStoreNames.contains('side_questions')) {
+          const sqStore = db.createObjectStore('side_questions', { keyPath: 'id' });
+          sqStore.createIndex('by-parent-thread', 'parentThreadId');
+          sqStore.createIndex('by-parent-message', 'parentMessageId');
+          sqStore.createIndex('by-pdf', 'pdfFingerprint');
+          sqStore.createIndex('by-updated', 'updatedAt');
+        }
+        if (!db.objectStoreNames.contains('ocr_pages')) {
+          const ocrStore = db.createObjectStore('ocr_pages', { keyPath: 'id' });
+          ocrStore.createIndex('by-pdf', 'pdfFingerprint');
+        }
+        if (!db.objectStoreNames.contains('api_usage')) {
+          const usageStore = db.createObjectStore('api_usage', { keyPath: 'key' });
+          usageStore.createIndex('by-provider', 'providerId');
         }
       },
     });
@@ -209,8 +265,19 @@ export async function deleteStoredPdf(
   options?: { deleteThreads?: boolean }
 ): Promise<void> {
   const db = await getDb();
-  const tx = db.transaction(['pdfs', 'threads'], 'readwrite');
+  const stores: Array<'pdfs' | 'threads' | 'side_questions' | 'ocr_pages'> = options?.deleteThreads
+    ? ['pdfs', 'threads', 'side_questions', 'ocr_pages']
+    : ['pdfs', 'ocr_pages'];
+  const tx = db.transaction(stores, 'readwrite');
   await tx.objectStore('pdfs').delete(pdfFingerprint);
+
+  // Clean local OCR cache for deleted PDF
+  const ocrIdx = tx.objectStore('ocr_pages').index('by-pdf');
+  let ocrCursor = await ocrIdx.openCursor(pdfFingerprint);
+  while (ocrCursor) {
+    await ocrCursor.delete();
+    ocrCursor = await ocrCursor.continue();
+  }
 
   if (options?.deleteThreads) {
     const idx = tx.objectStore('threads').index('by-pdf');
@@ -218,6 +285,12 @@ export async function deleteStoredPdf(
     while (cursor) {
       await cursor.delete();
       cursor = await cursor.continue();
+    }
+    const sqIdx = tx.objectStore('side_questions').index('by-pdf');
+    let sqCursor = await sqIdx.openCursor(pdfFingerprint);
+    while (sqCursor) {
+      await sqCursor.delete();
+      sqCursor = await sqCursor.continue();
     }
   }
 
@@ -260,18 +333,20 @@ export interface BackupPayload {
   app: 'pdf-study-reader';
   exportedAt: string;
   threads: HighlightThread[];
+  sideQuestions?: SideQuestionThread[];
 }
 
 /**
  * Exports ONLY highlight threads and chats (never PDF binaries) so backups stay tiny and portable.
  */
 export async function exportAllThreadsJson(): Promise<string> {
-  const threads = await getAllThreads();
+  const [threads, sideQuestions] = await Promise.all([getAllThreads(), getAllSideQuestions()]);
   const payload: BackupPayload = {
     version: 1,
     app: 'pdf-study-reader',
     exportedAt: new Date().toISOString(),
     threads,
+    ...(sideQuestions.length > 0 ? { sideQuestions } : {}),
   };
   return JSON.stringify(payload, null, 2);
 }
@@ -359,8 +434,6 @@ export async function mergeIncomingThread(incoming: HighlightThread): Promise<{
     Array.isArray(incoming.deletedMessageIds) ? incoming.deletedMessageIds : []
   );
 
-  // If the newer side restored a previously deleted message (via Undo), trust the newer side's
-  // presence; otherwise union deletions so deletes propagate cleanly across devices.
   const incomingIsNewer = (incoming.updatedAt || 0) > existing.updatedAt;
   const effectiveDeleted = new Set<string>([...localDeleted, ...incomingDeleted]);
   if (incomingIsNewer) {
@@ -441,6 +514,7 @@ export async function importAndMergeThreads(rawJson: string): Promise<ImportSumm
   }
 
   let incomingList: unknown[] = [];
+  let incomingSideQuestions: SideQuestionThread[] = [];
   if (Array.isArray(parsed)) {
     incomingList = parsed;
   } else if (
@@ -449,6 +523,9 @@ export async function importAndMergeThreads(rawJson: string): Promise<ImportSumm
     Array.isArray((parsed as { threads?: unknown[] }).threads)
   ) {
     incomingList = (parsed as { threads: unknown[] }).threads;
+    if (Array.isArray((parsed as { sideQuestions?: unknown[] }).sideQuestions)) {
+      incomingSideQuestions = (parsed as { sideQuestions: SideQuestionThread[] }).sideQuestions;
+    }
   } else {
     throw new Error('Unrecognized backup format. Expected a JSON file with a "threads" array.');
   }
@@ -507,6 +584,13 @@ export async function importAndMergeThreads(rawJson: string): Promise<ImportSumm
   }
 
   await tx.done;
+
+  for (const sq of incomingSideQuestions) {
+    if (sq && typeof sq.id === 'string' && typeof sq.parentThreadId === 'string') {
+      await mergeIncomingSideQuestion(sq);
+    }
+  }
+
   return { added, merged, unchanged, totalImported: validIncoming.length };
 }
 
@@ -550,4 +634,243 @@ export async function mergeIncomingStudyMode(incoming: StudyMode): Promise<{
     return { localChanged: false, remoteMissingData: true, mode: existing };
   }
   return { localChanged: false, remoteMissingData: false, mode: existing };
+}
+
+// --- Custom & Edited Presets Persistence (IndexedDB `presets` store) ---
+
+export async function getAllStoredPresets(): Promise<StoredPresetConfig[]> {
+  try {
+    const db = await getDb();
+    const list = await db.getAll('presets');
+    return list.sort((a, b) => a.order - b.order);
+  } catch {
+    return [];
+  }
+}
+
+export async function saveStoredPreset(preset: StoredPresetConfig): Promise<void> {
+  const db = await getDb();
+  await db.put('presets', preset);
+}
+
+export async function saveAllStoredPresets(presets: StoredPresetConfig[]): Promise<void> {
+  const db = await getDb();
+  const tx = db.transaction('presets', 'readwrite');
+  for (const p of presets) {
+    await tx.store.put(p);
+  }
+  await tx.done;
+}
+
+export async function deleteStoredPreset(presetId: string): Promise<void> {
+  const db = await getDb();
+  await db.delete('presets', presetId);
+}
+
+export async function clearBuiltInPresetOverrides(): Promise<void> {
+  const db = await getDb();
+  const all = await db.getAll('presets');
+  const tx = db.transaction('presets', 'readwrite');
+  for (const p of all) {
+    if (p.isBuiltIn) {
+      await tx.store.delete(p.id);
+    }
+  }
+  await tx.done;
+}
+
+export async function mergeIncomingPreset(incoming: StoredPresetConfig): Promise<{
+  localChanged: boolean;
+  remoteMissingData: boolean;
+  preset: StoredPresetConfig;
+}> {
+  const db = await getDb();
+  const existing = await db.get('presets', incoming.id);
+  if (!existing) {
+    await db.put('presets', incoming);
+    return { localChanged: true, remoteMissingData: false, preset: incoming };
+  }
+  if ((incoming.updatedAt || 0) > (existing.updatedAt || 0)) {
+    await db.put('presets', incoming);
+    return { localChanged: true, remoteMissingData: false, preset: incoming };
+  }
+  if ((existing.updatedAt || 0) > (incoming.updatedAt || 0)) {
+    return { localChanged: false, remoteMissingData: true, preset: existing };
+  }
+  return { localChanged: false, remoteMissingData: false, preset: existing };
+}
+
+// --- Side-Questions Persistence (IndexedDB `side_questions` store) ---
+
+export async function getAllSideQuestions(): Promise<SideQuestionThread[]> {
+  try {
+    const db = await getDb();
+    const all = await db.getAll('side_questions');
+    return all.filter((sq) => !sq.deletedAt).sort((a, b) => a.createdAt - b.createdAt);
+  } catch {
+    return [];
+  }
+}
+
+export async function getSideQuestionsForThread(
+  parentThreadId: string
+): Promise<SideQuestionThread[]> {
+  try {
+    const db = await getDb();
+    const list = await db.getAllFromIndex('side_questions', 'by-parent-thread', parentThreadId);
+    return list.filter((sq) => !sq.deletedAt).sort((a, b) => a.createdAt - b.createdAt);
+  } catch {
+    return [];
+  }
+}
+
+export async function getSideQuestion(id: string): Promise<SideQuestionThread | undefined> {
+  const db = await getDb();
+  return db.get('side_questions', id);
+}
+
+export async function saveSideQuestion(sq: SideQuestionThread): Promise<void> {
+  const db = await getDb();
+  await db.put('side_questions', sq);
+}
+
+export async function deleteSideQuestion(id: string): Promise<void> {
+  const db = await getDb();
+  await db.delete('side_questions', id);
+}
+
+export async function mergeIncomingSideQuestion(incoming: SideQuestionThread): Promise<{
+  sq: SideQuestionThread;
+  localChanged: boolean;
+  remoteMissingData: boolean;
+}> {
+  const db = await getDb();
+  const existing = await db.get('side_questions', incoming.id);
+  if (!existing) {
+    await db.put('side_questions', incoming);
+    return { sq: incoming, localChanged: true, remoteMissingData: false };
+  }
+  const localDeleted = new Set(existing.deletedMessageIds ?? []);
+  const incomingDeleted = new Set(incoming.deletedMessageIds ?? []);
+  const incomingIsNewer = (incoming.updatedAt || 0) > existing.updatedAt;
+  const effectiveDeleted = new Set<string>([...localDeleted, ...incomingDeleted]);
+  if (incomingIsNewer) {
+    for (const m of incoming.messages ?? []) {
+      if (!incomingDeleted.has(m.id)) effectiveDeleted.delete(m.id);
+    }
+  } else {
+    for (const m of existing.messages ?? []) {
+      if (!localDeleted.has(m.id)) effectiveDeleted.delete(m.id);
+    }
+  }
+  const { merged, changed } = mergeThreadMessages(
+    existing.messages,
+    incoming.messages ?? [],
+    effectiveDeleted
+  );
+  const newerUpdatedAt = Math.max(existing.updatedAt, incoming.updatedAt || 0);
+  const mergedSq: SideQuestionThread = {
+    ...existing,
+    messages: merged,
+    updatedAt: newerUpdatedAt,
+    deletedMessageIds: effectiveDeleted.size > 0 ? Array.from(effectiveDeleted) : undefined,
+  };
+  const localChanged = changed || newerUpdatedAt > existing.updatedAt;
+  if (localChanged) {
+    await db.put('side_questions', mergedSq);
+  }
+  const incomingIds = new Set((incoming.messages ?? []).map((m) => m.id));
+  const remoteMissingData =
+    merged.some((m) => !incomingIds.has(m.id)) || existing.updatedAt > (incoming.updatedAt || 0);
+  return { sq: mergedSq, localChanged, remoteMissingData };
+}
+
+// --- Local-First OCR Pages Persistence (IndexedDB `ocr_pages` store) ---
+
+export function makeOcrPageKey(pdfFingerprint: string, pageNumber: number): string {
+  return `${pdfFingerprint}::${pageNumber}`;
+}
+
+export async function getStoredOcrPage(
+  pdfFingerprint: string,
+  pageNumber: number
+): Promise<StoredOcrPage | undefined> {
+  try {
+    const db = await getDb();
+    return await db.get('ocr_pages', makeOcrPageKey(pdfFingerprint, pageNumber));
+  } catch {
+    return undefined;
+  }
+}
+
+export async function getAllOcrPagesForPdf(pdfFingerprint: string): Promise<StoredOcrPage[]> {
+  try {
+    const db = await getDb();
+    return await db.getAllFromIndex('ocr_pages', 'by-pdf', pdfFingerprint);
+  } catch {
+    return [];
+  }
+}
+
+export async function saveStoredOcrPage(record: StoredOcrPage): Promise<void> {
+  const db = await getDb();
+  await db.put('ocr_pages', record);
+}
+
+export async function deleteStoredOcrPage(
+  pdfFingerprint: string,
+  pageNumber: number
+): Promise<void> {
+  const db = await getDb();
+  await db.delete('ocr_pages', makeOcrPageKey(pdfFingerprint, pageNumber));
+}
+
+export async function clearOcrPagesForPdf(pdfFingerprint: string): Promise<void> {
+  const db = await getDb();
+  const tx = db.transaction('ocr_pages', 'readwrite');
+  const idx = tx.store.index('by-pdf');
+  let cursor = await idx.openCursor(pdfFingerprint);
+  while (cursor) {
+    await cursor.delete();
+    cursor = await cursor.continue();
+  }
+  await tx.done;
+}
+
+// --- Local API Usage & Limits Store (IndexedDB `api_usage` store) ---
+
+export async function getAllUsageRecords(): Promise<LocalUsageRecord[]> {
+  try {
+    const db = await getDb();
+    return await db.getAll('api_usage');
+  } catch {
+    return [];
+  }
+}
+
+export async function getUsageRecord(key: string): Promise<LocalUsageRecord | undefined> {
+  try {
+    const db = await getDb();
+    return await db.get('api_usage', key);
+  } catch {
+    return undefined;
+  }
+}
+
+export async function saveUsageRecord(record: LocalUsageRecord): Promise<void> {
+  try {
+    const db = await getDb();
+    await db.put('api_usage', record);
+  } catch {
+    // Ignore transient storage errors
+  }
+}
+
+export async function clearAllUsageRecords(): Promise<void> {
+  try {
+    const db = await getDb();
+    await db.clear('api_usage');
+  } catch {
+    // Ignore
+  }
 }

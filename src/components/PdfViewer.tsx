@@ -9,14 +9,29 @@ import React, {
 } from 'react';
 import { detectTouchDevice } from '../lib/device';
 import { getThreadBoundingBox, type PDFDocumentProxy } from '../lib/pdf';
-import type { HighlightThread, NormalizedRect, SelectionMode, SwipeInputMode } from '../types';
-import { PdfPage, type AnchorBox } from './PdfPage';
+import type {
+  HighlightThread,
+  NormalizedRect,
+  PdfReadingFilter,
+  SelectionMode,
+  StoredOcrPage,
+  SwipeInputMode,
+} from '../types';
+import {
+  PdfPage,
+  type AnchorBox,
+  type PageBadgePreferences,
+  type PageSelectionPreferences,
+} from './PdfPage';
 import { SelectionActionBar } from './SelectionActionBar';
 
 export interface PdfViewerHandle {
   scrollToPage: (pageNumber: number) => void;
+  scrollToHighlight: (thread: HighlightThread) => void;
   getAnchorForThread: (thread: HighlightThread) => AnchorBox | null;
   getContainerWidth: () => number;
+  getScrollTop: () => number;
+  scrollToOffset: (top: number) => void;
 }
 
 interface PdfViewerProps {
@@ -30,9 +45,14 @@ interface PdfViewerProps {
   activeThreadId: string | null;
   pendingThreadIds: ReadonlySet<string>;
   unreadThreadIds: ReadonlySet<string>;
+  ocrPagesByPage?: ReadonlyMap<number, StoredOcrPage>;
+  pdfReadingFilter?: PdfReadingFilter;
+  badgePrefs: PageBadgePreferences;
+  selectionPrefs: PageSelectionPreferences;
   defaultPageSize: { width: number; height: number };
   onCurrentPageChange: (page: number) => void;
   onContainerWidthChange: (width: number) => void;
+  onPageTextDensityDetected?: (pageNumber: number, nonWhitespaceChars: number) => void;
   onCreateTextThread: (
     pageNumber: number,
     selectedText: string,
@@ -43,7 +63,8 @@ interface PdfViewerProps {
     pageNumber: number,
     box: NormalizedRect,
     cropDataUrl: string,
-    anchor: AnchorBox
+    anchor: AnchorBox,
+    nativeBoxText?: string
   ) => void;
   onOpenThread: (
     thread: HighlightThread,
@@ -52,8 +73,8 @@ interface PdfViewerProps {
   ) => void;
 }
 
-const PAGE_MARGIN_BOTTOM = 20; // matches `mb-5` on PdfPage
-const SCROLL_TOP_PADDING = 24; // matches `py-6`
+const PAGE_MARGIN_BOTTOM = 20;
+const SCROLL_TOP_PADDING = 24;
 
 interface PageLayoutMetrics {
   tops: Float64Array;
@@ -61,10 +82,6 @@ interface PageLayoutMetrics {
   totalHeight: number;
 }
 
-/**
- * O(log N) binary search to find the 1-indexed page containing `y` inside the scroll container.
- * Eliminates O(N) DOM layout reads on 1,700+ page textbooks during rapid scrolling.
- */
 function findPageAtScrollY(metrics: PageLayoutMetrics, y: number, numPages: number): number {
   if (numPages <= 1) return 1;
   let lo = 0;
@@ -93,9 +110,14 @@ export const PdfViewer = React.forwardRef<PdfViewerHandle, PdfViewerProps>(
       activeThreadId,
       pendingThreadIds,
       unreadThreadIds,
+      ocrPagesByPage,
+      pdfReadingFilter = 'original',
+      badgePrefs,
+      selectionPrefs,
       defaultPageSize,
       onCurrentPageChange,
       onContainerWidthChange,
+      onPageTextDensityDetected,
       onCreateTextThread,
       onCreateBoxThread,
       onOpenThread,
@@ -105,6 +127,7 @@ export const PdfViewer = React.forwardRef<PdfViewerHandle, PdfViewerProps>(
     const scrollContainerRef = useRef<HTMLDivElement | null>(null);
     const pageElementsRef = useRef<Map<number, HTMLDivElement>>(new Map());
     const userScrolledRef = useRef(false);
+    const pulseTimerRef = useRef<number | null>(null);
     const initialRestoreTargetRef = useRef<number>(
       Math.max(1, Math.min(pdfDoc.numPages, Math.floor(initialPage) || 1))
     );
@@ -115,14 +138,13 @@ export const PdfViewer = React.forwardRef<PdfViewerHandle, PdfViewerProps>(
     const [activePage, setActivePage] = useState<number>(() =>
       Math.max(1, Math.min(pdfDoc.numPages, Math.floor(initialPage) || 1))
     );
+    const [viewportWidth, setViewportWidth] = useState<number>(900);
+    const [pulsingThreadId, setPulsingThreadId] = useState<string | null>(null);
     const [isTouchDevice] = useState<boolean>(() => detectTouchDevice());
 
     const numPages = pdfDoc.numPages;
-
-    // Strict window virtualization: mount ONLY visiblePages ± 1 on touch/iPad, ± 2 on desktop
     const windowRadius = isTouchDevice ? 1 : 2;
 
-    // Precompute cumulative page top offsets in O(N) typed arrays (only recomputes on zoom/resize, never on scroll)
     const layoutMetrics = useMemo<PageLayoutMetrics>(() => {
       const tops = new Float64Array(numPages);
       const heights = new Float64Array(numPages);
@@ -160,8 +182,12 @@ export const PdfViewer = React.forwardRef<PdfViewerHandle, PdfViewerProps>(
       activePageRef.current = activePage;
     }, [activePage]);
 
-    // Preserve exact reading page & fractional scroll position whenever scale changes
-    // (zoom in/out, opening/closing/resizing the docked right sidebar in Fit Width mode)
+    useEffect(() => {
+      return () => {
+        if (pulseTimerRef.current !== null) window.clearTimeout(pulseTimerRef.current);
+      };
+    }, []);
+
     useLayoutEffect(() => {
       const prev = prevLayoutRef.current;
       prevLayoutRef.current = { scale, metrics: layoutMetrics };
@@ -194,16 +220,12 @@ export const PdfViewer = React.forwardRef<PdfViewerHandle, PdfViewerProps>(
       };
     }, [scale, layoutMetrics, numPages]);
 
-    // Clear browser text selection whenever leaving Text mode
     useEffect(() => {
       if (selectionMode !== 'text') {
         window.getSelection()?.removeAllRanges();
       }
     }, [selectionMode]);
 
-    // Pre-index visible highlights by pageNumber in a memoized Map for O(1) lookup per mounted page.
-    // Level 1 (hideAllHighlights) hides all overlays visually; Level 2 (t.isHidden) keeps individual
-    // hidden highlights hidden even when the global toggle is ON.
     const threadsByPage = useMemo(() => {
       const map = new Map<number, HighlightThread[]>();
       if (hideAllHighlights) return map;
@@ -240,7 +262,6 @@ export const PdfViewer = React.forwardRef<PdfViewerHandle, PdfViewerProps>(
       });
     }, []);
 
-    // Observe container width for Fit Width (rAF-throttled so sidebar resize stays silky smooth)
     useEffect(() => {
       const el = scrollContainerRef.current;
       if (!el) return;
@@ -249,9 +270,11 @@ export const PdfViewer = React.forwardRef<PdfViewerHandle, PdfViewerProps>(
         if (rafId) cancelAnimationFrame(rafId);
         rafId = requestAnimationFrame(() => {
           rafId = 0;
+          setViewportWidth(el.clientWidth);
           onContainerWidthChange(el.clientWidth);
         });
       };
+      setViewportWidth(el.clientWidth);
       onContainerWidthChange(el.clientWidth);
       const ro = new ResizeObserver(reportWidth);
       ro.observe(el);
@@ -261,7 +284,6 @@ export const PdfViewer = React.forwardRef<PdfViewerHandle, PdfViewerProps>(
       };
     }, [onContainerWidthChange]);
 
-    // O(log N) scroll-position tracker (zero DOM offsetTop loops across 1,700+ pages!)
     const updateActivePageFromScroll = useCallback(() => {
       if (isAdjustingScaleRef.current) return;
       const container = scrollContainerRef.current;
@@ -294,7 +316,6 @@ export const PdfViewer = React.forwardRef<PdfViewerHandle, PdfViewerProps>(
         });
       };
 
-      // Snap cleanly to restored initialPage using precomputed O(1) offset
       const initId = requestAnimationFrame(() => {
         const target = initialRestoreTargetRef.current;
         if (!userScrolledRef.current && target > 1 && target <= numPages) {
@@ -333,7 +354,6 @@ export const PdfViewer = React.forwardRef<PdfViewerHandle, PdfViewerProps>(
               (layoutMetricsRef.current.tops[clamped - 1] ?? SCROLL_TOP_PADDING) -
                 SCROLL_TOP_PADDING
             );
-            // Jump instantly for huge page leaps (> 8 pages) so 1,700-page jumps never lag mid-animation
             const isLargeJump = Math.abs(clamped - activePage) > 8;
             container.scrollTo({
               top: targetTop,
@@ -342,6 +362,33 @@ export const PdfViewer = React.forwardRef<PdfViewerHandle, PdfViewerProps>(
             setActivePage(clamped);
             onCurrentPageChange(clamped);
           }
+        },
+        scrollToHighlight(thread: HighlightThread) {
+          userScrolledRef.current = true;
+          const clamped = Math.max(1, Math.min(numPages, thread.pageNumber));
+          const container = scrollContainerRef.current;
+          if (container) {
+            const pageTop = layoutMetricsRef.current.tops[clamped - 1] ?? SCROLL_TOP_PADDING;
+            const pageHeight = layoutMetricsRef.current.heights[clamped - 1] ?? 800;
+            const bbox = getThreadBoundingBox(thread.rects, thread.box);
+            const highlightOffset = bbox ? bbox.y * pageHeight : 0;
+            const targetTop = Math.max(
+              0,
+              pageTop + highlightOffset - Math.min(container.clientHeight * 0.28, 220)
+            );
+            const isLargeJump = Math.abs(clamped - activePage) > 8;
+            container.scrollTo({
+              top: targetTop,
+              behavior: isLargeJump ? 'auto' : 'smooth',
+            });
+            setActivePage(clamped);
+            onCurrentPageChange(clamped);
+          }
+          setPulsingThreadId(thread.id);
+          if (pulseTimerRef.current !== null) window.clearTimeout(pulseTimerRef.current);
+          pulseTimerRef.current = window.setTimeout(() => {
+            setPulsingThreadId((cur) => (cur === thread.id ? null : cur));
+          }, 1700);
         },
         getAnchorForThread(thread: HighlightThread): AnchorBox | null {
           const pageEl = pageElementsRef.current.get(thread.pageNumber);
@@ -364,11 +411,16 @@ export const PdfViewer = React.forwardRef<PdfViewerHandle, PdfViewerProps>(
         getContainerWidth(): number {
           return scrollContainerRef.current?.clientWidth ?? 800;
         },
+        getScrollTop(): number {
+          return scrollContainerRef.current?.scrollTop ?? 0;
+        },
+        scrollToOffset(top: number) {
+          scrollContainerRef.current?.scrollTo({ top: Math.max(0, top), behavior: 'smooth' });
+        },
       }),
       [numPages, activePage, onCurrentPageChange]
     );
 
-    // Only mount pages inside [startPage..endPage] (3 pages on touch/iPad, 5 pages on desktop!)
     const startPage = Math.max(1, activePage - windowRadius);
     const endPage = Math.min(numPages, activePage + windowRadius);
 
@@ -380,7 +432,6 @@ export const PdfViewer = React.forwardRef<PdfViewerHandle, PdfViewerProps>(
       return list;
     }, [startPage, endPage]);
 
-    // Fixed-height virtual spacers represent all off-screen pages in O(1) DOM nodes
     const topSpacerHeight = Math.max(
       0,
       (layoutMetrics.tops[startPage - 1] ?? SCROLL_TOP_PADDING) - SCROLL_TOP_PADDING
@@ -400,10 +451,9 @@ export const PdfViewer = React.forwardRef<PdfViewerHandle, PdfViewerProps>(
         id="pdf-scroll-container"
         data-total-pages={numPages}
         data-mounted-pages={mountedPages.length}
-        className="relative flex-1 overflow-auto px-3 py-6 sm:px-6"
+        className="relative flex-1 overflow-auto px-3 py-6 sm:px-10"
       >
         <div className="mx-auto flex flex-col items-center">
-          {/* Lightweight top virtual placeholder for pages 1..(startPage-1) */}
           {topSpacerHeight > 0 && (
             <div
               aria-hidden="true"
@@ -428,9 +478,16 @@ export const PdfViewer = React.forwardRef<PdfViewerHandle, PdfViewerProps>(
                 swipeInputMode={swipeInputMode}
                 threads={threadsByPage.get(pageNumber) ?? EMPTY_THREADS}
                 activeThreadId={activeThreadId}
+                pulsingThreadId={pulsingThreadId}
                 pendingThreadIds={pendingThreadIds}
                 unreadThreadIds={unreadThreadIds}
+                ocrPage={ocrPagesByPage?.get(pageNumber) ?? null}
+                pdfReadingFilter={pdfReadingFilter}
+                badgePrefs={badgePrefs}
+                selectionPrefs={selectionPrefs}
+                viewportWidth={viewportWidth}
                 onPageMeasured={handlePageMeasured}
+                onPageTextDensityDetected={onPageTextDensityDetected}
                 onOpenThread={onOpenThread}
                 onCreateTextThread={onCreateTextThread}
                 onCreateBoxThread={onCreateBoxThread}
@@ -439,7 +496,6 @@ export const PdfViewer = React.forwardRef<PdfViewerHandle, PdfViewerProps>(
             );
           })}
 
-          {/* Lightweight bottom virtual placeholder for pages (endPage+1)..numPages */}
           {bottomSpacerHeight > 0 && (
             <div
               aria-hidden="true"
@@ -449,9 +505,9 @@ export const PdfViewer = React.forwardRef<PdfViewerHandle, PdfViewerProps>(
           )}
         </div>
 
-        {/* Isolated child component so selection handle drags NEVER re-render PdfViewer or PdfPage */}
         <SelectionActionBar
           selectionMode={selectionMode}
+          normalizeSpaces={selectionPrefs.normalizeSelectionSpaces}
           scrollContainerRef={scrollContainerRef}
           onCreateTextThread={onCreateTextThread}
         />

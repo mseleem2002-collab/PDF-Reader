@@ -1,4 +1,5 @@
 import type {
+  ContextRadiusOption,
   HighlightThread,
   NormalizedRect,
   OutlineEntry,
@@ -524,21 +525,46 @@ function extractSpatialRegionText(
   return joined.slice(0, maxChars);
 }
 
+function getContextRadiusChars(radius: ContextRadiusOption = 'standard'): {
+  before: number;
+  after: number;
+  maxBoxChars: number;
+  skipSurrounding: boolean;
+} {
+  switch (radius) {
+    case 'highlight_only':
+      return { before: 0, after: 0, maxBoxChars: 0, skipSurrounding: true };
+    case 'tight':
+      return { before: 400, after: 400, maxBoxChars: 900, skipSurrounding: false };
+    case 'wide':
+      return { before: 3500, after: 3500, maxBoxChars: 4200, skipSurrounding: false };
+    case 'standard':
+    default:
+      return { before: 1500, after: 1500, maxBoxChars: 2000, skipSurrounding: false };
+  }
+}
+
 /**
  * Layer 2: Extracts immediate surrounding paragraph/bullet context around either a Text Highlight
- * or a Box / Region crop.
+ * or a Box / Region crop, respecting the user's configured surrounding context radius.
  */
 function extractImmediateSurroundingContext(
   thread: HighlightThread,
-  layout: PageLayoutData
+  layout: PageLayoutData,
+  contextRadius: ContextRadiusOption = 'standard'
 ): { text: string; source: 'text-match' | 'spatial' | 'box-region' | 'none' } {
-  // Box / Region mode: use spatial neighborhood around normalized box (+/- 15% page height + nearby column width)
+  const rad = getContextRadiusChars(contextRadius);
+  if (rad.skipSurrounding) {
+    return { text: '', source: 'none' };
+  }
+
+  // Box / Region mode: use spatial neighborhood around normalized box
   if (thread.type === 'box' && thread.box) {
-    const text = extractSpatialRegionText(layout.items, thread.box, 0.15, 0.14, 1800);
+    const text = extractSpatialRegionText(layout.items, thread.box, 0.15, 0.14, rad.maxBoxChars);
     return text ? { text, source: 'box-region' } : { text: '', source: 'none' };
   }
 
-  // Text Highlight mode: match highlighted snippet in current page text (~500-800 chars before & after)
+  // Text Highlight mode: match highlighted snippet in current page text
   const rawText = layout.plainText;
   const needle = normalizeNeedle(thread.selectedText);
 
@@ -547,7 +573,6 @@ function extractImmediateSurroundingContext(
     let matchStart = norm.indexOf(needle);
     let matchEnd = matchStart !== -1 ? matchStart + needle.length : -1;
 
-    // Fallback partial match if highlight spans hyphenation/column break
     if (matchStart === -1 && needle.length > 40) {
       const headProbe = needle.slice(0, 32);
       const tailProbe = needle.slice(-32);
@@ -563,8 +588,16 @@ function extractImmediateSurroundingContext(
       const origStart = toOrig[matchStart] ?? 0;
       const origEnd = (toOrig[Math.min(toOrig.length - 1, matchEnd - 1)] ?? origStart) + 1;
 
-      const sliceStart = expandToBoundaryBackward(rawText, origStart - 600, origStart - 800);
-      const sliceEnd = expandToBoundaryForward(rawText, origEnd + 600, origEnd + 800);
+      const sliceStart = expandToBoundaryBackward(
+        rawText,
+        origStart - rad.before,
+        origStart - Math.round(rad.before * 1.25)
+      );
+      const sliceEnd = expandToBoundaryForward(
+        rawText,
+        origEnd + rad.after,
+        origEnd + Math.round(rad.after * 1.25)
+      );
 
       const excerpt = rawText.slice(sliceStart, sliceEnd).trim();
       if (excerpt) {
@@ -573,10 +606,9 @@ function extractImmediateSurroundingContext(
     }
   }
 
-  // Spatial proximity fallback for text highlights if substring matching failed
   const bbox = getThreadBoundingBox(thread.rects, thread.box);
   if (bbox && layout.items.length > 0) {
-    const spatial = extractSpatialRegionText(layout.items, bbox, 0.18, 0.15, 1600);
+    const spatial = extractSpatialRegionText(layout.items, bbox, 0.18, 0.15, rad.maxBoxChars);
     if (spatial) {
       return { text: spatial, source: 'spatial' };
     }
@@ -627,7 +659,6 @@ async function renderFullPageFallbackJpeg(
     await renderTask.promise;
 
     const dataUrl = canvas.toDataURL('image/jpeg', FULL_PAGE_FALLBACK_QUALITY);
-    // Free canvas memory immediately
     canvas.width = 0;
     canvas.height = 0;
 
@@ -658,6 +689,8 @@ export async function buildStudyContext(params: {
   thread: HighlightThread;
   cache: PdfContextCache;
   includeFullPageImage?: boolean;
+  contextRadius?: ContextRadiusOption;
+  ocrTextByPage?: ReadonlyMap<number, string>;
 }): Promise<ResolvedStudyContext> {
   const {
     pdfDoc,
@@ -667,13 +700,15 @@ export async function buildStudyContext(params: {
     thread,
     cache,
     includeFullPageImage = true,
+    contextRadius = 'standard',
+    ocrTextByPage,
   } = params;
 
   const pageNumber = Math.max(1, Math.min(pdfDoc.numPages, thread.pageNumber));
   const prevPageNum = pageNumber > 1 ? pageNumber - 1 : null;
   const nextPageNum = pageNumber < pdfDoc.numPages ? pageNumber + 1 : null;
 
-  const [currLayout, prevLayout, nextLayout, detectedHeading] = await Promise.all([
+  const [rawCurrLayout, prevLayout, nextLayout, detectedHeading] = await Promise.all([
     getPageLayout(pdfDoc, pageNumber, cache),
     prevPageNum ? getPageLayout(pdfDoc, prevPageNum, cache).catch(() => null) : Promise.resolve(null),
     nextPageNum ? getPageLayout(pdfDoc, nextPageNum, cache).catch(() => null) : Promise.resolve(null),
@@ -682,10 +717,21 @@ export async function buildStudyContext(params: {
       : detectLessonHeading(pdfDoc, pageNumber, outline, pdfName, cache),
   ]);
 
-  const surrounding = extractImmediateSurroundingContext(thread, currLayout);
-  const previousPageExcerpt = prevLayout ? buildPreviousPageExcerpt(prevLayout.plainText) : '';
-  const currentPageText = currLayout.plainText.slice(0, CURRENT_PAGE_MAX_CHARS);
-  const nextPageExcerpt = nextLayout ? nextLayout.plainText.slice(0, NEXT_PAGE_HEAD_CHARS).trim() : '';
+  const ocrCurr = ocrTextByPage?.get(pageNumber)?.trim();
+  const currLayout: PageLayoutData = ocrCurr
+    ? { ...rawCurrLayout, plainText: ocrCurr }
+    : rawCurrLayout;
+
+  const surrounding = extractImmediateSurroundingContext(thread, currLayout, contextRadius);
+  const prevPlain = (prevPageNum && ocrTextByPage?.get(prevPageNum)) || prevLayout?.plainText || '';
+  const nextPlain = (nextPageNum && ocrTextByPage?.get(nextPageNum)) || nextLayout?.plainText || '';
+
+  const previousPageExcerpt =
+    contextRadius === 'highlight_only' ? '' : buildPreviousPageExcerpt(prevPlain);
+  const currentPageText =
+    contextRadius === 'highlight_only' ? '' : currLayout.plainText.slice(0, CURRENT_PAGE_MAX_CHARS);
+  const nextPageExcerpt =
+    contextRadius === 'highlight_only' ? '' : nextPlain.slice(0, NEXT_PAGE_HEAD_CHARS).trim();
 
   const pageRangeStart = prevPageNum ?? pageNumber;
   const pageRangeEnd = nextPageNum ?? pageNumber;
@@ -701,6 +747,8 @@ export async function buildStudyContext(params: {
   let summaryBadge: string;
   if (usedFullPageFallback) {
     summaryBadge = `Full-page image fallback · ${pageRangeLabel}`;
+  } else if (ocrCurr) {
+    summaryBadge = `OCR text + Topic + ${pageRangeLabel}`;
   } else if (surrounding.text) {
     summaryBadge = `Topic + Surrounding ${thread.type === 'box' ? 'text' : 'para'} + ${pageRangeLabel}`;
   } else {

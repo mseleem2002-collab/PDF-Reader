@@ -1,5 +1,20 @@
-import type { AppSettings, GeminiModelInfo } from '../types';
-import { BUILT_IN_MODES, DEFAULT_MODE_ID } from './modes';
+import type {
+  AppSettings,
+  ExternalBridgeTarget,
+  FallbackSettings,
+  GeminiModelInfo,
+  HighlightPaletteSettings,
+  LimitsSettings,
+  OcrSettings,
+  PcRelaySettings,
+  PipelineSettings,
+  PreferencesConfig,
+  PromptWrapperConfig,
+  ProviderConfig,
+  ProviderKind,
+  UnifiedAgentOption,
+} from '../types';
+import { BRIEF_MODE_DIRECTIVE, BUILT_IN_MODES, DEFAULT_MODE_ID } from './modes';
 
 const SETTINGS_STORAGE_KEY = 'marginmd_settings_v1';
 const PDF_MODE_MAP_KEY = 'marginmd_pdf_mode_map_v1';
@@ -11,18 +26,387 @@ export const DEFAULT_MODELS: GeminiModelInfo[] = [
     id: 'gemini-2.5-flash',
     displayName: 'Gemini 2.5 Flash',
     description: 'Fast, balanced model suited for study explanations and diagram reading.',
+    supportsVision: true,
+    supportsWebSearch: true,
   },
   {
     id: 'gemini-2.5-flash-lite',
     displayName: 'Gemini 2.5 Flash-Lite',
     description: 'Ultra-lightweight model with generous free-tier throughput.',
+    supportsVision: true,
+    supportsWebSearch: true,
   },
   {
     id: 'gemini-2.0-flash',
     displayName: 'Gemini 2.0 Flash',
     description: 'Reliable fast multimodal Flash model.',
+    supportsVision: true,
+    supportsWebSearch: true,
   },
 ];
+
+export interface ProviderPresetMeta {
+  kind: ProviderKind;
+  defaultLabel: string;
+  defaultBaseUrl: string;
+  supportsCorsDirect: boolean;
+  supportsModelList: boolean;
+  defaultModels: GeminiModelInfo[];
+  keyPlaceholder: string;
+}
+
+export const PROVIDER_CATALOG: Record<ProviderKind, ProviderPresetMeta> = {
+  gemini: {
+    kind: 'gemini',
+    defaultLabel: 'Google Gemini',
+    defaultBaseUrl: 'https://generativelanguage.googleapis.com/v1beta',
+    supportsCorsDirect: true,
+    supportsModelList: true,
+    defaultModels: DEFAULT_MODELS,
+    keyPlaceholder: 'AIzaSy…',
+  },
+  openrouter: {
+    kind: 'openrouter',
+    defaultLabel: 'OpenRouter',
+    defaultBaseUrl: 'https://openrouter.ai/api/v1',
+    supportsCorsDirect: true,
+    supportsModelList: true,
+    defaultModels: [
+      { id: 'google/gemini-2.5-flash', displayName: 'Gemini 2.5 Flash (OR)', supportsVision: true, supportsWebSearch: true },
+      { id: 'anthropic/claude-sonnet-4', displayName: 'Claude Sonnet 4 (OR)', supportsVision: true, supportsWebSearch: true },
+      { id: 'openai/gpt-4o-mini', displayName: 'GPT-4o Mini (OR)', supportsVision: true, supportsWebSearch: false },
+      { id: 'deepseek/deepseek-chat-v3-0324', displayName: 'DeepSeek V3 (OR)', supportsVision: false, supportsWebSearch: false },
+    ],
+    keyPlaceholder: 'sk-or-v1-…',
+  },
+  groq: {
+    kind: 'groq',
+    defaultLabel: 'Groq',
+    defaultBaseUrl: 'https://api.groq.com/openai/v1',
+    supportsCorsDirect: true,
+    supportsModelList: true,
+    defaultModels: [
+      { id: 'llama-3.3-70b-versatile', displayName: 'Llama 3.3 70B', supportsVision: false, supportsWebSearch: false },
+      { id: 'meta-llama/llama-4-scout-17b-16e-instruct', displayName: 'Llama 4 Scout (Vision)', supportsVision: true, supportsWebSearch: false },
+      { id: 'qwen-qwq-32b', displayName: 'Qwen QwQ 32B', supportsVision: false, supportsWebSearch: false },
+    ],
+    keyPlaceholder: 'gsk_…',
+  },
+  openai: {
+    kind: 'openai',
+    defaultLabel: 'OpenAI',
+    defaultBaseUrl: 'https://api.openai.com/v1',
+    supportsCorsDirect: true,
+    supportsModelList: true,
+    defaultModels: [
+      { id: 'gpt-4.1-mini', displayName: 'GPT-4.1 Mini', supportsVision: true, supportsWebSearch: false },
+      { id: 'gpt-4.1', displayName: 'GPT-4.1', supportsVision: true, supportsWebSearch: false },
+      { id: 'o4-mini', displayName: 'o4-mini', supportsVision: true, supportsWebSearch: false },
+    ],
+    keyPlaceholder: 'sk-proj-…',
+  },
+  anthropic: {
+    kind: 'anthropic',
+    defaultLabel: 'Anthropic (Claude)',
+    defaultBaseUrl: 'https://api.anthropic.com/v1',
+    supportsCorsDirect: false,
+    supportsModelList: true,
+    defaultModels: [
+      { id: 'claude-sonnet-4-20250514', displayName: 'Claude Sonnet 4', supportsVision: true, supportsWebSearch: false },
+      { id: 'claude-3-7-sonnet-20250219', displayName: 'Claude 3.7 Sonnet', supportsVision: true, supportsWebSearch: false },
+      { id: 'claude-3-5-haiku-20241022', displayName: 'Claude 3.5 Haiku', supportsVision: true, supportsWebSearch: false },
+    ],
+    keyPlaceholder: 'sk-ant-…',
+  },
+  deepseek: {
+    kind: 'deepseek',
+    defaultLabel: 'DeepSeek',
+    defaultBaseUrl: 'https://api.deepseek.com/v1',
+    supportsCorsDirect: false,
+    supportsModelList: true,
+    defaultModels: [
+      { id: 'deepseek-chat', displayName: 'DeepSeek Chat (V3)', supportsVision: false, supportsWebSearch: false },
+      { id: 'deepseek-reasoner', displayName: 'DeepSeek Reasoner (R1)', supportsVision: false, supportsWebSearch: false },
+    ],
+    keyPlaceholder: 'sk-…',
+  },
+  xai: {
+    kind: 'xai',
+    defaultLabel: 'xAI (Grok)',
+    defaultBaseUrl: 'https://api.x.ai/v1',
+    supportsCorsDirect: true,
+    supportsModelList: true,
+    defaultModels: [
+      { id: 'grok-3-mini', displayName: 'Grok 3 Mini', supportsVision: false, supportsWebSearch: false },
+      { id: 'grok-3', displayName: 'Grok 3', supportsVision: false, supportsWebSearch: false },
+      { id: 'grok-2-vision-1212', displayName: 'Grok 2 Vision', supportsVision: true, supportsWebSearch: false },
+    ],
+    keyPlaceholder: 'xai-…',
+  },
+  mistral: {
+    kind: 'mistral',
+    defaultLabel: 'Mistral',
+    defaultBaseUrl: 'https://api.mistral.ai/v1',
+    supportsCorsDirect: true,
+    supportsModelList: true,
+    defaultModels: [
+      { id: 'mistral-medium-latest', displayName: 'Mistral Medium', supportsVision: true, supportsWebSearch: false },
+      { id: 'mistral-small-latest', displayName: 'Mistral Small', supportsVision: true, supportsWebSearch: false },
+      { id: 'pixtral-large-latest', displayName: 'Pixtral Large (Vision)', supportsVision: true, supportsWebSearch: false },
+    ],
+    keyPlaceholder: 'mistral-…',
+  },
+  custom_openai: {
+    kind: 'custom_openai',
+    defaultLabel: 'Custom OpenAI-Compatible',
+    defaultBaseUrl: 'http://localhost:11434/v1',
+    supportsCorsDirect: false,
+    supportsModelList: true,
+    defaultModels: [
+      { id: 'llama3.2', displayName: 'llama3.2', supportsVision: false, supportsWebSearch: false, isCustom: true },
+    ],
+    keyPlaceholder: '(optional API key)',
+  },
+};
+
+export const BUILT_IN_EXTERNAL_TARGETS: readonly ExternalBridgeTarget[] = [
+  {
+    id: 'gemini_app',
+    label: 'Gemini App',
+    urlTemplate: 'https://gemini.google.com/app',
+    supportsUrlPrefill: false,
+    isBuiltIn: true,
+  },
+  {
+    id: 'chatgpt',
+    label: 'ChatGPT',
+    urlTemplate: 'https://chatgpt.com/?q={{prompt}}',
+    supportsUrlPrefill: true,
+    isBuiltIn: true,
+  },
+  {
+    id: 'claude',
+    label: 'Claude',
+    urlTemplate: 'https://claude.ai/new?q={{prompt}}',
+    supportsUrlPrefill: true,
+    isBuiltIn: true,
+  },
+  {
+    id: 'perplexity',
+    label: 'Perplexity',
+    urlTemplate: 'https://www.perplexity.ai/search?q={{prompt}}',
+    supportsUrlPrefill: true,
+    isBuiltIn: true,
+  },
+];
+
+export const DEFAULT_PROMPT_WRAPPER_TEMPLATE = [
+  '{{mode_block}}',
+  '{{formatting_block}}',
+  '### Highlighted Passage (Page {{page_number}} · {{topic}})',
+  '"""',
+  '{{highlight}}',
+  '"""',
+  '{{surrounding_block}}',
+  '### Request',
+  '{{question}}',
+].join('\n\n');
+
+export function getDefaultPromptWrapper(): PromptWrapperConfig {
+  return {
+    includeSurroundingContext: true,
+    includeActiveMode: true,
+    includeFormattingRules: true,
+    template: DEFAULT_PROMPT_WRAPPER_TEMPLATE,
+  };
+}
+
+export function getDefaultPipelineSettings(): PipelineSettings {
+  return {
+    streamingEnabled: true,
+    reasoningPreference: 'low_on_brief',
+    contextRadius: 'standard',
+    briefInstruction: BRIEF_MODE_DIRECTIVE,
+    globalSystemAddendum: '',
+    temperatureMode: 'default',
+    customTemperature: 0.3,
+    maxOutputTokens: null,
+  };
+}
+
+export function getDefaultFallbackSettings(): FallbackSettings {
+  return {
+    enabled: false,
+    chain: [],
+    triggers: {
+      http_503: true,
+      http_429: true,
+      http_5xx: true,
+      http_529: true,
+      timeout: true,
+      relay_offline: true,
+    },
+    primaryRetries: 1,
+    timeoutSeconds: 30,
+  };
+}
+
+export function getDefaultLimitsSettings(): LimitsSettings {
+  return {
+    showQuotaBadgesInPicker: true,
+    dailyResetTimezone: 'America/Los_Angeles',
+    referenceCaps: {},
+  };
+}
+
+export function getDefaultPcRelaySettings(): PcRelaySettings {
+  return {
+    enabled: false,
+    pairingToken: '',
+    defaultModelChoice: 'tab_default',
+    timeoutSeconds: 90,
+    queueMode: 'sequential',
+    pruneRetentionHours: 48,
+    wrapper: getDefaultPromptWrapper(),
+  };
+}
+
+export function getDefaultHighlightPalette(): HighlightPaletteSettings {
+  return {
+    colors: [
+      { name: 'Amber', semanticLabel: 'Key Fact', hex: '#d97706' },
+      { name: 'Sky Blue', semanticLabel: 'Mechanism', hex: '#0284c7' },
+      { name: 'Rose', semanticLabel: 'Side Effect', hex: '#db2777' },
+      { name: 'Emerald', semanticLabel: 'Exam Trap', hex: '#059669' },
+    ],
+    defaultColorIndex: 0,
+    nestedOpacity: 0.32,
+    borderContrast: 1,
+  };
+}
+
+export function getDefaultOcrSettings(): OcrSettings {
+  return {
+    autoOcrScannedPages: false,
+    languagePack: 'eng',
+    boxVisionTrigger: 'auto_sparse',
+  };
+}
+
+export function createDefaultGeminiProvider(
+  apiKey = '',
+  models: GeminiModelInfo[] = DEFAULT_MODELS
+): ProviderConfig {
+  return {
+    id: 'gemini-default',
+    kind: 'gemini',
+    label: 'Google Gemini',
+    apiKey: sanitizeApiKey(apiKey),
+    baseUrl: PROVIDER_CATALOG.gemini.defaultBaseUrl,
+    enabled: true,
+    models: models.length > 0 ? models : DEFAULT_MODELS,
+    customModelIds: [],
+    useProxy: false,
+    updatedAt: Date.now(),
+  };
+}
+
+export function makeApiAgentId(providerId: string, modelId: string): string {
+  return `api:${providerId}:${modelId.trim().replace(/^models\//, '')}`;
+}
+
+export function makeExternalAgentId(targetId: string): string {
+  return `external:${targetId}`;
+}
+
+export const PC_RELAY_AGENT_ID = 'relay:gemini_web';
+
+export function parseAgentId(agentId: string):
+  | { category: 'api'; providerId: string; modelId: string }
+  | { category: 'external'; targetId: string }
+  | { category: 'relay'; targetId: 'gemini_web' }
+  | null {
+  if (!agentId || typeof agentId !== 'string') return null;
+  if (agentId === PC_RELAY_AGENT_ID) {
+    return { category: 'relay', targetId: 'gemini_web' };
+  }
+  if (agentId.startsWith('external:')) {
+    return { category: 'external', targetId: agentId.slice('external:'.length) };
+  }
+  if (agentId.startsWith('api:')) {
+    const rest = agentId.slice('api:'.length);
+    const colonIdx = rest.indexOf(':');
+    if (colonIdx === -1) return null;
+    const providerId = rest.slice(0, colonIdx);
+    const modelId = rest.slice(colonIdx + 1);
+    if (!providerId || !modelId) return null;
+    return { category: 'api', providerId, modelId };
+  }
+  return null;
+}
+
+export function getDefaultPreferences(
+  legacyApiKey = '',
+  legacyModel = 'gemini-2.5-flash',
+  legacyModels: GeminiModelInfo[] = DEFAULT_MODELS
+): PreferencesConfig {
+  const cleanModel = legacyModel.trim().replace(/^models\//, '') || 'gemini-2.5-flash';
+  const defaultAgentId = makeApiAgentId('gemini-default', cleanModel);
+  return {
+    providers: [createDefaultGeminiProvider(legacyApiKey, legacyModels)],
+    activeAgentId: defaultAgentId,
+    visionAgentId: defaultAgentId,
+    syncApiKeysToCloud: false,
+    pipeline: getDefaultPipelineSettings(),
+    limits: getDefaultLimitsSettings(),
+    fallback: getDefaultFallbackSettings(),
+    pcRelay: getDefaultPcRelaySettings(),
+    externalBridge: {
+      visibility: 'always',
+      splitViewMode: false,
+      defaultSourceLabel: 'Gemini App',
+      customTargets: [],
+      wrapper: getDefaultPromptWrapper(),
+    },
+    replySelectionAction: 'both',
+    defaultSideQuestionLayout: 'docked',
+    newReplyScrollBehavior: 'preserve_pill',
+    showStickyAddressingHeaders: true,
+    footerShowMode: true,
+    footerShowModel: true,
+    footerShowTimestamp: true,
+    footerShowBrief: true,
+    presetDrawerBehavior: 'auto_collapse',
+    defaultWebSearch: false,
+    chatDensity: 'standard',
+    completionToast: true,
+    completionChime: false,
+    palette: getDefaultHighlightPalette(),
+    pdfReadingFilter: 'original',
+    defaultSplitWidth: 460,
+    sidebarPosition: 'right',
+    defaultZoomMode: 'fit_width',
+    modePersistence: 'per_pdf',
+    toolbarVisibility: {
+      showExportImport: true,
+      showTopicPill: true,
+      showZoomControls: true,
+      showHighlightsToggle: true,
+    },
+    showThreadBadges: true,
+    badgePlacement: 'margin_gutter',
+    badgeSize: 'compact',
+    badgeStyle: 'count',
+    badgeConnector: 'hover_tap',
+    defaultSelectionTool: 'text',
+    swipeSnapSensitivity: 'medium',
+    tableColumnContainment: true,
+    normalizeSelectionSpaces: true,
+    autoOpenSidebarOnHighlight: true,
+    ocr: getDefaultOcrSettings(),
+    updatedAt: 0,
+  };
+}
 
 export function getDefaultSettings(): AppSettings {
   const prefersDark =
@@ -41,6 +425,7 @@ export function getDefaultSettings(): AppSettings {
     theme: prefersDark ? 'dark' : 'light',
     autoSendOnNewHighlight: 'off',
     swipeInputMode: 'touch-and-pen',
+    preferences: getDefaultPreferences(),
   };
 }
 
@@ -52,6 +437,239 @@ export function sanitizeApiKey(raw: string): string {
   return raw.trim().replace(/[^\x21-\x7E]/g, '');
 }
 
+export function inferModelCapabilities(
+  kind: ProviderKind,
+  modelId: string
+): { supportsVision: boolean; supportsWebSearch: boolean } {
+  const lower = modelId.toLowerCase();
+  if (kind === 'gemini') {
+    return {
+      supportsVision: true,
+      supportsWebSearch: true,
+    };
+  }
+  const supportsVision =
+    /vision|4o|4\.1|o4|o3|claude-3|claude-4|claude-sonnet|claude-opus|claude-haiku|gemini|pixtral|llava|llama-4|qwen.*vl|mistral-medium|mistral-small/i.test(
+      lower
+    );
+  const supportsWebSearch =
+    kind === 'openrouter' ||
+    (kind === 'xai' && lower.includes('grok')) ||
+    lower.includes(':online') ||
+    lower.includes('search');
+  return { supportsVision, supportsWebSearch };
+}
+
+/**
+ * Builds the flat unified list of enabled agents across Direct APIs, External Bridge, and PC Relay.
+ */
+export function buildUnifiedAgentOptions(settings: AppSettings): UnifiedAgentOption[] {
+  const options: UnifiedAgentOption[] = [];
+  const prefs = settings.preferences;
+
+  for (const prov of prefs.providers) {
+    if (!prov.enabled) continue;
+    const seen = new Set<string>();
+    const allModels: GeminiModelInfo[] = [...prov.models];
+    for (const cid of prov.customModelIds ?? []) {
+      const clean = cid.trim();
+      if (clean && !allModels.some((m) => m.id === clean)) {
+        const caps = inferModelCapabilities(prov.kind, clean);
+        allModels.push({
+          id: clean,
+          displayName: clean,
+          isCustom: true,
+          ...caps,
+        });
+      }
+    }
+    // Include legacy manualModelOverride on default Gemini provider if populated
+    if (prov.id === 'gemini-default' && settings.manualModelOverride.trim()) {
+      const ov = settings.manualModelOverride.trim().replace(/^models\//, '');
+      if (!allModels.some((m) => m.id === ov)) {
+        allModels.unshift({
+          id: ov,
+          displayName: `${ov} (Override)`,
+          supportsVision: true,
+          supportsWebSearch: true,
+          isCustom: true,
+        });
+      }
+    }
+
+    for (const m of allModels) {
+      const cleanId = m.id.trim().replace(/^models\//, '');
+      if (!cleanId || seen.has(cleanId)) continue;
+      seen.add(cleanId);
+      const inferred = inferModelCapabilities(prov.kind, cleanId);
+      options.push({
+        agentId: makeApiAgentId(prov.id, cleanId),
+        category: 'api',
+        providerId: prov.id,
+        providerKind: prov.kind,
+        providerLabel: prov.label || PROVIDER_CATALOG[prov.kind].defaultLabel,
+        modelId: cleanId,
+        displayName: m.displayName || cleanId,
+        supportsVision: m.supportsVision ?? inferred.supportsVision,
+        supportsWebSearch: m.supportsWebSearch ?? inferred.supportsWebSearch,
+      });
+    }
+  }
+
+  if (prefs.pcRelay.enabled) {
+    options.push({
+      agentId: PC_RELAY_AGENT_ID,
+      category: 'relay',
+      providerId: 'pc_relay',
+      providerLabel: 'PC Remote Relay',
+      modelId: prefs.pcRelay.defaultModelChoice,
+      displayName: 'PC Relay · Gemini Web',
+      supportsVision: false,
+      supportsWebSearch: true,
+    });
+  }
+
+  if (prefs.externalBridge.visibility === 'always') {
+    const targets = [...BUILT_IN_EXTERNAL_TARGETS, ...(prefs.externalBridge.customTargets ?? [])];
+    for (const t of targets) {
+      options.push({
+        agentId: makeExternalAgentId(t.id),
+        category: 'external',
+        providerId: 'external_bridge',
+        providerLabel: 'External Bridge',
+        modelId: t.id,
+        displayName: t.label,
+        supportsVision: false,
+        supportsWebSearch: true,
+      });
+    }
+  }
+
+  return options;
+}
+
+export function getAllExternalTargets(prefs: PreferencesConfig): ExternalBridgeTarget[] {
+  return [...BUILT_IN_EXTERNAL_TARGETS, ...(prefs.externalBridge.customTargets ?? [])];
+}
+
+export function mergePreferencesWithDefaults(
+  raw: Partial<PreferencesConfig> | undefined,
+  legacyApiKey: string,
+  legacyModel: string,
+  legacyModels: GeminiModelInfo[]
+): PreferencesConfig {
+  const def = getDefaultPreferences(legacyApiKey, legacyModel, legacyModels);
+  if (!raw || typeof raw !== 'object') return def;
+
+  let providers: ProviderConfig[] =
+    Array.isArray(raw.providers) && raw.providers.length > 0
+      ? raw.providers.map((p) => ({
+          ...p,
+          apiKey: sanitizeApiKey(p.apiKey || ''),
+          models: Array.isArray(p.models) && p.models.length > 0
+            ? p.models
+            : PROVIDER_CATALOG[p.kind]?.defaultModels ?? [],
+          customModelIds: Array.isArray(p.customModelIds) ? p.customModelIds : [],
+          enabled: p.enabled !== false,
+          updatedAt: typeof p.updatedAt === 'number' ? p.updatedAt : Date.now(),
+        }))
+      : def.providers;
+
+  // Keep legacy default Gemini provider synced if user only had legacy apiKey
+  const defaultGemini = providers.find((p) => p.id === 'gemini-default');
+  if (defaultGemini && !defaultGemini.apiKey && legacyApiKey) {
+    providers = providers.map((p) =>
+      p.id === 'gemini-default' ? { ...p, apiKey: sanitizeApiKey(legacyApiKey) } : p
+    );
+  }
+
+  const pipeline: PipelineSettings = {
+    ...def.pipeline,
+    ...(raw.pipeline ?? {}),
+  };
+
+  const fallback: FallbackSettings = {
+    ...def.fallback,
+    ...(raw.fallback ?? {}),
+    triggers: {
+      ...def.fallback.triggers,
+      ...(raw.fallback?.triggers ?? {}),
+    },
+    chain: Array.isArray(raw.fallback?.chain) ? raw.fallback.chain : def.fallback.chain,
+  };
+
+  const limits: LimitsSettings = {
+    ...def.limits,
+    ...(raw.limits ?? {}),
+    referenceCaps: {
+      ...(raw.limits?.referenceCaps ?? {}),
+    },
+  };
+
+  const pcRelay: PcRelaySettings = {
+    ...def.pcRelay,
+    ...(raw.pcRelay ?? {}),
+    wrapper: {
+      ...def.pcRelay.wrapper,
+      ...(raw.pcRelay?.wrapper ?? {}),
+    },
+  };
+
+  const externalBridge = {
+    ...def.externalBridge,
+    ...(raw.externalBridge ?? {}),
+    customTargets: Array.isArray(raw.externalBridge?.customTargets)
+      ? raw.externalBridge.customTargets
+      : [],
+    wrapper: {
+      ...def.externalBridge.wrapper,
+      ...(raw.externalBridge?.wrapper ?? {}),
+    },
+  };
+
+  const palette: HighlightPaletteSettings = {
+    ...def.palette,
+    ...(raw.palette ?? {}),
+    colors:
+      Array.isArray(raw.palette?.colors) && raw.palette.colors.length >= 4
+        ? raw.palette.colors
+        : def.palette.colors,
+  };
+
+  const toolbarVisibility = {
+    ...def.toolbarVisibility,
+    ...(raw.toolbarVisibility ?? {}),
+  };
+
+  const ocr: OcrSettings = {
+    ...def.ocr,
+    ...(raw.ocr ?? {}),
+  };
+
+  return {
+    ...def,
+    ...raw,
+    providers,
+    activeAgentId:
+      typeof raw.activeAgentId === 'string' && raw.activeAgentId.trim()
+        ? raw.activeAgentId.trim()
+        : def.activeAgentId,
+    visionAgentId:
+      typeof raw.visionAgentId === 'string' && raw.visionAgentId.trim()
+        ? raw.visionAgentId.trim()
+        : def.visionAgentId,
+    pipeline,
+    limits,
+    fallback,
+    pcRelay,
+    externalBridge,
+    palette,
+    toolbarVisibility,
+    ocr,
+    updatedAt: typeof raw.updatedAt === 'number' ? raw.updatedAt : def.updatedAt,
+  };
+}
+
 export function loadSettings(): AppSettings {
   const defaults = getDefaultSettings();
   try {
@@ -59,27 +677,41 @@ export function loadSettings(): AppSettings {
     if (!raw) return defaults;
     const parsed = JSON.parse(raw) as Partial<AppSettings>;
     const validAutoSend =
-      parsed.autoSendOnNewHighlight === 'off' ||
-      parsed.autoSendOnNewHighlight === 'general_elaboration' ||
-      parsed.autoSendOnNewHighlight === 'auto_decide'
-        ? parsed.autoSendOnNewHighlight
+      typeof parsed.autoSendOnNewHighlight === 'string' && parsed.autoSendOnNewHighlight.trim()
+        ? parsed.autoSendOnNewHighlight.trim()
         : defaults.autoSendOnNewHighlight;
     const validSwipeInput =
       parsed.swipeInputMode === 'touch-and-pen' || parsed.swipeInputMode === 'pen-only'
         ? parsed.swipeInputMode
         : defaults.swipeInputMode;
+
+    const apiKey = typeof parsed.apiKey === 'string' ? sanitizeApiKey(parsed.apiKey) : defaults.apiKey;
+    const selectedModel =
+      typeof parsed.selectedModel === 'string' && parsed.selectedModel.trim()
+        ? parsed.selectedModel.trim()
+        : defaults.selectedModel;
+    const availableModels =
+      Array.isArray(parsed.availableModels) && parsed.availableModels.length > 0
+        ? parsed.availableModels
+        : defaults.availableModels;
+
+    const preferences = mergePreferencesWithDefaults(
+      parsed.preferences,
+      apiKey,
+      selectedModel,
+      availableModels
+    );
+
+    // Sync legacy apiKey from gemini-default provider if present
+    const defaultGemini = preferences.providers.find((p) => p.id === 'gemini-default');
+    const syncedApiKey = defaultGemini?.apiKey || apiKey;
+
     return {
-      apiKey: typeof parsed.apiKey === 'string' ? sanitizeApiKey(parsed.apiKey) : defaults.apiKey,
-      selectedModel:
-        typeof parsed.selectedModel === 'string' && parsed.selectedModel.trim()
-          ? parsed.selectedModel.trim()
-          : defaults.selectedModel,
+      apiKey: syncedApiKey,
+      selectedModel,
       manualModelOverride:
         typeof parsed.manualModelOverride === 'string' ? parsed.manualModelOverride.trim() : '',
-      availableModels:
-        Array.isArray(parsed.availableModels) && parsed.availableModels.length > 0
-          ? parsed.availableModels
-          : defaults.availableModels,
+      availableModels,
       systemPrompt:
         typeof parsed.systemPrompt === 'string' && parsed.systemPrompt.trim()
           ? parsed.systemPrompt
@@ -92,6 +724,7 @@ export function loadSettings(): AppSettings {
       theme: parsed.theme === 'dark' || parsed.theme === 'light' ? parsed.theme : defaults.theme,
       autoSendOnNewHighlight: validAutoSend,
       swipeInputMode: validSwipeInput,
+      preferences,
     };
   } catch {
     return defaults;
@@ -100,13 +733,26 @@ export function loadSettings(): AppSettings {
 
 export function saveSettings(settings: AppSettings): void {
   try {
+    // Keep gemini-default provider and legacy top-level fields in sync
+    const defaultGemini = settings.preferences.providers.find((p) => p.id === 'gemini-default');
+    const sanitizedKey = sanitizeApiKey(defaultGemini?.apiKey ?? settings.apiKey);
+
+    const sanitizedProviders = settings.preferences.providers.map((p) => ({
+      ...p,
+      apiKey: sanitizeApiKey(p.apiKey),
+    }));
+
     const sanitized: AppSettings = {
       ...settings,
-      apiKey: sanitizeApiKey(settings.apiKey),
+      apiKey: sanitizedKey,
       selectedModel: settings.selectedModel.trim() || 'gemini-2.5-flash',
       manualModelOverride: settings.manualModelOverride.trim(),
       activeModeId: settings.activeModeId.trim() || DEFAULT_MODE_ID,
       briefMode: Boolean(settings.briefMode),
+      preferences: {
+        ...settings.preferences,
+        providers: sanitizedProviders,
+      },
     };
     localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(sanitized));
   } catch {
@@ -119,7 +765,48 @@ export function getActiveModelId(settings: AppSettings): string {
   if (override) {
     return override.replace(/^models\//, '');
   }
+  const parsed = parseAgentId(settings.preferences.activeAgentId);
+  if (parsed?.category === 'api') {
+    return parsed.modelId;
+  }
+  if (parsed?.category === 'relay') {
+    return `PC Relay (${settings.preferences.pcRelay.defaultModelChoice})`;
+  }
+  if (parsed?.category === 'external') {
+    const target = getAllExternalTargets(settings.preferences).find((t) => t.id === parsed.targetId);
+    return target?.label || parsed.targetId;
+  }
   return (settings.selectedModel || 'gemini-2.5-flash').replace(/^models\//, '');
+}
+
+export function getActiveAgentId(settings: AppSettings): string {
+  if (settings.manualModelOverride.trim()) {
+    return makeApiAgentId('gemini-default', settings.manualModelOverride.trim());
+  }
+  return (
+    settings.preferences.activeAgentId ||
+    makeApiAgentId('gemini-default', settings.selectedModel || 'gemini-2.5-flash')
+  );
+}
+
+export function hasAnyConfiguredApiKey(settings: AppSettings): boolean {
+  if (settings.apiKey.trim()) return true;
+  return settings.preferences.providers.some(
+    (p) => p.enabled && (p.apiKey.trim().length > 0 || p.kind === 'custom_openai')
+  );
+}
+
+/**
+ * Strips API keys from preferences for safe export or default cloud sync unless opted in.
+ */
+export function stripSecretsFromPreferences(prefs: PreferencesConfig): PreferencesConfig {
+  return {
+    ...prefs,
+    providers: prefs.providers.map((p) => ({
+      ...p,
+      apiKey: '',
+    })),
+  };
 }
 
 /**

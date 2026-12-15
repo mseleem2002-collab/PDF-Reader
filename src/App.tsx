@@ -1,9 +1,11 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { User } from '@supabase/supabase-js';
 import {
   AlertTriangle,
+  ArrowUpLeft,
   BookMarked,
   BookOpen,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
   Cloud,
@@ -17,13 +19,18 @@ import {
   Maximize2,
   MessageSquareText,
   Moon,
+  MoreHorizontal,
   Pencil,
   PenTool,
   Pin,
+  Radio,
   RotateCcw,
+  ScanText,
   Settings,
+  Sparkles,
   SquareDashedMousePointer,
   Sun,
+  Trash2,
   Type,
   Upload,
   X,
@@ -34,21 +41,32 @@ import { ChatPopup } from './components/ChatPopup';
 import { CloudSyncModal } from './components/CloudSyncModal';
 import { LibraryModal, SavedPdfList } from './components/LibraryModal';
 import { ModesManagerModal } from './components/ModesManager';
-import type { AnchorBox } from './components/PdfPage';
+import type {
+  AnchorBox,
+  PageBadgePreferences,
+  PageSelectionPreferences,
+} from './components/PdfPage';
 import { PdfViewer, type PdfViewerHandle } from './components/PdfViewer';
+import type { PreferencesSectionId } from './components/PreferencesHub';
 import { SettingsModal } from './components/SettingsModal';
 import { ThreadsSidebar } from './components/ThreadsSidebar';
+import { AiPipelineError, dispatchAiPipeline, runVisionOcrRequest } from './lib/aiPipeline';
 import {
   deletePdfInCloud,
   getCurrentCloudUser,
   performFullCloudSync,
   pushPdfReadingStateToCloud,
   pushPdfToCloud,
+  pushPreferencesToCloud,
+  pushPresetToCloud,
+  pushSideQuestionToCloud,
   pushStudyModeToCloud,
   pushThreadToCloud,
   signInWithEmail,
   signOutCloud,
   signUpWithEmail,
+  softDeletePresetInCloud,
+  softDeleteSideQuestionInCloud,
   softDeleteStudyModeInCloud,
   softDeleteThreadInCloud,
   subscribeToCloudAuth,
@@ -65,32 +83,65 @@ import {
   type PdfContextCache,
 } from './lib/context';
 import {
+  clearBuiltInPresetOverrides,
+  deleteSideQuestion as dbDeleteSideQuestion,
   deleteStoredPdf,
+  deleteStoredPreset,
   deleteStoredStudyMode,
   deleteThread as dbDeleteThread,
   exportAllThreadsJson,
   getAllStoredModes,
+  getAllStoredPresets,
   getLastOpenedPdfFingerprint,
+  getSideQuestion as dbGetSideQuestion,
+  getSideQuestionsForThread,
   getStoredPdf,
   getThread as dbGetThread,
   getThreadsForPdf,
   importAndMergeThreads,
   listSavedPdfs,
+  saveAllStoredPresets,
   savePdfRecord,
+  saveSideQuestion as dbSaveSideQuestion,
+  saveStoredPreset,
   saveStudyMode,
   saveThread as dbSaveThread,
   setLastOpenedPdfFingerprint,
   updatePdfReadingState,
 } from './lib/db';
+import {
+  compileWrappedPrompt,
+  findExternalTargetById,
+  hashPromptText,
+  launchExternalBridgeTarget,
+  playSoftCompletionChime,
+} from './lib/externalBridge';
 import { computePdfFingerprint } from './lib/fingerprint';
-import { GeminiApiError, sendHighlightMessage } from './lib/gemini';
-import { computeHierarchyForAllPages, getDepthColorToken } from './lib/hierarchy';
+import {
+  computeHierarchyForAllPages,
+  getDepthColorToken,
+  setActiveHighlightPalette,
+} from './lib/hierarchy';
 import {
   DEFAULT_MODE_ID,
   findActiveMode,
   getBuiltInModeDefault,
   resolveOrderedModes,
 } from './lib/modes';
+import {
+  clearAllCachedOcrForPdf,
+  enhancePageTextWithVision,
+  getIndexedOcrPagesForPdf,
+  loadAllCachedOcrForPdf,
+  removeCachedOcrPage,
+  runTesseractOcrOnPage,
+  SCANNED_PAGE_CHAR_THRESHOLD,
+} from './lib/ocr';
+import {
+  executePcRelayJob,
+  pruneOldBridgeJobs,
+  subscribeRelayPresence,
+} from './lib/pcRelay';
 import {
   generateId,
   loadPdfDocument,
@@ -99,14 +150,23 @@ import {
 } from './lib/pdf';
 import {
   formatUserMessagePreview,
+  getBuiltInPresetDefault,
   getPresetLabels,
   MAX_PRESETS_PER_MESSAGE,
+  resolveOrderedPresets,
+  setActivePresetsRegistry,
   sortPresetsChronologically,
+  type QuestionPreset,
 } from './lib/presets';
 import {
-  getActiveModelId,
+  buildUnifiedAgentOptions,
+  getActiveAgentId,
   getSavedModeForPdf,
+  hasAnyConfiguredApiKey,
   loadSettings,
+  makeApiAgentId,
+  mergePreferencesWithDefaults,
+  parseAgentId,
   saveSettings,
   setSavedModeForPdf,
 } from './lib/settings';
@@ -119,15 +179,24 @@ import type {
   ImportSummary,
   NormalizedRect,
   OutlineEntry,
+  PreferencesConfig,
+  RelayPresenceStatus,
   SavedPdfSummary,
   SelectionMode,
   SendMessageOptions,
+  SideQuestionThread,
+  StoredOcrPage,
+  StoredPresetConfig,
   StudyMode,
   SwipeInputMode,
   ThreadContextSnapshot,
   ThreadRequestState,
   TopicSource,
 } from './types';
+
+const LazyPresetManagerModal = React.lazy(() =>
+  import('./components/PresetManager').then((m) => ({ default: m.PresetManagerModal }))
+);
 
 const MIN_SCALE = 0.5;
 const MAX_SCALE = 3.0;
@@ -148,6 +217,14 @@ interface AppToast {
   actionLabel?: string;
   onAction?: () => void;
   position?: 'top' | 'bottom';
+}
+
+interface OcrJobState {
+  active: boolean;
+  label: string;
+  progress: number;
+  currentPage: number;
+  totalPages: number;
 }
 
 const CHAT_LAYOUT_STORAGE_KEY = 'marginmd_chat_layout_v1';
@@ -198,7 +275,9 @@ export function App() {
   const [manualScale, setManualScale] = useState(1.2);
   const [fitWidthMode, setFitWidthMode] = useState(true);
   const [containerWidth, setContainerWidth] = useState(900);
-  const [selectionMode, setSelectionMode] = useState<SelectionMode>('text');
+  const [selectionMode, setSelectionMode] = useState<SelectionMode>(
+    () => loadSettings().preferences.defaultSelectionTool
+  );
 
   const [threads, setThreads] = useState<HighlightThread[]>([]);
   const [activeThreadId, setActiveThreadId] = useState<string | null>(null);
@@ -210,13 +289,44 @@ export function App() {
   );
   const [isSidebarOpen, setIsSidebarOpen] = useState(false);
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
+  const [settingsInitialSection, setSettingsInitialSection] =
+    useState<PreferencesSectionId>('apis');
   const [isModesManagerOpen, setIsModesManagerOpen] = useState(false);
+  const [isPresetManagerOpen, setIsPresetManagerOpen] = useState(false);
   const [hideAllHighlights, setHideAllHighlights] = useState(false);
+  const [isEyeMenuOpen, setIsEyeMenuOpen] = useState(false);
+  const [isToolsMenuOpen, setIsToolsMenuOpen] = useState(false);
   const [storedModes, setStoredModes] = useState<StudyMode[]>([]);
+  const [storedPresets, setStoredPresets] = useState<StoredPresetConfig[]>([]);
   const [toast, setToast] = useState<AppToast | null>(null);
   const [isCompactToolbar, setIsCompactToolbar] = useState<boolean>(() =>
     typeof window !== 'undefined' ? window.innerWidth < 1480 : false
   );
+
+  // Side-questions linked to active thread (strictly isolated from main threads list)
+  const [activeSideQuestions, setActiveSideQuestions] = useState<SideQuestionThread[]>([]);
+  const [sqRequestStates, setSqRequestStates] = useState<Record<string, ThreadRequestState>>({});
+
+  // PDF quote-jump return offset
+  const [pdfReturnScrollTop, setPdfReturnScrollTop] = useState<number | null>(null);
+
+  // Hybrid OCR state (zero overhead on readable PDFs)
+  const [ocrPagesMap, setOcrPagesMap] = useState<Map<number, StoredOcrPage>>(() => new Map());
+  const [disabledOcrPages, setDisabledOcrPages] = useState<Set<number>>(() => new Set());
+  const [scannedPages, setScannedPages] = useState<Set<number>>(() => new Set());
+  const [isOcrMenuOpen, setIsOcrMenuOpen] = useState(false);
+  const [isOcrRangeModalOpen, setIsOcrRangeModalOpen] = useState(false);
+  const [ocrRangeForced, setOcrRangeForced] = useState(false);
+  const [ocrRangeFrom, setOcrRangeFrom] = useState('1');
+  const [ocrRangeTo, setOcrRangeTo] = useState('1');
+  const [ocrJob, setOcrJob] = useState<OcrJobState | null>(null);
+  const [boxVisionBusyId, setBoxVisionBusyId] = useState<string | null>(null);
+  const ocrCancelRef = useRef(false);
+  const ocrAutoTriggeredRef = useRef<Set<number>>(new Set());
+
+  // PC Remote Relay live Presence (inert when pcRelay.enabled is false)
+  const [relayPresence, setRelayPresence] = useState<RelayPresenceStatus>('offline');
+  const relayPresenceRef = useRef<RelayPresenceStatus>('offline');
 
   const modes = useMemo(() => resolveOrderedModes(storedModes), [storedModes]);
   const activeMode = useMemo(
@@ -224,12 +334,25 @@ export function App() {
     [modes, settings.activeModeId]
   );
 
-  // Global background AI request queue & unread notifications (survives popup close/page navigation)
+  const presets = useMemo(() => {
+    const resolved = resolveOrderedPresets(storedPresets);
+    setActivePresetsRegistry(resolved);
+    return resolved;
+  }, [storedPresets]);
+
+  const agentOptions = useMemo(() => buildUnifiedAgentOptions(settings), [settings]);
+
+  // Keep dynamic highlight palette synced before computing hierarchy
+  const paletteVersionKey = JSON.stringify(settings.preferences.palette);
+  useMemo(() => {
+    setActiveHighlightPalette(settings.preferences.palette);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [paletteVersionKey]);
+
   const [requestStates, setRequestStates] = useState<Record<string, ThreadRequestState>>({});
   const [unreadThreadIds, setUnreadThreadIds] = useState<Set<string>>(() => new Set());
   const [isPendingPopoverOpen, setIsPendingPopoverOpen] = useState(false);
 
-  // Supabase Cloud Sync state (optional; always surfaces UI even if env vars are missing)
   const supabaseConfig = useMemo(() => getSupabaseConfigStatus(), []);
   const [cloudUser, setCloudUser] = useState<User | null>(null);
   const [isCloudAuthLoading, setIsCloudAuthLoading] = useState<boolean>(
@@ -247,12 +370,16 @@ export function App() {
   const pdfOutlineRef = useRef<OutlineEntry[]>([]);
   const pdfContextCacheRef = useRef<PdfContextCache>(createPdfContextCache());
   const toastTimerRef = useRef<number | null>(null);
+  const pdfReturnTimerRef = useRef<number | null>(null);
   const activeLoadingTaskRef = useRef<ReturnType<typeof pdfjsLib.getDocument> | null>(null);
   const activeControllersRef = useRef<Map<string, AbortController>>(new Map());
   const deletedThreadIdsRef = useRef<Set<string>>(new Set());
   const threadsRef = useRef<HighlightThread[]>(threads);
   const activeThreadIdRef = useRef<string | null>(activeThreadId);
   const pdfStateRef = useRef<LoadedPdfState | null>(pdfState);
+  const settingsRef = useRef<AppSettings>(settings);
+  const ocrPagesMapRef = useRef<Map<number, StoredOcrPage>>(ocrPagesMap);
+  const activeSideQuestionsRef = useRef<SideQuestionThread[]>(activeSideQuestions);
 
   useEffect(() => {
     threadsRef.current = threads;
@@ -265,6 +392,61 @@ export function App() {
   useEffect(() => {
     pdfStateRef.current = pdfState;
   }, [pdfState]);
+
+  useEffect(() => {
+    settingsRef.current = settings;
+  }, [settings]);
+
+  useEffect(() => {
+    ocrPagesMapRef.current = ocrPagesMap;
+  }, [ocrPagesMap]);
+
+  useEffect(() => {
+    activeSideQuestionsRef.current = activeSideQuestions;
+  }, [activeSideQuestions]);
+
+  // Effective OCR map excluding pages where user toggled back to native text
+  const activeOcrPagesMap = useMemo(() => {
+    if (ocrPagesMap.size === 0) return ocrPagesMap;
+    if (disabledOcrPages.size === 0) return ocrPagesMap;
+    const filtered = new Map<number, StoredOcrPage>();
+    for (const [p, rec] of ocrPagesMap.entries()) {
+      if (!disabledOcrPages.has(p)) filtered.set(p, rec);
+    }
+    return filtered;
+  }, [ocrPagesMap, disabledOcrPages]);
+
+  const ocrTextByPage = useMemo(() => {
+    const map = new Map<number, string>();
+    for (const [p, rec] of activeOcrPagesMap.entries()) {
+      if (rec.text.trim()) map.set(p, rec.text);
+    }
+    return map;
+  }, [activeOcrPagesMap]);
+
+  // Subscribe to PC Remote Relay Presence ONLY when enabled (zero overhead when OFF)
+  const relayEnabled = settings.preferences.pcRelay.enabled;
+  const relayPairingToken = settings.preferences.pcRelay.pairingToken;
+  const relayPruneRetentionHours = settings.preferences.pcRelay.pruneRetentionHours;
+
+  useEffect(() => {
+    if (!relayEnabled) {
+      relayPresenceRef.current = 'offline';
+      setRelayPresence('offline');
+      return;
+    }
+    if (relayPairingToken.trim()) {
+      void pruneOldBridgeJobs(relayPairingToken, relayPruneRetentionHours);
+    }
+    return subscribeRelayPresence({
+      enabled: relayEnabled,
+      pairingToken: relayPairingToken,
+      onStatusChange: (status) => {
+        relayPresenceRef.current = status;
+        setRelayPresence(status);
+      },
+    });
+  }, [relayEnabled, relayPairingToken, relayPruneRetentionHours]);
 
   const pendingThreadIds = useMemo(() => {
     const set = new Set<string>();
@@ -282,7 +464,6 @@ export function App() {
     [requestStates]
   );
 
-  // Tab-close guard: only warn while at least one background Gemini request is actively pending
   useEffect(() => {
     if (pendingThreadIds.size === 0) return;
     const handleBeforeUnload = (e: BeforeUnloadEvent) => {
@@ -293,7 +474,6 @@ export function App() {
     return () => window.removeEventListener('beforeunload', handleBeforeUnload);
   }, [pendingThreadIds.size]);
 
-  // Move Topic pill & Swipe input toggle into a dedicated full-width sub-bar below 1480px (iPad / tablet / compact desktop)
   useEffect(() => {
     const mq =
       typeof window.matchMedia === 'function' ? window.matchMedia('(max-width: 1479px)') : null;
@@ -338,7 +518,7 @@ export function App() {
       const list = await listSavedPdfs();
       setSavedPdfs(list);
     } catch {
-      // Ignore transient IndexedDB read errors
+      // ignore
     }
   }, []);
 
@@ -347,33 +527,60 @@ export function App() {
       const stored = await getAllStoredModes();
       setStoredModes(stored);
     } catch {
-      // Ignore transient IndexedDB read errors
+      // ignore
     }
   }, []);
 
-  // Hydrate custom/edited Modes from IndexedDB on mount
+  const refreshPresets = useCallback(async () => {
+    try {
+      const stored = await getAllStoredPresets();
+      setStoredPresets(stored);
+    } catch {
+      // ignore
+    }
+  }, []);
+
   useEffect(() => {
     let cancelled = false;
-    void getAllStoredModes()
-      .then((stored) => {
-        if (!cancelled) setStoredModes(stored);
+    void Promise.all([getAllStoredModes(), getAllStoredPresets()])
+      .then(([m, p]) => {
+        if (!cancelled) {
+          setStoredModes(m);
+          setStoredPresets(p);
+        }
       })
-      .catch(() => {
-        // Ignore transient IndexedDB read errors
-      });
+      .catch(() => {});
     return () => {
       cancelled = true;
     };
   }, []);
 
+  // Load side-questions for active thread whenever activeThreadId changes
+  useEffect(() => {
+    if (!activeThreadId) {
+      setActiveSideQuestions([]);
+      return;
+    }
+    let cancelled = false;
+    void getSideQuestionsForThread(activeThreadId)
+      .then((list) => {
+        if (!cancelled) setActiveSideQuestions(list);
+      })
+      .catch(() => {
+        if (!cancelled) setActiveSideQuestions([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeThreadId]);
+
   const handleSelectMode = useCallback((modeId: string) => {
-    // Switching Mode NEVER touches selectedModel or manualModelOverride
     setSettings((prev) => ({
       ...prev,
       activeModeId: modeId,
     }));
     const activePdf = pdfStateRef.current;
-    if (activePdf) {
+    if (activePdf && settingsRef.current.preferences.modePersistence === 'per_pdf') {
       setSavedModeForPdf(activePdf.fingerprint, modeId);
       void updatePdfReadingState(activePdf.fingerprint, { lastModeId: modeId });
     }
@@ -455,12 +662,122 @@ export function App() {
     [refreshModes, showToast]
   );
 
+  // Preset Manager handlers (persisted in IndexedDB + Supabase sync)
+  const handleSavePreset = useCallback(
+    async (preset: StoredPresetConfig) => {
+      await saveStoredPreset(preset);
+      void pushPresetToCloud(preset);
+      await refreshPresets();
+      showToast(`Saved preset "${preset.label}".`);
+    },
+    [refreshPresets, showToast]
+  );
+
+  const handleReorderPresets = useCallback(
+    async (ordered: QuestionPreset[]) => {
+      const now = Date.now();
+      const records: StoredPresetConfig[] = ordered.map((p, idx) => ({
+        id: p.id,
+        label: p.label,
+        heading: p.heading || p.label,
+        highlightInstruction: p.highlightInstruction,
+        quoteInstruction: p.quoteInstruction,
+        isBuiltIn: Boolean(p.isBuiltIn),
+        isAuto: p.isAuto,
+        isDiagram: p.isDiagram,
+        hidden: Boolean(p.hidden),
+        order: idx,
+        overrideAgentId: p.overrideAgentId ?? null,
+        overrideBrief: p.overrideBrief ?? 'current',
+        overrideWebSearch: p.overrideWebSearch ?? 'current',
+        updatedAt: now,
+        deletedAt: null,
+      }));
+      await saveAllStoredPresets(records);
+      for (const r of records) void pushPresetToCloud(r);
+      await refreshPresets();
+    },
+    [refreshPresets]
+  );
+
+  const handleDeleteCustomPreset = useCallback(
+    async (preset: QuestionPreset) => {
+      const snapshot: StoredPresetConfig = {
+        id: preset.id,
+        label: preset.label,
+        heading: preset.heading || preset.label,
+        highlightInstruction: preset.highlightInstruction,
+        quoteInstruction: preset.quoteInstruction,
+        isBuiltIn: false,
+        isDiagram: preset.isDiagram,
+        hidden: preset.hidden,
+        order: preset.order ?? 99,
+        overrideAgentId: preset.overrideAgentId ?? null,
+        overrideBrief: preset.overrideBrief ?? 'current',
+        overrideWebSearch: preset.overrideWebSearch ?? 'current',
+        updatedAt: Date.now(),
+        deletedAt: null,
+      };
+      await deleteStoredPreset(preset.id);
+      void softDeletePresetInCloud(preset.id);
+      await refreshPresets();
+      showToast(`Deleted preset "${preset.label}".`, {
+        actionLabel: 'Undo',
+        durationMs: 6000,
+        position: 'bottom',
+        onAction: () => {
+          void saveStoredPreset({ ...snapshot, updatedAt: Date.now() }).then(() => {
+            void pushPresetToCloud(snapshot);
+            void refreshPresets();
+          });
+        },
+      });
+    },
+    [refreshPresets, showToast]
+  );
+
+  const handleResetBuiltInPreset = useCallback(
+    async (presetId: string) => {
+      const def = getBuiltInPresetDefault(presetId);
+      if (!def) return;
+      await deleteStoredPreset(presetId);
+      void softDeletePresetInCloud(presetId);
+      await refreshPresets();
+      showToast(`Reset "${def.label}" to default.`);
+    },
+    [refreshPresets, showToast]
+  );
+
+  const handleResetAllBuiltInPresets = useCallback(async () => {
+    await clearBuiltInPresetOverrides();
+    await refreshPresets();
+    showToast('Reset all built-in presets to defaults.');
+  }, [refreshPresets, showToast]);
+
   const handleToggleBriefMode = useCallback(() => {
     setSettings((prev) => ({
       ...prev,
       briefMode: !prev.briefMode,
     }));
   }, []);
+
+  const handleSelectAgent = useCallback(
+    (agentId: string) => {
+      const parsed = parseAgentId(agentId);
+      setSettings((prev) => ({
+        ...prev,
+        ...(parsed?.category === 'api' && parsed.providerId === 'gemini-default'
+          ? { selectedModel: parsed.modelId, manualModelOverride: '' }
+          : { manualModelOverride: '' }),
+        preferences: {
+          ...prev.preferences,
+          activeAgentId: agentId,
+          updatedAt: Date.now(),
+        },
+      }));
+    },
+    []
+  );
 
   const modesManagerProps = useMemo(
     () => ({
@@ -483,6 +800,27 @@ export function App() {
     ]
   );
 
+  const presetManagerProps = useMemo(
+    () => ({
+      presets,
+      agentOptions,
+      onSavePreset: handleSavePreset,
+      onReorderPresets: handleReorderPresets,
+      onDeleteCustomPreset: handleDeleteCustomPreset,
+      onResetBuiltInPreset: handleResetBuiltInPreset,
+      onResetAllBuiltInPresets: handleResetAllBuiltInPresets,
+    }),
+    [
+      presets,
+      agentOptions,
+      handleSavePreset,
+      handleReorderPresets,
+      handleDeleteCustomPreset,
+      handleResetBuiltInPreset,
+      handleResetAllBuiltInPresets,
+    ]
+  );
+
   const handleSyncNow = useCallback(
     async (options?: { silent?: boolean }) => {
       if (cloudSyncInFlightRef.current) return;
@@ -494,24 +832,58 @@ export function App() {
         setLastCloudSyncSummary(summary);
         setCloudSyncStatus('synced');
 
-        // Refresh active PDF threads, Saved Library, and Modes after pulling cloud updates
+        if (
+          summary.pulledPreferences &&
+          (summary.pulledPreferences.updatedAt || 0) > (settingsRef.current.preferences.updatedAt || 0)
+        ) {
+          setSettings((prev) => {
+            // Preserve local API keys if remote preferences stripped secrets
+            const mergedPrefs = mergePreferencesWithDefaults(
+              summary.pulledPreferences!,
+              prev.apiKey,
+              prev.selectedModel,
+              prev.availableModels
+            );
+            const restoredProviders = mergedPrefs.providers.map((rp) => {
+              if (rp.apiKey) return rp;
+              const localMatch = prev.preferences.providers.find((lp) => lp.id === rp.id);
+              return localMatch?.apiKey ? { ...rp, apiKey: localMatch.apiKey } : rp;
+            });
+            return {
+              ...prev,
+              preferences: { ...mergedPrefs, providers: restoredProviders },
+            };
+          });
+        } else {
+          void pushPreferencesToCloud(settingsRef.current.preferences);
+        }
+
         const activePdf = pdfStateRef.current;
         if (activePdf) {
           const refreshedThreads = await getThreadsForPdf(activePdf.fingerprint);
           setThreads(refreshedThreads);
         }
-        await Promise.all([refreshSavedPdfs(), refreshModes()]);
+        if (activeThreadIdRef.current) {
+          const refreshedSq = await getSideQuestionsForThread(activeThreadIdRef.current);
+          setActiveSideQuestions(refreshedSq);
+        }
+        await Promise.all([refreshSavedPdfs(), refreshModes(), refreshPresets()]);
 
         if (!options?.silent) {
-          const threadUpdates = summary.pushedThreads + summary.pulledThreads;
-          const pdfUpdates = summary.pushedPdfs + summary.pulledPdfs;
-          const modeUpdates = (summary.pushedModes ?? 0) + (summary.pulledModes ?? 0);
-          const totalUpdates = threadUpdates + pdfUpdates + modeUpdates;
+          const totalUpdates =
+            summary.pushedThreads +
+            summary.pulledThreads +
+            summary.pushedPdfs +
+            summary.pulledPdfs +
+            (summary.pushedModes ?? 0) +
+            (summary.pulledModes ?? 0) +
+            (summary.pushedPresets ?? 0) +
+            (summary.pulledPresets ?? 0) +
+            (summary.pushedSideQuestions ?? 0) +
+            (summary.pulledSideQuestions ?? 0);
           showToast(
             totalUpdates > 0
-              ? `Cloud Sync complete (${threadUpdates} thread, ${pdfUpdates} PDF${
-                  modeUpdates > 0 ? `, ${modeUpdates} mode` : ''
-                } update${totalUpdates === 1 ? '' : 's'}).`
+              ? `Cloud Sync complete (${totalUpdates} update${totalUpdates === 1 ? '' : 's'}).`
               : 'Cloud Sync complete — already up to date.'
           );
         }
@@ -526,10 +898,9 @@ export function App() {
         cloudSyncInFlightRef.current = false;
       }
     },
-    [refreshSavedPdfs, refreshModes, showToast]
+    [refreshSavedPdfs, refreshModes, refreshPresets, showToast]
   );
 
-  // Hydrate Supabase auth session on startup and subscribe to auth changes
   useEffect(() => {
     if (!supabaseConfig.isConfigured) return;
     let cancelled = false;
@@ -538,9 +909,7 @@ export function App() {
       if (cancelled) return;
       setCloudUser(user);
       setIsCloudAuthLoading(false);
-      if (user) {
-        void handleSyncNow({ silent: true });
-      }
+      if (user) void handleSyncNow({ silent: true });
     });
 
     const unsubscribe = subscribeToCloudAuth((user) => {
@@ -627,7 +996,7 @@ export function App() {
     ]
   );
 
-  // Apply light/dark theme class on <html>
+  // Debounced non-blocking persistence of settings & optional cloud preference sync
   useEffect(() => {
     const root = document.documentElement;
     if (settings.theme === 'dark') {
@@ -635,13 +1004,18 @@ export function App() {
     } else {
       root.classList.remove('dark');
     }
-    saveSettings(settings);
-  }, [settings]);
+    const timer = window.setTimeout(() => {
+      saveSettings(settings);
+      if (cloudUser && settings.preferences.updatedAt > 0) {
+        void pushPreferencesToCloud(settings.preferences);
+      }
+    }, 240);
+    return () => window.clearTimeout(timer);
+  }, [settings, cloudUser]);
 
-  // Derive active zoom scale cleanly (Fit Width or manual scale)
   const scale = useMemo(() => {
     if (!fitWidthMode || !pdfState) return manualScale;
-    const horizontalPadding = containerWidth < 640 ? 28 : 64;
+    const horizontalPadding = containerWidth < 640 ? 28 : 88;
     const available = Math.max(280, containerWidth - horizontalPadding);
     const target = Math.max(
       MIN_SCALE,
@@ -672,12 +1046,11 @@ export function App() {
         showReconnectToast = true,
       } = params;
 
-      // Cleanly release any previous PDF document before loading the new one
       if (activeLoadingTaskRef.current) {
         try {
           await activeLoadingTaskRef.current.destroy();
         } catch {
-          // ignore teardown errors from prior document
+          // ignore
         }
         activeLoadingTaskRef.current = null;
       }
@@ -703,12 +1076,25 @@ export function App() {
         defaultPageSize: { width: vp.width, height: vp.height },
       });
 
-      // Restore this PDF's remembered Mode automatically (never touches selected Model)
-      const savedPdfMode = restoreModeId || getSavedModeForPdf(fingerprint);
-      if (savedPdfMode) {
-        setSettings((prev) =>
-          prev.activeModeId === savedPdfMode ? prev : { ...prev, activeModeId: savedPdfMode }
-        );
+      // Zero-impact OCR index check: untouched readable PDFs skip IndexedDB OCR reads completely!
+      setScannedPages(new Set());
+      setDisabledOcrPages(new Set());
+      ocrAutoTriggeredRef.current = new Set();
+      const { ocrPages } = getIndexedOcrPagesForPdf(fingerprint);
+      if (ocrPages.size > 0) {
+        const cachedOcr = await loadAllCachedOcrForPdf(fingerprint);
+        setOcrPagesMap(cachedOcr);
+      } else {
+        setOcrPagesMap(new Map());
+      }
+
+      if (settingsRef.current.preferences.modePersistence === 'per_pdf') {
+        const savedPdfMode = restoreModeId || getSavedModeForPdf(fingerprint);
+        if (savedPdfMode) {
+          setSettings((prev) =>
+            prev.activeModeId === savedPdfMode ? prev : { ...prev, activeModeId: savedPdfMode }
+          );
+        }
       }
 
       setCurrentPage(clampedPage);
@@ -716,14 +1102,23 @@ export function App() {
       setPinnedTopic(null);
       setIsEditingTopic(false);
       setActiveContextPreview(null);
-      if (typeof restoreZoom === 'number' && Number.isFinite(restoreZoom)) {
+      setSelectionMode(settingsRef.current.preferences.defaultSelectionTool);
+
+      const defaultZoom = settingsRef.current.preferences.defaultZoomMode;
+      if (defaultZoom === 'remember' && typeof restoreZoom === 'number' && Number.isFinite(restoreZoom)) {
+        setFitWidthMode(false);
+        setManualScale(Math.max(MIN_SCALE, Math.min(MAX_SCALE, restoreZoom)));
+      } else if (defaultZoom === 'fit_page') {
+        setFitWidthMode(false);
+        const fitHScale = Math.max(MIN_SCALE, Math.min(2.0, (window.innerHeight - 120) / Math.max(1, vp.height)));
+        setManualScale(Number(fitHScale.toFixed(3)));
+      } else if (typeof restoreZoom === 'number' && Number.isFinite(restoreZoom)) {
         setFitWidthMode(false);
         setManualScale(Math.max(MIN_SCALE, Math.min(MAX_SCALE, restoreZoom)));
       } else {
         setFitWidthMode(true);
       }
 
-      // Immediately resolve initial lesson/chapter heading for the landing page
       void detectLessonHeading(doc, clampedPage, outline, name, freshCache).then((heading) => {
         setDetectedTopic(heading);
       });
@@ -762,12 +1157,12 @@ export function App() {
           file.arrayBuffer(),
         ]);
 
-        // Preserve saved reading position & per-PDF Mode if this exact PDF was already cached
         const existingRecord = await getStoredPdf(fingerprint);
         const now = Date.now();
         const restorePage = existingRecord?.lastPage ?? 1;
         const restoreZoom = existingRecord?.lastZoom ?? null;
-        const restoreModeId = existingRecord?.lastModeId ?? getSavedModeForPdf(fingerprint) ?? undefined;
+        const restoreModeId =
+          existingRecord?.lastModeId ?? getSavedModeForPdf(fingerprint) ?? undefined;
 
         await mountPdfDocument({
           buffer,
@@ -786,7 +1181,7 @@ export function App() {
           blob: buffer.slice(0),
           lastPage: restorePage,
           lastZoom: restoreZoom,
-          lastModeId: restoreModeId ?? settings.activeModeId,
+          lastModeId: restoreModeId ?? settingsRef.current.activeModeId,
           lastOpenedAt: now,
           createdAt: existingRecord?.createdAt ?? now,
         };
@@ -799,22 +1194,20 @@ export function App() {
         } else {
           setStorageWarning(
             saveResult.quotaExceeded
-              ? `"${file.name}" exceeds browser storage limits and could not be cached locally. You can keep reading this session (your highlights & chats still save normally), or free space in the Library.`
-              : `Could not cache "${file.name}" locally (${saveResult.message}). Highlights & chats still save normally.`
+              ? `"${file.name}" exceeds browser storage limits and could not be cached locally.`
+              : `Could not cache "${file.name}" locally (${saveResult.message}).`
           );
         }
       } catch (err) {
         console.error('Error loading PDF:', err);
         setPdfLoadError(
-          err instanceof Error
-            ? `Failed to open PDF: ${err.message}`
-            : 'Failed to open this PDF file.'
+          err instanceof Error ? `Failed to open PDF: ${err.message}` : 'Failed to open this PDF file.'
         );
       } finally {
         setIsLoadingPdf(false);
       }
     },
-    [mountPdfDocument, refreshSavedPdfs, settings.activeModeId]
+    [mountPdfDocument, refreshSavedPdfs]
   );
 
   const openSavedPdfByFingerprint = useCallback(
@@ -872,7 +1265,6 @@ export function App() {
     [mountPdfDocument, refreshSavedPdfs, showToast]
   );
 
-  // Startup: populate Saved Library and auto-restore lastOpenedPdfFingerprint from IndexedDB
   useEffect(() => {
     let cancelled = false;
     async function initLibraryAndRestore() {
@@ -894,20 +1286,13 @@ export function App() {
     };
   }, [refreshSavedPdfs, openSavedPdfByFingerprint]);
 
-  // Debounced persistence of current reading page and zoom level for the open PDF
   useEffect(() => {
     if (!pdfState) return;
     const fp = pdfState.fingerprint;
     const nextZoom = fitWidthMode ? null : manualScale;
     const timer = window.setTimeout(() => {
-      void updatePdfReadingState(fp, {
-        lastPage: currentPage,
-        lastZoom: nextZoom,
-      });
-      void pushPdfReadingStateToCloud(fp, {
-        lastPage: currentPage,
-        lastZoom: nextZoom,
-      });
+      void updatePdfReadingState(fp, { lastPage: currentPage, lastZoom: nextZoom });
+      void pushPdfReadingStateToCloud(fp, { lastPage: currentPage, lastZoom: nextZoom });
     }, 450);
     return () => window.clearTimeout(timer);
   }, [pdfState, currentPage, fitWidthMode, manualScale]);
@@ -942,9 +1327,7 @@ export function App() {
       }
     };
     const onDragOver = (e: DragEvent) => {
-      if (e.dataTransfer?.types?.includes('Files')) {
-        e.preventDefault();
-      }
+      if (e.dataTransfer?.types?.includes('Files')) e.preventDefault();
     };
     const onDragLeave = () => {
       dragCounter = Math.max(0, dragCounter - 1);
@@ -955,9 +1338,7 @@ export function App() {
       dragCounter = 0;
       setIsDraggingFile(false);
       const file = e.dataTransfer?.files?.[0];
-      if (file) {
-        void openPdfFile(file);
-      }
+      if (file) void openPdfFile(file);
     };
 
     window.addEventListener('dragenter', onDragEnter);
@@ -972,12 +1353,203 @@ export function App() {
     };
   }, [openPdfFile]);
 
+  // --- Hybrid OCR handlers ---
+  const handleRunOcrOnPage = useCallback(
+    async (pageNumber: number, forced: boolean) => {
+      const pdf = pdfStateRef.current;
+      if (!pdf || ocrJob?.active) return;
+      ocrCancelRef.current = false;
+      setIsOcrMenuOpen(false);
+      setIsToolsMenuOpen(false);
+      setOcrJob({
+        active: true,
+        label: `OCR p. ${pageNumber}`,
+        progress: 5,
+        currentPage: 1,
+        totalPages: 1,
+      });
+      try {
+        const rec = await runTesseractOcrOnPage({
+          pdfDoc: pdf.doc,
+          pdfFingerprint: pdf.fingerprint,
+          pageNumber,
+          language: settingsRef.current.preferences.ocr.languagePack,
+          forced,
+          onProgress: (pct) =>
+            setOcrJob((prev) => (prev ? { ...prev, progress: pct } : prev)),
+        });
+        setOcrPagesMap((prev) => {
+          const next = new Map(prev);
+          next.set(pageNumber, rec);
+          return next;
+        });
+        setDisabledOcrPages((prev) => {
+          if (!prev.has(pageNumber)) return prev;
+          const next = new Set(prev);
+          next.delete(pageNumber);
+          return next;
+        });
+        showToast(
+          `OCR complete for Page ${pageNumber} (${rec.words.length} selectable words).`
+        );
+      } catch (err) {
+        showToast(err instanceof Error ? `OCR failed: ${err.message}` : 'OCR failed.');
+      } finally {
+        setOcrJob(null);
+      }
+    },
+    [ocrJob?.active, showToast]
+  );
+
+  const handleRunOcrRange = useCallback(
+    async (fromPage: number, toPage: number, forced: boolean) => {
+      const pdf = pdfStateRef.current;
+      if (!pdf || ocrJob?.active) return;
+      const start = Math.max(1, Math.min(pdf.numPages, Math.min(fromPage, toPage)));
+      const end = Math.max(1, Math.min(pdf.numPages, Math.max(fromPage, toPage)));
+      const total = end - start + 1;
+      ocrCancelRef.current = false;
+      setIsOcrRangeModalOpen(false);
+      let completed = 0;
+
+      try {
+        for (let p = start; p <= end; p++) {
+          if (ocrCancelRef.current) break;
+          setOcrJob({
+            active: true,
+            label: `OCR p. ${p} (${completed + 1}/${total})`,
+            progress: Math.round((completed / total) * 100),
+            currentPage: completed + 1,
+            totalPages: total,
+          });
+          const rec = await runTesseractOcrOnPage({
+            pdfDoc: pdf.doc,
+            pdfFingerprint: pdf.fingerprint,
+            pageNumber: p,
+            language: settingsRef.current.preferences.ocr.languagePack,
+            forced,
+            onProgress: (pct) => {
+              const overall = Math.round(((completed + pct / 100) / total) * 100);
+              setOcrJob((prev) => (prev ? { ...prev, progress: overall } : prev));
+            },
+          });
+          if (ocrCancelRef.current) break;
+          completed++;
+          setOcrPagesMap((prev) => {
+            const next = new Map(prev);
+            next.set(p, rec);
+            return next;
+          });
+        }
+        showToast(
+          ocrCancelRef.current
+            ? `OCR cancelled after ${completed} page(s).`
+            : `OCR complete for pages ${start}–${end}.`
+        );
+      } catch (err) {
+        showToast(err instanceof Error ? `OCR range failed: ${err.message}` : 'OCR range failed.');
+      } finally {
+        setOcrJob(null);
+      }
+    },
+    [ocrJob?.active, showToast]
+  );
+
+  const handleEnhancePageWithVision = useCallback(
+    async (pageNumber: number) => {
+      const pdf = pdfStateRef.current;
+      if (!pdf || ocrJob?.active) return;
+      setIsOcrMenuOpen(false);
+      setOcrJob({
+        active: true,
+        label: `Vision OCR p. ${pageNumber}`,
+        progress: 40,
+        currentPage: 1,
+        totalPages: 1,
+      });
+      try {
+        const rec = await enhancePageTextWithVision({
+          pdfDoc: pdf.doc,
+          pdfFingerprint: pdf.fingerprint,
+          pageNumber,
+          settings: settingsRef.current,
+          forced: Boolean(ocrPagesMapRef.current.get(pageNumber)?.forced),
+        });
+        setOcrPagesMap((prev) => {
+          const next = new Map(prev);
+          next.set(pageNumber, rec);
+          return next;
+        });
+        showToast(`Enhanced Page ${pageNumber} text with Vision OCR.`);
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'Vision OCR failed.');
+      } finally {
+        setOcrJob(null);
+      }
+    },
+    [ocrJob?.active, showToast]
+  );
+
+  const handlePageTextDensityDetected = useCallback(
+    (pageNumber: number, nonWhitespaceChars: number) => {
+      if (nonWhitespaceChars < SCANNED_PAGE_CHAR_THRESHOLD) {
+        setScannedPages((prev) => {
+          if (prev.has(pageNumber)) return prev;
+          const next = new Set(prev);
+          next.add(pageNumber);
+          return next;
+        });
+        if (
+          settingsRef.current.preferences.ocr.autoOcrScannedPages &&
+          !ocrPagesMapRef.current.has(pageNumber) &&
+          !ocrAutoTriggeredRef.current.has(pageNumber)
+        ) {
+          ocrAutoTriggeredRef.current.add(pageNumber);
+          void handleRunOcrOnPage(pageNumber, false);
+        }
+      }
+    },
+    [handleRunOcrOnPage]
+  );
+
+  const handleForceBoxVisionOcr = useCallback(
+    async (thread: HighlightThread) => {
+      if (!thread.cropDataUrl || boxVisionBusyId) return;
+      setBoxVisionBusyId(thread.id);
+      try {
+        const res = await runVisionOcrRequest({
+          settings: settingsRef.current,
+          imageDataUrl: thread.cropDataUrl,
+        });
+        const updated: HighlightThread = {
+          ...thread,
+          selectedText: res.text,
+          updatedAt: Date.now(),
+        };
+        threadsRef.current = threadsRef.current.map((t) => (t.id === thread.id ? updated : t));
+        setThreads((prev) => prev.map((t) => (t.id === thread.id ? updated : t)));
+        await dbSaveThread(updated);
+        void pushThreadToCloud(updated);
+        showToast(`Vision OCR extracted text (${res.agentLabel}).`);
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'Vision OCR failed.');
+      } finally {
+        setBoxVisionBusyId(null);
+      }
+    },
+    [boxVisionBusyId, showToast]
+  );
+
   const activeThread = useMemo(
     () => threads.find((t) => t.id === activeThreadId) ?? null,
     [threads, activeThreadId]
   );
 
-  const hierarchyMap = useMemo(() => computeHierarchyForAllPages(threads), [threads]);
+  const hierarchyMap = useMemo(
+    () => computeHierarchyForAllPages(threads),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [threads, paletteVersionKey]
+  );
 
   const overlappingThreads = useMemo(() => {
     if (overlappingThreadIds.length < 2) return [];
@@ -1025,21 +1597,22 @@ export function App() {
       };
       threadsRef.current = [...threadsRef.current, newThread];
       setThreads((prev) => [...prev, newThread]);
-      setActiveThreadId(newThread.id);
-      setOverlappingThreadIds([]);
-      setPopupAnchor(anchor);
+      if (settingsRef.current.preferences.autoOpenSidebarOnHighlight) {
+        setActiveThreadId(newThread.id);
+        setOverlappingThreadIds([]);
+        setPopupAnchor(anchor);
+      }
       await dbSaveThread(newThread);
       void pushThreadToCloud(newThread);
       void refreshSavedPdfs();
 
-      // Optional Auto-send on brand-new highlight only (never on reopened threads)
       if (settings.autoSendOnNewHighlight !== 'off') {
-        sendMessageRef.current(newThread.id, '', false, {
+        sendMessageRef.current(newThread.id, '', settings.preferences.defaultWebSearch, {
           presets: [settings.autoSendOnNewHighlight],
         });
       }
     },
-    [pdfState, refreshSavedPdfs, settings.autoSendOnNewHighlight]
+    [pdfState, refreshSavedPdfs, settings.autoSendOnNewHighlight, settings.preferences.defaultWebSearch]
   );
 
   const handleCreateBoxThread = useCallback(
@@ -1047,10 +1620,12 @@ export function App() {
       pageNumber: number,
       box: NormalizedRect,
       cropDataUrl: string,
-      anchor: AnchorBox
+      anchor: AnchorBox,
+      nativeBoxText?: string
     ) => {
       if (!pdfState) return;
       const now = Date.now();
+      const cleanNative = nativeBoxText?.trim() || '';
       const newThread: HighlightThread = {
         id: generateId(),
         pdfFingerprint: pdfState.fingerprint,
@@ -1059,7 +1634,7 @@ export function App() {
         type: 'box',
         rects: [],
         box,
-        selectedText: '',
+        selectedText: cleanNative,
         cropDataUrl,
         createdAt: now,
         updatedAt: now,
@@ -1067,21 +1642,37 @@ export function App() {
       };
       threadsRef.current = [...threadsRef.current, newThread];
       setThreads((prev) => [...prev, newThread]);
-      setActiveThreadId(newThread.id);
-      setOverlappingThreadIds([]);
-      setPopupAnchor(anchor);
+      if (settingsRef.current.preferences.autoOpenSidebarOnHighlight) {
+        setActiveThreadId(newThread.id);
+        setOverlappingThreadIds([]);
+        setPopupAnchor(anchor);
+      }
       await dbSaveThread(newThread);
       void pushThreadToCloud(newThread);
       void refreshSavedPdfs();
 
-      // Optional Auto-send on brand-new box crop only (never on reopened threads)
+      // Zero-impact guardrail: keep Box text-only if clean native text exists; only auto-run Vision OCR on sparse text
+      if (
+        !cleanNative &&
+        settingsRef.current.preferences.ocr.boxVisionTrigger === 'auto_sparse' &&
+        hasAnyConfiguredApiKey(settingsRef.current)
+      ) {
+        void handleForceBoxVisionOcr(newThread);
+      }
+
       if (settings.autoSendOnNewHighlight !== 'off') {
-        sendMessageRef.current(newThread.id, '', false, {
+        sendMessageRef.current(newThread.id, '', settings.preferences.defaultWebSearch, {
           presets: [settings.autoSendOnNewHighlight],
         });
       }
     },
-    [pdfState, refreshSavedPdfs, settings.autoSendOnNewHighlight]
+    [
+      pdfState,
+      refreshSavedPdfs,
+      settings.autoSendOnNewHighlight,
+      settings.preferences.defaultWebSearch,
+      handleForceBoxVisionOcr,
+    ]
   );
 
   const handleCreateTextThreadSync = useCallback(
@@ -1092,8 +1683,14 @@ export function App() {
   );
 
   const handleCreateBoxThreadSync = useCallback(
-    (pageNumber: number, box: NormalizedRect, cropDataUrl: string, anchor: AnchorBox) => {
-      void handleCreateBoxThread(pageNumber, box, cropDataUrl, anchor);
+    (
+      pageNumber: number,
+      box: NormalizedRect,
+      cropDataUrl: string,
+      anchor: AnchorBox,
+      nativeBoxText?: string
+    ) => {
+      void handleCreateBoxThread(pageNumber, box, cropDataUrl, anchor, nativeBoxText);
     },
     [handleCreateBoxThread]
   );
@@ -1110,13 +1707,25 @@ export function App() {
     [clearUnread]
   );
 
+  const handleJumpToPdfHighlight = useCallback((thread: HighlightThread) => {
+    const prevTop = viewerRef.current?.getScrollTop() ?? 0;
+    viewerRef.current?.scrollToHighlight(thread);
+    window.setTimeout(() => {
+      const nextTop = viewerRef.current?.getScrollTop() ?? 0;
+      if (Math.abs(nextTop - prevTop) > 220) {
+        setPdfReturnScrollTop(prevTop);
+        if (pdfReturnTimerRef.current !== null) window.clearTimeout(pdfReturnTimerRef.current);
+        pdfReturnTimerRef.current = window.setTimeout(() => setPdfReturnScrollTop(null), 9000);
+      }
+    }, 180);
+  }, []);
+
   const handleSelectThreadFromSidebar = useCallback(
     (thread: HighlightThread) => {
       clearUnread(thread.id);
-      viewerRef.current?.scrollToPage(thread.pageNumber);
+      viewerRef.current?.scrollToHighlight(thread);
       setActiveThreadId(thread.id);
       setOverlappingThreadIds([]);
-      // Compute anchor after scroll settles
       window.setTimeout(() => {
         const anchor = viewerRef.current?.getAnchorForThread(thread) ?? null;
         setPopupAnchor(anchor);
@@ -1134,7 +1743,7 @@ export function App() {
       if (!target) return;
       clearUnread(target.id);
       setIsPendingPopoverOpen(false);
-      viewerRef.current?.scrollToPage(target.pageNumber);
+      viewerRef.current?.scrollToHighlight(target);
       setActiveThreadId(target.id);
       setOverlappingThreadIds([]);
       window.setTimeout(() => {
@@ -1171,7 +1780,6 @@ export function App() {
   const handleDeleteThread = useCallback(
     async (threadId: string) => {
       deletedThreadIdsRef.current.add(threadId);
-      // Abort any in-flight request for the deleted thread
       const controller = activeControllersRef.current.get(threadId);
       if (controller) {
         controller.abort();
@@ -1295,7 +1903,6 @@ export function App() {
     [showToast]
   );
 
-  // Persist chat layout mode (sidebar vs opt-in floating) and resizable sidebar width
   useEffect(() => {
     const timer = window.setTimeout(() => {
       try {
@@ -1307,14 +1914,12 @@ export function App() {
           })
         );
       } catch {
-        // Ignore storage quota/privacy errors
+        // ignore
       }
     }, 180);
     return () => window.clearTimeout(timer);
   }, [isPopupDocked, sidebarWidth]);
 
-  // Debounced auto-detect active lesson heading (~420ms after scrolling settles)
-  // Prevents firing hundreds of getTextContent() scans when rapidly scrolling 1,700+ page textbooks
   useEffect(() => {
     if (!pdfState) return;
     let cancelled = false;
@@ -1335,8 +1940,6 @@ export function App() {
     };
   }, [pdfState, currentPage]);
 
-  // Dynamically resolve lightweight context preview for whichever thread popup is open
-  // (ensures older IndexedDB threads without a saved contextSnapshot still display live context)
   useEffect(() => {
     if (!pdfState || !activeThread) return;
     let cancelled = false;
@@ -1348,28 +1951,23 @@ export function App() {
       thread: activeThread,
       cache: pdfContextCacheRef.current,
       includeFullPageImage: false,
+      contextRadius: settings.preferences.pipeline.contextRadius,
+      ocrTextByPage,
     })
       .then((ctx) => {
-        if (!cancelled) {
-          setActiveContextPreview(toThreadContextSnapshot(ctx));
-        }
+        if (!cancelled) setActiveContextPreview(toThreadContextSnapshot(ctx));
       })
       .catch(() => {
-        if (!cancelled) {
-          setActiveContextPreview(activeThread.contextSnapshot ?? null);
-        }
+        if (!cancelled) setActiveContextPreview(activeThread.contextSnapshot ?? null);
       });
     return () => {
       cancelled = true;
     };
-  }, [pdfState, activeThread, pinnedTopic]);
+  }, [pdfState, activeThread, pinnedTopic, settings.preferences.pipeline.contextRadius, ocrTextByPage]);
 
   /**
-   * Global background AI request manager:
-   * - Immediately persists the user's message to IndexedDB and marks threadId as `pending`.
-   * - Runs Gemini in the background even if the user closes the popup, switches highlights, or changes pages.
-   * - Supports concurrent requests across multiple threads.
-   * - Persists replies directly to IndexedDB with immutable Mode/Model/Brief metadata and fires unread badge + toast when closed.
+   * Unified background AI request manager supporting Direct Multi-API Streaming,
+   * Fallback Agent Chain, PC Remote Relay, and 1-Tap External App Bridge.
    */
   const handleSendMessage = useCallback(
     (
@@ -1379,31 +1977,33 @@ export function App() {
       options?: SendMessageOptions
     ) => {
       const trimmed = userText.trim();
-      const presets = sortPresetsChronologically(options?.presets ?? []).slice(
+      const chosenPresets = sortPresetsChronologically(options?.presets ?? [], presets).slice(
         0,
         MAX_PRESETS_PER_MESSAGE
       );
       const quotedText = options?.quotedText?.trim() || undefined;
-      if (!trimmed && presets.length === 0) return;
+      if (!trimmed && chosenPresets.length === 0) return;
       if (activeControllersRef.current.has(threadId)) return;
 
       const currentPdf = pdfStateRef.current;
       const targetThread = threadsRef.current.find((t) => t.id === threadId);
       if (!targetThread || !currentPdf) return;
 
+      const curSettings = settingsRef.current;
       const resolvedMode =
         (options?.modeId ? modes.find((m) => m.id === options.modeId) : undefined) ?? activeMode;
-      const modelId = options?.modelId?.trim() || getActiveModelId(settings);
-      const briefFlag = options?.briefMode ?? settings.briefMode;
+      const requestedAgentId = options?.agentId || getActiveAgentId(curSettings);
+      const parsedAgent = parseAgentId(requestedAgentId);
+      const briefFlag = options?.briefMode ?? curSettings.briefMode;
+
       const outlineSnapshot = pdfOutlineRef.current;
       const cacheSnapshot = pdfContextCacheRef.current;
       const pinnedTopicSnapshot = pinnedTopic;
-      const apiKeySnapshot = settings.apiKey;
       const systemPromptSnapshot = resolvedMode.prompt;
       const modeIdSnapshot = resolvedMode.id;
       const modeNameSnapshot = resolvedMode.name;
 
-      // Avoid duplicating the user message when retrying a failed turn
+      // Avoid duplicating user message when retrying a failed turn
       const lastMsg = targetThread.messages[targetThread.messages.length - 1];
       const samePresets = (a?: string[], b?: string[]) =>
         (a ?? []).join(',') === (b ?? []).join(',');
@@ -1412,15 +2012,15 @@ export function App() {
         lastMsg.role === 'user' &&
         lastMsg.text.trim() === trimmed &&
         (lastMsg.quotedText?.trim() || undefined) === quotedText &&
-        samePresets(lastMsg.presets, presets);
+        samePresets(lastMsg.presets, chosenPresets);
 
       const now = Date.now();
       let threadWithUserMsg: HighlightThread;
-      let historyForGemini: ChatMessage[];
+      let historyForAi: ChatMessage[];
 
       if (isRetryingLastUserTurn) {
         threadWithUserMsg = targetThread;
-        historyForGemini = targetThread.messages.slice(0, -1);
+        historyForAi = targetThread.messages.slice(0, -1);
       } else {
         const userMsg: ChatMessage = {
           id: generateId(),
@@ -1428,28 +2028,113 @@ export function App() {
           text: trimmed,
           timestamp: now,
           ...(quotedText ? { quotedText } : {}),
-          ...(presets.length > 0 ? { presets } : {}),
+          ...(options?.quotedMessageId ? { quotedMessageId: options.quotedMessageId } : {}),
+          ...(options?.quotedPrefix ? { quotedPrefix: options.quotedPrefix } : {}),
+          ...(options?.quotedSuffix ? { quotedSuffix: options.quotedSuffix } : {}),
+          ...(chosenPresets.length > 0 ? { presets: chosenPresets } : {}),
         };
         threadWithUserMsg = {
           ...targetThread,
           updatedAt: now,
           messages: [...targetThread.messages, userMsg],
         };
-        historyForGemini = targetThread.messages;
+        historyForAi = targetThread.messages;
       }
-
-      const controller = new AbortController();
-      activeControllersRef.current.set(threadId, controller);
 
       const excerpt =
         threadWithUserMsg.type === 'box'
           ? `Region on p. ${threadWithUserMsg.pageNumber}`
           : threadWithUserMsg.selectedText || `Highlight on p. ${threadWithUserMsg.pageNumber}`;
 
-      // 1. Immediately update UI & mark threadId as pending in global request queue
       if (!isRetryingLastUserTurn) {
+        threadsRef.current = threadsRef.current.map((t) =>
+          t.id === threadId ? threadWithUserMsg : t
+        );
         setThreads((prev) => prev.map((t) => (t.id === threadId ? threadWithUserMsg : t)));
       }
+
+      // --- Path 1: External App Bridge (1-Tap Copy Prompt / Paste Reply) ---
+      if (parsedAgent?.category === 'external') {
+        const target = findExternalTargetById(curSettings.preferences, parsedAgent.targetId);
+        const targetLabel = target?.label || curSettings.preferences.externalBridge.defaultSourceLabel;
+        void (async () => {
+          if (!isRetryingLastUserTurn) {
+            await dbSaveThread(threadWithUserMsg);
+            void pushThreadToCloud(threadWithUserMsg);
+          }
+          const studyContext = await buildStudyContext({
+            pdfDoc: currentPdf.doc,
+            pdfName: currentPdf.name,
+            outline: outlineSnapshot,
+            pinnedTopic: pinnedTopicSnapshot,
+            thread: threadWithUserMsg,
+            cache: cacheSnapshot,
+            includeFullPageImage: false,
+            contextRadius: curSettings.preferences.pipeline.contextRadius,
+            ocrTextByPage,
+          });
+          const compiledPrompt = compileWrappedPrompt({
+            wrapper: curSettings.preferences.externalBridge.wrapper,
+            modeName: modeNameSnapshot,
+            modePrompt: systemPromptSnapshot,
+            thread: threadWithUserMsg,
+            studyContext,
+            userText: trimmed,
+            presets: chosenPresets,
+            quotedText,
+            briefMode: briefFlag,
+            briefInstruction: curSettings.preferences.pipeline.briefInstruction,
+          });
+          const promptHash = hashPromptText(compiledPrompt);
+          if (target) {
+            await launchExternalBridgeTarget({
+              target,
+              compiledPrompt,
+              bridgeSettings: curSettings.preferences.externalBridge,
+            });
+          }
+          setRequestStates((prev) => ({
+            ...prev,
+            [threadId]: {
+              threadId,
+              pdfFingerprint: threadWithUserMsg.pdfFingerprint,
+              pageNumber: threadWithUserMsg.pageNumber,
+              excerpt,
+              status: 'waiting_external',
+              startedAt: now,
+              model: targetLabel,
+              agentId: requestedAgentId,
+              modeId: modeIdSnapshot,
+              modeName: modeNameSnapshot,
+              briefMode: briefFlag || undefined,
+              promptText: trimmed,
+              presets: chosenPresets.length > 0 ? chosenPresets : undefined,
+              quotedText,
+              quotedMessageId: options?.quotedMessageId,
+              quotedPrefix: options?.quotedPrefix,
+              quotedSuffix: options?.quotedSuffix,
+              useWebSearch,
+              externalTargetId: parsedAgent.targetId,
+              externalTargetLabel: targetLabel,
+              externalPromptHash: promptHash,
+              externalCompiledPrompt: compiledPrompt,
+            },
+          }));
+          showToast(`Prompt copied for ${targetLabel}. Paste reply when ready.`);
+        })();
+        return;
+      }
+
+      // --- Path 2: Direct Multi-API Streaming / Fallback Chain / PC Remote Relay ---
+      const controller = new AbortController();
+      activeControllersRef.current.set(threadId, controller);
+      const displayModel =
+        parsedAgent?.category === 'api'
+          ? parsedAgent.modelId
+          : parsedAgent?.category === 'relay'
+            ? 'PC Relay · Gemini Web'
+            : curSettings.selectedModel;
+
       setRequestStates((prev) => ({
         ...prev,
         [threadId]: {
@@ -1459,18 +2144,48 @@ export function App() {
           excerpt,
           status: 'pending',
           startedAt: now,
-          model: modelId,
+          model: displayModel,
+          agentId: requestedAgentId,
           modeId: modeIdSnapshot,
           modeName: modeNameSnapshot,
           briefMode: briefFlag || undefined,
           promptText: trimmed,
-          ...(presets.length > 0 ? { presets } : {}),
+          ...(chosenPresets.length > 0 ? { presets: chosenPresets } : {}),
           ...(quotedText ? { quotedText } : {}),
+          quotedMessageId: options?.quotedMessageId,
+          quotedPrefix: options?.quotedPrefix,
+          quotedSuffix: options?.quotedSuffix,
           useWebSearch,
+          streamingText: '',
         },
       }));
 
-      // 2. Execute persistence + Gemini API asynchronously in background (never cancelled on popup close)
+      // Throttled (~55ms / rAF) streaming updater so completed messages never re-render
+      let lastStreamFlush = 0;
+      let pendingStreamText = '';
+      let streamRafId = 0;
+      const flushStreamText = () => {
+        streamRafId = 0;
+        const textSnap = pendingStreamText;
+        lastStreamFlush = performance.now();
+        setRequestStates((prev) => {
+          const cur = prev[threadId];
+          if (!cur || cur.status !== 'pending') return prev;
+          return { ...prev, [threadId]: { ...cur, streamingText: textSnap } };
+        });
+      };
+      const onTokenDelta = (fullText: string) => {
+        pendingStreamText = fullText;
+        const elapsed = performance.now() - lastStreamFlush;
+        if (elapsed >= 55 && !streamRafId) {
+          streamRafId = requestAnimationFrame(flushStreamText);
+        } else if (!streamRafId) {
+          streamRafId = window.setTimeout(() => {
+            requestAnimationFrame(flushStreamText);
+          }, Math.max(16, 55 - elapsed)) as unknown as number;
+        }
+      };
+
       void (async () => {
         try {
           if (!isRetryingLastUserTurn) {
@@ -1486,38 +2201,77 @@ export function App() {
             thread: threadWithUserMsg,
             cache: cacheSnapshot,
             includeFullPageImage: true,
+            contextRadius: curSettings.preferences.pipeline.contextRadius,
+            ocrTextByPage,
           });
           const snapshot = toThreadContextSnapshot(studyContext);
           if (activeThreadIdRef.current === threadId) {
             setActiveContextPreview(snapshot);
           }
 
-          const result = await sendHighlightMessage({
-            apiKey: apiKeySnapshot,
-            modelId,
-            systemPrompt: systemPromptSnapshot,
+          const result = await dispatchAiPipeline({
+            settings: curSettings,
+            primaryAgentId: requestedAgentId,
+            modePrompt: systemPromptSnapshot,
             thread: threadWithUserMsg,
             studyContext,
-            history: historyForGemini,
+            history: historyForAi,
             userText: trimmed,
-            presets: presets.length > 0 ? presets : undefined,
+            presets: chosenPresets.length > 0 ? chosenPresets : undefined,
             quotedText,
             briefMode: briefFlag,
             useWebSearch,
+            requiresVision: Boolean(
+              threadWithUserMsg.cropDataUrl || studyContext.usedFullPageFallback
+            ),
+            disableFallback: options?.disableFallback,
             signal: controller.signal,
+            onTokenDelta,
+            onStatusNotice: (notice) => {
+              setRequestStates((prev) => {
+                const cur = prev[threadId];
+                if (!cur || cur.status !== 'pending') return prev;
+                return { ...prev, [threadId]: { ...cur, statusNotice: notice || undefined } };
+              });
+            },
+            executePcRelay: async (compiledPrompt, relaySignal) => {
+              const relayWrapped = compileWrappedPrompt({
+                wrapper: curSettings.preferences.pcRelay.wrapper,
+                modeName: modeNameSnapshot,
+                modePrompt: systemPromptSnapshot,
+                thread: threadWithUserMsg,
+                studyContext,
+                userText: trimmed,
+                presets: chosenPresets,
+                quotedText,
+                briefMode: briefFlag,
+                briefInstruction: curSettings.preferences.pipeline.briefInstruction,
+              });
+              const r = await executePcRelayJob({
+                relaySettings: curSettings.preferences.pcRelay,
+                presenceStatus: relayPresenceRef.current,
+                prompt: relayWrapped || compiledPrompt,
+                signal: relaySignal,
+                onStatusNotice: (msg) => {
+                  setRequestStates((prev) => {
+                    const cur = prev[threadId];
+                    if (!cur || cur.status !== 'pending') return prev;
+                    return { ...prev, [threadId]: { ...cur, statusNotice: msg } };
+                  });
+                },
+              });
+              return { text: r.text, resolvedModel: r.resolvedModel };
+            },
           });
 
-          // If the user deleted this thread while it was generating, discard cleanly
-          if (deletedThreadIdsRef.current.has(threadId)) {
-            return;
-          }
+          if (deletedThreadIdsRef.current.has(threadId)) return;
 
-          // Re-read latest thread from IndexedDB so concurrent updates never clobber data
           const latestFromDb = (await dbGetThread(threadId)) ?? threadWithUserMsg;
           const replyTs = Date.now();
-          const presetLabels = getPresetLabels(presets);
+          const presetLabels = getPresetLabels(chosenPresets, presets);
           const addressedLabel =
             trimmed || (presetLabels.length > 0 ? presetLabels.join(' · ') : undefined);
+
           const modelMsg: ChatMessage = {
             id: generateId(),
             role: 'model',
@@ -1525,14 +2279,28 @@ export function App() {
             timestamp: replyTs,
             model: result.model,
             modelUsed: result.model,
+            providerId: result.providerId,
+            providerLabel: result.providerLabel,
+            agentId: result.agentId,
+            ...(result.fallbackTriggered
+              ? {
+                  fallbackTriggered: true,
+                  fallbackReason: result.fallbackReason,
+                  originalAgentId: result.originalAgentId,
+                  originalAgentLabel: result.originalAgentLabel,
+                }
+              : {}),
             modeId: modeIdSnapshot,
             modeName: modeNameSnapshot,
             ...(briefFlag ? { briefMode: true } : {}),
             groundingSources:
               result.groundingSources.length > 0 ? result.groundingSources : undefined,
             ...(addressedLabel ? { addressedLabel } : {}),
-            ...(presets.length > 0 ? { presetsUsed: presets } : {}),
+            ...(chosenPresets.length > 0 ? { presetsUsed: chosenPresets } : {}),
             ...(quotedText ? { quotedExcerpt: quotedText } : {}),
+            ...(options?.quotedMessageId ? { quotedMessageId: options.quotedMessageId } : {}),
+            ...(options?.quotedPrefix ? { quotedPrefix: options.quotedPrefix } : {}),
+            ...(options?.quotedSuffix ? { quotedSuffix: options.quotedSuffix } : {}),
           };
 
           const updatedThread: HighlightThread = {
@@ -1542,11 +2310,13 @@ export function App() {
             contextSnapshot: snapshot,
           };
 
-          // 3. Persist assistant reply directly into IndexedDB + trigger background cloud sync
           await dbSaveThread(updatedThread);
           void pushThreadToCloud(updatedThread);
 
           if (pdfStateRef.current?.fingerprint === updatedThread.pdfFingerprint) {
+            threadsRef.current = threadsRef.current.map((t) =>
+              t.id === threadId ? updatedThread : t
+            );
             setThreads((prev) => prev.map((t) => (t.id === threadId ? updatedThread : t)));
           }
           if (activeThreadIdRef.current === threadId) {
@@ -1560,24 +2330,27 @@ export function App() {
             return next;
           });
 
-          // 4. If popup was closed or switched to another thread, mark unread + show clickable toast
+          if (curSettings.preferences.completionChime) {
+            playSoftCompletionChime();
+          }
+
           if (activeThreadIdRef.current !== threadId) {
             setUnreadThreadIds((prev) => {
               const next = new Set(prev);
               next.add(threadId);
               return next;
             });
-            showToast(`Reply ready on p. ${updatedThread.pageNumber}`, {
-              actionLabel: 'Open',
-              durationMs: 6500,
-              onAction: () => handleJumpToThreadById(threadId),
-            });
+            if (curSettings.preferences.completionToast) {
+              showToast(`Reply ready on p. ${updatedThread.pageNumber}`, {
+                actionLabel: 'Open',
+                durationMs: 6500,
+                onAction: () => handleJumpToThreadById(threadId),
+              });
+            }
           }
         } catch (err: unknown) {
-          if (deletedThreadIdsRef.current.has(threadId)) {
-            return;
-          }
-          if (err instanceof GeminiApiError && err.code === 'aborted') {
+          if (deletedThreadIdsRef.current.has(threadId)) return;
+          if (err instanceof AiPipelineError && err.code === 'aborted') {
             setRequestStates((prev) => {
               if (!prev[threadId]) return prev;
               const next = { ...prev };
@@ -1588,8 +2361,9 @@ export function App() {
           }
 
           const errorMessage =
-            err instanceof Error ? err.message : 'Unexpected error calling Gemini.';
-          const errorCode = err instanceof GeminiApiError ? err.code : 'api_error';
+            err instanceof Error ? err.message : 'Unexpected error calling AI provider.';
+          const errorCode = err instanceof AiPipelineError ? err.code : 'api_error';
+          const errorStatus = err instanceof AiPipelineError ? err.status : undefined;
 
           setRequestStates((prev) => ({
             ...prev,
@@ -1600,20 +2374,22 @@ export function App() {
               excerpt,
               status: 'error',
               startedAt: now,
-              model: modelId,
+              model: displayModel,
+              agentId: requestedAgentId,
               modeId: modeIdSnapshot,
               modeName: modeNameSnapshot,
               briefMode: briefFlag || undefined,
               promptText: trimmed,
-              ...(presets.length > 0 ? { presets } : {}),
+              ...(chosenPresets.length > 0 ? { presets: chosenPresets } : {}),
               ...(quotedText ? { quotedText } : {}),
               useWebSearch,
               errorMessage,
               errorCode,
+              errorStatus,
             },
           }));
 
-          if (activeThreadIdRef.current !== threadId) {
+          if (activeThreadIdRef.current !== threadId && curSettings.preferences.completionToast) {
             showToast(`Reply failed on p. ${threadWithUserMsg.pageNumber}`, {
               actionLabel: 'Open',
               durationMs: 6000,
@@ -1627,36 +2403,460 @@ export function App() {
         }
       })();
     },
-    [settings, modes, activeMode, pinnedTopic, showToast, handleJumpToThreadById]
+    [modes, activeMode, presets, pinnedTopic, ocrTextByPage, showToast, handleJumpToThreadById]
   );
 
   useEffect(() => {
     sendMessageRef.current = handleSendMessage;
   }, [handleSendMessage]);
 
-  const handleChangeAutoSendMode = useCallback(
-    (mode: AutoSendMode) => {
-      setSettings((prev) => ({
+  const handleCompleteExternalPaste = useCallback(
+    async (threadId: string, pastedReply: string) => {
+      const req = requestStates[threadId];
+      const latest =
+        threadsRef.current.find((t) => t.id === threadId) ?? (await dbGetThread(threadId));
+      if (!latest) return;
+
+      const replyTs = Date.now();
+      const sourceLabel =
+        req?.externalTargetLabel ||
+        settingsRef.current.preferences.externalBridge.defaultSourceLabel ||
+        'External AI';
+      const presetLabels = getPresetLabels(req?.presets, presets);
+      const addressedLabel =
+        req?.promptText || (presetLabels.length > 0 ? presetLabels.join(' · ') : undefined);
+
+      const modelMsg: ChatMessage = {
+        id: generateId(),
+        role: 'model',
+        text: pastedReply,
+        timestamp: replyTs,
+        model: sourceLabel,
+        modelUsed: sourceLabel,
+        sourceLabel,
+        agentId: req?.agentId,
+        modeId: req?.modeId ?? activeMode.id,
+        modeName: req?.modeName ?? activeMode.name,
+        ...(req?.briefMode ? { briefMode: true } : {}),
+        ...(addressedLabel ? { addressedLabel } : {}),
+        ...(req?.presets?.length ? { presetsUsed: req.presets } : {}),
+        ...(req?.quotedText ? { quotedExcerpt: req.quotedText } : {}),
+        ...(req?.quotedMessageId ? { quotedMessageId: req.quotedMessageId } : {}),
+        ...(req?.quotedPrefix ? { quotedPrefix: req.quotedPrefix } : {}),
+        ...(req?.quotedSuffix ? { quotedSuffix: req.quotedSuffix } : {}),
+      };
+
+      const updated: HighlightThread = {
+        ...latest,
+        updatedAt: replyTs,
+        messages: [...latest.messages, modelMsg],
+      };
+      await dbSaveThread(updated);
+      void pushThreadToCloud(updated);
+      threadsRef.current = threadsRef.current.map((t) => (t.id === threadId ? updated : t));
+      setThreads((prev) => prev.map((t) => (t.id === threadId ? updated : t)));
+      setRequestStates((prev) => {
+        const next = { ...prev };
+        delete next[threadId];
+        return next;
+      });
+      showToast(`Saved pasted reply from ${sourceLabel}.`);
+    },
+    [requestStates, presets, activeMode, showToast]
+  );
+
+  const handleCopyPromptForExternalError = useCallback(
+    (threadId: string, targetId = 'gemini_app') => {
+      const req = requestStates[threadId];
+      if (!req) return;
+      handleSendMessage(threadId, req.promptText, req.useWebSearch, {
+        presets: req.presets,
+        quotedText: req.quotedText,
+        quotedMessageId: req.quotedMessageId,
+        quotedPrefix: req.quotedPrefix,
+        quotedSuffix: req.quotedSuffix,
+        briefMode: req.briefMode,
+        modeId: req.modeId,
+        agentId: `external:${targetId}`,
+      });
+    },
+    [requestStates, handleSendMessage]
+  );
+
+  const handleRetryViaDirectApi = useCallback(
+    (threadId: string) => {
+      const req = requestStates[threadId];
+      if (!req) return;
+      const fallbackApi = agentOptions.find((a) => a.category === 'api');
+      if (!fallbackApi) {
+        showToast('No direct API agent configured. Open Settings → APIs.');
+        return;
+      }
+      handleSendMessage(threadId, req.promptText, req.useWebSearch, {
+        presets: req.presets,
+        quotedText: req.quotedText,
+        briefMode: req.briefMode,
+        modeId: req.modeId,
+        agentId: fallbackApi.agentId,
+      });
+    },
+    [requestStates, agentOptions, handleSendMessage, showToast]
+  );
+
+  // --- Side-Questions Handlers (Persisted in IndexedDB + Supabase, isolated from main threads) ---
+  const handleCreateSideQuestion = useCallback(
+    async (params: {
+      parentThread: HighlightThread;
+      parentMessageId: string;
+      quotedText: string;
+      quotedPrefix?: string;
+      quotedSuffix?: string;
+      parentReplyExcerpt: string;
+    }): Promise<SideQuestionThread> => {
+      const now = Date.now();
+      const sq: SideQuestionThread = {
+        id: generateId(),
+        parentThreadId: params.parentThread.id,
+        parentMessageId: params.parentMessageId,
+        pdfFingerprint: params.parentThread.pdfFingerprint,
+        pageNumber: params.parentThread.pageNumber,
+        quotedText: params.quotedText,
+        quotedPrefix: params.quotedPrefix,
+        quotedSuffix: params.quotedSuffix,
+        parentReplyExcerpt: params.parentReplyExcerpt,
+        createdAt: now,
+        updatedAt: now,
+        messages: [],
+      };
+      await dbSaveSideQuestion(sq);
+      void pushSideQuestionToCloud(sq);
+      setActiveSideQuestions((prev) => [...prev, sq]);
+      return sq;
+    },
+    []
+  );
+
+  const handleSendSideQuestionMessage = useCallback(
+    (
+      sqId: string,
+      userText: string,
+      useWebSearch: boolean,
+      options?: SendMessageOptions
+    ) => {
+      const trimmed = userText.trim();
+      const chosenPresets = sortPresetsChronologically(options?.presets ?? [], presets).slice(
+        0,
+        MAX_PRESETS_PER_MESSAGE
+      );
+      if (!trimmed && chosenPresets.length === 0) return;
+
+      const sq = activeSideQuestionsRef.current.find((s) => s.id === sqId);
+      const parentThread = sq
+        ? threadsRef.current.find((t) => t.id === sq.parentThreadId)
+        : undefined;
+      const currentPdf = pdfStateRef.current;
+      if (!sq || !parentThread || !currentPdf) return;
+      if (activeControllersRef.current.has(`sq:${sqId}`)) return;
+
+      const curSettings = settingsRef.current;
+      const resolvedMode =
+        (options?.modeId ? modes.find((m) => m.id === options.modeId) : undefined) ?? activeMode;
+      const requestedAgentId = options?.agentId || getActiveAgentId(curSettings);
+      const briefFlag = options?.briefMode ?? curSettings.briefMode;
+
+      const now = Date.now();
+      const userMsg: ChatMessage = {
+        id: generateId(),
+        role: 'user',
+        text: trimmed,
+        timestamp: now,
+        ...(chosenPresets.length > 0 ? { presets: chosenPresets } : {}),
+      };
+      const updatedSq: SideQuestionThread = {
+        ...sq,
+        updatedAt: now,
+        messages: [...sq.messages, userMsg],
+      };
+
+      setActiveSideQuestions((prev) => prev.map((s) => (s.id === sqId ? updatedSq : s)));
+      const controller = new AbortController();
+      activeControllersRef.current.set(`sq:${sqId}`, controller);
+
+      setSqRequestStates((prev) => ({
         ...prev,
-        autoSendOnNewHighlight: mode,
+        [sqId]: {
+          threadId: sqId,
+          pdfFingerprint: sq.pdfFingerprint,
+          pageNumber: sq.pageNumber,
+          excerpt: sq.quotedText,
+          status: 'pending',
+          startedAt: now,
+          model: requestedAgentId,
+          agentId: requestedAgentId,
+          modeId: resolvedMode.id,
+          modeName: resolvedMode.name,
+          briefMode: briefFlag || undefined,
+          promptText: trimmed,
+          presets: chosenPresets.length > 0 ? chosenPresets : undefined,
+          useWebSearch,
+          streamingText: '',
+        },
       }));
-      const label =
-        mode === 'off'
-          ? 'Auto-send on new highlight: Off'
-          : mode === 'general_elaboration'
-            ? 'Auto-send on new highlight: Clarify'
-            : 'Auto-send on new highlight: Auto';
-      showToast(label);
+
+      let lastFlush = 0;
+      const onTokenDelta = (fullText: string) => {
+        if (performance.now() - lastFlush >= 55) {
+          lastFlush = performance.now();
+          setSqRequestStates((prev) => {
+            const cur = prev[sqId];
+            if (!cur || cur.status !== 'pending') return prev;
+            return { ...prev, [sqId]: { ...cur, streamingText: fullText } };
+          });
+        }
+      };
+
+      void (async () => {
+        try {
+          await dbSaveSideQuestion(updatedSq);
+          void pushSideQuestionToCloud(updatedSq);
+
+          const studyContext = await buildStudyContext({
+            pdfDoc: currentPdf.doc,
+            pdfName: currentPdf.name,
+            outline: pdfOutlineRef.current,
+            pinnedTopic,
+            thread: parentThread,
+            cache: pdfContextCacheRef.current,
+            includeFullPageImage: false,
+            contextRadius: curSettings.preferences.pipeline.contextRadius,
+            ocrTextByPage,
+          });
+
+          const res = await dispatchAiPipeline({
+            settings: curSettings,
+            primaryAgentId: requestedAgentId,
+            modePrompt: resolvedMode.prompt,
+            thread: parentThread,
+            studyContext,
+            history: sq.messages,
+            userText: trimmed,
+            presets: chosenPresets.length > 0 ? chosenPresets : undefined,
+            briefMode: briefFlag,
+            useWebSearch,
+            sideQuestionContext: {
+              quotedText: sq.quotedText,
+              parentReplyExcerpt: sq.parentReplyExcerpt,
+            },
+            signal: controller.signal,
+            onTokenDelta,
+            onStatusNotice: (notice) => {
+              setSqRequestStates((prev) => {
+                const cur = prev[sqId];
+                if (!cur || cur.status !== 'pending') return prev;
+                return { ...prev, [sqId]: { ...cur, statusNotice: notice || undefined } };
+              });
+            },
+          });
+
+          const latestSq = (await dbGetSideQuestion(sqId)) ?? updatedSq;
+          const replyTs = Date.now();
+          const presetLabels = getPresetLabels(chosenPresets, presets);
+          const modelMsg: ChatMessage = {
+            id: generateId(),
+            role: 'model',
+            text: res.text,
+            timestamp: replyTs,
+            model: res.model,
+            modelUsed: res.model,
+            providerId: res.providerId,
+            providerLabel: res.providerLabel,
+            agentId: res.agentId,
+            ...(res.fallbackTriggered
+              ? {
+                  fallbackTriggered: true,
+                  fallbackReason: res.fallbackReason,
+                  originalAgentId: res.originalAgentId,
+                  originalAgentLabel: res.originalAgentLabel,
+                }
+              : {}),
+            modeId: resolvedMode.id,
+            modeName: resolvedMode.name,
+            ...(briefFlag ? { briefMode: true } : {}),
+            groundingSources: res.groundingSources.length > 0 ? res.groundingSources : undefined,
+            addressedLabel: trimmed || (presetLabels.length > 0 ? presetLabels.join(' · ') : undefined),
+            ...(chosenPresets.length > 0 ? { presetsUsed: chosenPresets } : {}),
+          };
+
+          const finalSq: SideQuestionThread = {
+            ...latestSq,
+            updatedAt: replyTs,
+            messages: [...latestSq.messages, modelMsg],
+          };
+          await dbSaveSideQuestion(finalSq);
+          void pushSideQuestionToCloud(finalSq);
+          setActiveSideQuestions((prev) => prev.map((s) => (s.id === sqId ? finalSq : s)));
+          setSqRequestStates((prev) => {
+            const next = { ...prev };
+            delete next[sqId];
+            return next;
+          });
+        } catch (err) {
+          if (err instanceof AiPipelineError && err.code === 'aborted') {
+            setSqRequestStates((prev) => {
+              const next = { ...prev };
+              delete next[sqId];
+              return next;
+            });
+            return;
+          }
+          setSqRequestStates((prev) => ({
+            ...prev,
+            [sqId]: {
+              ...(prev[sqId] ?? {
+                threadId: sqId,
+                pdfFingerprint: sq.pdfFingerprint,
+                pageNumber: sq.pageNumber,
+                excerpt: sq.quotedText,
+                startedAt: now,
+                model: requestedAgentId,
+                promptText: trimmed,
+                useWebSearch,
+              }),
+              status: 'error',
+              errorMessage: err instanceof Error ? err.message : 'Side-question request failed.',
+            },
+          }));
+        } finally {
+          if (activeControllersRef.current.get(`sq:${sqId}`) === controller) {
+            activeControllersRef.current.delete(`sq:${sqId}`);
+          }
+        }
+      })();
+    },
+    [modes, activeMode, presets, pinnedTopic, ocrTextByPage]
+  );
+
+  const handleCancelSideQuestionRequest = useCallback((sqId: string) => {
+    const ctrl = activeControllersRef.current.get(`sq:${sqId}`);
+    if (ctrl) {
+      ctrl.abort();
+      activeControllersRef.current.delete(`sq:${sqId}`);
+    }
+    setSqRequestStates((prev) => {
+      const next = { ...prev };
+      delete next[sqId];
+      return next;
+    });
+  }, []);
+
+  const handleDeleteSideQuestionMessage = useCallback(
+    (sqId: string, messageId: string) => {
+      const sq = activeSideQuestionsRef.current.find((s) => s.id === sqId);
+      if (!sq) return;
+      const idx = sq.messages.findIndex((m) => m.id === messageId);
+      if (idx === -1) return;
+      const deleted = sq.messages[idx];
+      const updated: SideQuestionThread = {
+        ...sq,
+        updatedAt: Date.now(),
+        messages: sq.messages.filter((m) => m.id !== messageId),
+        deletedMessageIds: Array.from(new Set([...(sq.deletedMessageIds ?? []), messageId])),
+      };
+      setActiveSideQuestions((prev) => prev.map((s) => (s.id === sqId ? updated : s)));
+      void dbSaveSideQuestion(updated).then(() => void pushSideQuestionToCloud(updated));
+      showToast('Side-question message deleted', {
+        actionLabel: 'Undo',
+        durationMs: 6000,
+        position: 'bottom',
+        onAction: () => {
+          void (async () => {
+            const latest = (await dbGetSideQuestion(sqId)) ?? updated;
+            const restored = [...latest.messages];
+            restored.splice(Math.min(idx, restored.length), 0, deleted);
+            const nextSq: SideQuestionThread = {
+              ...latest,
+              updatedAt: Date.now(),
+              messages: restored,
+              deletedMessageIds: (latest.deletedMessageIds ?? []).filter((id) => id !== deleted.id),
+            };
+            await dbSaveSideQuestion(nextSq);
+            void pushSideQuestionToCloud(nextSq);
+            setActiveSideQuestions((prev) => prev.map((s) => (s.id === sqId ? nextSq : s)));
+          })();
+        },
+      });
     },
     [showToast]
   );
 
+  const handleDeleteSideQuestion = useCallback(
+    async (sqId: string) => {
+      setActiveSideQuestions((prev) => prev.filter((s) => s.id !== sqId));
+      await dbDeleteSideQuestion(sqId);
+      void softDeleteSideQuestionInCloud(sqId);
+      showToast('Side-question deleted.');
+    },
+    [showToast]
+  );
+
+  const handleCopyOrMoveSideQuestionToMain = useCallback(
+    async (sq: SideQuestionThread, move: boolean) => {
+      const parent = threadsRef.current.find((t) => t.id === sq.parentThreadId);
+      if (!parent || sq.messages.length === 0) return;
+      const now = Date.now();
+      const cloned: ChatMessage[] = sq.messages.map((m, i) => ({
+        ...m,
+        id: generateId(),
+        timestamp: now + i,
+        ...(m.role === 'user' && i === 0
+          ? {
+              quotedText: sq.quotedText,
+              quotedMessageId: sq.parentMessageId,
+              quotedPrefix: sq.quotedPrefix,
+              quotedSuffix: sq.quotedSuffix,
+            }
+          : {}),
+      }));
+      const updatedThread: HighlightThread = {
+        ...parent,
+        updatedAt: now + cloned.length,
+        messages: [...parent.messages, ...cloned],
+      };
+      await dbSaveThread(updatedThread);
+      void pushThreadToCloud(updatedThread);
+      threadsRef.current = threadsRef.current.map((t) =>
+        t.id === parent.id ? updatedThread : t
+      );
+      setThreads((prev) => prev.map((t) => (t.id === parent.id ? updatedThread : t)));
+      if (move) {
+        await dbDeleteSideQuestion(sq.id);
+        void softDeleteSideQuestionInCloud(sq.id);
+        setActiveSideQuestions((prev) => prev.filter((s) => s.id !== sq.id));
+      }
+      showToast(
+        move
+          ? 'Moved side-question conversation into main chat.'
+          : 'Copied side-question conversation into main chat.'
+      );
+    },
+    [showToast]
+  );
+
+  const handleChangeAutoSendMode = useCallback(
+    (mode: AutoSendMode) => {
+      setSettings((prev) => ({ ...prev, autoSendOnNewHighlight: mode }));
+      showToast(
+        mode === 'off'
+          ? 'Auto-run preset on highlight: Off'
+          : `Auto-run preset on highlight: ${getPresetLabels([mode], presets)[0] || mode}`
+      );
+    },
+    [presets, showToast]
+  );
+
   const handleChangeSwipeInputMode = useCallback(
     (mode: SwipeInputMode) => {
-      setSettings((prev) => ({
-        ...prev,
-        swipeInputMode: mode,
-      }));
+      setSettings((prev) => ({ ...prev, swipeInputMode: mode }));
       showToast(
         mode === 'pen-only'
           ? 'Swipe mode: Apple Pencil only (finger scrolls natively)'
@@ -1698,6 +2898,45 @@ export function App() {
     [pdfState, refreshSavedPdfs, showToast]
   );
 
+  const handleImportSettingsBundle = useCallback(
+    async (bundle: {
+      preferences?: Partial<PreferencesConfig>;
+      presets?: StoredPresetConfig[];
+      modes?: StudyMode[];
+    }) => {
+      if (bundle.preferences) {
+        setSettings((prev) => {
+          const merged = mergePreferencesWithDefaults(
+            bundle.preferences,
+            prev.apiKey,
+            prev.selectedModel,
+            prev.availableModels
+          );
+          const restoredProviders = merged.providers.map((ip) => {
+            if (ip.apiKey) return ip;
+            const localMatch = prev.preferences.providers.find((lp) => lp.id === ip.id);
+            return localMatch?.apiKey ? { ...ip, apiKey: localMatch.apiKey } : ip;
+          });
+          return {
+            ...prev,
+            preferences: { ...merged, providers: restoredProviders, updatedAt: Date.now() },
+          };
+        });
+      }
+      if (Array.isArray(bundle.presets) && bundle.presets.length > 0) {
+        await saveAllStoredPresets(bundle.presets);
+        await refreshPresets();
+      }
+      if (Array.isArray(bundle.modes) && bundle.modes.length > 0) {
+        for (const m of bundle.modes) {
+          await saveStudyMode(m);
+        }
+        await refreshModes();
+      }
+    },
+    [refreshPresets, refreshModes]
+  );
+
   const handleJumpSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!pdfState) return;
@@ -1719,15 +2958,6 @@ export function App() {
     setManualScale(Number(Math.min(MAX_SCALE, scale + ZOOM_STEP).toFixed(3)));
   };
 
-  const handleQuickSwitchModel = (modelId: string) => {
-    setSettings((prev) => ({
-      ...prev,
-      selectedModel: modelId,
-      manualModelOverride: '',
-    }));
-    showToast(`Switched Gemini model to ${modelId}`);
-  };
-
   const toggleTheme = () => {
     setSettings((prev) => ({
       ...prev,
@@ -1735,8 +2965,48 @@ export function App() {
     }));
   };
 
+  // Memoized PdfPage preference bundles so unrelated chat state never re-renders PDF canvases!
+  const pageBadgePrefs = useMemo<PageBadgePreferences>(
+    () => ({
+      showThreadBadges: settings.preferences.showThreadBadges,
+      badgePlacement: settings.preferences.badgePlacement,
+      badgeSize: settings.preferences.badgeSize,
+      badgeStyle: settings.preferences.badgeStyle,
+      badgeConnector: settings.preferences.badgeConnector,
+      borderContrast: settings.preferences.palette.borderContrast,
+    }),
+    [
+      settings.preferences.showThreadBadges,
+      settings.preferences.badgePlacement,
+      settings.preferences.badgeSize,
+      settings.preferences.badgeStyle,
+      settings.preferences.badgeConnector,
+      settings.preferences.palette.borderContrast,
+    ]
+  );
+
+  const pageSelectionPrefs = useMemo<PageSelectionPreferences>(
+    () => ({
+      swipeSnapSensitivity: settings.preferences.swipeSnapSensitivity,
+      tableColumnContainment: settings.preferences.tableColumnContainment,
+      normalizeSelectionSpaces: settings.preferences.normalizeSelectionSpaces,
+    }),
+    [
+      settings.preferences.swipeSnapSensitivity,
+      settings.preferences.tableColumnContainment,
+      settings.preferences.normalizeSelectionSpaces,
+    ]
+  );
+
+  const currentPageOcr = ocrPagesMap.get(currentPage);
+  const isCurrentPageOcrDisabled = disabledOcrPages.has(currentPage);
+  const isCurrentPageScanned = scannedPages.has(currentPage) && !currentPageOcr;
+  const isCurrentPageForcedOcr = Boolean(currentPageOcr?.forced);
+  const tbVis = settings.preferences.toolbarVisibility;
+  const sidebarOnLeft = settings.preferences.sidebarPosition === 'left';
+
   const renderTopicPill = (variant: 'inline' | 'subbar') => {
-    if (!pdfState) return null;
+    if (!pdfState || !tbVis.showTopicPill) return null;
     const displayTopic =
       pinnedTopic || detectedTopic?.topic || pdfState.name.replace(/\.pdf$/i, '');
 
@@ -1744,7 +3014,7 @@ export function App() {
       <div
         className={
           variant === 'inline'
-            ? 'relative min-w-0 max-w-[240px] flex-1 xl:max-w-[280px]'
+            ? 'relative min-w-0 max-w-[230px] flex-1 xl:max-w-[260px]'
             : 'relative min-w-0 max-w-full flex-1'
         }
       >
@@ -1756,11 +3026,6 @@ export function App() {
             setTopicDraft(current);
             setIsEditingTopic((v) => !v);
           }}
-          title={
-            pinnedTopic
-              ? `Pinned topic: ${pinnedTopic} (Click to edit or reset)`
-              : `Auto-detected topic: ${detectedTopic?.topic || pdfState.name} (Click to override/pin)`
-          }
           className={`group inline-flex max-w-full items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs transition-colors ${
             pinnedTopic
               ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
@@ -1770,7 +3035,7 @@ export function App() {
           {pinnedTopic ? (
             <Pin className="h-3 w-3 shrink-0" />
           ) : (
-            <Pencil className="h-2.5 w-2.5 shrink-0 opacity-60 transition-opacity group-hover:opacity-100" />
+            <Pencil className="h-2.5 w-2.5 shrink-0 opacity-60 group-hover:opacity-100" />
           )}
           <span className="truncate">
             <span className="font-medium opacity-75">Topic:</span>{' '}
@@ -1780,11 +3045,7 @@ export function App() {
 
         {isEditingTopic && (
           <>
-            <div
-              className="fixed inset-0 z-40"
-              onClick={() => setIsEditingTopic(false)}
-              aria-hidden="true"
-            />
+            <div className="fixed inset-0 z-40" onClick={() => setIsEditingTopic(false)} />
             <form
               id="topic-editor-popover"
               onSubmit={(e) => {
@@ -1801,49 +3062,29 @@ export function App() {
               }}
               className="animate-popup-in absolute top-full left-0 z-50 mt-2 w-72 max-w-[calc(100vw-24px)] rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3 shadow-xl"
             >
-              <div className="mb-1.5 flex items-center justify-between gap-2">
-                <label
-                  htmlFor="topic-override-input"
-                  className="text-[11px] font-semibold text-[var(--text-primary)]"
-                >
-                  Lesson / Topic Context
-                </label>
-                <span className="rounded bg-[var(--bg-subtle)] px-1.5 py-0.5 text-[10px] text-[var(--text-muted)]">
-                  {pinnedTopic
-                    ? 'Pinned'
-                    : detectedTopic?.source === 'outline'
-                      ? 'From TOC'
-                      : detectedTopic?.source === 'heading'
-                        ? 'From Heading'
-                        : 'Filename'}
-                </span>
-              </div>
+              <label
+                htmlFor="topic-override-input"
+                className="mb-1.5 block text-[11px] font-semibold text-[var(--text-primary)]"
+              >
+                Lesson / Topic Context
+              </label>
               <input
                 id="topic-override-input"
                 type="text"
                 autoFocus
                 value={topicDraft}
                 onChange={(e) => setTopicDraft(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Escape') setIsEditingTopic(false);
-                }}
-                placeholder="e.g. Cytotoxic Agents"
-                className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-subtle)] px-2.5 py-1.5 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none"
+                className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-subtle)] px-2.5 py-1.5 text-xs text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
               />
-              <p className="mt-1.5 text-[10.5px] leading-snug text-[var(--text-muted)]">
-                Pin a custom topic for this reading session when a PDF has unclear headings.
-              </p>
               <div className="mt-2.5 flex items-center justify-between gap-2">
                 {pinnedTopic ? (
                   <button
                     type="button"
-                    id="topic-reset-auto-btn"
                     onClick={() => {
                       setPinnedTopic(null);
                       setIsEditingTopic(false);
-                      showToast('Reverted to auto-detected lesson topic.');
                     }}
-                    className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]"
+                    className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] text-[var(--text-secondary)]"
                   >
                     <RotateCcw className="h-3 w-3" />
                     Use Auto
@@ -1855,14 +3096,13 @@ export function App() {
                   <button
                     type="button"
                     onClick={() => setIsEditingTopic(false)}
-                    className="rounded-md px-2 py-1 text-[11px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)]"
+                    className="rounded-md px-2 py-1 text-[11px] text-[var(--text-secondary)]"
                   >
                     Cancel
                   </button>
                   <button
                     type="submit"
-                    id="topic-save-btn"
-                    className="rounded-md bg-[#0f766e] px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-[#0d645d]"
+                    className="rounded-md bg-[#0f766e] px-2.5 py-1 text-[11px] font-semibold text-white"
                   >
                     Pin Topic
                   </button>
@@ -1883,8 +3123,7 @@ export function App() {
           type="button"
           id="toolbar-pending-pill"
           onClick={() => setIsPendingPopoverOpen((v) => !v)}
-          title="Background Gemini requests in progress (click to inspect)"
-          className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-[var(--accent)]/40 bg-[var(--accent-soft)] px-2.5 py-1 text-[11px] font-semibold whitespace-nowrap text-[var(--accent)] transition-colors hover:border-[var(--accent)]"
+          className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-[var(--accent)]/40 bg-[var(--accent-soft)] px-2.5 py-1 text-[11px] font-semibold whitespace-nowrap text-[var(--accent)]"
         >
           <Loader2 className="h-3 w-3 shrink-0 animate-spin" />
           <span>{pendingRequests.length} thinking…</span>
@@ -1892,13 +3131,8 @@ export function App() {
 
         {isPendingPopoverOpen && (
           <>
+            <div className="fixed inset-0 z-40" onClick={() => setIsPendingPopoverOpen(false)} />
             <div
-              className="fixed inset-0 z-40"
-              onClick={() => setIsPendingPopoverOpen(false)}
-              aria-hidden="true"
-            />
-            <div
-              id="pending-requests-popover"
               className={`animate-popup-in absolute top-full z-50 mt-2 w-72 max-w-[calc(100vw-24px)] rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2.5 shadow-xl ${
                 align === 'right' ? 'right-0' : 'left-0'
               }`}
@@ -1910,8 +3144,7 @@ export function App() {
                 <button
                   type="button"
                   onClick={() => setIsPendingPopoverOpen(false)}
-                  aria-label="Close pending list"
-                  className="rounded p-0.5 text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                  className="rounded p-0.5 text-[var(--text-muted)]"
                 >
                   <X className="h-3.5 w-3.5" />
                 </button>
@@ -1924,9 +3157,8 @@ export function App() {
                     <button
                       key={req.threadId}
                       type="button"
-                      data-pending-item={req.threadId}
                       onClick={() => handleJumpToThreadById(req.threadId)}
-                      className="flex w-full items-start gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)] p-2 text-left transition-colors hover:border-[var(--accent)]"
+                      className="flex w-full items-start gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)] p-2 text-left hover:border-[var(--accent)]"
                     >
                       <span
                         className="mt-1 h-2 w-2 shrink-0 rounded-full"
@@ -1937,20 +3169,22 @@ export function App() {
                           <span className="font-mono-code text-[10px] font-semibold text-[var(--text-secondary)]">
                             p. {req.pageNumber}
                           </span>
-                          <span className="inline-flex items-center gap-1 text-[10px] font-medium text-[var(--accent)]">
-                            <Loader2 className="h-2.5 w-2.5 animate-spin" />
-                            Thinking
+                          <span className="text-[10px] font-medium text-[var(--accent)]">
+                            {req.statusNotice || 'Thinking'}
                           </span>
                         </div>
                         <p className="mt-0.5 truncate text-xs font-medium text-[var(--text-primary)]">
                           “{req.excerpt}”
                         </p>
                         <p className="truncate text-[10.5px] text-[var(--text-muted)]">
-                          {formatUserMessagePreview({
-                            text: req.promptText,
-                            presets: req.presets,
-                            quotedText: req.quotedText,
-                          })}
+                          {formatUserMessagePreview(
+                            {
+                              text: req.promptText,
+                              presets: req.presets,
+                              quotedText: req.quotedText,
+                            },
+                            presets
+                          )}
                         </p>
                       </div>
                     </button>
@@ -1976,28 +3210,24 @@ export function App() {
       >
         <button
           type="button"
-          data-swipe-input-option="touch-and-pen"
           aria-pressed={!isPenOnly}
           onClick={() => handleChangeSwipeInputMode('touch-and-pen')}
-          title="Swipe with Finger or Apple Pencil (blocks page scroll during swipe)"
-          className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md px-1.5 py-0.5 text-[11px] font-medium transition-colors ${
+          className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md px-1.5 py-0.5 text-[11px] font-medium ${
             !isPenOnly
               ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-xs'
-              : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+              : 'text-[var(--text-secondary)]'
           }`}
         >
           <span>Finger + Pencil</span>
         </button>
         <button
           type="button"
-          data-swipe-input-option="pen-only"
           aria-pressed={isPenOnly}
           onClick={() => handleChangeSwipeInputMode('pen-only')}
-          title="Apple Pencil only (finger scrolls & zooms natively)"
-          className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md px-1.5 py-0.5 text-[11px] font-medium transition-colors ${
+          className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md px-1.5 py-0.5 text-[11px] font-medium ${
             isPenOnly
               ? 'bg-[#0f766e] text-white shadow-xs'
-              : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+              : 'text-[var(--text-secondary)]'
           }`}
         >
           <PenTool className="h-3 w-3 shrink-0" />
@@ -2006,6 +3236,223 @@ export function App() {
       </div>
     );
   };
+
+  // Compact Scanned Page OCR Pill OR Forced OCR Status Pill (never shown on untouched readable pages!)
+  const renderOcrToolbarPill = () => {
+    if (!pdfState) return null;
+    if (ocrJob?.active) {
+      return (
+        <div className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-[var(--accent)]/40 bg-[var(--accent-soft)] px-2.5 py-1 text-[11px] font-semibold text-[var(--accent)]">
+          <Loader2 className="h-3 w-3 animate-spin" />
+          <span>
+            {ocrJob.label} · {ocrJob.progress}%
+          </span>
+          <button
+            type="button"
+            onClick={() => {
+              ocrCancelRef.current = true;
+            }}
+            className="ml-1 rounded px-1 text-[10px] underline"
+          >
+            Cancel
+          </button>
+        </div>
+      );
+    }
+
+    if (isCurrentPageForcedOcr) {
+      return (
+        <div className="relative shrink-0">
+          <button
+            type="button"
+            id="toolbar-forced-ocr-pill"
+            onClick={() => setIsOcrMenuOpen((v) => !v)}
+            className="inline-flex shrink-0 items-center gap-1 rounded-full border border-emerald-500/45 bg-emerald-500/12 px-2.5 py-1 text-[11px] font-semibold text-emerald-700 dark:text-emerald-300"
+          >
+            <ScanText className="h-3 w-3" />
+            <span>{isCurrentPageOcrDisabled ? 'Native text' : 'OCR (Forced) ✓'}</span>
+          </button>
+          {isOcrMenuOpen && (
+            <>
+              <div className="fixed inset-0 z-40" onClick={() => setIsOcrMenuOpen(false)} />
+              <div className="animate-popup-in absolute top-full right-0 z-50 mt-1.5 w-52 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-1.5 shadow-xl text-xs">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDisabledOcrPages((prev) => {
+                      const next = new Set(prev);
+                      if (next.has(currentPage)) next.delete(currentPage);
+                      else next.add(currentPage);
+                      return next;
+                    });
+                    setIsOcrMenuOpen(false);
+                  }}
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left hover:bg-[var(--bg-subtle)]"
+                >
+                  <RotateCcw className="h-3.5 w-3.5 text-[var(--accent)]" />
+                  {isCurrentPageOcrDisabled ? 'Re-enable OCR overlay' : 'Switch back to native text'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsOcrMenuOpen(false);
+                    void removeCachedOcrPage(pdfState.fingerprint, currentPage).then(() => {
+                      setOcrPagesMap((prev) => {
+                        const next = new Map(prev);
+                        next.delete(currentPage);
+                        return next;
+                      });
+                      showToast(`Cleared cached OCR for page ${currentPage}.`);
+                    });
+                  }}
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-red-600 hover:bg-red-500/10"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                  Clear cached OCR
+                </button>
+              </div>
+            </>
+          )}
+        </div>
+      );
+    }
+
+    if (!isCurrentPageScanned) return null;
+
+    return (
+      <div className="relative shrink-0">
+        <button
+          type="button"
+          id="toolbar-scanned-ocr-pill"
+          onClick={() => setIsOcrMenuOpen((v) => !v)}
+          className="inline-flex shrink-0 items-center gap-1 rounded-full border border-amber-500/50 bg-amber-500/15 px-2.5 py-1 text-[11px] font-semibold text-amber-800 dark:text-amber-200"
+        >
+          <ScanText className="h-3 w-3" />
+          <span>Scanned page · Run OCR</span>
+          <ChevronDown className="h-3 w-3" />
+        </button>
+
+        {isOcrMenuOpen && (
+          <>
+            <div className="fixed inset-0 z-40" onClick={() => setIsOcrMenuOpen(false)} />
+            <div className="animate-popup-in absolute top-full right-0 z-50 mt-1.5 w-60 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-1.5 shadow-xl text-xs">
+              <button
+                type="button"
+                onClick={() => void handleRunOcrOnPage(currentPage, false)}
+                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left font-medium hover:bg-[var(--bg-subtle)]"
+              >
+                <ScanText className="h-3.5 w-3.5 text-[var(--accent)]" />
+                OCR this page (p. {currentPage})
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setIsOcrMenuOpen(false);
+                  setOcrRangeForced(false);
+                  setOcrRangeFrom(String(currentPage));
+                  setOcrRangeTo(String(Math.min(pdfState.numPages, currentPage + 4)));
+                  setIsOcrRangeModalOpen(true);
+                }}
+                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left font-medium hover:bg-[var(--bg-subtle)]"
+              >
+                <ScanText className="h-3.5 w-3.5 text-[var(--accent)]" />
+                OCR page range…
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleEnhancePageWithVision(currentPage)}
+                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left font-medium hover:bg-[var(--bg-subtle)]"
+              >
+                <Sparkles className="h-3.5 w-3.5 text-[var(--accent)]" />
+                Enhance page text with Vision
+              </button>
+              <div className="my-1 border-t border-[var(--border-subtle)]" />
+              <label className="flex cursor-pointer items-center justify-between rounded-lg px-2.5 py-1.5 hover:bg-[var(--bg-subtle)]">
+                <span>Auto-OCR scanned pages</span>
+                <input
+                  type="checkbox"
+                  checked={settings.preferences.ocr.autoOcrScannedPages}
+                  onChange={(e) =>
+                    setSettings((prev) => ({
+                      ...prev,
+                      preferences: {
+                        ...prev.preferences,
+                        ocr: { ...prev.preferences.ocr, autoOcrScannedPages: e.target.checked },
+                        updatedAt: Date.now(),
+                      },
+                    }))
+                  }
+                  className="accent-[#0f766e]"
+                />
+              </label>
+            </div>
+          </>
+        )}
+      </div>
+    );
+  };
+
+  const chatSidebarElement = activeThread ? (
+    <ChatPopup
+      key={activeThread.id}
+      thread={activeThread}
+      overlappingThreads={overlappingThreads}
+      hierarchyMap={hierarchyMap}
+      requestState={requestStates[activeThread.id] ?? null}
+      contextPreview={activeContextPreview}
+      anchor={popupAnchor}
+      settings={settings}
+      modes={modes}
+      activeMode={activeMode}
+      presets={presets}
+      agentOptions={agentOptions}
+      relayPresence={relayPresence}
+      sideQuestions={activeSideQuestions}
+      sideQuestionRequestStates={sqRequestStates}
+      isRunningBoxVisionOcr={boxVisionBusyId === activeThread.id}
+      isDocked={isPopupDocked}
+      sidebarWidth={sidebarWidth}
+      onChangeSidebarWidth={setSidebarWidth}
+      onToggleDock={() => setIsPopupDocked((v) => !v)}
+      onSwitchThread={(threadId) => {
+        clearUnread(threadId);
+        setActiveThreadId(threadId);
+      }}
+      onJumpToPdfHighlight={handleJumpToPdfHighlight}
+      onClose={() => {
+        setActiveThreadId(null);
+        setOverlappingThreadIds([]);
+        setPopupAnchor(null);
+      }}
+      onDeleteThread={(id) => void handleDeleteThread(id)}
+      onToggleHideThread={handleToggleHideThread}
+      onDeleteMessage={handleDeleteMessage}
+      onSendMessage={handleSendMessage}
+      onCancelRequest={handleCancelRequest}
+      onDismissError={handleDismissRequestError}
+      onCompleteExternalPaste={(tid, reply) => void handleCompleteExternalPaste(tid, reply)}
+      onCopyPromptForExternalError={handleCopyPromptForExternalError}
+      onRetryViaDirectApi={handleRetryViaDirectApi}
+      onForceBoxVisionOcr={(t) => void handleForceBoxVisionOcr(t)}
+      onCreateSideQuestion={handleCreateSideQuestion}
+      onSendSideQuestionMessage={handleSendSideQuestionMessage}
+      onCancelSideQuestionRequest={handleCancelSideQuestionRequest}
+      onDeleteSideQuestionMessage={handleDeleteSideQuestionMessage}
+      onDeleteSideQuestion={(sqId) => void handleDeleteSideQuestion(sqId)}
+      onCopyOrMoveSideQuestionToMain={(sq, move) => void handleCopyOrMoveSideQuestionToMain(sq, move)}
+      onNotify={showToast}
+      onChangeAutoSendMode={handleChangeAutoSendMode}
+      onSelectMode={handleSelectMode}
+      onOpenModesManager={() => setIsModesManagerOpen(true)}
+      onOpenPresetManager={() => setIsPresetManagerOpen(true)}
+      onToggleBriefMode={handleToggleBriefMode}
+      onSelectAgent={handleSelectAgent}
+      onOpenSettings={() => {
+        setSettingsInitialSection('apis');
+        setIsSettingsOpen(true);
+      }}
+    />
+  ) : null;
 
   return (
     <div className="flex h-full flex-col overflow-hidden bg-[var(--bg-canvas)] text-[var(--text-primary)]">
@@ -2022,7 +3469,6 @@ export function App() {
           if (file) void openPdfFile(file);
         }}
       />
-      {/* Hidden Toolbar JSON Import Input */}
       <input
         ref={toolbarImportRef}
         id="toolbar-import-file-input"
@@ -2040,10 +3486,10 @@ export function App() {
         }}
       />
 
-      {/* Top Reading Toolbar + Compact (< 1100px) Secondary Topic Sub-bar */}
+      {/* Top Reading Toolbar */}
       <div className="relative z-40 shrink-0">
         <header className="flex h-13 items-center justify-between gap-1.5 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 sm:gap-2 sm:px-4">
-          {/* Left: Brand + Library + Saved Threads + Inline Desktop Topic Pill (>= 1100px) */}
+          {/* Left: Brand + Library + Saved Threads + Inline Desktop Topic Pill */}
           <div className="flex min-w-0 flex-1 items-center gap-1.5 sm:gap-2">
             <div className="flex shrink-0 items-center gap-2">
               <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-[#0f766e] text-white">
@@ -2085,11 +3531,6 @@ export function App() {
                   type="button"
                   id="toggle-sidebar-btn"
                   onClick={() => setIsSidebarOpen((v) => !v)}
-                  title={
-                    unreadThreadIds.size > 0
-                      ? `Saved Threads sidebar (${unreadThreadIds.size} unread reply)`
-                      : 'Saved Threads sidebar'
-                  }
                   className={`relative inline-flex shrink-0 items-center gap-1.5 rounded-lg px-2 py-1.5 text-xs font-medium whitespace-nowrap transition-colors sm:px-2.5 ${
                     isSidebarOpen
                       ? 'bg-[var(--accent-soft)] text-[var(--accent)]'
@@ -2105,28 +3546,25 @@ export function App() {
                     <span
                       id="toolbar-unread-dot"
                       className="h-2 w-2 shrink-0 rounded-full bg-[#0f766e] dark:bg-[#2dd4bf]"
-                      aria-label={`${unreadThreadIds.size} unread`}
                     />
                   )}
                 </button>
 
-                {/* Inline Topic Pill on wide desktop (>= 1100px) */}
                 {!isCompactToolbar && renderTopicPill('inline')}
               </>
             )}
           </div>
 
-          {/* Center: Page Controls + Zoom + Selection Mode */}
+          {/* Center: Page Controls + Zoom + Selection Mode + Eye Menu + OCR Pill + Quiet Tools Menu */}
           {pdfState && (
             <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
-              {/* Page Nav & Jump-to-Page */}
               <div className="flex shrink-0 items-center gap-0.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)] p-0.5">
                 <button
                   type="button"
                   id="prev-page-btn"
                   disabled={currentPage <= 1}
                   onClick={() => viewerRef.current?.scrollToPage(currentPage - 1)}
-                  className="shrink-0 rounded-md p-1 text-[var(--text-secondary)] hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)] disabled:opacity-35"
+                  className="shrink-0 rounded-md p-1 text-[var(--text-secondary)] hover:bg-[var(--bg-surface)] disabled:opacity-35"
                   aria-label="Previous page"
                 >
                   <ChevronLeft className="h-3.5 w-3.5" />
@@ -2151,54 +3589,52 @@ export function App() {
                   id="next-page-btn"
                   disabled={currentPage >= pdfState.numPages}
                   onClick={() => viewerRef.current?.scrollToPage(currentPage + 1)}
-                  className="shrink-0 rounded-md p-1 text-[var(--text-secondary)] hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)] disabled:opacity-35"
+                  className="shrink-0 rounded-md p-1 text-[var(--text-secondary)] hover:bg-[var(--bg-surface)] disabled:opacity-35"
                   aria-label="Next page"
                 >
                   <ChevronRight className="h-3.5 w-3.5" />
                 </button>
               </div>
 
-              {/* Zoom Controls */}
-              <div className="hidden shrink-0 items-center gap-0.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)] p-0.5 sm:flex">
-                <button
-                  type="button"
-                  id="zoom-out-btn"
-                  onClick={handleZoomOut}
-                  title="Zoom out"
-                  className="shrink-0 rounded-md p-1 text-[var(--text-secondary)] hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)]"
-                >
-                  <ZoomOut className="h-3.5 w-3.5" />
-                </button>
-                <span
-                  id="zoom-level-readout"
-                  className="min-w-[42px] shrink-0 text-center font-mono-code text-[11px] text-[var(--text-primary)]"
-                >
-                  {Math.round(scale * 100)}%
-                </span>
-                <button
-                  type="button"
-                  id="zoom-in-btn"
-                  onClick={handleZoomIn}
-                  title="Zoom in"
-                  className="shrink-0 rounded-md p-1 text-[var(--text-secondary)] hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)]"
-                >
-                  <ZoomIn className="h-3.5 w-3.5" />
-                </button>
-                <button
-                  type="button"
-                  id="zoom-fit-width-btn"
-                  onClick={() => setFitWidthMode(true)}
-                  title="Fit page to viewport width"
-                  className={`ml-0.5 inline-flex shrink-0 items-center gap-0.5 whitespace-nowrap rounded-md px-1.5 py-0.5 text-[11px] font-medium transition-colors ${
-                    fitWidthMode
-                      ? 'bg-[var(--bg-surface)] text-[var(--accent)] shadow-xs'
-                      : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-                  }`}
-                >
-                  <Maximize2 className="h-3 w-3 shrink-0" />
-                  <span className="hidden lg:inline">Fit</span>
-                </button>
-              </div>
+              {tbVis.showZoomControls && (
+                <div className="hidden shrink-0 items-center gap-0.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)] p-0.5 sm:flex">
+                  <button
+                    type="button"
+                    id="zoom-out-btn"
+                    onClick={handleZoomOut}
+                    title="Zoom out"
+                    className="shrink-0 rounded-md p-1 text-[var(--text-secondary)] hover:bg-[var(--bg-surface)]"
+                  >
+                    <ZoomOut className="h-3.5 w-3.5" />
+                  </button>
+                  <span className="min-w-[42px] shrink-0 text-center font-mono-code text-[11px] text-[var(--text-primary)]">
+                    {Math.round(scale * 100)}%
+                  </span>
+                  <button
+                    type="button"
+                    id="zoom-in-btn"
+                    onClick={handleZoomIn}
+                    title="Zoom in"
+                    className="shrink-0 rounded-md p-1 text-[var(--text-secondary)] hover:bg-[var(--bg-surface)]"
+                  >
+                    <ZoomIn className="h-3.5 w-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    id="zoom-fit-width-btn"
+                    onClick={() => setFitWidthMode(true)}
+                    title="Fit page to viewport width"
+                    className={`ml-0.5 inline-flex shrink-0 items-center gap-0.5 whitespace-nowrap rounded-md px-1.5 py-0.5 text-[11px] font-medium ${
+                      fitWidthMode
+                        ? 'bg-[var(--bg-surface)] text-[var(--accent)] shadow-xs'
+                        : 'text-[var(--text-secondary)]'
+                    }`}
+                  >
+                    <Maximize2 className="h-3 w-3 shrink-0" />
+                    <span className="hidden lg:inline">Fit</span>
+                  </button>
+                </div>
+              )}
 
               {/* Selection Mode Toggle: Text vs Swipe vs Box */}
               <div
@@ -2211,11 +3647,10 @@ export function App() {
                   id="mode-text-btn"
                   aria-pressed={selectionMode === 'text'}
                   onClick={() => setSelectionMode('text')}
-                  title="Text Mode: select text with native handles to Ask Gemini"
-                  className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md px-2 py-1 text-xs font-medium transition-colors ${
+                  className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md px-2 py-1 text-xs font-medium ${
                     selectionMode === 'text'
                       ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-xs'
-                      : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                      : 'text-[var(--text-secondary)]'
                   }`}
                 >
                   <Type className="h-3.5 w-3.5 shrink-0" />
@@ -2226,11 +3661,10 @@ export function App() {
                   id="mode-swipe-btn"
                   aria-pressed={selectionMode === 'swipe'}
                   onClick={() => setSelectionMode('swipe')}
-                  title="Swipe Mode: drag smoothly across words to highlight instantly"
-                  className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md px-2 py-1 text-xs font-medium transition-colors ${
+                  className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md px-2 py-1 text-xs font-medium ${
                     selectionMode === 'swipe'
                       ? 'bg-amber-500/20 text-amber-800 shadow-xs ring-1 ring-amber-500/40 dark:bg-amber-400/20 dark:text-amber-200'
-                      : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                      : 'text-[var(--text-secondary)]'
                   }`}
                 >
                   <Highlighter className="h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
@@ -2241,11 +3675,10 @@ export function App() {
                   id="mode-box-btn"
                   aria-pressed={selectionMode === 'box'}
                   onClick={() => setSelectionMode('box')}
-                  title="Box / Region Mode: drag a rectangle over any diagram, table, or scan"
-                  className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md px-2 py-1 text-xs font-medium transition-colors ${
+                  className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md px-2 py-1 text-xs font-medium ${
                     selectionMode === 'box'
                       ? 'bg-[#0f766e] text-white shadow-xs'
-                      : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                      : 'text-[var(--text-secondary)]'
                   }`}
                 >
                   <SquareDashedMousePointer className="h-3.5 w-3.5 shrink-0" />
@@ -2253,104 +3686,202 @@ export function App() {
                 </button>
               </div>
 
-              {/* Level 1 Global Visual Toggle: Hide All Highlights / Show Highlights */}
-              <button
-                type="button"
-                id="toolbar-toggle-highlights-btn"
-                aria-pressed={hideAllHighlights}
-                onClick={() => setHideAllHighlights((v) => !v)}
-                title={
-                  hideAllHighlights
-                    ? 'Show highlights on PDF pages (individually hidden highlights stay hidden)'
-                    : 'Hide all highlights temporarily for clean unmarked reading'
-                }
-                className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border px-2 py-1 text-xs font-medium transition-colors ${
-                  hideAllHighlights
-                    ? 'border-amber-500/50 bg-amber-500/15 text-amber-800 dark:text-amber-200'
-                    : 'border-[var(--border-subtle)] bg-[var(--bg-subtle)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]'
-                }`}
-              >
-                {hideAllHighlights ? (
-                  <EyeOff className="h-3.5 w-3.5 shrink-0" />
-                ) : (
-                  <Eye className="h-3.5 w-3.5 shrink-0" />
-                )}
-                <span className="hidden xl:inline">
-                  {hideAllHighlights ? 'Hidden' : 'Highlights'}
-                </span>
-              </button>
+              {/* Eye Visibility Menu (Highlights + Margin Badges quick toggles) */}
+              {tbVis.showHighlightsToggle && (
+                <div className="relative shrink-0">
+                  <button
+                    type="button"
+                    id="toolbar-toggle-highlights-btn"
+                    aria-expanded={isEyeMenuOpen}
+                    onClick={() => setIsEyeMenuOpen((v) => !v)}
+                    title="Visibility: Highlights & Margin Badges"
+                    className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border px-2 py-1 text-xs font-medium ${
+                      hideAllHighlights || !settings.preferences.showThreadBadges
+                        ? 'border-amber-500/50 bg-amber-500/15 text-amber-800 dark:text-amber-200'
+                        : 'border-[var(--border-subtle)] bg-[var(--bg-subtle)] text-[var(--text-secondary)]'
+                    }`}
+                  >
+                    {hideAllHighlights ? (
+                      <EyeOff className="h-3.5 w-3.5 shrink-0" />
+                    ) : (
+                      <Eye className="h-3.5 w-3.5 shrink-0" />
+                    )}
+                    <ChevronDown className="h-3 w-3 opacity-70" />
+                  </button>
+                  {isEyeMenuOpen && (
+                    <>
+                      <div className="fixed inset-0 z-40" onClick={() => setIsEyeMenuOpen(false)} />
+                      <div className="animate-popup-in absolute top-full right-0 z-50 mt-1.5 w-52 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-1.5 shadow-xl text-xs">
+                        <label className="flex cursor-pointer items-center justify-between rounded-lg px-2.5 py-1.5 hover:bg-[var(--bg-subtle)]">
+                          <span>Show highlights</span>
+                          <input
+                            type="checkbox"
+                            checked={!hideAllHighlights}
+                            onChange={(e) => setHideAllHighlights(!e.target.checked)}
+                            className="accent-[#0f766e]"
+                          />
+                        </label>
+                        <label className="flex cursor-pointer items-center justify-between rounded-lg px-2.5 py-1.5 hover:bg-[var(--bg-subtle)]">
+                          <span>Show margin badges</span>
+                          <input
+                            type="checkbox"
+                            checked={settings.preferences.showThreadBadges}
+                            onChange={(e) =>
+                              setSettings((prev) => ({
+                                ...prev,
+                                preferences: {
+                                  ...prev.preferences,
+                                  showThreadBadges: e.target.checked,
+                                  updatedAt: Date.now(),
+                                },
+                              }))
+                            }
+                            className="accent-[#0f766e]"
+                          />
+                        </label>
+                      </div>
+                    </>
+                  )}
+                </div>
+              )}
 
-              {/* Swipe Input Source Toggle directly beside Swipe button on desktop (>= 1100px) */}
+              {/* Quiet PDF Tools Overflow Menu (Manual Force OCR without cluttering readable pages) */}
+              <div className="relative shrink-0">
+                <button
+                  type="button"
+                  id="toolbar-pdf-tools-menu-btn"
+                  onClick={() => setIsToolsMenuOpen((v) => !v)}
+                  title="PDF Page Tools (Force OCR, Reading Filter)"
+                  aria-label="PDF Page Tools"
+                  className="inline-flex shrink-0 items-center rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)] p-1.5 text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+                >
+                  <MoreHorizontal className="h-3.5 w-3.5" />
+                </button>
+                {isToolsMenuOpen && (
+                  <>
+                    <div className="fixed inset-0 z-40" onClick={() => setIsToolsMenuOpen(false)} />
+                    <div className="animate-popup-in absolute top-full right-0 z-50 mt-1.5 w-56 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-1.5 shadow-xl text-xs">
+                      <p className="px-2 py-1 text-[10px] font-semibold tracking-wide text-[var(--text-muted)] uppercase">
+                        Manual OCR Tools
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => void handleRunOcrOnPage(currentPage, true)}
+                        className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left hover:bg-[var(--bg-subtle)]"
+                      >
+                        <ScanText className="h-3.5 w-3.5 text-[var(--accent)]" />
+                        Force OCR on this page (p. {currentPage})
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setIsToolsMenuOpen(false);
+                          setOcrRangeForced(true);
+                          setOcrRangeFrom(String(currentPage));
+                          setOcrRangeTo(String(Math.min(pdfState.numPages, currentPage + 4)));
+                          setIsOcrRangeModalOpen(true);
+                        }}
+                        className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left hover:bg-[var(--bg-subtle)]"
+                      >
+                        <ScanText className="h-3.5 w-3.5 text-[var(--accent)]" />
+                        Force OCR on page range…
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setIsToolsMenuOpen(false);
+                          void handleEnhancePageWithVision(currentPage);
+                        }}
+                        className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left hover:bg-[var(--bg-subtle)]"
+                      >
+                        <Sparkles className="h-3.5 w-3.5 text-[var(--accent)]" />
+                        Enhance page text with Vision
+                      </button>
+                    </div>
+                  </>
+                )}
+              </div>
+
+              {!isCompactToolbar && renderOcrToolbarPill()}
               {!isCompactToolbar && renderSwipeInputToggle('inline')}
             </div>
           )}
 
-          {/* Right: Pending Pill (>= 1360px) + Open PDF + Export/Import + Theme + Cloud Sync + Settings */}
+          {/* Right: Pending Pill + Relay Presence (when ON) + Open PDF + Export/Import + Theme + Cloud Sync + Settings */}
           <div className="flex shrink-0 items-center gap-1">
             {!isCompactToolbar && renderPendingPill('right')}
+            {settings.preferences.pcRelay.enabled && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSettingsInitialSection('pc_relay');
+                  setIsSettingsOpen(true);
+                }}
+                title={`PC Remote Relay: ${relayPresence}`}
+                className="hidden shrink-0 items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-2 py-1 text-[10.5px] font-medium xl:inline-flex"
+              >
+                <span
+                  className={`h-2 w-2 rounded-full ${
+                    relayPresence === 'online'
+                      ? 'bg-emerald-500'
+                      : relayPresence === 'busy'
+                        ? 'bg-amber-500'
+                        : 'bg-neutral-400'
+                  }`}
+                />
+                <Radio className="h-3 w-3 text-[var(--accent)]" />
+              </button>
+            )}
             {pdfState && (
               <button
                 type="button"
                 id="toolbar-open-pdf-btn"
                 onClick={() => fileInputRef.current?.click()}
                 title={`Current file: ${pdfState.name} (Click to open another PDF)`}
-                className="shrink-0 rounded-lg p-1.5 text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]"
+                className="shrink-0 rounded-lg p-1.5 text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)]"
               >
                 <FileUp className="h-4 w-4" />
               </button>
             )}
-            <button
-              type="button"
-              id="toolbar-export-btn"
-              onClick={() => void handleExportBackup()}
-              title="Export All Threads (.json)"
-              className="hidden shrink-0 rounded-lg p-1.5 text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)] 2xl:inline-flex"
-            >
-              <Download className="h-4 w-4" />
-            </button>
-            <button
-              type="button"
-              id="toolbar-import-btn"
-              onClick={() => toolbarImportRef.current?.click()}
-              title="Import / Merge Threads (.json)"
-              className="hidden shrink-0 rounded-lg p-1.5 text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)] 2xl:inline-flex"
-            >
-              <Upload className="h-4 w-4" />
-            </button>
+            {tbVis.showExportImport && (
+              <>
+                <button
+                  type="button"
+                  id="toolbar-export-btn"
+                  onClick={() => void handleExportBackup()}
+                  title="Export All Threads (.json)"
+                  className="hidden shrink-0 rounded-lg p-1.5 text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] 2xl:inline-flex"
+                >
+                  <Download className="h-4 w-4" />
+                </button>
+                <button
+                  type="button"
+                  id="toolbar-import-btn"
+                  onClick={() => toolbarImportRef.current?.click()}
+                  title="Import / Merge Threads (.json)"
+                  className="hidden shrink-0 rounded-lg p-1.5 text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] 2xl:inline-flex"
+                >
+                  <Upload className="h-4 w-4" />
+                </button>
+              </>
+            )}
             <button
               type="button"
               id="theme-toggle-btn"
               onClick={toggleTheme}
-              title={
-                settings.theme === 'dark'
-                  ? 'Switch to light reading theme'
-                  : 'Switch to dark reading theme'
-              }
-              className="shrink-0 rounded-lg p-1.5 text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]"
+              title={settings.theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
+              className="shrink-0 rounded-lg p-1.5 text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)]"
             >
-              {settings.theme === 'dark' ? (
-                <Sun className="h-4 w-4" />
-              ) : (
-                <Moon className="h-4 w-4" />
-              )}
+              {settings.theme === 'dark' ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
             </button>
             <button
               type="button"
               id="toolbar-cloud-sync-btn"
               onClick={() => setIsCloudSyncOpen(true)}
-              title={
-                !supabaseConfig.isConfigured
-                  ? 'Cloud Sync (click to view Supabase configuration status)'
-                  : cloudUser?.email
-                    ? `Cloud Sync signed in as ${cloudUser.email}`
-                    : 'Sign in to Supabase Cloud Sync'
-              }
               className={`relative inline-flex shrink-0 items-center gap-1.5 rounded-lg border px-2 py-1.5 text-xs font-medium whitespace-nowrap transition-colors lg:px-2.5 ${
                 cloudUser
-                  ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 hover:bg-emerald-500/15 dark:text-emerald-300'
-                  : !supabaseConfig.isConfigured
-                    ? 'border-[var(--border-subtle)] bg-[var(--bg-subtle)] text-[var(--text-secondary)] hover:border-[var(--accent)] hover:text-[var(--text-primary)]'
-                    : 'border-[var(--border-subtle)] bg-[var(--bg-subtle)] text-[var(--text-primary)] hover:border-[var(--accent)]'
+                  ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                  : 'border-[var(--border-subtle)] bg-[var(--bg-subtle)] text-[var(--text-primary)]'
               }`}
             >
               {cloudSyncStatus === 'syncing' ? (
@@ -2360,66 +3891,46 @@ export function App() {
               ) : (
                 <Cloud className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />
               )}
-              {pdfState ? (
-                <>
-                  <span className="hidden md:inline lg:hidden">Sync</span>
-                  <span className="hidden lg:inline">Cloud Sync</span>
-                </>
-              ) : (
-                <span>Cloud Sync</span>
-              )}
-              {cloudUser ? (
-                <span
-                  className="h-2 w-2 shrink-0 rounded-full bg-emerald-500"
-                  aria-label="Cloud Sync signed in"
-                />
-              ) : !supabaseConfig.isConfigured || cloudSyncStatus === 'error' ? (
-                <span
-                  className="h-2 w-2 shrink-0 rounded-full bg-amber-500"
-                  aria-label="Cloud Sync needs attention"
-                />
-              ) : null}
+              <span className="hidden lg:inline">Cloud Sync</span>
             </button>
             <button
               type="button"
               id="open-settings-btn"
-              onClick={() => setIsSettingsOpen(true)}
-              title="Gemini API Key, Model & Backup Settings"
-              className="relative inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-2 py-1.5 text-xs font-medium whitespace-nowrap text-[var(--text-primary)] transition-colors hover:border-[var(--accent)] lg:px-2.5"
+              onClick={() => {
+                setSettingsInitialSection('apis');
+                setIsSettingsOpen(true);
+              }}
+              title="Preferences, Multi-API, Limits, Fallback, Presets & OCR"
+              className="relative inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-2 py-1.5 text-xs font-medium whitespace-nowrap text-[var(--text-primary)] hover:border-[var(--accent)] lg:px-2.5"
             >
               <Settings className="h-3.5 w-3.5 shrink-0" />
               <span className="hidden xl:inline">Settings</span>
-              {!settings.apiKey.trim() && (
+              {!hasAnyConfiguredApiKey(settings) && (
                 <span
                   className="h-2 w-2 shrink-0 rounded-full bg-amber-500"
-                  title="Add Gemini API key in Settings"
+                  title="Configure an API key in Settings"
                 />
               )}
             </button>
           </div>
         </header>
 
-        {/* Secondary slim Topic & Swipe-Input Sub-Bar on iPad / Tablet / Mobile (< 1360px) */}
+        {/* Secondary Compact Sub-Bar on iPad / Tablet */}
         {pdfState && isCompactToolbar && (
           <div
             id="toolbar-topic-subbar"
-            className="flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-3 py-1.5"
+            className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-3 py-1.5"
           >
             {renderTopicPill('subbar')}
             <div className="flex shrink-0 items-center gap-2">
+              {renderOcrToolbarPill()}
               {renderSwipeInputToggle('subbar')}
               {renderPendingPill('right')}
-              {selectionMode !== 'swipe' && (
-                <span className="hidden max-w-[180px] shrink-0 truncate text-[11px] text-[var(--text-muted)] sm:inline">
-                  {pdfState.name}
-                </span>
-              )}
             </div>
           </div>
         )}
       </div>
 
-      {/* Non-blocking Storage Quota Warning Banner */}
       {storageWarning && (
         <div
           id="storage-quota-banner"
@@ -2427,36 +3938,17 @@ export function App() {
           className="z-20 flex flex-wrap items-center justify-between gap-2 border-b border-amber-300/80 bg-amber-50 px-4 py-2 text-xs text-amber-950 dark:border-amber-700/60 dark:bg-amber-950/50 dark:text-amber-100"
         >
           <div className="flex min-w-0 items-center gap-2">
-            <AlertTriangle className="h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
+            <AlertTriangle className="h-4 w-4 shrink-0 text-amber-600" />
             <span className="leading-snug">{storageWarning}</span>
           </div>
-          <div className="flex shrink-0 items-center gap-2">
-            <button
-              type="button"
-              id="storage-banner-library-btn"
-              onClick={() => {
-                void refreshSavedPdfs();
-                setIsLibraryOpen(true);
-              }}
-              className="rounded-md bg-amber-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-amber-700"
-            >
-              Manage Library
-            </button>
-            <button
-              type="button"
-              onClick={() => setStorageWarning(null)}
-              aria-label="Dismiss storage notice"
-              className="rounded p-0.5 opacity-70 hover:opacity-100"
-            >
-              <X className="h-3.5 w-3.5" />
-            </button>
-          </div>
+          <button type="button" onClick={() => setStorageWarning(null)} className="p-0.5">
+            <X className="h-3.5 w-3.5" />
+          </button>
         </div>
       )}
 
-      {/* Main Workspace Area */}
+      {/* Main Workspace Area (supports Left or Right Chat Sidebar position!) */}
       <main className="relative flex min-h-0 flex-1 overflow-hidden">
-        {/* Saved Threads Sidebar */}
         {pdfState && (
           <ThreadsSidebar
             isOpen={isSidebarOpen}
@@ -2473,28 +3965,53 @@ export function App() {
           />
         )}
 
-        {/* PDF Canvas or Clean Empty Opening Screen + Saved Library */}
+        {sidebarOnLeft && chatSidebarElement}
+
         {pdfState ? (
-          <PdfViewer
-            key={pdfState.fingerprint}
-            ref={viewerRef}
-            pdfDoc={pdfState.doc}
-            scale={scale}
-            initialPage={pdfState.initialPage}
-            selectionMode={selectionMode}
-            swipeInputMode={settings.swipeInputMode}
-            threads={threads}
-            hideAllHighlights={hideAllHighlights}
-            activeThreadId={activeThreadId}
-            pendingThreadIds={pendingThreadIds}
-            unreadThreadIds={unreadThreadIds}
-            defaultPageSize={pdfState.defaultPageSize}
-            onCurrentPageChange={setCurrentPage}
-            onContainerWidthChange={setContainerWidth}
-            onCreateTextThread={handleCreateTextThreadSync}
-            onCreateBoxThread={handleCreateBoxThreadSync}
-            onOpenThread={handleOpenThread}
-          />
+          <div className="relative flex min-w-0 flex-1 flex-col overflow-hidden">
+            <PdfViewer
+              key={pdfState.fingerprint}
+              ref={viewerRef}
+              pdfDoc={pdfState.doc}
+              scale={scale}
+              initialPage={pdfState.initialPage}
+              selectionMode={selectionMode}
+              swipeInputMode={settings.swipeInputMode}
+              threads={threads}
+              hideAllHighlights={hideAllHighlights}
+              activeThreadId={activeThreadId}
+              pendingThreadIds={pendingThreadIds}
+              unreadThreadIds={unreadThreadIds}
+              ocrPagesByPage={activeOcrPagesMap}
+              pdfReadingFilter={settings.preferences.pdfReadingFilter}
+              badgePrefs={pageBadgePrefs}
+              selectionPrefs={pageSelectionPrefs}
+              defaultPageSize={pdfState.defaultPageSize}
+              onCurrentPageChange={setCurrentPage}
+              onContainerWidthChange={setContainerWidth}
+              onPageTextDensityDetected={handlePageTextDensityDetected}
+              onCreateTextThread={handleCreateTextThreadSync}
+              onCreateBoxThread={handleCreateBoxThreadSync}
+              onOpenThread={handleOpenThread}
+            />
+
+            {/* Temporary ← Return pill after jumping to a PDF quote */}
+            {pdfReturnScrollTop !== null && (
+              <button
+                type="button"
+                id="pdf-jump-return-pill"
+                onClick={() => {
+                  const target = pdfReturnScrollTop;
+                  setPdfReturnScrollTop(null);
+                  viewerRef.current?.scrollToOffset(target);
+                }}
+                className="animate-popup-in absolute top-3 left-4 z-30 inline-flex items-center gap-1 rounded-full bg-[#171b20] px-3 py-1.5 text-xs font-semibold text-white shadow-md dark:bg-[#eaf0f4] dark:text-[#101418]"
+              >
+                <ArrowUpLeft className="h-3.5 w-3.5" />
+                <span>Return to previous page</span>
+              </button>
+            )}
+          </div>
         ) : isRestoringPdf ? (
           <div className="flex flex-1 flex-col items-center justify-center gap-3 p-6">
             <Loader2 className="h-7 w-7 animate-spin text-[var(--accent)]" />
@@ -2510,12 +4027,11 @@ export function App() {
                   <BookOpen className="h-6 w-6" />
                 </div>
                 <h1 className="font-serif-brand text-2xl font-semibold tracking-tight text-[var(--text-primary)]">
-                  Local PDF Study Reader
+                  MarginMD Study Reader
                 </h1>
                 <p className="mt-2 text-sm leading-relaxed text-[var(--text-secondary)]">
-                  Open any local textbook or guideline PDF. Highlight text or drag a box over
-                  diagrams to start persistent Gemini tutor conversations saved directly in your
-                  browser.
+                  Open any medical textbook or guideline PDF. Highlight text, swipe with Apple
+                  Pencil, or box diagrams to start persistent multi-provider AI study threads.
                 </p>
 
                 <div
@@ -2536,8 +4052,7 @@ export function App() {
                     {isLoadingPdf ? 'Opening PDF…' : 'Choose a PDF or drag & drop it here'}
                   </p>
                   <p className="mt-1 text-xs text-[var(--text-muted)]">
-                    Cached privately in IndexedDB so your PDF reopens automatically at your exact
-                    page after reload.
+                    Cached privately in IndexedDB so your PDF reopens at your exact page.
                   </p>
                 </div>
 
@@ -2550,9 +4065,8 @@ export function App() {
                 <div className="mt-5 flex flex-wrap items-center justify-center gap-3 text-xs text-[var(--text-muted)]">
                   <button
                     type="button"
-                    id="home-cloud-sync-link"
                     onClick={() => setIsCloudSyncOpen(true)}
-                    className="inline-flex items-center gap-1 font-medium text-[var(--accent)] underline underline-offset-2 hover:opacity-80"
+                    className="inline-flex items-center gap-1 font-medium text-[var(--accent)] underline underline-offset-2"
                   >
                     <Cloud className="h-3.5 w-3.5" />
                     <span>{cloudUser?.email ? `Cloud Sync (${cloudUser.email})` : 'Cloud Sync / Sign In'}</span>
@@ -2560,12 +4074,13 @@ export function App() {
                   <span>·</span>
                   <button
                     type="button"
-                    onClick={() => setIsSettingsOpen(true)}
-                    className="font-medium text-[var(--accent)] underline underline-offset-2 hover:opacity-80"
+                    onClick={() => {
+                      setSettingsInitialSection('apis');
+                      setIsSettingsOpen(true);
+                    }}
+                    className="font-medium text-[var(--accent)] underline underline-offset-2"
                   >
-                    {settings.apiKey.trim()
-                      ? 'Gemini API Key Configured'
-                      : 'Configure Gemini API Key'}
+                    {hasAnyConfiguredApiKey(settings) ? 'API Providers Configured' : 'Configure AI API Keys'}
                   </button>
                   <span>·</span>
                   <button
@@ -2578,36 +4093,15 @@ export function App() {
                 </div>
               </div>
 
-              {/* Saved PDFs / Library List on Home Screen */}
               {savedPdfs.length > 0 && (
-                <section
-                  id="home-library-section"
-                  aria-label="Saved PDFs Library"
-                  className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5 shadow-sm"
-                >
-                  <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                <section className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5 shadow-sm">
+                  <div className="mb-3 flex items-center justify-between gap-2">
                     <div className="flex items-center gap-2">
                       <BookMarked className="h-4 w-4 text-[var(--accent)]" />
                       <h2 className="text-sm font-semibold text-[var(--text-primary)]">
-                        Saved PDFs
+                        Saved PDFs ({savedPdfs.length})
                       </h2>
-                      <span className="text-[11px] text-[var(--text-muted)]">
-                        ({savedPdfs.length} local)
-                      </span>
                     </div>
-                    <button
-                      type="button"
-                      id="home-library-cloud-sync-btn"
-                      onClick={() => setIsCloudSyncOpen(true)}
-                      className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors ${
-                        cloudUser
-                          ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 hover:bg-emerald-500/15 dark:text-emerald-300'
-                          : 'border-[var(--border-strong)] bg-[var(--bg-subtle)] text-[var(--text-primary)] hover:border-[var(--accent)] hover:text-[var(--accent)]'
-                      }`}
-                    >
-                      <Cloud className="h-3.5 w-3.5" />
-                      <span>Cloud Sync</span>
-                    </button>
                   </div>
                   <SavedPdfList
                     pdfs={savedPdfs}
@@ -2622,47 +4116,75 @@ export function App() {
           </div>
         )}
 
-        {/* Docked Resizable Right Sidebar / Portrait Drawer / Opt-in Floating Popup */}
-        {activeThread && (
-          <ChatPopup
-            key={activeThread.id}
-            thread={activeThread}
-            overlappingThreads={overlappingThreads}
-            hierarchyMap={hierarchyMap}
-            requestState={requestStates[activeThread.id] ?? null}
-            contextPreview={activeContextPreview}
-            anchor={popupAnchor}
-            settings={settings}
-            modes={modes}
-            activeMode={activeMode}
-            isDocked={isPopupDocked}
-            sidebarWidth={sidebarWidth}
-            onChangeSidebarWidth={setSidebarWidth}
-            onToggleDock={() => setIsPopupDocked((v) => !v)}
-            onSwitchThread={(threadId) => {
-              clearUnread(threadId);
-              setActiveThreadId(threadId);
-            }}
-            onClose={() => {
-              setActiveThreadId(null);
-              setOverlappingThreadIds([]);
-              setPopupAnchor(null);
-            }}
-            onDeleteThread={(id) => void handleDeleteThread(id)}
-            onToggleHideThread={handleToggleHideThread}
-            onDeleteMessage={handleDeleteMessage}
-            onSendMessage={handleSendMessage}
-            onCancelRequest={handleCancelRequest}
-            onDismissError={handleDismissRequestError}
-            onChangeAutoSendMode={handleChangeAutoSendMode}
-            onSelectMode={handleSelectMode}
-            onOpenModesManager={() => setIsModesManagerOpen(true)}
-            onToggleBriefMode={handleToggleBriefMode}
-            onQuickSwitchModel={handleQuickSwitchModel}
-            onOpenSettings={() => setIsSettingsOpen(true)}
-          />
-        )}
+        {!sidebarOnLeft && chatSidebarElement}
       </main>
+
+      {/* OCR Page Range Dialog */}
+      {isOcrRangeModalOpen && pdfState && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4"
+          onClick={() => setIsOcrRangeModalOpen(false)}
+        >
+          <form
+            onClick={(e) => e.stopPropagation()}
+            onSubmit={(e) => {
+              e.preventDefault();
+              void handleRunOcrRange(
+                parseInt(ocrRangeFrom, 10) || currentPage,
+                parseInt(ocrRangeTo, 10) || currentPage,
+                ocrRangeForced
+              );
+            }}
+            className="animate-popup-in w-full max-w-sm space-y-3 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5 shadow-2xl"
+          >
+            <h3 className="text-sm font-semibold text-[var(--text-primary)]">
+              {ocrRangeForced ? 'Force OCR on Page Range' : 'OCR Page Range'}
+            </h3>
+            <p className="text-xs text-[var(--text-muted)]">
+              Runs Tesseract.js locally in a Web Worker and caches selectable text in IndexedDB.
+            </p>
+            <div className="grid grid-cols-2 gap-2 text-xs">
+              <label className="space-y-1">
+                <span className="block font-medium text-[var(--text-secondary)]">From page</span>
+                <input
+                  type="number"
+                  min={1}
+                  max={pdfState.numPages}
+                  value={ocrRangeFrom}
+                  onChange={(e) => setOcrRangeFrom(e.target.value)}
+                  className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-subtle)] px-2.5 py-1.5 font-mono-code"
+                />
+              </label>
+              <label className="space-y-1">
+                <span className="block font-medium text-[var(--text-secondary)]">To page</span>
+                <input
+                  type="number"
+                  min={1}
+                  max={pdfState.numPages}
+                  value={ocrRangeTo}
+                  onChange={(e) => setOcrRangeTo(e.target.value)}
+                  className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-subtle)] px-2.5 py-1.5 font-mono-code"
+                />
+              </label>
+            </div>
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setIsOcrRangeModalOpen(false)}
+                className="rounded-lg px-3 py-1.5 text-xs text-[var(--text-secondary)]"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                className="rounded-lg bg-[#0f766e] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[#0d645d]"
+              >
+                Start OCR
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
 
       {/* Drag-and-Drop Overlay */}
       {isDraggingFile && (
@@ -2676,7 +4198,7 @@ export function App() {
         </div>
       )}
 
-      {/* Compact Interactive Toast Notification (supports "Reply ready — Open" and bottom "Undo" actions) */}
+      {/* Interactive Toast Notification */}
       {toast && (
         <div
           role="status"
@@ -2698,7 +4220,7 @@ export function App() {
                 setToast(null);
                 action?.();
               }}
-              className="shrink-0 rounded-full bg-[#0f766e] px-2.5 py-0.5 text-[11px] font-semibold text-white transition-colors hover:bg-[#0d645d]"
+              className="shrink-0 rounded-full bg-[#0f766e] px-2.5 py-0.5 text-[11px] font-semibold text-white hover:bg-[#0d645d]"
             >
               {toast.actionLabel}
             </button>
@@ -2706,7 +4228,6 @@ export function App() {
         </div>
       )}
 
-      {/* Saved PDFs Library Modal */}
       <LibraryModal
         isOpen={isLibraryOpen}
         pdfs={savedPdfs}
@@ -2721,30 +4242,72 @@ export function App() {
         onUploadNewPdf={() => fileInputRef.current?.click()}
       />
 
-      {/* Cloud Sync Modal */}
       <CloudSyncModal
         isOpen={isCloudSyncOpen}
         onClose={() => setIsCloudSyncOpen(false)}
         {...cloudSyncPanelProps}
       />
 
-      {/* Dedicated Manage Modes Modal (opened from chat Mode picker) */}
       <ModesManagerModal
         isOpen={isModesManagerOpen}
         onClose={() => setIsModesManagerOpen(false)}
         {...modesManagerProps}
       />
 
-      {/* Settings Modal */}
+      {isPresetManagerOpen && (
+        <Suspense fallback={null}>
+          <LazyPresetManagerModal
+            isOpen={isPresetManagerOpen}
+            onClose={() => setIsPresetManagerOpen(false)}
+            {...presetManagerProps}
+          />
+        </Suspense>
+      )}
+
       <SettingsModal
         isOpen={isSettingsOpen}
+        initialSection={settingsInitialSection}
         settings={settings}
         cloudSync={cloudSyncPanelProps}
         modesManager={modesManagerProps}
-        onUpdateSettings={setSettings}
+        presetManager={presetManagerProps}
+        presets={presets}
+        agentOptions={agentOptions}
+        relayPresence={relayPresence}
+        activePdfName={pdfState?.name ?? null}
+        ocrCachedPageCount={ocrPagesMap.size}
+        onClearCurrentPdfOcrCache={async () => {
+          if (!pdfState) return;
+          await clearAllCachedOcrForPdf(pdfState.fingerprint);
+          setOcrPagesMap(new Map());
+          setDisabledOcrPages(new Set());
+          showToast('Cleared all cached OCR pages for this PDF.');
+        }}
+        onUpdateSettings={(next) => {
+          // Keep legacy selectedModel aligned when activeAgentId changes to default Gemini
+          const parsed = parseAgentId(next.preferences.activeAgentId);
+          if (parsed?.category === 'api' && parsed.providerId === 'gemini-default') {
+            setSettings({ ...next, selectedModel: parsed.modelId });
+          } else {
+            const defGem = next.preferences.providers.find((p) => p.id === 'gemini-default');
+            setSettings({
+              ...next,
+              apiKey: defGem?.apiKey ?? next.apiKey,
+              preferences: {
+                ...next.preferences,
+                activeAgentId:
+                  next.preferences.activeAgentId ||
+                  makeApiAgentId('gemini-default', next.selectedModel),
+              },
+            });
+          }
+        }}
         onClose={() => setIsSettingsOpen(false)}
-        onExportBackup={handleExportBackup}
-        onImportBackup={handleImportBackup}
+        onExportThreadsBackup={handleExportBackup}
+        onImportThreadsBackup={handleImportBackup}
+        onImportSettingsBundle={handleImportSettingsBundle}
+        getExportablePresets={getAllStoredPresets}
+        getExportableModes={getAllStoredModes}
       />
     </div>
   );

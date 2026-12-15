@@ -1,17 +1,31 @@
 import type { User } from '@supabase/supabase-js';
-import type { HighlightThread, StoredPdfRecord, StudyMode } from '../types';
+import type {
+  HighlightThread,
+  PreferencesConfig,
+  SideQuestionThread,
+  StoredPdfRecord,
+  StoredPresetConfig,
+  StudyMode,
+} from '../types';
 import {
+  deleteSideQuestion as dbDeleteSideQuestion,
+  deleteStoredPreset,
   deleteStoredStudyMode,
   deleteThread as dbDeleteThread,
+  getAllSideQuestions,
   getAllStoredModes,
+  getAllStoredPresets,
   getAllThreads,
   getStoredPdf,
   listSavedPdfs,
+  mergeIncomingPreset,
+  mergeIncomingSideQuestion,
   mergeIncomingStudyMode,
   mergeIncomingThread,
   savePdfRecord,
   updatePdfReadingState,
 } from './db';
+import { stripSecretsFromPreferences } from './settings';
 import { getSupabaseClient } from './supabase';
 
 export type CloudSyncStatus = 'idle' | 'syncing' | 'synced' | 'error';
@@ -23,6 +37,11 @@ export interface CloudSyncSummary {
   pulledPdfs: number;
   pushedModes?: number;
   pulledModes?: number;
+  pushedPresets?: number;
+  pulledPresets?: number;
+  pushedSideQuestions?: number;
+  pulledSideQuestions?: number;
+  pulledPreferences?: PreferencesConfig | null;
   syncedAt: number;
 }
 
@@ -626,6 +645,166 @@ export async function performFullCloudSync(): Promise<CloudSyncSummary> {
     // Gracefully skip study_modes sync if table is not yet provisioned in Supabase
   }
 
+  // --- 4. Sync Custom & Edited Presets (gracefully skipped if user_presets not yet migrated) ---
+  let pushedPresets = 0;
+  let pulledPresets = 0;
+  try {
+    const { data: remotePresetData, error: presetFetchErr } = await supabase
+      .from('user_presets')
+      .select('*')
+      .eq('user_id', userId);
+
+    if (!presetFetchErr && Array.isArray(remotePresetData)) {
+      const remoteById = new Map<string, { id: string; payload: StoredPresetConfig; updated_at: number; deleted_at: number | null }>();
+      for (const row of remotePresetData as Array<{ id: string; payload: StoredPresetConfig; updated_at: number; deleted_at: number | null }>) {
+        remoteById.set(row.id, row);
+      }
+      const localPresets = await getAllStoredPresets();
+      const localById = new Map(localPresets.map((p) => [p.id, p]));
+      const toPush: Array<Record<string, unknown>> = [];
+
+      for (const row of remoteById.values()) {
+        const local = localById.get(row.id);
+        if (row.deleted_at !== null && row.deleted_at !== undefined) {
+          if (local && row.deleted_at >= (local.updatedAt || 0)) {
+            await deleteStoredPreset(row.id);
+            pulledPresets++;
+          }
+          continue;
+        }
+        if (!row.payload || typeof row.payload !== 'object') continue;
+        const res = await mergeIncomingPreset(row.payload);
+        if (res.localChanged) pulledPresets++;
+        if (res.remoteMissingData) {
+          toPush.push({
+            user_id: userId,
+            id: res.preset.id,
+            payload: res.preset,
+            updated_at: res.preset.updatedAt || Date.now(),
+            deleted_at: null,
+          });
+        }
+      }
+
+      for (const local of localPresets) {
+        if (!remoteById.has(local.id) && !local.deletedAt) {
+          toPush.push({
+            user_id: userId,
+            id: local.id,
+            payload: local,
+            updated_at: local.updatedAt || Date.now(),
+            deleted_at: null,
+          });
+        }
+      }
+
+      if (toPush.length > 0) {
+        const { error } = await supabase
+          .from('user_presets')
+          .upsert(toPush, { onConflict: 'user_id,id' });
+        if (!error) pushedPresets += toPush.length;
+      }
+    }
+  } catch {
+    // Gracefully skip user_presets if table not yet migrated
+  }
+
+  // --- 5. Sync Side-Questions (gracefully skipped if side_questions not yet migrated) ---
+  let pushedSideQuestions = 0;
+  let pulledSideQuestions = 0;
+  try {
+    const { data: remoteSqData, error: sqFetchErr } = await supabase
+      .from('side_questions')
+      .select('*')
+      .eq('user_id', userId);
+
+    if (!sqFetchErr && Array.isArray(remoteSqData)) {
+      const remoteById = new Map<
+        string,
+        { id: string; payload: SideQuestionThread; updated_at: number; deleted_at: number | null }
+      >();
+      for (const row of remoteSqData as Array<{
+        id: string;
+        payload: SideQuestionThread;
+        updated_at: number;
+        deleted_at: number | null;
+      }>) {
+        remoteById.set(row.id, row);
+      }
+      const localSqs = await getAllSideQuestions();
+      const localById = new Map(localSqs.map((sq) => [sq.id, sq]));
+      const toPush: Array<Record<string, unknown>> = [];
+
+      for (const row of remoteById.values()) {
+        const local = localById.get(row.id);
+        if (row.deleted_at !== null && row.deleted_at !== undefined) {
+          if (local && row.deleted_at >= (local.updatedAt || 0)) {
+            await dbDeleteSideQuestion(row.id);
+            pulledSideQuestions++;
+          }
+          continue;
+        }
+        if (!row.payload || typeof row.payload !== 'object') continue;
+        const res = await mergeIncomingSideQuestion(row.payload);
+        if (res.localChanged) pulledSideQuestions++;
+        if (res.remoteMissingData) {
+          toPush.push({
+            user_id: userId,
+            id: res.sq.id,
+            parent_thread_id: res.sq.parentThreadId,
+            parent_message_id: res.sq.parentMessageId,
+            pdf_fingerprint: res.sq.pdfFingerprint,
+            payload: res.sq,
+            created_at: res.sq.createdAt,
+            updated_at: res.sq.updatedAt,
+            deleted_at: null,
+          });
+        }
+      }
+
+      for (const local of localSqs) {
+        if (!remoteById.has(local.id) && !local.deletedAt) {
+          toPush.push({
+            user_id: userId,
+            id: local.id,
+            parent_thread_id: local.parentThreadId,
+            parent_message_id: local.parentMessageId,
+            pdf_fingerprint: local.pdfFingerprint,
+            payload: local,
+            created_at: local.createdAt,
+            updated_at: local.updatedAt,
+            deleted_at: null,
+          });
+        }
+      }
+
+      for (let i = 0; i < toPush.length; i += 50) {
+        const batch = toPush.slice(i, i + 50);
+        const { error } = await supabase
+          .from('side_questions')
+          .upsert(batch, { onConflict: 'user_id,id' });
+        if (!error) pushedSideQuestions += batch.length;
+      }
+    }
+  } catch {
+    // Gracefully skip side_questions if table not yet migrated
+  }
+
+  // --- 6. Pull User Preferences (gracefully skipped if user_preferences not yet migrated) ---
+  let pulledPreferences: PreferencesConfig | null = null;
+  try {
+    const { data: prefRow, error: prefErr } = await supabase
+      .from('user_preferences')
+      .select('payload, updated_at')
+      .eq('user_id', userId)
+      .maybeSingle();
+    if (!prefErr && prefRow && prefRow.payload && typeof prefRow.payload === 'object') {
+      pulledPreferences = prefRow.payload as PreferencesConfig;
+    }
+  } catch {
+    // Gracefully skip user_preferences
+  }
+
   return {
     pushedThreads,
     pulledThreads,
@@ -633,6 +812,11 @@ export async function performFullCloudSync(): Promise<CloudSyncSummary> {
     pulledPdfs,
     pushedModes,
     pulledModes,
+    pushedPresets,
+    pulledPresets,
+    pushedSideQuestions,
+    pulledSideQuestions,
+    pulledPreferences,
     syncedAt: Date.now(),
   };
 }
@@ -683,3 +867,99 @@ export async function softDeleteStudyModeInCloud(modeId: string): Promise<void> 
     // Ignore transient errors
   }
 }
+
+export async function pushPresetToCloud(preset: StoredPresetConfig): Promise<void> {
+  const supabase = getSupabaseClient();
+  const auth = await getSignedInUser();
+  if (!supabase || !auth) return;
+  try {
+    await supabase.from('user_presets').upsert(
+      {
+        user_id: auth.userId,
+        id: preset.id,
+        payload: preset,
+        updated_at: preset.updatedAt || Date.now(),
+        deleted_at: null,
+      },
+      { onConflict: 'user_id,id' }
+    );
+  } catch {
+    // Ignore if user_presets table not yet migrated
+  }
+}
+
+export async function softDeletePresetInCloud(presetId: string): Promise<void> {
+  const supabase = getSupabaseClient();
+  const auth = await getSignedInUser();
+  if (!supabase || !auth) return;
+  const now = Date.now();
+  try {
+    await supabase
+      .from('user_presets')
+      .update({ deleted_at: now, updated_at: now })
+      .eq('user_id', auth.userId)
+      .eq('id', presetId);
+  } catch {
+    // Ignore
+  }
+}
+
+export async function pushSideQuestionToCloud(sq: SideQuestionThread): Promise<void> {
+  const supabase = getSupabaseClient();
+  const auth = await getSignedInUser();
+  if (!supabase || !auth) return;
+  try {
+    await supabase.from('side_questions').upsert(
+      {
+        user_id: auth.userId,
+        id: sq.id,
+        parent_thread_id: sq.parentThreadId,
+        parent_message_id: sq.parentMessageId,
+        pdf_fingerprint: sq.pdfFingerprint,
+        payload: sq,
+        created_at: sq.createdAt,
+        updated_at: sq.updatedAt,
+        deleted_at: null,
+      },
+      { onConflict: 'user_id,id' }
+    );
+  } catch {
+    // Ignore if side_questions table not yet migrated
+  }
+}
+
+export async function softDeleteSideQuestionInCloud(sqId: string): Promise<void> {
+  const supabase = getSupabaseClient();
+  const auth = await getSignedInUser();
+  if (!supabase || !auth) return;
+  const now = Date.now();
+  try {
+    await supabase
+      .from('side_questions')
+      .update({ deleted_at: now, updated_at: now })
+      .eq('user_id', auth.userId)
+      .eq('id', sqId);
+  } catch {
+    // Ignore
+  }
+}
+
+export async function pushPreferencesToCloud(prefs: PreferencesConfig): Promise<void> {
+  const supabase = getSupabaseClient();
+  const auth = await getSignedInUser();
+  if (!supabase || !auth) return;
+  try {
+    const safePayload = prefs.syncApiKeysToCloud ? prefs : stripSecretsFromPreferences(prefs);
+    await supabase.from('user_preferences').upsert(
+      {
+        user_id: auth.userId,
+        payload: safePayload,
+        updated_at: prefs.updatedAt || Date.now(),
+      },
+      { onConflict: 'user_id' }
+    );
+  } catch {
+    // Ignore if user_preferences table not yet migrated
+  }
+}
+

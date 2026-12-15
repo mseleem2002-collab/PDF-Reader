@@ -8,16 +8,30 @@ import {
   CornerDownRight,
   ExternalLink,
   Globe,
+  MessageSquarePlus,
   Quote,
+  RefreshCw,
   Sparkles,
   Trash2,
 } from 'lucide-react';
 import { sanitizeMedicalMarkdown } from '../lib/markdownSanitizer';
-import { getPresetById, getPresetLabels, sortPresetsChronologically } from '../lib/presets';
+import {
+  getPresetById,
+  getPresetLabels,
+  sortPresetsChronologically,
+  type QuestionPreset,
+} from '../lib/presets';
 import { rehypeSafeLineBreaks, remarkSafeLineBreaks } from '../lib/rehypeSafeBreaks';
-import type { ChatMessage, ThemeMode } from '../types';
+import type { ChatMessage, PreferencesConfig, SideQuestionThread, ThemeMode } from '../types';
 import { MermaidDiagram } from './MermaidDiagram';
 import { SvgDiagram } from './SvgDiagram';
+
+export interface QuoteJumpPayload {
+  messageId?: string;
+  quotedText: string;
+  prefix?: string;
+  suffix?: string;
+}
 
 interface ChatMessageBubbleProps {
   msg: ChatMessage;
@@ -25,10 +39,24 @@ interface ChatMessageBubbleProps {
   activeModel: string;
   theme: ThemeMode;
   isSending: boolean;
+  isStreaming?: boolean;
   isJumpHighlighted?: boolean;
+  presets?: readonly QuestionPreset[];
+  sideQuestions?: SideQuestionThread[];
+  displayPrefs?: Pick<
+    PreferencesConfig,
+    | 'showStickyAddressingHeaders'
+    | 'footerShowMode'
+    | 'footerShowModel'
+    | 'footerShowTimestamp'
+    | 'footerShowBrief'
+  >;
   onQuickSimpler: (msgText: string) => void;
   onRetryDiagram: () => void;
   onDeleteMessage: (messageId: string) => void;
+  onJumpToQuote?: (payload: QuoteJumpPayload) => void;
+  onOpenSideQuestion?: (sq: SideQuestionThread) => void;
+  onRetryOriginalAgent?: (msg: ChatMessage, previousUserMsg?: ChatMessage) => void;
 }
 
 const REMARK_PLUGINS = [remarkGfm, remarkMath, remarkSafeLineBreaks];
@@ -43,14 +71,19 @@ function formatTime(ts: number): string {
 }
 
 /**
+ * Checks whether the final fenced code block in streaming markdown is still open so
+ * Mermaid / SVG compilation is cleanly deferred until the closing ``` fence arrives.
+ */
+function hasUnclosedFence(text: string): boolean {
+  const fences = text.match(/```/g);
+  return Boolean(fences && fences.length % 2 === 1);
+}
+
+/**
  * Memoized single chat message bubble.
- * - Pre-sanitizes raw `$` LaTeX gene/Greek/arrow/ion tokens before Markdown + KaTeX rendering.
- * - Safely converts literal `<br>` tags into actual `<br />` elements (no raw HTML execution).
- * - Wraps every `<table>` in `.chat-table-scroll` for clean horizontal scrolling & zero column crushing.
- * - Renders Mermaid diagrams (`mindmap`, `timeline`, `stateDiagram-v2`, `sequenceDiagram`, `flowchart`)
- *   and strictly sanitized inline ```svg schematics cleanly.
- * - Renders a sticky "Addressing" header on assistant replies, an extended Mode · Model · Time (+ Brief)
- *   footer, and always-reachable 32×32px per-message delete controls on both desktop & touch.
+ * - Uses `contain: layout style` so streaming updates never trigger layout recalculation in earlier messages.
+ * - Supports clickable quote jumps, side-question pills, fallback badges with 1-tap retry-original,
+ *   configurable sticky headers & footer metadata, and deferred Mermaid/SVG compilation during streaming.
  */
 export const ChatMessageBubble: React.FC<ChatMessageBubbleProps> = React.memo(
   ({
@@ -59,20 +92,35 @@ export const ChatMessageBubble: React.FC<ChatMessageBubbleProps> = React.memo(
     activeModel,
     theme,
     isSending,
+    isStreaming = false,
     isJumpHighlighted = false,
+    presets,
+    sideQuestions,
+    displayPrefs,
     onQuickSimpler,
     onRetryDiagram,
     onDeleteMessage,
+    onJumpToQuote,
+    onOpenSideQuestion,
+    onRetryOriginalAgent,
   }) => {
     const [isAddressExpanded, setIsAddressExpanded] = useState(false);
+
+    const showSticky = displayPrefs?.showStickyAddressingHeaders ?? true;
+    const showMode = displayPrefs?.footerShowMode ?? true;
+    const showModel = displayPrefs?.footerShowModel ?? true;
+    const showTimestamp = displayPrefs?.footerShowTimestamp ?? true;
+    const showBrief = displayPrefs?.footerShowBrief ?? true;
 
     const sanitizedText = useMemo(
       () => (msg.role === 'model' ? sanitizeMedicalMarkdown(msg.text) : msg.text),
       [msg.role, msg.text]
     );
 
+    const deferDiagrams = isStreaming && hasUnclosedFence(sanitizedText);
+
     const addressingInfo = useMemo(() => {
-      if (msg.role !== 'model') return null;
+      if (msg.role !== 'model' || !showSticky) return null;
 
       const rawPresets =
         msg.presetsUsed && msg.presetsUsed.length > 0
@@ -80,7 +128,7 @@ export const ChatMessageBubble: React.FC<ChatMessageBubbleProps> = React.memo(
           : previousUserMsg?.presets && previousUserMsg.presets.length > 0
             ? previousUserMsg.presets
             : [];
-      const presetLabels = getPresetLabels(rawPresets);
+      const presetLabels = getPresetLabels(rawPresets, presets);
 
       const customQuestion = (
         msg.addressedLabel && presetLabels.length === 0
@@ -90,6 +138,9 @@ export const ChatMessageBubble: React.FC<ChatMessageBubbleProps> = React.memo(
 
       const explicitLabel = msg.addressedLabel?.trim() || '';
       const quotedExcerpt = (msg.quotedExcerpt || previousUserMsg?.quotedText || '').trim();
+      const quotedMessageId = msg.quotedMessageId || previousUserMsg?.quotedMessageId;
+      const quotedPrefix = msg.quotedPrefix || previousUserMsg?.quotedPrefix;
+      const quotedSuffix = msg.quotedSuffix || previousUserMsg?.quotedSuffix;
 
       const joinedPresets = presetLabels.join(' · ');
       const distinctQuestion =
@@ -106,9 +157,23 @@ export const ChatMessageBubble: React.FC<ChatMessageBubbleProps> = React.memo(
         joinedPresets,
         distinctQuestion,
         quotedExcerpt,
+        quotedMessageId,
+        quotedPrefix,
+        quotedSuffix,
         fallbackLabel,
       };
-    }, [msg.role, msg.addressedLabel, msg.presetsUsed, msg.quotedExcerpt, previousUserMsg]);
+    }, [
+      msg.role,
+      showSticky,
+      msg.addressedLabel,
+      msg.presetsUsed,
+      msg.quotedExcerpt,
+      msg.quotedMessageId,
+      msg.quotedPrefix,
+      msg.quotedSuffix,
+      previousUserMsg,
+      presets,
+    ]);
 
     const markdownComponents = useMemo<Components>(
       () => ({
@@ -128,6 +193,13 @@ export const ChatMessageBubble: React.FC<ChatMessageBubbleProps> = React.memo(
             const cls = onlyChild.props?.className || '';
             if (/\blanguage-mermaid\b/i.test(cls)) {
               const codeText = String(onlyChild.props?.children ?? '').replace(/\n$/, '');
+              if (deferDiagrams) {
+                return (
+                  <pre className="text-[11px] opacity-75">
+                    <code>{codeText}</code>
+                  </pre>
+                );
+              }
               return (
                 <MermaidDiagram
                   code={codeText}
@@ -138,6 +210,13 @@ export const ChatMessageBubble: React.FC<ChatMessageBubbleProps> = React.memo(
             }
             if (/\blanguage-svg\b/i.test(cls)) {
               const svgText = String(onlyChild.props?.children ?? '').replace(/\n$/, '');
+              if (deferDiagrams) {
+                return (
+                  <pre className="text-[11px] opacity-75">
+                    <code>{svgText}</code>
+                  </pre>
+                );
+              }
               return <SvgDiagram code={svgText} onRetryDiagram={onRetryDiagram} />;
             }
           }
@@ -146,6 +225,9 @@ export const ChatMessageBubble: React.FC<ChatMessageBubbleProps> = React.memo(
         code({ className, children, ...rest }) {
           if (/\blanguage-mermaid\b/i.test(className || '')) {
             const codeText = String(children ?? '').replace(/\n$/, '');
+            if (deferDiagrams) {
+              return <code className={className}>{codeText}</code>;
+            }
             return (
               <MermaidDiagram
                 code={codeText}
@@ -156,6 +238,9 @@ export const ChatMessageBubble: React.FC<ChatMessageBubbleProps> = React.memo(
           }
           if (/\blanguage-svg\b/i.test(className || '')) {
             const svgText = String(children ?? '').replace(/\n$/, '');
+            if (deferDiagrams) {
+              return <code className={className}>{svgText}</code>;
+            }
             return <SvgDiagram code={svgText} onRetryDiagram={onRetryDiagram} />;
           }
           return (
@@ -165,18 +250,20 @@ export const ChatMessageBubble: React.FC<ChatMessageBubbleProps> = React.memo(
           );
         },
       }),
-      [theme, onRetryDiagram]
+      [theme, onRetryDiagram, deferDiagrams]
     );
 
     if (msg.role === 'user') {
-      const orderedPresets = msg.presets ? sortPresetsChronologically(msg.presets) : [];
+      const orderedPresets = msg.presets ? sortPresetsChronologically(msg.presets, presets) : [];
       return (
         <div
           data-message-role="user"
           data-message-id={msg.id}
           data-jump-highlighted={isJumpHighlighted ? 'true' : undefined}
-          className={`group flex items-start justify-end gap-1 rounded-2xl transition-shadow ${
-            isJumpHighlighted ? 'ring-2 ring-[var(--accent)] ring-offset-2 ring-offset-[var(--bg-surface)]' : ''
+          className={`chat-card-contain group flex items-start justify-end gap-1 rounded-2xl transition-shadow ${
+            isJumpHighlighted
+              ? 'ring-2 ring-[var(--accent)] ring-offset-2 ring-offset-[var(--bg-surface)]'
+              : ''
           }`}
         >
           <button
@@ -192,18 +279,28 @@ export const ChatMessageBubble: React.FC<ChatMessageBubbleProps> = React.memo(
 
           <div className="max-w-[85%] rounded-2xl rounded-br-sm bg-[#0f766e] px-3.5 py-2 text-[13.5px] leading-relaxed text-white">
             {msg.quotedText && (
-              <div
+              <button
+                type="button"
                 data-user-quote="true"
-                className="mb-1.5 flex items-start gap-1.5 rounded-lg bg-black/20 px-2.5 py-1.5 text-[11.5px] leading-snug text-white/90"
+                onClick={() =>
+                  onJumpToQuote?.({
+                    messageId: msg.quotedMessageId,
+                    quotedText: msg.quotedText!,
+                    prefix: msg.quotedPrefix,
+                    suffix: msg.quotedSuffix,
+                  })
+                }
+                title="Click to jump to the quoted segment"
+                className="mb-1.5 flex w-full items-start gap-1.5 rounded-lg bg-black/20 px-2.5 py-1.5 text-left text-[11.5px] leading-snug text-white/90 transition-colors hover:bg-black/30"
               >
                 <CornerDownRight className="mt-0.5 h-3 w-3 shrink-0 opacity-80" />
                 <span className="line-clamp-3 italic">“{msg.quotedText}”</span>
-              </div>
+              </button>
             )}
             {orderedPresets.length > 0 && (
               <div className="mb-1 flex flex-wrap gap-1">
                 {orderedPresets.map((presetId) => {
-                  const preset = getPresetById(presetId);
+                  const preset = getPresetById(presetId, presets);
                   return (
                     <span
                       key={presetId}
@@ -225,14 +322,19 @@ export const ChatMessageBubble: React.FC<ChatMessageBubbleProps> = React.memo(
     const canExpandQuestion =
       Boolean(addressingInfo?.distinctQuestion) &&
       (addressingInfo?.distinctQuestion.length ?? 0) > 68;
-    const displayModel = msg.modelUsed || msg.model || activeModel;
+    const rawModelLabel = msg.modelUsed || msg.model || activeModel;
+    const displayProviderModel = msg.sourceLabel
+      ? msg.sourceLabel
+      : msg.providerLabel && !rawModelLabel.startsWith(msg.providerLabel)
+        ? `${msg.providerLabel} / ${rawModelLabel}`
+        : rawModelLabel;
 
     return (
       <div
         data-message-role="model"
         data-message-id={msg.id}
         data-jump-highlighted={isJumpHighlighted ? 'true' : undefined}
-        className="flex flex-col items-start"
+        className="chat-card-contain flex flex-col items-start"
       >
         <div
           data-assistant-bubble={msg.id}
@@ -291,13 +393,23 @@ export const ChatMessageBubble: React.FC<ChatMessageBubbleProps> = React.memo(
                 </div>
 
                 {addressingInfo.quotedExcerpt && (
-                  <div
+                  <button
+                    type="button"
                     data-addressing-quote="true"
-                    className="inline-flex max-w-full items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-0.5 text-[10px] text-[var(--text-muted)]"
+                    onClick={() =>
+                      onJumpToQuote?.({
+                        messageId: addressingInfo.quotedMessageId,
+                        quotedText: addressingInfo.quotedExcerpt,
+                        prefix: addressingInfo.quotedPrefix,
+                        suffix: addressingInfo.quotedSuffix,
+                      })
+                    }
+                    title="Jump to quoted segment in earlier reply"
+                    className="inline-flex max-w-full items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-0.5 text-[10px] text-[var(--text-muted)] transition-colors hover:border-[var(--accent)] hover:text-[var(--accent)]"
                   >
                     <Quote className="h-2.5 w-2.5 shrink-0 text-[var(--accent)]" />
                     <span className="truncate italic">“{addressingInfo.quotedExcerpt}”</span>
-                  </div>
+                  </button>
                 )}
               </div>
             </div>
@@ -337,63 +449,116 @@ export const ChatMessageBubble: React.FC<ChatMessageBubbleProps> = React.memo(
             </div>
           )}
 
-          {/* Assistant Footer: Mode · Model · Timestamp (+ Brief pill) & Always-Reachable Actions */}
-          <div
-            data-assistant-footer={msg.id}
-            className="mt-2 flex items-center justify-between gap-2 border-t border-[var(--border-subtle)]/60 pt-1.5 text-[10.5px] text-[var(--text-muted)] select-none"
-          >
-            <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5">
-              {msg.modeName && (
-                <>
-                  <span
-                    data-msg-mode-name="true"
-                    className="truncate font-semibold text-[var(--text-secondary)]"
-                  >
-                    {msg.modeName}
-                  </span>
-                  <span aria-hidden="true">·</span>
-                </>
-              )}
-              <span data-msg-model-name="true" className="truncate font-mono-code">
-                {displayModel}
+          {/* Linked Side-Question Pills (compact reopen handles isolated from main chat) */}
+          {sideQuestions && sideQuestions.length > 0 && onOpenSideQuestion && (
+            <div className="mt-2 flex flex-wrap items-center gap-1.5 border-t border-[var(--border-subtle)]/60 pt-2 select-none">
+              <span className="text-[10px] font-semibold text-[var(--text-muted)]">
+                Side questions:
               </span>
-              <span aria-hidden="true">·</span>
-              <span className="shrink-0">{formatTime(msg.timestamp)}</span>
-              {msg.briefMode && (
-                <span
-                  data-msg-brief-badge="true"
-                  className="inline-flex shrink-0 items-center rounded-full bg-[var(--accent-soft)] px-1.5 py-0.2 text-[9.5px] font-semibold text-[var(--accent)]"
+              {sideQuestions.map((sq) => (
+                <button
+                  key={sq.id}
+                  type="button"
+                  data-side-question-pill={sq.id}
+                  onClick={() => onOpenSideQuestion(sq)}
+                  title={`Open side-question: "${sq.quotedText}" (${sq.messages.length} msg)`}
+                  className="inline-flex max-w-[210px] items-center gap-1 rounded-full border border-[var(--accent)]/40 bg-[var(--accent-soft)] px-2 py-0.5 text-[10.5px] font-medium text-[var(--accent)] transition-colors hover:border-[var(--accent)]"
                 >
-                  Brief
-                </span>
-              )}
+                  <MessageSquarePlus className="h-2.5 w-2.5 shrink-0" />
+                  <span className="truncate">“{sq.quotedText}”</span>
+                  {sq.messages.length > 0 && (
+                    <span className="shrink-0 font-mono-code text-[9.5px] opacity-80">
+                      ·{sq.messages.length}
+                    </span>
+                  )}
+                </button>
+              ))}
             </div>
+          )}
 
-            <div className="flex shrink-0 items-center gap-1">
-              <button
-                type="button"
-                data-simpler-btn={msg.id}
-                disabled={isSending}
-                onClick={() => onQuickSimpler(msg.text)}
-                title="Re-explain this reply in simpler plain English"
-                className="inline-flex h-7 shrink-0 items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 text-[10px] font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--accent)] hover:text-[var(--accent)] disabled:opacity-45"
-              >
-                <Sparkles className="h-2.5 w-2.5" />
-                <span>Simpler</span>
-              </button>
+          {/* Assistant Footer: Mode · Provider/Model · Timestamp (+ Brief / Fallback pills) */}
+          {!isStreaming && (
+            <div
+              data-assistant-footer={msg.id}
+              className="mt-2 flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-subtle)]/60 pt-1.5 text-[10.5px] text-[var(--text-muted)] select-none"
+            >
+              <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5">
+                {showMode && msg.modeName && (
+                  <>
+                    <span
+                      data-msg-mode-name="true"
+                      className="truncate font-semibold text-[var(--text-secondary)]"
+                    >
+                      {msg.modeName}
+                    </span>
+                    {(showModel || showTimestamp) && <span aria-hidden="true">·</span>}
+                  </>
+                )}
+                {showModel && (
+                  <span data-msg-model-name="true" className="truncate font-mono-code">
+                    {displayProviderModel}
+                  </span>
+                )}
+                {showModel && showTimestamp && <span aria-hidden="true">·</span>}
+                {showTimestamp && <span className="shrink-0">{formatTime(msg.timestamp)}</span>}
+                {showBrief && msg.briefMode && (
+                  <span
+                    data-msg-brief-badge="true"
+                    className="inline-flex shrink-0 items-center rounded-full bg-[var(--accent-soft)] px-1.5 py-0.2 text-[9.5px] font-semibold text-[var(--accent)]"
+                  >
+                    Brief
+                  </span>
+                )}
+                {msg.fallbackTriggered && (
+                  <span
+                    data-msg-fallback-badge="true"
+                    title={`Answered via fallback (${msg.fallbackReason || 'Primary unavailable'})`}
+                    className="inline-flex shrink-0 items-center rounded-full bg-amber-500/15 px-1.5 py-0.2 text-[9.5px] font-semibold text-amber-700 dark:text-amber-300"
+                  >
+                    Fallback{msg.fallbackReason ? ` · ${msg.fallbackReason}` : ''}
+                  </span>
+                )}
+              </div>
 
-              <button
-                type="button"
-                data-delete-msg-btn={msg.id}
-                onClick={() => onDeleteMessage(msg.id)}
-                title="Delete this reply"
-                aria-label="Delete reply"
-                className="inline-flex h-8 w-8 min-h-[32px] min-w-[32px] shrink-0 items-center justify-center rounded-lg text-[var(--text-muted)] opacity-70 transition-colors hover:bg-red-500/10 hover:text-red-600 hover:opacity-100 active:bg-red-500/15 dark:hover:text-red-400"
-              >
-                <Trash2 className="h-3.5 w-3.5" />
-              </button>
+              <div className="flex shrink-0 items-center gap-1">
+                {msg.fallbackTriggered && msg.originalAgentId && onRetryOriginalAgent && (
+                  <button
+                    type="button"
+                    disabled={isSending}
+                    onClick={() => onRetryOriginalAgent(msg, previousUserMsg)}
+                    title={`Retry with original agent (${msg.originalAgentLabel || msg.originalAgentId})`}
+                    className="inline-flex h-7 shrink-0 items-center gap-1 rounded-full border border-amber-400/70 bg-amber-50 px-2 text-[10px] font-medium text-amber-900 transition-colors hover:bg-amber-100 disabled:opacity-45 dark:border-amber-700 dark:bg-amber-950/40 dark:text-amber-200"
+                  >
+                    <RefreshCw className="h-2.5 w-2.5" />
+                    <span>Retry original</span>
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  data-simpler-btn={msg.id}
+                  disabled={isSending}
+                  onClick={() => onQuickSimpler(msg.text)}
+                  title="Re-explain this reply in simpler plain English"
+                  className="inline-flex h-7 shrink-0 items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 text-[10px] font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--accent)] hover:text-[var(--accent)] disabled:opacity-45"
+                >
+                  <Sparkles className="h-2.5 w-2.5" />
+                  <span>Simpler</span>
+                </button>
+
+                <button
+                  type="button"
+                  data-delete-msg-btn={msg.id}
+                  onClick={() => onDeleteMessage(msg.id)}
+                  title="Delete this reply"
+                  aria-label="Delete reply"
+                  className="inline-flex h-8 w-8 min-h-[32px] min-w-[32px] shrink-0 items-center justify-center rounded-lg text-[var(--text-muted)] opacity-70 transition-colors hover:bg-red-500/10 hover:text-red-600 hover:opacity-100 active:bg-red-500/15 dark:hover:text-red-400"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                </button>
+              </div>
             </div>
-          </div>
+          )}
         </div>
       </div>
     );

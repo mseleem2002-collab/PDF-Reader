@@ -1,4 +1,4 @@
-import type { NormalizedRect } from '../types';
+import type { NormalizedRect, SwipeSnapSensitivity } from '../types';
 
 export interface PageWordBox {
   text: string;
@@ -10,9 +10,28 @@ export interface PageWordBox {
 }
 
 /**
- * Extracts zoom-invariant normalized (0..1) word bounding boxes from a rendered PDF.js `.textLayer`.
- * Runs once per page render (< 3ms) so 60fps Swipe highlighting can hit-test purely in memory
- * without touching the DOM or causing layout thrashing during pointer moves.
+ * Normalizes missing whitespace across PDF span/punctuation boundaries (e.g., `"mucositis,dermatitis"` ->
+ * `"mucositis, dermatitis"`) WITHOUT breaking hyphenated medical terms (`beta-blocker`, `non-small`),
+ * decimals (`3.5`, `0.9%`), ratios (`1:10`), or URLs/abbreviations (`e.g.`).
+ */
+export function normalizeMedicalSelectionSpaces(raw: string): string {
+  if (!raw) return '';
+  let out = raw.replace(/\s+/g, ' ').trim();
+  // Insert space after comma/semicolon/colon followed immediately by a letter (not digits like 1,000 or 1:10)
+  out = out.replace(/([,;:])([A-Za-z])/g, '$1 $2');
+  // Insert space after period followed by an uppercase letter + lowercase word (sentence boundary, not e.g. / 3.5)
+  out = out.replace(/([a-z]{2,})\.([A-Z][a-z])/g, '$1. $2');
+  // Insert space after closing paren followed immediately by a letter/digit
+  out = out.replace(/\)([A-Za-z0-9])/g, ') $1');
+  // Insert space before opening paren preceded directly by a word character (skip function-like short tokens <=2 chars)
+  out = out.replace(/([A-Za-z]{3,})\(/g, '$1 (');
+  return out.replace(/\s+/g, ' ').trim();
+}
+
+/**
+ * Extracts zoom-invariant normalized (0..1) word bounding boxes from a rendered PDF.js `.textLayer`
+ * or an OCR overlay layer. Runs once per page render (< 3ms) so 60fps Swipe highlighting can
+ * hit-test purely in memory without touching the DOM during pointer moves.
  */
 export function extractWordBoxesFromTextLayer(
   textLayerEl: HTMLElement,
@@ -57,6 +76,24 @@ export function extractWordBoxesFromTextLayer(
   }
 
   return sortAndAssignLines(rawWords);
+}
+
+/**
+ * Converts cached OCR word boxes directly into `PageWordBox[]` for Swipe & column-aware selection.
+ */
+export function buildWordBoxesFromOcrWords(
+  ocrWords: ReadonlyArray<{ text: string; x: number; y: number; width: number; height: number }>
+): PageWordBox[] {
+  if (!ocrWords.length) return [];
+  return sortAndAssignLines(
+    ocrWords.map((w) => ({
+      text: w.text,
+      x: w.x,
+      y: w.y,
+      width: w.width,
+      height: w.height,
+    }))
+  );
 }
 
 /**
@@ -114,7 +151,6 @@ export function extractWordBoxesFromTextContent(
 function sortAndAssignLines(rawWords: Array<Omit<PageWordBox, 'lineIndex'>>): PageWordBox[] {
   if (rawWords.length === 0) return [];
 
-  // Sort primarily by vertical center (grouping words on the same visual line), then left-to-right
   const sorted = [...rawWords].sort((a, b) => {
     const cyA = a.y + a.height * 0.5;
     const cyB = b.y + b.height * 0.5;
@@ -141,50 +177,168 @@ function sortAndAssignLines(rawWords: Array<Omit<PageWordBox, 'lineIndex'>>): Pa
     result.push({ ...w, lineIndex: currentLine });
   }
 
-  // Ensure strict left-to-right order within each assigned line
   result.sort((a, b) => a.lineIndex - b.lineIndex || a.x - b.x);
   return result;
 }
 
+export interface ColumnBounds {
+  minX: number;
+  maxX: number;
+  isMultiColumn: boolean;
+}
+
+/**
+ * Detects local table/multi-column X-boundaries around `startWordIdx` by scanning horizontal gaps
+ * on nearby visual lines (±8 lines). When a clear vertical gutter (> 3.2% page width) separates
+ * columns, returns the active column's `[minX, maxX]` so vertical drags stay contained in that cell/column.
+ */
+export function detectColumnBoundsAroundWord(
+  words: readonly PageWordBox[],
+  startWordIdx: number
+): ColumnBounds {
+  if (startWordIdx < 0 || startWordIdx >= words.length) {
+    return { minX: 0, maxX: 1, isMultiColumn: false };
+  }
+  const anchor = words[startWordIdx];
+  const anchorCenterX = anchor.x + anchor.width * 0.5;
+  const lineMin = anchor.lineIndex - 8;
+  const lineMax = anchor.lineIndex + 8;
+
+  // Group nearby words by line to look for consistent horizontal gutters
+  const byLine = new Map<number, PageWordBox[]>();
+  for (const w of words) {
+    if (w.lineIndex >= lineMin && w.lineIndex <= lineMax) {
+      const list = byLine.get(w.lineIndex);
+      if (list) list.push(w);
+      else byLine.set(w.lineIndex, [w]);
+    }
+  }
+
+  // Find column gaps on the anchor line first
+  const anchorLineWords = byLine.get(anchor.lineIndex) ?? [anchor];
+  const GAP_THRESHOLD = 0.032; // 3.2% of page width indicates column/cell gutter
+  let colMinX = 0;
+  let colMaxX = 1;
+  let foundLeftGutter = false;
+  let foundRightGutter = false;
+
+  for (let i = 0; i < anchorLineWords.length - 1; i++) {
+    const left = anchorLineWords[i];
+    const right = anchorLineWords[i + 1];
+    const gap = right.x - (left.x + left.width);
+    if (gap >= GAP_THRESHOLD) {
+      const gutterMid = left.x + left.width + gap * 0.5;
+      if (gutterMid <= anchorCenterX && gutterMid > colMinX) {
+        colMinX = gutterMid;
+        foundLeftGutter = true;
+      } else if (gutterMid >= anchorCenterX && gutterMid < colMaxX) {
+        colMaxX = gutterMid;
+        foundRightGutter = true;
+      }
+    }
+  }
+
+  // Confirm gutter aligns across at least 1 other nearby line so single-line wide spacing isn't misread
+  const isMultiColumn = (foundLeftGutter || foundRightGutter) && colMaxX - colMinX < 0.78;
+  if (!isMultiColumn) {
+    return { minX: 0, maxX: 1, isMultiColumn: false };
+  }
+
+  let supportingLines = 0;
+  for (const [ln, lnWords] of byLine.entries()) {
+    if (ln === anchor.lineIndex) continue;
+    const crossesBoundary = lnWords.some((w) => {
+      const leftEdge = w.x;
+      const rightEdge = w.x + w.width;
+      return (
+        (foundLeftGutter && leftEdge < colMinX - 0.008 && rightEdge > colMinX + 0.008) ||
+        (foundRightGutter && leftEdge < colMaxX - 0.008 && rightEdge > colMaxX + 0.008)
+      );
+    });
+    if (!crossesBoundary) supportingLines++;
+  }
+
+  if (supportingLines < 1 && byLine.size >= 3) {
+    return { minX: 0, maxX: 1, isMultiColumn: false };
+  }
+
+  // Add subtle cell-edge padding buffer (0.012)
+  return {
+    minX: Math.max(0, colMinX - 0.012),
+    maxX: Math.min(1, colMaxX + 0.012),
+    isMultiColumn: true,
+  };
+}
+
+function getSnapWeights(sensitivity: SwipeSnapSensitivity): {
+  padX: number;
+  padY: number;
+  verticalWeight: number;
+  maxDist: number;
+} {
+  switch (sensitivity) {
+    case 'high':
+      return { padX: 0.011, padY: 0.009, verticalWeight: 3.1, maxDist: 0.11 };
+    case 'low':
+      return { padX: 0.004, padY: 0.003, verticalWeight: 1.7, maxDist: 0.06 };
+    case 'medium':
+    default:
+      return { padX: 0.008, padY: 0.006, verticalWeight: 2.5, maxDist: 0.085 };
+  }
+}
+
 /**
  * Finds the best snapped word index for a normalized (0..1) pointer coordinate.
- * Returns -1 only if the pointer is far away from all text on the page.
+ * Supports optional table-column containment and configurable line-snap sensitivity.
  */
 export function findNearestWordIndex(
   words: readonly PageWordBox[],
   nx: number,
   ny: number,
-  maxDistance = 0.08
+  options?: {
+    maxDistance?: number;
+    sensitivity?: SwipeSnapSensitivity;
+    columnBounds?: ColumnBounds | null;
+  }
 ): number {
   if (words.length === 0) return -1;
 
-  // 1. Direct hit (with tiny padding for comfortable finger/pencil snapping)
-  const padX = 0.006;
-  const padY = 0.005;
+  const snap = getSnapWeights(options?.sensitivity ?? 'medium');
+  const maxDistance = options?.maxDistance ?? snap.maxDist;
+  const col = options?.columnBounds?.isMultiColumn ? options.columnBounds : null;
+
+  const isInCol = (w: PageWordBox) => {
+    if (!col) return true;
+    const cx = w.x + w.width * 0.5;
+    return cx >= col.minX && cx <= col.maxX;
+  };
+
+  // 1. Direct hit (with subtle cell-edge padding buffer)
   for (let i = 0; i < words.length; i++) {
     const w = words[i];
+    if (!isInCol(w)) continue;
     if (
-      nx >= w.x - padX &&
-      nx <= w.x + w.width + padX &&
-      ny >= w.y - padY &&
-      ny <= w.y + w.height + padY
+      nx >= w.x - snap.padX &&
+      nx <= w.x + w.width + snap.padX &&
+      ny >= w.y - snap.padY &&
+      ny <= w.y + w.height + snap.padY
     ) {
       return i;
     }
   }
 
-  // 2. Nearest word, strongly preferring words on the same horizontal line as the pointer
+  // 2. Nearest word, weighting vertical distance higher for gentle line-snap assist
   let bestIdx = -1;
   let bestScore = Infinity;
 
   for (let i = 0; i < words.length; i++) {
     const w = words[i];
+    if (!isInCol(w)) continue;
     const clampedX = Math.max(w.x, Math.min(w.x + w.width, nx));
     const clampedY = Math.max(w.y, Math.min(w.y + w.height, ny));
     const dx = nx - clampedX;
     const dy = ny - clampedY;
-    // Weight vertical distance higher so horizontal sweeps stay locked to the intended line
-    const weightedDist = Math.hypot(dx, dy * 2.4);
+    const weightedDist = Math.hypot(dx, dy * snap.verticalWeight);
     if (weightedDist < bestScore) {
       bestScore = weightedDist;
       bestIdx = i;
@@ -192,6 +346,27 @@ export function findNearestWordIndex(
   }
 
   return bestScore <= maxDistance ? bestIdx : -1;
+}
+
+/**
+ * Selects words between `startIdx` and `endIdx`, optionally filtering strictly to `columnBounds`
+ * so vertical drags inside a table cell do not grab neighboring columns.
+ */
+export function sliceSelectedWords(
+  words: readonly PageWordBox[],
+  startIdx: number,
+  endIdx: number,
+  columnBounds?: ColumnBounds | null
+): PageWordBox[] {
+  if (words.length === 0 || startIdx < 0 || endIdx < 0) return [];
+  const from = Math.min(startIdx, endIdx);
+  const to = Math.max(startIdx, endIdx);
+  const slice = words.slice(from, to + 1);
+  if (!columnBounds?.isMultiColumn) return slice;
+  return slice.filter((w) => {
+    const cx = w.x + w.width * 0.5;
+    return cx >= columnBounds.minX && cx <= columnBounds.maxX;
+  });
 }
 
 /**
@@ -211,7 +386,6 @@ export function mergeWordBoxesToLineRects(selectedWords: readonly PageWordBox[])
     const w = selectedWords[i];
     const wMaxX = w.x + w.width;
     const wMaxY = w.y + w.height;
-    // Break into a separate rect on line change or large multi-column horizontal jump
     const sameLine = w.lineIndex === curLine && w.x - maxX <= 0.12;
     if (sameLine) {
       minX = Math.min(minX, w.x);
@@ -233,9 +407,13 @@ export function mergeWordBoxesToLineRects(selectedWords: readonly PageWordBox[])
 }
 
 /**
- * Assembles clean readable text from a snapped sequence of word boxes (joining hyphenated line wraps).
+ * Assembles clean readable text from a snapped sequence of word boxes (joining hyphenated line wraps
+ * and optionally normalizing missing punctuation spaces).
  */
-export function assembleWordsText(selectedWords: readonly PageWordBox[]): string {
+export function assembleWordsText(
+  selectedWords: readonly PageWordBox[],
+  normalizeSpaces = true
+): string {
   if (selectedWords.length === 0) return '';
   let out = selectedWords[0].text;
   for (let i = 1; i < selectedWords.length; i++) {
@@ -247,5 +425,5 @@ export function assembleWordsText(selectedWords: readonly PageWordBox[]): string
       out += ` ${cur.text}`;
     }
   }
-  return out.replace(/\s+/g, ' ').trim();
+  return normalizeSpaces ? normalizeMedicalSelectionSpaces(out) : out.replace(/\s+/g, ' ').trim();
 }

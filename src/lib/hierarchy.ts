@@ -1,8 +1,9 @@
-import type { HighlightThread, NormalizedRect } from '../types';
+import type { HighlightPaletteSettings, HighlightThread, NormalizedRect } from '../types';
 
 export interface DepthColorToken {
   level: number;
   name: string;
+  semanticLabel?: string;
   fill: string;
   activeFill: string;
   accent: string;
@@ -11,14 +12,57 @@ export interface DepthColorToken {
   boxActiveFill: string;
 }
 
+function hexToRgb(hex: string): { r: number; g: number; b: number } {
+  const clean = hex.replace('#', '').trim();
+  if (clean.length === 3) {
+    return {
+      r: parseInt(clean[0] + clean[0], 16) || 217,
+      g: parseInt(clean[1] + clean[1], 16) || 119,
+      b: parseInt(clean[2] + clean[2], 16) || 6,
+    };
+  }
+  if (clean.length === 6) {
+    return {
+      r: parseInt(clean.slice(0, 2), 16) || 217,
+      g: parseInt(clean.slice(2, 4), 16) || 119,
+      b: parseInt(clean.slice(4, 6), 16) || 6,
+    };
+  }
+  return { r: 217, g: 119, b: 6 };
+}
+
+function buildTokenFromHex(
+  level: number,
+  name: string,
+  hex: string,
+  semanticLabel?: string,
+  baseOpacity = 0.32
+): DepthColorToken {
+  const { r, g, b } = hexToRgb(hex);
+  const clampedOp = Math.max(0.12, Math.min(0.65, baseOpacity));
+  const activeOp = Math.min(0.75, clampedOp + 0.16);
+  return {
+    level,
+    name,
+    semanticLabel,
+    fill: `rgba(${r}, ${g}, ${b}, ${clampedOp.toFixed(2)})`,
+    activeFill: `rgba(${r}, ${g}, ${b}, ${activeOp.toFixed(2)})`,
+    accent: hex,
+    softBg: `rgba(${r}, ${g}, ${b}, 0.14)`,
+    boxFill: `rgba(${r}, ${g}, ${b}, ${Math.max(0.1, clampedOp * 0.56).toFixed(2)})`,
+    boxActiveFill: `rgba(${r}, ${g}, ${b}, ${clampedOp.toFixed(2)})`,
+  };
+}
+
 /**
- * Fixed high-contrast color tokens per nesting depth (cycles cleanly beyond 4 levels).
+ * Fixed high-contrast default color tokens per nesting depth (cycles cleanly beyond 4 levels).
  * Level 0: Amber | Level 1: Sky Blue | Level 2: Rose | Level 3: Emerald
  */
 export const DEPTH_COLOR_PALETTE: readonly DepthColorToken[] = [
   {
     level: 0,
     name: 'Amber',
+    semanticLabel: 'Key Fact',
     fill: 'rgba(250, 204, 21, 0.30)',
     activeFill: 'rgba(250, 204, 21, 0.48)',
     accent: '#d97706',
@@ -29,6 +73,7 @@ export const DEPTH_COLOR_PALETTE: readonly DepthColorToken[] = [
   {
     level: 1,
     name: 'Sky Blue',
+    semanticLabel: 'Mechanism',
     fill: 'rgba(56, 189, 248, 0.32)',
     activeFill: 'rgba(56, 189, 248, 0.48)',
     accent: '#0284c7',
@@ -39,6 +84,7 @@ export const DEPTH_COLOR_PALETTE: readonly DepthColorToken[] = [
   {
     level: 2,
     name: 'Rose',
+    semanticLabel: 'Side Effect',
     fill: 'rgba(244, 114, 182, 0.32)',
     activeFill: 'rgba(244, 114, 182, 0.48)',
     accent: '#db2777',
@@ -49,6 +95,7 @@ export const DEPTH_COLOR_PALETTE: readonly DepthColorToken[] = [
   {
     level: 3,
     name: 'Emerald',
+    semanticLabel: 'Exam Trap',
     fill: 'rgba(52, 211, 153, 0.32)',
     activeFill: 'rgba(52, 211, 153, 0.48)',
     accent: '#059669',
@@ -58,10 +105,25 @@ export const DEPTH_COLOR_PALETTE: readonly DepthColorToken[] = [
   },
 ] as const;
 
+let activePaletteTokens: readonly DepthColorToken[] = DEPTH_COLOR_PALETTE;
+let activeDefaultOffset = 0;
+
+export function setActiveHighlightPalette(palette?: HighlightPaletteSettings): void {
+  if (!palette || !Array.isArray(palette.colors) || palette.colors.length === 0) {
+    activePaletteTokens = DEPTH_COLOR_PALETTE;
+    activeDefaultOffset = 0;
+    return;
+  }
+  activeDefaultOffset = Math.max(0, Math.min(palette.colors.length - 1, palette.defaultColorIndex || 0));
+  activePaletteTokens = palette.colors.map((c, idx) =>
+    buildTokenFromHex(idx, c.name || `Color ${idx + 1}`, c.hex || '#d97706', c.semanticLabel, palette.nestedOpacity)
+  );
+}
+
 export function getDepthColorToken(depth: number): DepthColorToken {
-  const len = DEPTH_COLOR_PALETTE.length;
-  const idx = ((Math.floor(depth) % len) + len) % len;
-  return DEPTH_COLOR_PALETTE[idx];
+  const len = activePaletteTokens.length;
+  const idx = (((Math.floor(depth) + activeDefaultOffset) % len) + len) % len;
+  return activePaletteTokens[idx];
 }
 
 export interface HighlightHierarchyNode {

@@ -2,10 +2,13 @@ import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useSta
 import {
   AlertTriangle,
   ArrowDown,
+  ArrowUpLeft,
   Check,
   ChevronDown,
   ChevronRight,
   ChevronUp,
+  ClipboardCheck,
+  ClipboardCopy,
   Eye,
   EyeOff,
   GripHorizontal,
@@ -13,12 +16,15 @@ import {
   Layers,
   List,
   Loader2,
+  MapPin,
   Maximize2,
+  MessageSquarePlus,
   Minimize2,
   PanelRight,
   PictureInPicture2,
   Quote,
   RefreshCw,
+  ScanText,
   Settings,
   SlidersHorizontal,
   Sparkles,
@@ -29,25 +35,41 @@ import {
 } from 'lucide-react';
 import { detectTouchDevice } from '../lib/device';
 import {
+  cleanPastedExternalReply,
+  copyTextToClipboard,
+  isLikelySelfPaste,
+  readTextFromClipboard,
+} from '../lib/externalBridge';
+import {
   getDepthColorToken,
   sortOverlappingThreadsForSwitcher,
   type HighlightHierarchyNode,
 } from '../lib/hierarchy';
-import { formatUserMessagePreview, resolveCanonicalPresetId } from '../lib/presets';
-import { getActiveModelId } from '../lib/settings';
+import {
+  formatUserMessagePreview,
+  resolveCanonicalPresetId,
+  type QuestionPreset,
+} from '../lib/presets';
+import { captureQuoteAnchorContext, flashQuotedSpanInMessage } from '../lib/quoteJump';
+import { getActiveAgentId, getActiveModelId } from '../lib/settings';
 import type {
   AppSettings,
   AutoSendMode,
   ChatMessage,
   HighlightThread,
+  RelayPresenceStatus,
   SendMessageOptions,
+  SideQuestionLayoutPref,
+  SideQuestionThread,
   StudyMode,
   ThreadContextSnapshot,
   ThreadRequestState,
+  UnifiedAgentOption,
 } from '../types';
 import { ChatComposer, type ChatComposerHandle } from './ChatComposer';
-import { ChatMessageBubble } from './ChatMessageBubble';
+import { ChatMessageBubble, type QuoteJumpPayload } from './ChatMessageBubble';
 import type { AnchorBox } from './PdfPage';
+import { SideQuestionPanel } from './SideQuestionPanel';
 
 const POPUP_WIDTH = 440;
 const POPUP_HEIGHT = 600;
@@ -60,8 +82,17 @@ const LEGACY_MODE_FILTER_KEY = '__legacy_unspecified__';
 interface ReplyTextSelection {
   text: string;
   messageId: string;
+  quotedPrefix?: string;
+  quotedSuffix?: string;
   buttonX: number;
   buttonY: number;
+}
+
+interface ActiveQuoteDraft {
+  text: string;
+  messageId?: string;
+  prefix?: string;
+  suffix?: string;
 }
 
 interface ChatTurn {
@@ -80,10 +111,15 @@ function getMessageModeFilterKey(msg: ChatMessage): string {
 }
 
 function getMessageModelFilterKey(msg: ChatMessage): string {
-  return (msg.modelUsed || msg.model || '').trim();
+  if (msg.sourceLabel?.trim()) return msg.sourceLabel.trim();
+  const base = (msg.modelUsed || msg.model || '').trim();
+  if (msg.providerLabel && base && !base.startsWith(msg.providerLabel)) {
+    return `${msg.providerLabel} / ${base}`;
+  }
+  return base;
 }
 
-function buildChatTurns(messages: ChatMessage[]): ChatTurn[] {
+function buildChatTurns(messages: ChatMessage[], presets?: readonly QuestionPreset[]): ChatTurn[] {
   const turns: ChatTurn[] = [];
   let i = 0;
   while (i < messages.length) {
@@ -96,7 +132,7 @@ function buildChatTurns(messages: ChatMessage[]): ChatTurn[] {
           userMsg: cur,
           modelMsg: next,
           anchorMessageId: cur.id,
-          summaryText: formatUserMessagePreview(cur),
+          summaryText: formatUserMessagePreview(cur, presets),
           hasQuote: Boolean(cur.quotedText?.trim() || next.quotedExcerpt?.trim()),
         });
         i += 2;
@@ -106,14 +142,13 @@ function buildChatTurns(messages: ChatMessage[]): ChatTurn[] {
         index: turns.length + 1,
         userMsg: cur,
         anchorMessageId: cur.id,
-        summaryText: formatUserMessagePreview(cur),
+        summaryText: formatUserMessagePreview(cur, presets),
         hasQuote: Boolean(cur.quotedText?.trim()),
       });
       i += 1;
       continue;
     }
 
-    // Standalone assistant reply (e.g., user deleted the triggering prompt)
     const label =
       cur.addressedLabel?.trim() ||
       cur.text.replace(/[#*_`>]+/g, '').replace(/\s+/g, ' ').trim().slice(0, 80) ||
@@ -140,11 +175,18 @@ interface ChatPopupProps {
   settings: AppSettings;
   modes: StudyMode[];
   activeMode: StudyMode;
+  presets: readonly QuestionPreset[];
+  agentOptions: UnifiedAgentOption[];
+  relayPresence: RelayPresenceStatus;
+  sideQuestions: SideQuestionThread[];
+  sideQuestionRequestStates: Record<string, ThreadRequestState>;
+  isRunningBoxVisionOcr?: boolean;
   isDocked: boolean;
   sidebarWidth: number;
   onChangeSidebarWidth: (width: number) => void;
   onToggleDock: () => void;
   onSwitchThread?: (threadId: string) => void;
+  onJumpToPdfHighlight?: (thread: HighlightThread) => void;
   onClose: () => void;
   onDeleteThread: (threadId: string) => void;
   onToggleHideThread: (threadId: string) => void;
@@ -157,11 +199,38 @@ interface ChatPopupProps {
   ) => void;
   onCancelRequest: (threadId: string) => void;
   onDismissError: (threadId: string) => void;
+  onCompleteExternalPaste: (threadId: string, pastedReply: string) => void;
+  onCopyPromptForExternalError: (threadId: string, targetId?: string) => void;
+  onRetryViaDirectApi?: (threadId: string) => void;
+  onForceBoxVisionOcr?: (thread: HighlightThread) => void;
+  onCreateSideQuestion: (params: {
+    parentThread: HighlightThread;
+    parentMessageId: string;
+    quotedText: string;
+    quotedPrefix?: string;
+    quotedSuffix?: string;
+    parentReplyExcerpt: string;
+  }) => Promise<SideQuestionThread>;
+  onSendSideQuestionMessage: (
+    sqId: string,
+    text: string,
+    useWebSearch: boolean,
+    options?: SendMessageOptions
+  ) => void;
+  onCancelSideQuestionRequest: (sqId: string) => void;
+  onDeleteSideQuestionMessage: (sqId: string, messageId: string) => void;
+  onDeleteSideQuestion: (sqId: string) => void;
+  onCopyOrMoveSideQuestionToMain: (sq: SideQuestionThread, move: boolean) => void;
+  onNotify: (
+    message: string,
+    options?: { actionLabel?: string; onAction?: () => void; durationMs?: number }
+  ) => void;
   onChangeAutoSendMode: (mode: AutoSendMode) => void;
   onSelectMode: (modeId: string) => void;
   onOpenModesManager: () => void;
+  onOpenPresetManager: () => void;
   onToggleBriefMode: () => void;
-  onQuickSwitchModel: (modelId: string) => void;
+  onSelectAgent: (agentId: string) => void;
   onOpenSettings: () => void;
 }
 
@@ -176,7 +245,7 @@ function clampPosition(x: number, y: number, width: number, height: number) {
 
 function clampSidebarWidth(width: number): number {
   if (typeof window === 'undefined') return DEFAULT_SIDEBAR_WIDTH;
-  const maxW = Math.max(MIN_SIDEBAR_WIDTH, Math.floor(window.innerWidth * 0.6));
+  const maxW = Math.max(MIN_SIDEBAR_WIDTH, Math.floor(window.innerWidth * 0.62));
   return Math.max(MIN_SIDEBAR_WIDTH, Math.min(maxW, Math.round(width)));
 }
 
@@ -213,7 +282,6 @@ function computeAnchoredPosition(anchor: AnchorBox | null, width: number, height
 function isNarrowOrPortraitViewport(): boolean {
   if (typeof window === 'undefined') return false;
   if (window.innerWidth < 768) return true;
-  // Portrait iPad (~768–860px wide with height > width) uses full-height slide-over drawer
   return window.innerWidth < 900 && window.innerHeight > window.innerWidth;
 }
 
@@ -227,11 +295,18 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
   settings,
   modes,
   activeMode,
+  presets,
+  agentOptions,
+  relayPresence,
+  sideQuestions,
+  sideQuestionRequestStates,
+  isRunningBoxVisionOcr = false,
   isDocked,
   sidebarWidth,
   onChangeSidebarWidth,
   onToggleDock,
   onSwitchThread,
+  onJumpToPdfHighlight,
   onClose,
   onDeleteThread,
   onToggleHideThread,
@@ -239,18 +314,32 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
   onSendMessage,
   onCancelRequest,
   onDismissError,
+  onCompleteExternalPaste,
+  onCopyPromptForExternalError,
+  onRetryViaDirectApi,
+  onForceBoxVisionOcr,
+  onCreateSideQuestion,
+  onSendSideQuestionMessage,
+  onCancelSideQuestionRequest,
+  onDeleteSideQuestionMessage,
+  onDeleteSideQuestion,
+  onCopyOrMoveSideQuestionToMain,
+  onNotify,
   onChangeAutoSendMode,
   onSelectMode,
   onOpenModesManager,
+  onOpenPresetManager,
   onToggleBriefMode,
-  onQuickSwitchModel,
+  onSelectAgent,
   onOpenSettings,
 }) => {
+  const prefs = settings.preferences;
+  const sidebarOnLeft = prefs.sidebarPosition === 'left';
+
   const [isSlideOverDrawer, setIsSlideOverDrawer] = useState(() => isNarrowOrPortraitViewport());
   const [isTouchDevice, setIsTouchDevice] = useState<boolean>(() => detectTouchDevice());
-  const [quotedText, setQuotedText] = useState<string | null>(null);
+  const [quoteDraft, setQuoteDraft] = useState<ActiveQuoteDraft | null>(null);
   const [replySelection, setReplySelection] = useState<ReplyTextSelection | null>(null);
-  // Highlighted Excerpt collapsed by default to maximize reading height
   const [isPreviewExpanded, setIsPreviewExpanded] = useState(false);
   const [isContextOpen, setIsContextOpen] = useState(false);
   const [isChatLogOpen, setIsChatLogOpen] = useState(false);
@@ -261,11 +350,24 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
   const [isResizing, setIsResizing] = useState(false);
   const [deliveredMessageId, setDeliveredMessageId] = useState<string | null>(null);
   const [jumpHighlightId, setJumpHighlightId] = useState<string | null>(null);
+  const [returnScrollTop, setReturnScrollTop] = useState<number | null>(null);
 
-  // Two strictly independent filter groups: Mode filters and Model filters
+  // Side-question state (switchable Docked sidebar vs Floating window + optional desktop split)
+  const [activeSideQuestionId, setActiveSideQuestionId] = useState<string | null>(null);
+  const [sideQuestionLayout, setSideQuestionLayout] = useState<SideQuestionLayoutPref>(
+    () => prefs.defaultSideQuestionLayout
+  );
+  const [isSideSplitMode, setIsSideSplitMode] = useState(false);
+  const savedMainScrollTopRef = useRef<number>(0);
+
+  // External bridge inline paste sheet fallback (for iPad Safari) & self-paste warning
+  const [isPasteSheetOpen, setIsPasteSheetOpen] = useState(false);
+  const [manualPasteDraft, setManualPasteDraft] = useState('');
+  const [selfPasteWarning, setSelfPasteWarning] = useState(false);
+
+  // Independent Mode & Model/Provider Filters
   const [selectedModeFilters, setSelectedModeFilters] = useState<string[]>([]);
   const [selectedModelFilters, setSelectedModelFilters] = useState<string[]>([]);
-  // Keep newly sent turns visible even when active filters wouldn't match them
   const [pinnedAfterTimestamp, setPinnedAfterTimestamp] = useState<number | null>(null);
 
   const [pos, setPos] = useState(() => {
@@ -292,6 +394,7 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
   const interactingWithQuoteRef = useRef(false);
   const replySelDebounceRef = useRef<number | null>(null);
   const jumpTimerRef = useRef<number | null>(null);
+  const returnTimerRef = useRef<number | null>(null);
   const isNearBottomRef = useRef<boolean>(true);
   const prevMsgSnapshotRef = useRef<{ count: number; lastId: string | null }>({
     count: thread.messages.length,
@@ -299,15 +402,32 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
   });
 
   const activeModel = getActiveModelId(settings);
+  const activeAgentId = getActiveAgentId(settings);
   const isSending = requestState?.status === 'pending';
+  const isWaitingExternal = requestState?.status === 'waiting_external';
   const errorState = requestState?.status === 'error' ? requestState : null;
+  const streamingText = requestState?.streamingText || '';
 
   const threadNode = hierarchyMap.get(thread.id);
   const threadDepth = threadNode?.depth ?? 0;
   const threadColor = threadNode?.color ?? getDepthColorToken(threadDepth);
 
-  // Structured chronological turns for both Chat Log and contextual Mode/Model filtering
-  const chatTurns = useMemo(() => buildChatTurns(thread.messages), [thread.messages]);
+  const activeSideQuestion = useMemo(
+    () => sideQuestions.find((sq) => sq.id === activeSideQuestionId) ?? null,
+    [sideQuestions, activeSideQuestionId]
+  );
+
+  const sideQuestionsByMessageId = useMemo(() => {
+    const map = new Map<string, SideQuestionThread[]>();
+    for (const sq of sideQuestions) {
+      const list = map.get(sq.parentMessageId);
+      if (list) list.push(sq);
+      else map.set(sq.parentMessageId, [sq]);
+    }
+    return map;
+  }, [sideQuestions]);
+
+  const chatTurns = useMemo(() => buildChatTurns(thread.messages, presets), [thread.messages, presets]);
 
   const modeFilterOptions = useMemo(() => {
     const seen = new Map<string, string>();
@@ -416,7 +536,6 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
     return sortOverlappingThreadsForSwitcher(overlappingThreads, hierarchyMap);
   }, [overlappingThreads, hierarchyMap]);
 
-  // Track which canonical preset IDs have already been used in this thread for subtle follow-up dimming
   const usedPresetIds = useMemo(() => {
     const used = new Set<string>();
     for (const msg of thread.messages) {
@@ -435,7 +554,6 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
     setReplySelection(next);
   }, []);
 
-  // Keep touch / iPadOS detection responsive
   useEffect(() => {
     const mq =
       typeof window.matchMedia === 'function' ? window.matchMedia('(pointer: coarse)') : null;
@@ -449,7 +567,6 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
     };
   }, []);
 
-  // Responsive breakpoint listener
   useEffect(() => {
     const onResize = () => {
       const slideOver = isNarrowOrPortraitViewport();
@@ -464,7 +581,6 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
     return () => window.removeEventListener('resize', onResize);
   }, []);
 
-  // Re-anchor cleanly when floating mode is active and anchor updates
   useLayoutEffect(() => {
     if (!anchor || isDocked || isSlideOverDrawer) return;
     const w = Math.min(POPUP_WIDTH, window.innerWidth - VIEWPORT_PAD * 2);
@@ -474,10 +590,65 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
     return () => cancelAnimationFrame(id);
   }, [anchor, isDocked, isSlideOverDrawer]);
 
-  // Preserve reading position on new AI replies:
-  // - Never force-scroll when the user is scrolled up reading earlier messages; show "Reply delivered ↓" pill.
-  // - When already sitting at the bottom waiting, gently scroll ONLY to the start of the new reply.
-  // - Deletions and Undo restores never jump scroll position.
+  // Desktop Cmd+V / Ctrl+V instant capture while External Bridge catcher is waiting
+  const acceptPastedReply = useCallback(
+    (rawText: string, forceAccept = false) => {
+      const cleaned = cleanPastedExternalReply(rawText);
+      if (!cleaned) {
+        onNotify('Clipboard is empty. Copy the AI reply first.');
+        return;
+      }
+      if (
+        !forceAccept &&
+        isLikelySelfPaste(
+          cleaned,
+          requestState?.externalPromptHash,
+          requestState?.externalCompiledPrompt
+        )
+      ) {
+        setSelfPasteWarning(true);
+        setManualPasteDraft(cleaned);
+        setIsPasteSheetOpen(true);
+        return;
+      }
+      setSelfPasteWarning(false);
+      setIsPasteSheetOpen(false);
+      setManualPasteDraft('');
+      onCompleteExternalPaste(thread.id, cleaned);
+    },
+    [requestState, onCompleteExternalPaste, thread.id, onNotify]
+  );
+
+  useEffect(() => {
+    if (!isWaitingExternal) return;
+    const onPaste = (e: ClipboardEvent) => {
+      const activeEl = document.activeElement as HTMLElement | null;
+      if (activeEl && (activeEl.tagName === 'TEXTAREA' || activeEl.tagName === 'INPUT')) {
+        return;
+      }
+      const text = e.clipboardData?.getData('text/plain') || '';
+      if (text.trim()) {
+        e.preventDefault();
+        acceptPastedReply(text);
+      }
+    };
+    window.addEventListener('paste', onPaste);
+    return () => window.removeEventListener('paste', onPaste);
+  }, [isWaitingExternal, acceptPastedReply]);
+
+  const handleOneTapPasteButton = async () => {
+    const res = await readTextFromClipboard();
+    if (res.ok && res.text.trim()) {
+      acceptPastedReply(res.text);
+    } else {
+      // iPad Safari programmatic read blocked -> clean inline paste sheet fallback
+      setSelfPasteWarning(false);
+      setManualPasteDraft('');
+      setIsPasteSheetOpen(true);
+    }
+  };
+
+  // Preserve reading position on new AI replies (strictly never hijacks scroll during streaming!)
   useEffect(() => {
     const prev = prevMsgSnapshotRef.current;
     const count = thread.messages.length;
@@ -498,7 +669,6 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
       return () => cancelAnimationFrame(rafId);
     }
 
-    // Newly delivered assistant reply
     const wasNearBottom = isNearBottomRef.current;
     const targetId = lastMsg.id;
     const rafId = requestAnimationFrame(() => {
@@ -507,13 +677,11 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
         `[data-assistant-bubble="${CSS.escape(targetId)}"]`
       ) as HTMLElement | null;
 
-      if (!wasNearBottom) {
-        // User is scrolled up -> preserve exact scroll position and show subtle delivery pill
+      if (!wasNearBottom && prefs.newReplyScrollBehavior !== 'auto_scroll') {
         setDeliveredMessageId(targetId);
         return;
       }
 
-      // User was waiting at bottom -> gently scroll only to the START of the new reply
       if (container && bubbleEl) {
         const containerRect = container.getBoundingClientRect();
         const bubbleRect = bubbleEl.getBoundingClientRect();
@@ -523,7 +691,7 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
       setDeliveredMessageId(null);
     });
     return () => cancelAnimationFrame(rafId);
-  }, [thread.messages]);
+  }, [thread.messages, prefs.newReplyScrollBehavior]);
 
   const scrollToDeliveredReply = useCallback(() => {
     const targetId = deliveredMessageId;
@@ -546,10 +714,12 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
   useEffect(() => {
     return () => {
       if (replySelDebounceRef.current !== null) window.clearTimeout(replySelDebounceRef.current);
+      if (jumpTimerRef.current !== null) window.clearTimeout(jumpTimerRef.current);
+      if (returnTimerRef.current !== null) window.clearTimeout(returnTimerRef.current);
     };
   }, []);
 
-  // Scoped selection listener strictly for assistant reply bubbles inside this chat panel
+  // Scoped selection listener strictly for assistant reply bubbles inside this main chat panel
   const evaluateReplySelection = useCallback(() => {
     if (interactingWithQuoteRef.current) return;
     const msgContainer = messagesContainerRef.current;
@@ -592,18 +762,18 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
     }
 
     const messageId = startBubble.getAttribute('data-assistant-bubble') ?? '';
-    if (!messageId) {
+    if (!messageId || messageId === '__streaming__') {
       updateReplySelection(null);
       return;
     }
 
     const rangeRect = range.getBoundingClientRect();
     const popupRect = popupEl.getBoundingClientRect();
-    const btnWidth = 132;
-    const btnHeight = 32;
+    const btnWidth = prefs.replySelectionAction === 'both' ? 256 : 148;
+    const btnHeight = 34;
 
     const rawRelX = rangeRect.left - popupRect.left + rangeRect.width / 2 - btnWidth / 2;
-    const buttonX = Math.max(10, Math.min(popupRect.width - btnWidth - 10, rawRelX));
+    const buttonX = Math.max(8, Math.min(popupRect.width - btnWidth - 8, rawRelX));
     const relTop = rangeRect.top - popupRect.top;
     const relBottom = rangeRect.bottom - popupRect.top;
     const preferAbove = relTop > 84;
@@ -611,14 +781,17 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
     const buttonY = Math.max(44, Math.min(popupRect.height - 130, rawRelY));
 
     const cappedText = rawText.length > 600 ? `${rawText.slice(0, 600).trim()}…` : rawText;
+    const { quotedPrefix, quotedSuffix } = captureQuoteAnchorContext(startBubble, cappedText, range);
 
     updateReplySelection({
       text: cappedText,
       messageId,
+      quotedPrefix,
+      quotedSuffix,
       buttonX,
       buttonY,
     });
-  }, [updateReplySelection]);
+  }, [updateReplySelection, prefs.replySelectionAction]);
 
   useEffect(() => {
     const onSelectionChange = () => {
@@ -656,11 +829,63 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
     replySelectionRef.current = null;
     setReplySelection(null);
     interactingWithQuoteRef.current = false;
-    setQuotedText(snap.text);
+    setQuoteDraft({
+      text: snap.text,
+      messageId: snap.messageId,
+      prefix: snap.quotedPrefix,
+      suffix: snap.quotedSuffix,
+    });
     window.getSelection()?.removeAllRanges();
     window.setTimeout(() => {
       composerRef.current?.focus();
     }, 20);
+  }, []);
+
+  const confirmAskInSideView = useCallback(async () => {
+    const snap = replySelectionRef.current;
+    if (!snap) return;
+    replySelectionRef.current = null;
+    setReplySelection(null);
+    interactingWithQuoteRef.current = false;
+    window.getSelection()?.removeAllRanges();
+
+    if (messagesContainerRef.current) {
+      savedMainScrollTopRef.current = messagesContainerRef.current.scrollTop;
+    }
+
+    const parentMsg = thread.messages.find((m) => m.id === snap.messageId);
+    const created = await onCreateSideQuestion({
+      parentThread: thread,
+      parentMessageId: snap.messageId,
+      quotedText: snap.text,
+      quotedPrefix: snap.quotedPrefix,
+      quotedSuffix: snap.quotedSuffix,
+      parentReplyExcerpt: parentMsg?.text ?? '',
+    });
+    setSideQuestionLayout(prefs.defaultSideQuestionLayout);
+    setActiveSideQuestionId(created.id);
+  }, [thread, onCreateSideQuestion, prefs.defaultSideQuestionLayout]);
+
+  const handleOpenExistingSideQuestion = useCallback(
+    (sq: SideQuestionThread) => {
+      if (messagesContainerRef.current) {
+        savedMainScrollTopRef.current = messagesContainerRef.current.scrollTop;
+      }
+      setSideQuestionLayout(prefs.defaultSideQuestionLayout);
+      setActiveSideQuestionId(sq.id);
+    },
+    [prefs.defaultSideQuestionLayout]
+  );
+
+  const handleBackFromDockedSideQuestion = useCallback(() => {
+    const restoreTop = savedMainScrollTopRef.current;
+    setActiveSideQuestionId(null);
+    setIsSideSplitMode(false);
+    requestAnimationFrame(() => {
+      if (messagesContainerRef.current) {
+        messagesContainerRef.current.scrollTop = restoreTop;
+      }
+    });
   }, []);
 
   const dismissReplySelection = useCallback(() => {
@@ -668,12 +893,6 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
     updateReplySelection(null);
     window.getSelection()?.removeAllRanges();
   }, [updateReplySelection]);
-
-  useEffect(() => {
-    return () => {
-      if (jumpTimerRef.current !== null) window.clearTimeout(jumpTimerRef.current);
-    };
-  }, []);
 
   const clearAllFilters = useCallback(() => {
     setSelectedModeFilters([]);
@@ -695,8 +914,22 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
     );
   }, []);
 
+  const recordReturnPosition = useCallback((originTop: number, destTop: number) => {
+    if (Math.abs(destTop - originTop) > 180) {
+      setReturnScrollTop(originTop);
+      if (returnTimerRef.current !== null) window.clearTimeout(returnTimerRef.current);
+      returnTimerRef.current = window.setTimeout(() => {
+        setReturnScrollTop(null);
+      }, 9000);
+    }
+  }, []);
+
   const jumpToMessage = useCallback(
-    (messageId: string, clearFiltersFirst = false) => {
+    (
+      messageId: string,
+      clearFiltersFirst = false,
+      quoteFlash?: { text: string; prefix?: string; suffix?: string }
+    ) => {
       setIsChatLogOpen(false);
       if (clearFiltersFirst) {
         setSelectedModeFilters([]);
@@ -709,19 +942,31 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
           `[data-message-id="${CSS.escape(messageId)}"]`
         ) as HTMLElement | null;
         if (container && targetEl) {
+          const prevTop = container.scrollTop;
           const containerRect = container.getBoundingClientRect();
           const targetRect = targetEl.getBoundingClientRect();
           const nextTop = Math.max(
             0,
             container.scrollTop + (targetRect.top - containerRect.top) - 10
           );
+          recordReturnPosition(prevTop, nextTop);
           container.scrollTo({ top: nextTop, behavior: 'smooth' });
+
+          let spanFlashed = false;
+          if (quoteFlash?.text) {
+            spanFlashed = flashQuotedSpanInMessage(targetEl, quoteFlash.text, {
+              prefix: quoteFlash.prefix,
+              suffix: quoteFlash.suffix,
+            });
+          }
+          if (!spanFlashed) {
+            setJumpHighlightId(messageId);
+            if (jumpTimerRef.current !== null) window.clearTimeout(jumpTimerRef.current);
+            jumpTimerRef.current = window.setTimeout(() => {
+              setJumpHighlightId((cur) => (cur === messageId ? null : cur));
+            }, 1700);
+          }
         }
-        setJumpHighlightId(messageId);
-        if (jumpTimerRef.current !== null) window.clearTimeout(jumpTimerRef.current);
-        jumpTimerRef.current = window.setTimeout(() => {
-          setJumpHighlightId((cur) => (cur === messageId ? null : cur));
-        }, 1700);
       };
 
       if (clearFiltersFirst) {
@@ -730,7 +975,58 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
         requestAnimationFrame(performScroll);
       }
     },
-    []
+    [recordReturnPosition]
+  );
+
+  // Click-to-Jump handler for any quoted chat segment (user quote block, Addressing chip, or Side-Question header)
+  const handleJumpToQuote = useCallback(
+    (payload: QuoteJumpPayload) => {
+      // Find target message by stored ID first, or fallback text search across assistant replies
+      let targetMsg = payload.messageId
+        ? thread.messages.find((m) => m.id === payload.messageId)
+        : undefined;
+
+      if (!targetMsg && payload.messageId) {
+        onNotify('Original message was deleted.');
+        return;
+      }
+
+      if (!targetMsg && payload.quotedText) {
+        const needle = payload.quotedText.replace(/\s+/g, ' ').trim().toLowerCase().slice(0, 48);
+        targetMsg = thread.messages.find(
+          (m) => m.role === 'model' && m.text.replace(/\s+/g, ' ').toLowerCase().includes(needle)
+        );
+      }
+
+      if (!targetMsg) {
+        onNotify('Original message was deleted.');
+        return;
+      }
+
+      const isHiddenByFilter =
+        isFiltering && !turnVisibility.visibleMessages.some((m) => m.id === targetMsg!.id);
+
+      if (isHiddenByFilter) {
+        onNotify('Quoted message is hidden by active filters.', {
+          actionLabel: 'Clear filter & jump',
+          durationMs: 5500,
+          onAction: () =>
+            jumpToMessage(targetMsg!.id, true, {
+              text: payload.quotedText,
+              prefix: payload.prefix,
+              suffix: payload.suffix,
+            }),
+        });
+        return;
+      }
+
+      jumpToMessage(targetMsg.id, false, {
+        text: payload.quotedText,
+        prefix: payload.prefix,
+        suffix: payload.suffix,
+      });
+    },
+    [thread.messages, isFiltering, turnVisibility.visibleMessages, jumpToMessage, onNotify]
   );
 
   // Dragging handlers for opt-in desktop floating popup
@@ -741,7 +1037,7 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
     try {
       e.currentTarget.setPointerCapture(e.pointerId);
     } catch {
-      // ignore synthetic events
+      // ignore
     }
     dragRef.current = {
       startX: e.clientX,
@@ -772,7 +1068,7 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
     dragRef.current = null;
   };
 
-  // Drag-to-resize left edge handle for docked right sidebar
+  // Drag-to-resize edge handle for docked sidebar (supports both right and left sidebar positions)
   const handleResizePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (!isDocked || isSlideOverDrawer) return;
     e.preventDefault();
@@ -790,7 +1086,9 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
 
   const handleResizePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
     if (!resizeRef.current) return;
-    const deltaX = resizeRef.current.startX - e.clientX;
+    const deltaX = sidebarOnLeft
+      ? e.clientX - resizeRef.current.startX
+      : resizeRef.current.startX - e.clientX;
     onChangeSidebarWidth(clampSidebarWidth(resizeRef.current.origWidth + deltaX));
   };
 
@@ -809,17 +1107,32 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
 
   const handleSubmitFromComposer = useCallback(
     (promptText: string, webSearchFlag: boolean, options?: SendMessageOptions) => {
-      setQuotedText(null);
+      const currentQuote = quoteDraft;
+      setQuoteDraft(null);
       updateReplySelection(null);
       if (isFiltering) {
         setPinnedAfterTimestamp((prev) => prev ?? Date.now() - 1000);
       }
       onSendMessage(thread.id, promptText, webSearchFlag, {
         ...options,
+        ...(currentQuote && !options?.quotedText
+          ? {
+              quotedText: currentQuote.text,
+              quotedMessageId: currentQuote.messageId,
+              quotedPrefix: currentQuote.prefix,
+              quotedSuffix: currentQuote.suffix,
+            }
+          : currentQuote
+            ? {
+                quotedMessageId: currentQuote.messageId,
+                quotedPrefix: currentQuote.prefix,
+                quotedSuffix: currentQuote.suffix,
+              }
+            : {}),
         briefMode: options?.briefMode ?? settings.briefMode,
       });
     },
-    [thread.id, onSendMessage, updateReplySelection, isFiltering, settings.briefMode]
+    [thread.id, onSendMessage, quoteDraft, updateReplySelection, isFiltering, settings.briefMode]
   );
 
   const handleQuickSimpler = useCallback(
@@ -828,7 +1141,7 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
       const plainSnippet = msgText.replace(/[#*_`>]+/g, '').replace(/\s+/g, ' ').trim();
       const compactQuote =
         plainSnippet.length > 140 ? `${plainSnippet.slice(0, 140).trim()}…` : plainSnippet;
-      setQuotedText(null);
+      setQuoteDraft(null);
       updateReplySelection(null);
       if (isFiltering) {
         setPinnedAfterTimestamp((prev) => prev ?? Date.now() - 1000);
@@ -855,6 +1168,27 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
     );
   }, [isSending, thread.id, onSendMessage, isFiltering]);
 
+  const handleRetryOriginalAgent = useCallback(
+    (msg: ChatMessage, prevUserMsg?: ChatMessage) => {
+      if (isSending || !msg.originalAgentId) return;
+      onSendMessage(
+        thread.id,
+        prevUserMsg?.text || msg.addressedLabel || 'Please answer again.',
+        false,
+        {
+          presets: prevUserMsg?.presets ?? msg.presetsUsed,
+          quotedText: prevUserMsg?.quotedText ?? msg.quotedExcerpt,
+          quotedMessageId: prevUserMsg?.quotedMessageId ?? msg.quotedMessageId,
+          briefMode: msg.briefMode ?? settings.briefMode,
+          modeId: msg.modeId,
+          agentId: msg.originalAgentId,
+          disableFallback: true,
+        }
+      );
+    },
+    [isSending, onSendMessage, thread.id, settings.briefMode]
+  );
+
   const handleDeleteSingleMessage = useCallback(
     (messageId: string) => {
       if (deliveredMessageId === messageId) {
@@ -866,10 +1200,21 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
   );
 
   const handleClearQuote = useCallback(() => {
-    setQuotedText(null);
+    setQuoteDraft(null);
   }, []);
 
-  const effectiveSidebarWidth = clampSidebarWidth(sidebarWidth);
+  const canSplitDesktop =
+    typeof window !== 'undefined' && window.innerWidth >= 1200 && isDocked && !isSlideOverDrawer;
+  const showDockedSideFull = Boolean(
+    activeSideQuestion && sideQuestionLayout === 'docked' && !isSideSplitMode
+  );
+  const showDockedSideSplit = Boolean(
+    activeSideQuestion && sideQuestionLayout === 'docked' && isSideSplitMode && canSplitDesktop
+  );
+
+  const effectiveSidebarWidth = showDockedSideSplit
+    ? Math.min(Math.round(window.innerWidth * 0.68), Math.max(760, clampSidebarWidth(sidebarWidth) + 340))
+    : clampSidebarWidth(sidebarWidth);
   const wideThreshold =
     typeof window !== 'undefined' ? Math.max(540, Math.round(window.innerWidth * 0.5)) : 640;
   const isWideMode = effectiveSidebarWidth >= wideThreshold - 24;
@@ -901,12 +1246,19 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
       ? 'sidebar'
       : 'floating';
 
+  const densityClass =
+    prefs.chatDensity === 'compact'
+      ? 'chat-density-compact'
+      : prefs.chatDensity === 'comfortable'
+        ? 'chat-density-comfortable'
+        : '';
+
   const containerClasses =
     layoutMode === 'drawer'
-      ? 'fixed inset-y-0 right-0 z-50 flex w-[min(92vw,440px)] flex-col border-l border-[var(--border-subtle)] bg-[var(--bg-surface)] pb-[env(safe-area-inset-bottom,0px)] shadow-xl'
+      ? `fixed inset-y-0 ${sidebarOnLeft ? 'left-0 border-r' : 'right-0 border-l'} z-50 flex w-[min(92vw,440px)] flex-col border-[var(--border-subtle)] bg-[var(--bg-surface)] pb-[env(safe-area-inset-bottom,0px)] shadow-xl ${densityClass}`
       : layoutMode === 'sidebar'
-        ? 'relative flex h-full shrink-0 flex-col border-l border-[var(--border-subtle)] bg-[var(--bg-surface)]'
-        : 'animate-popup-in fixed z-50 flex flex-col overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] shadow-xl';
+        ? `relative flex h-full shrink-0 flex-row ${sidebarOnLeft ? 'border-r' : 'border-l'} border-[var(--border-subtle)] bg-[var(--bg-surface)] ${densityClass}`
+        : `animate-popup-in fixed z-50 flex flex-col overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] shadow-xl ${densityClass}`;
 
   const containerStyle: React.CSSProperties | undefined =
     layoutMode === 'sidebar'
@@ -922,9 +1274,32 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
 
   const activeContext = contextPreview ?? thread.contextSnapshot;
 
+  const streamingPreviewMsg: ChatMessage | null =
+    isSending && streamingText
+      ? {
+          id: '__streaming__',
+          role: 'model',
+          text: streamingText,
+          timestamp: requestState?.startedAt ?? 0,
+          model: requestState?.model || activeModel,
+          providerLabel: requestState?.providerLabel,
+          modeName: requestState?.modeName || activeMode.name,
+          briefMode: requestState?.briefMode,
+        }
+      : null;
+
+  const isTransientApiError =
+    errorState &&
+    (errorState.errorStatus === 503 ||
+      errorState.errorStatus === 429 ||
+      errorState.errorCode === 'rate_limit' ||
+      errorState.errorCode === 'overload');
+  const isRelayError =
+    errorState &&
+    (errorState.agentId === 'relay:gemini_web' || errorState.errorCode === 'relay_offline');
+
   return (
     <>
-      {/* Lightweight backdrop for narrow/portrait slide-over drawer (no expensive backdrop-blur) */}
       {layoutMode === 'drawer' && (
         <div
           className="fixed inset-0 z-40 bg-black/35"
@@ -937,11 +1312,11 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
         ref={popupRef}
         id="gemini-chat-popup"
         data-chat-layout={layoutMode}
-        aria-label="Gemini Study Chat"
+        aria-label="MarginMD Study Chat"
         className={containerClasses}
         style={containerStyle}
       >
-        {/* Drag-to-resize left edge handle for docked right sidebar */}
+        {/* Drag-to-resize edge handle for docked sidebar */}
         {layoutMode === 'sidebar' && (
           <div
             id="sidebar-resize-handle"
@@ -953,790 +1328,509 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
             onPointerMove={handleResizePointerMove}
             onPointerUp={handleResizePointerUp}
             onPointerCancel={handleResizePointerUp}
-            className={`absolute inset-y-0 -left-1.5 z-30 w-3 cursor-col-resize touch-none transition-colors ${
-              isResizing
-                ? 'bg-[var(--accent)]/35'
-                : 'hover:bg-[var(--accent)]/20'
+            className={`absolute inset-y-0 ${
+              sidebarOnLeft ? '-right-1.5' : '-left-1.5'
+            } z-30 w-3 cursor-col-resize touch-none transition-colors ${
+              isResizing ? 'bg-[var(--accent)]/35' : 'hover:bg-[var(--accent)]/20'
             }`}
           />
         )}
 
-        {/* Slim Single-Row Header */}
-        <div
-          onPointerDown={handleHeaderPointerDown}
-          onPointerMove={handleHeaderPointerMove}
-          onPointerUp={handleHeaderPointerUp}
-          onPointerCancel={handleHeaderPointerUp}
-          className={`flex shrink-0 items-center justify-between gap-1.5 border-b border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-3 py-2 select-none ${
-            layoutMode === 'floating' ? 'cursor-grab active:cursor-grabbing' : ''
-          }`}
-        >
-          <div className="flex min-w-0 items-center gap-1.5">
-            {layoutMode === 'floating' && (
-              <GripHorizontal className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
-            )}
-            <span
-              id="popup-level-badge"
-              data-highlight-depth={threadDepth}
-              data-highlight-color={threadColor.name}
-              title={`Highlight Level ${threadDepth} (${threadColor.name})`}
-              className="inline-flex shrink-0 items-center gap-1 rounded-full px-1.5 py-0.5 font-mono-code text-[10px] font-semibold"
-              style={{
-                backgroundColor: threadColor.softBg,
-                color: threadColor.accent,
+        {/* Docked Side-Question Full Replacement View */}
+        {showDockedSideFull && activeSideQuestion ? (
+          <div className="flex h-full min-w-0 flex-1 flex-col">
+            <SideQuestionPanel
+              sideQuestion={activeSideQuestion}
+              parentThread={thread}
+              layout="docked"
+              isSplitMode={false}
+              canSplitDesktop={canSplitDesktop}
+              requestState={sideQuestionRequestStates[activeSideQuestion.id] ?? null}
+              settings={settings}
+              modes={modes}
+              activeMode={activeMode}
+              presets={presets}
+              agentOptions={agentOptions}
+              activeAgentId={activeAgentId}
+              relayPresence={relayPresence}
+              onToggleLayout={() => {
+                setIsSideSplitMode(false);
+                setSideQuestionLayout('floating');
               }}
-            >
-              <span
-                className="h-1.5 w-1.5 rounded-full"
-                style={{ backgroundColor: threadColor.accent }}
-              />
-              <span>L{threadDepth}</span>
-            </span>
-            <h2 className="truncate text-xs font-semibold text-[var(--text-primary)]">
-              p.{thread.pageNumber} · {thread.type === 'box' ? 'Region' : 'Highlight'}
-            </h2>
+              onToggleSplit={() => setIsSideSplitMode((v) => !v)}
+              onBackToMain={handleBackFromDockedSideQuestion}
+              onClose={handleBackFromDockedSideQuestion}
+              onJumpToParentQuote={() => {
+                const sq = activeSideQuestion;
+                setActiveSideQuestionId(null);
+                setIsSideSplitMode(false);
+                requestAnimationFrame(() => {
+                  handleJumpToQuote({
+                    messageId: sq.parentMessageId,
+                    quotedText: sq.quotedText,
+                    prefix: sq.quotedPrefix,
+                    suffix: sq.quotedSuffix,
+                  });
+                });
+              }}
+              onSendMessage={onSendSideQuestionMessage}
+              onCancelRequest={onCancelSideQuestionRequest}
+              onDeleteMessage={onDeleteSideQuestionMessage}
+              onDeleteSideQuestion={(id) => {
+                setActiveSideQuestionId(null);
+                onDeleteSideQuestion(id);
+              }}
+              onCopyOrMoveToMain={(sq, move) => {
+                onCopyOrMoveSideQuestionToMain(sq, move);
+                if (move) setActiveSideQuestionId(null);
+              }}
+              onSelectMode={onSelectMode}
+              onSelectAgent={onSelectAgent}
+              onOpenModesManager={onOpenModesManager}
+              onOpenPresetManager={onOpenPresetManager}
+              onToggleBriefMode={onToggleBriefMode}
+            />
           </div>
-
-          <div className="flex shrink-0 items-center gap-0.5">
-            {/* Summarized Chat Log / Outline toggle */}
-            {chatTurns.length > 0 && (
-              <button
-                type="button"
-                id="popup-chat-log-btn"
-                aria-expanded={isChatLogOpen}
-                onClick={() => {
-                  setIsChatLogOpen((v) => !v);
-                  setIsFilterOpen(false);
-                }}
-                title="Chat Log — jump directly to any turn"
-                className={`inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-[10.5px] font-medium transition-colors ${
-                  isChatLogOpen
-                    ? 'bg-[var(--accent-soft)] text-[var(--accent)] ring-1 ring-[var(--accent)]/35'
-                    : 'text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]'
-                }`}
-              >
-                <List className="h-3.5 w-3.5 shrink-0" />
-                <span className="font-mono-code text-[10px]">{chatTurns.length}</span>
-              </button>
-            )}
-
-            {/* Independent Mode & Model Filter toggle */}
-            {turnVisibility.totalReplies > 0 && (
-              <button
-                type="button"
-                id="popup-filter-btn"
-                aria-expanded={isFilterOpen}
-                onClick={() => {
-                  setIsFilterOpen((v) => !v);
-                  setIsChatLogOpen(false);
-                }}
-                title="Filter replies by Mode and/or Model"
-                className={`inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-[10.5px] font-medium transition-colors ${
-                  isFilterOpen || isFiltering
-                    ? 'bg-[var(--accent-soft)] text-[var(--accent)] ring-1 ring-[var(--accent)]/35'
-                    : 'text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]'
-                }`}
-              >
-                <SlidersHorizontal className="h-3.5 w-3.5 shrink-0" />
-                {activeFilterCount > 0 && (
-                  <span
-                    data-filter-active-count="true"
-                    className="rounded-full bg-[#0f766e] px-1.5 font-mono-code text-[9.5px] font-semibold text-white"
-                  >
-                    {activeFilterCount}
-                  </span>
-                )}
-              </button>
-            )}
-
-            {activeContext && (
-              <button
-                type="button"
-                id="popup-context-badge"
-                onClick={() => setIsContextOpen((v) => !v)}
-                title={`Context: ${activeContext.summaryBadge} (Click to inspect)`}
-                className={`inline-flex items-center gap-1 rounded-md border px-1.5 py-1 text-[10px] font-medium transition-colors ${
-                  isContextOpen
-                    ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
-                    : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--accent)] hover:text-[var(--accent)]'
-                }`}
-              >
-                <Layers className="h-3 w-3 shrink-0" />
-                <span className="hidden xl:inline">Context</span>
-              </button>
-            )}
-
-            {/* Compact Auto-send on new highlight menu */}
-            <div className="relative">
-              <button
-                type="button"
-                id="popup-autosend-btn"
-                data-autosend-mode={settings.autoSendOnNewHighlight}
-                onClick={() => setIsAutoSendMenuOpen((v) => !v)}
-                title={
-                  settings.autoSendOnNewHighlight === 'off'
-                    ? 'Auto-send on new highlight: Off (click to configure)'
-                    : settings.autoSendOnNewHighlight === 'general_elaboration'
-                      ? 'Auto-send on new highlight: Clarify'
-                      : 'Auto-send on new highlight: Auto'
-                }
-                className={`inline-flex items-center gap-0.5 rounded-md px-1.5 py-1 text-[10.5px] font-semibold transition-colors ${
-                  settings.autoSendOnNewHighlight !== 'off'
-                    ? 'bg-[var(--accent-soft)] text-[var(--accent)] ring-1 ring-[var(--accent)]/35'
-                    : 'text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]'
-                }`}
-              >
-                <Zap className="h-3 w-3 shrink-0" />
-                {settings.autoSendOnNewHighlight !== 'off' && (
-                  <span className="hidden xl:inline">
-                    {settings.autoSendOnNewHighlight === 'auto_decide' ? 'Auto' : 'Clarify'}
-                  </span>
-                )}
-              </button>
-
-              {isAutoSendMenuOpen && (
-                <>
-                  <div
-                    className="fixed inset-0 z-40"
-                    onClick={() => setIsAutoSendMenuOpen(false)}
-                    aria-hidden="true"
-                  />
-                  <div
-                    id="popup-autosend-menu"
-                    role="menu"
-                    aria-label="Auto-send on new highlight"
-                    className="animate-popup-in absolute top-full right-0 z-50 mt-1.5 w-56 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-1.5 shadow-xl"
-                  >
-                    <p className="px-2 py-1 text-[10px] font-semibold tracking-wide text-[var(--text-muted)] uppercase">
-                      Auto-send on new highlight
-                    </p>
-                    {(
-                      [
-                        { id: 'off', label: 'Off', desc: 'Wait for Send' },
-                        {
-                          id: 'auto_decide',
-                          label: 'Auto',
-                          desc: 'AI picks the most useful angle(s)',
-                          sparkle: true,
-                        },
-                        {
-                          id: 'general_elaboration',
-                          label: 'Clarify',
-                          desc: 'Unpack phrasing & immediate context',
-                        },
-                      ] as Array<{
-                        id: AutoSendMode;
-                        label: string;
-                        desc: string;
-                        sparkle?: boolean;
-                      }>
-                    ).map((opt) => {
-                      const active = settings.autoSendOnNewHighlight === opt.id;
-                      return (
-                        <button
-                          key={opt.id}
-                          type="button"
-                          role="menuitemradio"
-                          aria-checked={active}
-                          data-popup-autosend-option={opt.id}
-                          onClick={() => {
-                            onChangeAutoSendMode(opt.id);
-                            setIsAutoSendMenuOpen(false);
-                          }}
-                          className={`flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left transition-colors ${
-                            active
-                              ? 'bg-[var(--accent-soft)] text-[var(--accent)]'
-                              : 'text-[var(--text-primary)] hover:bg-[var(--bg-subtle)]'
-                          }`}
-                        >
-                          <div className="min-w-0">
-                            <div className="flex items-center gap-1 text-[11.5px] font-medium">
-                              {opt.sparkle && <Sparkles className="h-3 w-3 shrink-0" />}
-                              <span>{opt.label}</span>
-                            </div>
-                            <p className="text-[10px] text-[var(--text-muted)]">{opt.desc}</p>
-                          </div>
-                          {active && <Check className="h-3.5 w-3.5 shrink-0" />}
-                        </button>
-                      );
-                    })}
-                  </div>
-                </>
-              )}
-            </div>
-
-            {/* Individual Persistent Hide / Show Highlight toggle (Level 2) */}
-            <button
-              type="button"
-              id="popup-toggle-hide-highlight-btn"
-              aria-pressed={Boolean(thread.isHidden)}
-              onClick={() => onToggleHideThread(thread.id)}
-              title={
-                thread.isHidden
-                  ? 'Show highlight on PDF canvas'
-                  : 'Hide this highlight on PDF canvas (stays hidden even when Show All is ON)'
-              }
-              className={`rounded-md p-1.5 transition-colors ${
-                thread.isHidden
-                  ? 'bg-amber-500/15 text-amber-700 hover:bg-amber-500/25 dark:text-amber-300'
-                  : 'text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]'
+        ) : (
+          /* Main Highlight Thread Pane */
+          <div className="relative flex h-full min-w-0 flex-1 flex-col overflow-hidden">
+            {/* Slim Single-Row Header */}
+            <div
+              onPointerDown={handleHeaderPointerDown}
+              onPointerMove={handleHeaderPointerMove}
+              onPointerUp={handleHeaderPointerUp}
+              onPointerCancel={handleHeaderPointerUp}
+              className={`flex shrink-0 items-center justify-between gap-1.5 border-b border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-3 py-2 select-none ${
+                layoutMode === 'floating' ? 'cursor-grab active:cursor-grabbing' : ''
               }`}
             >
-              {thread.isHidden ? (
-                <EyeOff className="h-3.5 w-3.5" />
-              ) : (
-                <Eye className="h-3.5 w-3.5" />
-              )}
-            </button>
-
-            {/* Wide / Expand Toggle (when docked as right sidebar) */}
-            {layoutMode === 'sidebar' && (
-              <button
-                type="button"
-                id="popup-wide-toggle-btn"
-                aria-pressed={isWideMode}
-                onClick={handleToggleWide}
-                title={isWideMode ? 'Restore standard sidebar width' : 'Expand sidebar wider'}
-                className={`rounded-md p-1.5 transition-colors ${
-                  isWideMode
-                    ? 'bg-[var(--accent-soft)] text-[var(--accent)]'
-                    : 'text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]'
-                }`}
-              >
-                {isWideMode ? (
-                  <Minimize2 className="h-3.5 w-3.5" />
-                ) : (
-                  <Maximize2 className="h-3.5 w-3.5" />
-                )}
-              </button>
-            )}
-
-            {/* Docked Sidebar <-> Opt-in Floating Popup toggle */}
-            {!isSlideOverDrawer && (
-              <button
-                type="button"
-                id="popup-dock-toggle-btn"
-                onClick={onToggleDock}
-                title={isDocked ? 'Switch to floating popup' : 'Dock as right sidebar'}
-                className="rounded-md p-1.5 text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
-              >
-                {isDocked ? (
-                  <PictureInPicture2 className="h-3.5 w-3.5" />
-                ) : (
-                  <PanelRight className="h-3.5 w-3.5" />
-                )}
-              </button>
-            )}
-
-            <button
-              type="button"
-              id="popup-delete-btn"
-              onClick={() => setConfirmDelete((v) => !v)}
-              title="Delete highlight and conversation"
-              className="rounded-md p-1.5 text-[var(--text-secondary)] transition-colors hover:bg-red-500/10 hover:text-red-600 dark:hover:text-red-400"
-            >
-              <Trash2 className="h-3.5 w-3.5" />
-            </button>
-            <button
-              type="button"
-              id="popup-close-btn"
-              onClick={onClose}
-              title="Close sidebar (background replies continue safely)"
-              className="rounded-md p-1.5 text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
-            >
-              <X className="h-4 w-4" />
-            </button>
-          </div>
-        </div>
-
-        {/* Overlap Switcher Bar (hidden when only 1 highlight; single-line when 2+ overlap) */}
-        {orderedOverlapping.length >= 2 && onSwitchThread && (
-          <div
-            id="popup-overlap-switcher"
-            className="flex shrink-0 items-center gap-1.5 overflow-x-auto border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 py-1"
-          >
-            <span className="shrink-0 text-[10px] font-semibold text-[var(--text-muted)]">
-              Overlapping ({orderedOverlapping.length}):
-            </span>
-            <div className="flex items-center gap-1">
-              {orderedOverlapping.map((item, idx) => {
-                const isCurrent = item.id === thread.id;
-                const itemNode = hierarchyMap.get(item.id);
-                const itemDepth = itemNode?.depth ?? 0;
-                const itemColor = itemNode?.color ?? getDepthColorToken(itemDepth);
-                const rawLabel =
-                  item.type === 'box'
-                    ? `Region p.${item.pageNumber}`
-                    : item.selectedText || `Highlight p.${item.pageNumber}`;
-                const label =
-                  rawLabel.length > 22 ? `${rawLabel.slice(0, 22).trim()}…` : rawLabel;
-                return (
-                  <React.Fragment key={item.id}>
-                    {idx > 0 && (
-                      <ChevronRight className="h-3 w-3 shrink-0 text-[var(--text-muted)] opacity-70" />
-                    )}
-                    <button
-                      type="button"
-                      data-overlap-chip={item.id}
-                      data-highlight-depth={itemDepth}
-                      data-highlight-color={itemColor.name}
-                      aria-pressed={isCurrent}
-                      onClick={() => onSwitchThread(item.id)}
-                      title={`Level ${itemDepth} (${itemColor.name}): ${rawLabel}`}
-                      className="inline-flex max-w-[165px] shrink-0 items-center gap-1 rounded-full border px-2 py-0.5 text-[10.5px] font-medium transition-colors"
-                      style={
-                        isCurrent
-                          ? {
-                              borderColor: itemColor.accent,
-                              backgroundColor: itemColor.softBg,
-                              color: itemColor.accent,
-                            }
-                          : {
-                              borderColor: 'var(--border-subtle)',
-                              backgroundColor: 'var(--bg-surface)',
-                              color: 'var(--text-secondary)',
-                            }
-                      }
-                    >
-                      <span
-                        className="h-1.5 w-1.5 shrink-0 rounded-full"
-                        style={{ backgroundColor: itemColor.accent }}
-                      />
-                      <span className="shrink-0 font-mono-code text-[9.5px] font-semibold opacity-80">
-                        L{itemDepth}
-                      </span>
-                      <span className="truncate">{label}</span>
-                      {item.messages.length > 0 && (
-                        <span className="shrink-0 font-mono-code text-[10px] opacity-75">
-                          ·{item.messages.length}
-                        </span>
-                      )}
-                    </button>
-                  </React.Fragment>
-                );
-              })}
-            </div>
-          </div>
-        )}
-
-        {/* Collapsible Context Inspector Preview */}
-        {isContextOpen && activeContext && (
-          <div
-            id="popup-context-inspector"
-            className="shrink-0 border-b border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-3.5 py-2 text-[11px]"
-          >
-            <div className="flex flex-wrap items-center justify-between gap-1.5">
               <div className="flex min-w-0 items-center gap-1.5">
-                <span className="font-semibold text-[var(--text-primary)]">Topic:</span>
-                <span className="truncate font-medium text-[var(--accent)]">
-                  {activeContext.topic}
-                </span>
-                <span className="rounded bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10px] text-[var(--text-muted)] ring-1 ring-[var(--border-subtle)]">
-                  {activeContext.topicSource === 'pinned'
-                    ? 'Pinned'
-                    : activeContext.topicSource === 'outline'
-                      ? 'TOC'
-                      : activeContext.topicSource === 'heading'
-                        ? 'Heading'
-                        : 'PDF'}
-                </span>
-              </div>
-              <span className="font-mono-code text-[10px] text-[var(--text-muted)]">
-                {activeContext.pageRangeLabel}
-              </span>
-            </div>
-
-            {activeContext.usedFullPageFallback && (
-              <p className="mt-1.5 rounded-md bg-amber-50 px-2 py-1 text-[10.5px] font-medium text-amber-900 dark:bg-amber-950/50 dark:text-amber-200">
-                Sparse/scanned page detected (&lt;150 chars) — downscaled full-page JPEG attached.
-              </p>
-            )}
-
-            <div className="mt-1.5">
-              <p className="mb-1 text-[10px] font-semibold tracking-wide text-[var(--text-muted)] uppercase">
-                Immediate Surrounding Context
-              </p>
-              {activeContext.surroundingContext ? (
-                <div className="max-h-24 overflow-y-auto rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2 leading-relaxed whitespace-pre-wrap text-[var(--text-secondary)]">
-                  {activeContext.surroundingContext}
-                </div>
-              ) : (
-                <p className="italic text-[var(--text-muted)]">
-                  No selectable text around this selection; Gemini uses the full-page/region image
-                  and adjacent pages.
-                </p>
-              )}
-            </div>
-          </div>
-        )}
-
-        {/* Inline Delete Confirmation Bar */}
-        {confirmDelete && (
-          <div className="flex shrink-0 items-center justify-between gap-2 border-b border-red-200 bg-red-50 px-3 py-1.5 text-xs text-red-900 dark:border-red-900/50 dark:bg-red-950/50 dark:text-red-200">
-            <span>Delete this highlight &amp; all messages?</span>
-            <div className="flex items-center gap-1.5">
-              <button
-                type="button"
-                onClick={() => setConfirmDelete(false)}
-                className="rounded px-2 py-1 font-medium hover:bg-black/5 dark:hover:bg-white/10"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                id="popup-confirm-delete-btn"
-                onClick={() => onDeleteThread(thread.id)}
-                className="rounded bg-red-600 px-2.5 py-1 font-semibold text-white hover:bg-red-700"
-              >
-                Delete
-              </button>
-            </div>
-          </div>
-        )}
-
-        {/* Collapsible Highlight / Cropped Region Preview (collapsed by default for generous chat height) */}
-        <div className="shrink-0 border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)]">
-          <button
-            type="button"
-            id="popup-preview-toggle"
-            aria-expanded={isPreviewExpanded}
-            onClick={() => setIsPreviewExpanded((v) => !v)}
-            className="flex w-full items-center justify-between gap-2 px-3 py-1.5 text-left text-[11px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-          >
-            <span className="flex min-w-0 flex-1 items-center gap-1.5">
-              {thread.type === 'box' ? (
-                <ImageIcon
-                  className="h-3.5 w-3.5 shrink-0"
-                  style={{ color: threadColor.accent }}
-                />
-              ) : (
-                <Quote className="h-3.5 w-3.5 shrink-0" style={{ color: threadColor.accent }} />
-              )}
-              <span className="shrink-0">
-                {thread.type === 'box' ? 'Captured Region' : 'Excerpt'}
-              </span>
-              {!isPreviewExpanded && thread.selectedText && (
-                <span className="truncate font-normal text-[var(--text-muted)]">
-                  — “{thread.selectedText}”
-                </span>
-              )}
-            </span>
-            {isPreviewExpanded ? (
-              <ChevronUp className="h-3.5 w-3.5 shrink-0" />
-            ) : (
-              <ChevronDown className="h-3.5 w-3.5 shrink-0" />
-            )}
-          </button>
-
-          {isPreviewExpanded && (
-            <div className="px-3 pb-2">
-              {thread.cropDataUrl && (
-                <div className="group relative overflow-hidden rounded-lg border border-[var(--border-subtle)] bg-white">
-                  <img
-                    src={thread.cropDataUrl}
-                    alt="Cropped PDF region"
-                    className="max-h-36 w-full cursor-zoom-in object-contain"
-                    onClick={() => setLightboxOpen(true)}
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setLightboxOpen(true)}
-                    title="Expand cropped image"
-                    className="absolute right-1.5 bottom-1.5 rounded bg-black/65 p-1 text-white opacity-0 transition-opacity group-hover:opacity-100"
-                  >
-                    <Maximize2 className="h-3 w-3" />
-                  </button>
-                </div>
-              )}
-              {thread.selectedText && (
-                <p
-                  className="line-clamp-4 rounded-md border-l-2 bg-[var(--bg-subtle)] px-2.5 py-1.5 text-xs leading-relaxed text-[var(--text-secondary)]"
-                  style={{ borderLeftColor: threadColor.accent }}
-                >
-                  “{thread.selectedText}”
-                </p>
-              )}
-            </div>
-          )}
-        </div>
-
-        {/* Summarized Chat Log / Jump-to-Message Outline Panel */}
-        {isChatLogOpen && chatTurns.length > 0 && (
-          <div
-            id="chat-log-panel"
-            role="region"
-            aria-label="Chat Log Outline"
-            className="animate-popup-in shrink-0 border-b border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-3 py-2"
-          >
-            <div className="mb-1.5 flex items-center justify-between gap-2">
-              <span className="text-[10.5px] font-semibold tracking-wide text-[var(--text-secondary)] uppercase">
-                Chat Log ({chatTurns.length} {chatTurns.length === 1 ? 'turn' : 'turns'})
-              </span>
-              <button
-                type="button"
-                onClick={() => setIsChatLogOpen(false)}
-                aria-label="Close Chat Log"
-                className="rounded p-0.5 text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-              >
-                <X className="h-3.5 w-3.5" />
-              </button>
-            </div>
-            <div className="max-h-52 space-y-1 overflow-y-auto pr-0.5">
-              {chatTurns.map((turn) => {
-                const matchesFilter = turnVisibility.matchesByAnchor.get(turn.anchorMessageId) ?? true;
-                const isFilteredOut = isFiltering && !matchesFilter;
-                const replyModel = turn.modelMsg
-                  ? turn.modelMsg.modelUsed || turn.modelMsg.model
-                  : undefined;
-                const replyMode = turn.modelMsg?.modeName;
-                const replyBrief = Boolean(turn.modelMsg?.briefMode);
-
-                return (
-                  <button
-                    key={turn.anchorMessageId}
-                    type="button"
-                    data-chat-log-item={turn.anchorMessageId}
-                    data-log-filtered-out={isFilteredOut ? 'true' : undefined}
-                    onClick={() => jumpToMessage(turn.anchorMessageId, isFilteredOut)}
-                    className={`flex w-full items-start gap-2 rounded-lg border px-2.5 py-1.5 text-left transition-colors ${
-                      isFilteredOut
-                        ? 'border-dashed border-[var(--border-subtle)] bg-[var(--bg-surface)]/50 opacity-55 hover:border-[var(--accent)] hover:opacity-100'
-                        : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:border-[var(--accent)]'
-                    }`}
-                  >
-                    <span className="mt-0.5 inline-flex h-4 min-w-[18px] shrink-0 items-center justify-center rounded bg-[var(--bg-subtle)] px-1 font-mono-code text-[10px] font-semibold text-[var(--text-secondary)]">
-                      {turn.index}
-                    </span>
-                    <div className="min-w-0 flex-1">
-                      <div className="flex items-center gap-1">
-                        {turn.hasQuote && (
-                          <Quote className="h-2.5 w-2.5 shrink-0 text-[var(--accent)]" />
-                        )}
-                        <span className="truncate text-[11.5px] font-medium text-[var(--text-primary)]">
-                          {turn.summaryText}
-                        </span>
-                      </div>
-                      <div className="mt-0.5 flex flex-wrap items-center gap-1 text-[9.5px] text-[var(--text-muted)]">
-                        {replyMode && (
-                          <span className="rounded bg-[var(--bg-subtle)] px-1.5 py-0.2 font-medium text-[var(--text-secondary)]">
-                            {replyMode}
-                          </span>
-                        )}
-                        {replyModel && (
-                          <span className="rounded bg-[var(--bg-subtle)] px-1.5 py-0.2 font-mono-code">
-                            {replyModel}
-                          </span>
-                        )}
-                        {replyBrief && (
-                          <span className="rounded bg-[var(--accent-soft)] px-1.5 py-0.2 font-semibold text-[var(--accent)]">
-                            Brief
-                          </span>
-                        )}
-                        {isFilteredOut && (
-                          <span className="italic text-amber-600 dark:text-amber-400">
-                            Filtered out · tap to clear &amp; jump
-                          </span>
-                        )}
-                      </div>
-                    </div>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-        )}
-
-        {/* Independent Mode & Model Filter Panel */}
-        {isFilterOpen && turnVisibility.totalReplies > 0 && (
-          <div
-            id="chat-filter-panel"
-            role="region"
-            aria-label="Filter Chat Replies"
-            className="animate-popup-in shrink-0 space-y-2 border-b border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-3 py-2.5 text-[11px]"
-          >
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-[10.5px] font-semibold tracking-wide text-[var(--text-secondary)] uppercase">
-                Filter Replies (Independent Mode &amp; Model)
-              </span>
-              <div className="flex items-center gap-2">
-                {isFiltering && (
-                  <button
-                    type="button"
-                    onClick={clearAllFilters}
-                    className="text-[10.5px] font-semibold text-[var(--accent)] hover:underline"
-                  >
-                    Reset all
-                  </button>
+                {layoutMode === 'floating' && (
+                  <GripHorizontal className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
                 )}
+                <span
+                  id="popup-level-badge"
+                  data-highlight-depth={threadDepth}
+                  data-highlight-color={threadColor.name}
+                  title={`Highlight Level ${threadDepth} (${threadColor.semanticLabel || threadColor.name})`}
+                  className="inline-flex shrink-0 items-center gap-1 rounded-full px-1.5 py-0.5 font-mono-code text-[10px] font-semibold"
+                  style={{
+                    backgroundColor: threadColor.softBg,
+                    color: threadColor.accent,
+                  }}
+                >
+                  <span
+                    className="h-1.5 w-1.5 rounded-full"
+                    style={{ backgroundColor: threadColor.accent }}
+                  />
+                  <span>L{threadDepth}</span>
+                </span>
                 <button
                   type="button"
-                  onClick={() => setIsFilterOpen(false)}
-                  aria-label="Close Filters"
-                  className="rounded p-0.5 text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                  onClick={() => onJumpToPdfHighlight?.(thread)}
+                  title="Jump to this highlight in the PDF viewer"
+                  className="inline-flex min-w-0 items-center gap-1 truncate text-xs font-semibold text-[var(--text-primary)] hover:text-[var(--accent)]"
                 >
-                  <X className="h-3.5 w-3.5" />
+                  <span className="truncate">
+                    p.{thread.pageNumber} · {thread.type === 'box' ? 'Region' : 'Highlight'}
+                  </span>
+                  <MapPin className="h-3 w-3 shrink-0 opacity-60" />
+                </button>
+              </div>
+
+              <div className="flex shrink-0 items-center gap-0.5">
+                {chatTurns.length > 0 && (
+                  <button
+                    type="button"
+                    id="popup-chat-log-btn"
+                    aria-expanded={isChatLogOpen}
+                    onClick={() => {
+                      setIsChatLogOpen((v) => !v);
+                      setIsFilterOpen(false);
+                    }}
+                    title="Chat Log — jump directly to any turn"
+                    className={`inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-[10.5px] font-medium transition-colors ${
+                      isChatLogOpen
+                        ? 'bg-[var(--accent-soft)] text-[var(--accent)] ring-1 ring-[var(--accent)]/35'
+                        : 'text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]'
+                    }`}
+                  >
+                    <List className="h-3.5 w-3.5 shrink-0" />
+                    <span className="font-mono-code text-[10px]">{chatTurns.length}</span>
+                  </button>
+                )}
+
+                {turnVisibility.totalReplies > 0 && (
+                  <button
+                    type="button"
+                    id="popup-filter-btn"
+                    aria-expanded={isFilterOpen}
+                    onClick={() => {
+                      setIsFilterOpen((v) => !v);
+                      setIsChatLogOpen(false);
+                    }}
+                    title="Filter replies by Mode and/or Provider/Model"
+                    className={`inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-[10.5px] font-medium transition-colors ${
+                      isFilterOpen || isFiltering
+                        ? 'bg-[var(--accent-soft)] text-[var(--accent)] ring-1 ring-[var(--accent)]/35'
+                        : 'text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]'
+                    }`}
+                  >
+                    <SlidersHorizontal className="h-3.5 w-3.5 shrink-0" />
+                    {activeFilterCount > 0 && (
+                      <span
+                        data-filter-active-count="true"
+                        className="rounded-full bg-[#0f766e] px-1.5 font-mono-code text-[9.5px] font-semibold text-white"
+                      >
+                        {activeFilterCount}
+                      </span>
+                    )}
+                  </button>
+                )}
+
+                {activeContext && (
+                  <button
+                    type="button"
+                    id="popup-context-badge"
+                    onClick={() => setIsContextOpen((v) => !v)}
+                    title={`Context: ${activeContext.summaryBadge} (Click to inspect)`}
+                    className={`inline-flex items-center gap-1 rounded-md border px-1.5 py-1 text-[10px] font-medium transition-colors ${
+                      isContextOpen
+                        ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
+                        : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--accent)] hover:text-[var(--accent)]'
+                    }`}
+                  >
+                    <Layers className="h-3 w-3 shrink-0" />
+                    <span className="hidden xl:inline">Context</span>
+                  </button>
+                )}
+
+                {/* Auto-send on new highlight menu (supports Off or any preset) */}
+                <div className="relative">
+                  <button
+                    type="button"
+                    id="popup-autosend-btn"
+                    data-autosend-mode={settings.autoSendOnNewHighlight}
+                    onClick={() => setIsAutoSendMenuOpen((v) => !v)}
+                    title="Auto-run preset on new highlight"
+                    className={`inline-flex items-center gap-0.5 rounded-md px-1.5 py-1 text-[10.5px] font-semibold transition-colors ${
+                      settings.autoSendOnNewHighlight !== 'off'
+                        ? 'bg-[var(--accent-soft)] text-[var(--accent)] ring-1 ring-[var(--accent)]/35'
+                        : 'text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]'
+                    }`}
+                  >
+                    <Zap className="h-3 w-3 shrink-0" />
+                  </button>
+
+                  {isAutoSendMenuOpen && (
+                    <>
+                      <div
+                        className="fixed inset-0 z-40"
+                        onClick={() => setIsAutoSendMenuOpen(false)}
+                        aria-hidden="true"
+                      />
+                      <div
+                        id="popup-autosend-menu"
+                        role="menu"
+                        className="animate-popup-in absolute top-full right-0 z-50 mt-1.5 max-h-64 w-56 overflow-y-auto rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-1.5 shadow-xl"
+                      >
+                        <p className="px-2 py-1 text-[10px] font-semibold tracking-wide text-[var(--text-muted)] uppercase">
+                          Auto-run preset on highlight
+                        </p>
+                        {(
+                          [
+                            { id: 'off', label: 'Off (wait for Send)' },
+                            ...presets.filter((p) => !p.hidden).map((p) => ({
+                              id: p.id,
+                              label: p.label,
+                            })),
+                          ] as Array<{ id: AutoSendMode; label: string }>
+                        ).map((opt) => {
+                          const active = settings.autoSendOnNewHighlight === opt.id;
+                          return (
+                            <button
+                              key={opt.id}
+                              type="button"
+                              onClick={() => {
+                                onChangeAutoSendMode(opt.id);
+                                setIsAutoSendMenuOpen(false);
+                              }}
+                              className={`flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left text-[11.5px] ${
+                                active
+                                  ? 'bg-[var(--accent-soft)] font-semibold text-[var(--accent)]'
+                                  : 'text-[var(--text-primary)] hover:bg-[var(--bg-subtle)]'
+                              }`}
+                            >
+                              <span className="truncate">{opt.label}</span>
+                              {active && <Check className="h-3 w-3 shrink-0" />}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </>
+                  )}
+                </div>
+
+                {/* Individual Hide / Show Highlight */}
+                <button
+                  type="button"
+                  id="popup-toggle-hide-highlight-btn"
+                  aria-pressed={Boolean(thread.isHidden)}
+                  onClick={() => onToggleHideThread(thread.id)}
+                  title={thread.isHidden ? 'Show highlight on PDF' : 'Hide highlight on PDF'}
+                  className={`rounded-md p-1.5 transition-colors ${
+                    thread.isHidden
+                      ? 'bg-amber-500/15 text-amber-700 hover:bg-amber-500/25 dark:text-amber-300'
+                      : 'text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]'
+                  }`}
+                >
+                  {thread.isHidden ? (
+                    <EyeOff className="h-3.5 w-3.5" />
+                  ) : (
+                    <Eye className="h-3.5 w-3.5" />
+                  )}
+                </button>
+
+                {layoutMode === 'sidebar' && (
+                  <button
+                    type="button"
+                    id="popup-wide-toggle-btn"
+                    aria-pressed={isWideMode}
+                    onClick={handleToggleWide}
+                    title={isWideMode ? 'Restore standard sidebar width' : 'Expand sidebar wider'}
+                    className={`rounded-md p-1.5 transition-colors ${
+                      isWideMode
+                        ? 'bg-[var(--accent-soft)] text-[var(--accent)]'
+                        : 'text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]'
+                    }`}
+                  >
+                    {isWideMode ? (
+                      <Minimize2 className="h-3.5 w-3.5" />
+                    ) : (
+                      <Maximize2 className="h-3.5 w-3.5" />
+                    )}
+                  </button>
+                )}
+
+                {!isSlideOverDrawer && (
+                  <button
+                    type="button"
+                    id="popup-dock-toggle-btn"
+                    onClick={onToggleDock}
+                    title={isDocked ? 'Switch to floating popup' : 'Dock as sidebar'}
+                    className="rounded-md p-1.5 text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
+                  >
+                    {isDocked ? (
+                      <PictureInPicture2 className="h-3.5 w-3.5" />
+                    ) : (
+                      <PanelRight className="h-3.5 w-3.5" />
+                    )}
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  id="popup-delete-btn"
+                  onClick={() => setConfirmDelete((v) => !v)}
+                  title="Delete highlight and conversation"
+                  className="rounded-md p-1.5 text-[var(--text-secondary)] transition-colors hover:bg-red-500/10 hover:text-red-600 dark:hover:text-red-400"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                </button>
+                <button
+                  type="button"
+                  id="popup-close-btn"
+                  onClick={onClose}
+                  title="Close sidebar (background replies continue safely)"
+                  className="rounded-md p-1.5 text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
+                >
+                  <X className="h-4 w-4" />
                 </button>
               </div>
             </div>
 
-            {/* Group 1: Filter by Mode */}
-            {modeFilterOptions.length > 0 && (
-              <div data-filter-group="mode" className="space-y-1">
-                <p className="text-[10px] font-semibold text-[var(--text-muted)]">Mode</p>
-                <div className="flex flex-wrap gap-1">
-                  <button
-                    type="button"
-                    data-filter-mode-chip="all"
-                    aria-pressed={activeModeFilters.length === 0}
-                    onClick={() => {
-                      setPinnedAfterTimestamp(null);
-                      setSelectedModeFilters([]);
-                    }}
-                    className={`rounded-full border px-2 py-0.5 text-[10.5px] font-medium transition-colors ${
-                      activeModeFilters.length === 0
-                        ? 'border-[#0f766e] bg-[#0f766e] text-white'
-                        : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--accent)]'
-                    }`}
-                  >
-                    All Modes
-                  </button>
-                  {modeFilterOptions.map((opt) => {
-                    const selected = activeModeFilters.includes(opt.key);
-                    return (
-                      <button
-                        key={opt.key}
-                        type="button"
-                        data-filter-mode-chip={opt.key}
-                        aria-pressed={selected}
-                        onClick={() => toggleModeFilter(opt.key)}
-                        className={`rounded-full border px-2 py-0.5 text-[10.5px] font-medium transition-colors ${
-                          selected
-                            ? 'border-[#0f766e] bg-[#0f766e] text-white'
-                            : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--accent)]'
-                        }`}
-                      >
-                        {opt.label}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-            )}
-
-            {/* Group 2: Filter by Model */}
-            {modelFilterOptions.length > 0 && (
-              <div data-filter-group="model" className="space-y-1">
-                <p className="text-[10px] font-semibold text-[var(--text-muted)]">Model</p>
-                <div className="flex flex-wrap gap-1">
-                  <button
-                    type="button"
-                    data-filter-model-chip="all"
-                    aria-pressed={activeModelFilters.length === 0}
-                    onClick={() => {
-                      setPinnedAfterTimestamp(null);
-                      setSelectedModelFilters([]);
-                    }}
-                    className={`rounded-full border px-2 py-0.5 text-[10.5px] font-medium transition-colors ${
-                      activeModelFilters.length === 0
-                        ? 'border-[#0f766e] bg-[#0f766e] text-white'
-                        : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--accent)]'
-                    }`}
-                  >
-                    All Models
-                  </button>
-                  {modelFilterOptions.map((modelName) => {
-                    const selected = activeModelFilters.includes(modelName);
-                    return (
-                      <button
-                        key={modelName}
-                        type="button"
-                        data-filter-model-chip={modelName}
-                        aria-pressed={selected}
-                        onClick={() => toggleModelFilter(modelName)}
-                        className={`rounded-full border px-2 py-0.5 font-mono-code text-[10.5px] font-medium transition-colors ${
-                          selected
-                            ? 'border-[#0f766e] bg-[#0f766e] text-white'
-                            : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--accent)]'
-                        }`}
-                      >
-                        {modelName}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-            )}
-          </div>
-        )}
-
-        {/* Active Filter Banner inside the chat pane */}
-        {isFiltering && (
-          <div
-            id="chat-active-filter-banner"
-            className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--accent)]/30 bg-[var(--accent-soft)] px-3 py-1.5 text-[11px]"
-          >
-            <div className="min-w-0 flex-1 text-[var(--text-primary)]">
-              <span className="font-semibold text-[var(--accent)]">Filtered:</span>{' '}
-              <span className="font-medium">{activeFilterSummaryLabel}</span>{' '}
-              <span className="text-[var(--text-muted)]">
-                ({turnVisibility.matchingReplies} of {turnVisibility.totalReplies}{' '}
-                {turnVisibility.totalReplies === 1 ? 'reply' : 'replies'})
-              </span>
-              {turnVisibility.hasPinnedNewTurn && (
-                <span className="ml-1.5 text-[10px] text-[var(--accent)]">
-                  · showing new reply
+            {/* Overlap Switcher Bar */}
+            {orderedOverlapping.length >= 2 && onSwitchThread && (
+              <div
+                id="popup-overlap-switcher"
+                className="flex shrink-0 items-center gap-1.5 overflow-x-auto border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 py-1"
+              >
+                <span className="shrink-0 text-[10px] font-semibold text-[var(--text-muted)]">
+                  Overlapping ({orderedOverlapping.length}):
                 </span>
-              )}
-            </div>
-            <button
-              type="button"
-              id="chat-clear-filters-btn"
-              onClick={clearAllFilters}
-              className="shrink-0 rounded-full bg-[var(--bg-surface)] px-2.5 py-0.5 text-[10.5px] font-semibold text-[var(--accent)] ring-1 ring-[var(--accent)]/35 transition-colors hover:bg-[var(--accent)] hover:text-white"
-            >
-              Clear filters
-            </button>
-          </div>
-        )}
+                <div className="flex items-center gap-1">
+                  {orderedOverlapping.map((item, idx) => {
+                    const isCurrent = item.id === thread.id;
+                    const itemNode = hierarchyMap.get(item.id);
+                    const itemDepth = itemNode?.depth ?? 0;
+                    const itemColor = itemNode?.color ?? getDepthColorToken(itemDepth);
+                    const rawLabel =
+                      item.type === 'box'
+                        ? `Region p.${item.pageNumber}`
+                        : item.selectedText || `Highlight p.${item.pageNumber}`;
+                    const label =
+                      rawLabel.length > 22 ? `${rawLabel.slice(0, 22).trim()}…` : rawLabel;
+                    return (
+                      <React.Fragment key={item.id}>
+                        {idx > 0 && (
+                          <ChevronRight className="h-3 w-3 shrink-0 text-[var(--text-muted)] opacity-70" />
+                        )}
+                        <button
+                          type="button"
+                          data-overlap-chip={item.id}
+                          aria-pressed={isCurrent}
+                          onClick={() => onSwitchThread(item.id)}
+                          className="inline-flex max-w-[165px] shrink-0 items-center gap-1 rounded-full border px-2 py-0.5 text-[10.5px] font-medium transition-colors"
+                          style={
+                            isCurrent
+                              ? {
+                                  borderColor: itemColor.accent,
+                                  backgroundColor: itemColor.softBg,
+                                  color: itemColor.accent,
+                                }
+                              : {
+                                  borderColor: 'var(--border-subtle)',
+                                  backgroundColor: 'var(--bg-surface)',
+                                  color: 'var(--text-secondary)',
+                                }
+                          }
+                        >
+                          <span
+                            className="h-1.5 w-1.5 shrink-0 rounded-full"
+                            style={{ backgroundColor: itemColor.accent }}
+                          />
+                          <span className="shrink-0 font-mono-code text-[9.5px] font-semibold opacity-80">
+                            L{itemDepth}
+                          </span>
+                          <span className="truncate">{label}</span>
+                        </button>
+                      </React.Fragment>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
 
-        {/* Scrollable Conversation Messages Area (~70%+ of sidebar height) + Floating Delivery Pill */}
-        <div className="relative flex min-h-0 flex-1 flex-col">
-          <div
-            ref={messagesContainerRef}
-            id="chat-messages-scroll"
-            onScroll={() => {
-              const el = messagesContainerRef.current;
-              if (el) {
-                const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
-                isNearBottomRef.current = distanceFromBottom <= 80;
+            {/* Collapsible Context Inspector */}
+            {isContextOpen && activeContext && (
+              <div
+                id="popup-context-inspector"
+                className="shrink-0 border-b border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-3.5 py-2 text-[11px]"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-1.5">
+                  <div className="flex min-w-0 items-center gap-1.5">
+                    <span className="font-semibold text-[var(--text-primary)]">Topic:</span>
+                    <span className="truncate font-medium text-[var(--accent)]">
+                      {activeContext.topic}
+                    </span>
+                  </div>
+                  <span className="font-mono-code text-[10px] text-[var(--text-muted)]">
+                    {activeContext.pageRangeLabel}
+                  </span>
+                </div>
+                {activeContext.surroundingContext && (
+                  <div className="mt-1.5 max-h-24 overflow-y-auto rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2 leading-relaxed whitespace-pre-wrap text-[var(--text-secondary)]">
+                    {activeContext.surroundingContext}
+                  </div>
+                )}
+              </div>
+            )}
 
-                // Auto-dismiss "Reply delivered ↓" pill once user manually scrolls down to the new reply
-                if (deliveredMessageId) {
-                  const targetEl = el.querySelector(
-                    `[data-assistant-bubble="${CSS.escape(deliveredMessageId)}"]`
-                  ) as HTMLElement | null;
-                  if (targetEl) {
-                    const containerRect = el.getBoundingClientRect();
-                    const targetRect = targetEl.getBoundingClientRect();
-                    if (targetRect.top <= containerRect.bottom - 28) {
-                      setDeliveredMessageId(null);
-                    }
-                  } else if (isNearBottomRef.current) {
-                    setDeliveredMessageId(null);
-                  }
-                }
-              }
-              if (!isTouchDevice && replySelectionRef.current) {
-                updateReplySelection(null);
-              }
-            }}
-            className="min-h-0 flex-1 overflow-y-auto"
-          >
-            <div className="space-y-3 px-3.5 py-3">
-              {thread.messages.length === 0 ? (
-                <div className="flex flex-col items-start gap-2 py-2">
-                  {thread.cropDataUrl && !isPreviewExpanded && (
-                    <div className="mb-1 w-full overflow-hidden rounded-lg border border-[var(--border-subtle)] bg-white">
+            {/* Inline Delete Confirmation */}
+            {confirmDelete && (
+              <div className="flex shrink-0 items-center justify-between gap-2 border-b border-red-200 bg-red-50 px-3 py-1.5 text-xs text-red-900 dark:border-red-900/50 dark:bg-red-950/50 dark:text-red-200">
+                <span>Delete this highlight &amp; all messages?</span>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setConfirmDelete(false)}
+                    className="rounded px-2 py-1 font-medium hover:bg-black/5 dark:hover:bg-white/10"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    id="popup-confirm-delete-btn"
+                    onClick={() => onDeleteThread(thread.id)}
+                    className="rounded bg-red-600 px-2.5 py-1 font-semibold text-white hover:bg-red-700"
+                  >
+                    Delete
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {/* Collapsible Highlight / Cropped Region Preview (Click PDF quote to jump!) */}
+            <div className="shrink-0 border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)]">
+              <div className="flex items-center justify-between gap-1 px-3 py-1.5">
+                <button
+                  type="button"
+                  id="popup-preview-toggle"
+                  aria-expanded={isPreviewExpanded}
+                  onClick={() => setIsPreviewExpanded((v) => !v)}
+                  className="flex min-w-0 flex-1 items-center gap-1.5 text-left text-[11px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                >
+                  {thread.type === 'box' ? (
+                    <ImageIcon
+                      className="h-3.5 w-3.5 shrink-0"
+                      style={{ color: threadColor.accent }}
+                    />
+                  ) : (
+                    <Quote
+                      className="h-3.5 w-3.5 shrink-0"
+                      style={{ color: threadColor.accent }}
+                    />
+                  )}
+                  <span className="shrink-0">
+                    {thread.type === 'box' ? 'Captured Region' : 'Excerpt'}
+                  </span>
+                  {!isPreviewExpanded && thread.selectedText && (
+                    <span className="truncate font-normal text-[var(--text-muted)]">
+                      — “{thread.selectedText}”
+                    </span>
+                  )}
+                  {isPreviewExpanded ? (
+                    <ChevronUp className="ml-auto h-3.5 w-3.5 shrink-0" />
+                  ) : (
+                    <ChevronDown className="ml-auto h-3.5 w-3.5 shrink-0" />
+                  )}
+                </button>
+
+                {/* Manual Force Vision OCR action on Box highlights */}
+                {thread.type === 'box' && thread.cropDataUrl && onForceBoxVisionOcr && (
+                  <button
+                    type="button"
+                    disabled={isRunningBoxVisionOcr}
+                    onClick={() => onForceBoxVisionOcr(thread)}
+                    title="Force Vision OCR on this boxed region"
+                    className="inline-flex shrink-0 items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-secondary)] hover:border-[var(--accent)] hover:text-[var(--accent)] disabled:opacity-50"
+                  >
+                    {isRunningBoxVisionOcr ? (
+                      <Loader2 className="h-2.5 w-2.5 animate-spin" />
+                    ) : (
+                      <ScanText className="h-2.5 w-2.5" />
+                    )}
+                    <span>Vision OCR</span>
+                  </button>
+                )}
+
+                {onJumpToPdfHighlight && (
+                  <button
+                    type="button"
+                    onClick={() => onJumpToPdfHighlight(thread)}
+                    title="Scroll PDF to this highlight & pulse"
+                    className="inline-flex shrink-0 items-center gap-0.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--accent)] hover:border-[var(--accent)]"
+                  >
+                    <MapPin className="h-2.5 w-2.5" />
+                    <span>PDF</span>
+                  </button>
+                )}
+              </div>
+
+              {isPreviewExpanded && (
+                <div className="space-y-1.5 px-3 pb-2">
+                  {thread.cropDataUrl && (
+                    <div className="group relative overflow-hidden rounded-lg border border-[var(--border-subtle)] bg-white">
                       <img
                         src={thread.cropDataUrl}
                         alt="Cropped PDF region"
@@ -1745,301 +1839,858 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
                       />
                     </div>
                   )}
-                  <p className="text-xs leading-relaxed text-[var(--text-secondary)]">
-                    Ask anything about this{' '}
-                    {thread.type === 'box' ? 'diagram/region' : 'passage'}. Gemini receives this
-                    selection, its surrounding context, and{' '}
-                    {activeContext?.pageRangeLabel ?? `Page ${thread.pageNumber}`} lesson context.
-                  </p>
-                  <p className="text-[11px] leading-relaxed text-[var(--text-muted)]">
-                    Pick <strong>Auto</strong>, toggle up to 3 presets (including{' '}
-                    <strong>Diagram</strong> or <strong>Summary figure</strong>), or type your own
-                    question below.
-                  </p>
+                  {thread.selectedText && (
+                    <button
+                      type="button"
+                      onClick={() => onJumpToPdfHighlight?.(thread)}
+                      title="Click to jump to this highlight in the PDF"
+                      className="block w-full rounded-md border-l-2 bg-[var(--bg-subtle)] px-2.5 py-1.5 text-left text-xs leading-relaxed text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                      style={{ borderLeftColor: threadColor.accent }}
+                    >
+                      <span className="line-clamp-4">“{thread.selectedText}”</span>
+                    </button>
+                  )}
                 </div>
-              ) : turnVisibility.visibleMessages.length === 0 ? (
-                <div className="rounded-xl border border-dashed border-[var(--border-subtle)] px-4 py-8 text-center">
-                  <p className="text-xs font-medium text-[var(--text-secondary)]">
-                    No replies match the active Mode &amp; Model filters.
-                  </p>
-                  <button
-                    type="button"
-                    onClick={clearAllFilters}
-                    className="mt-2 rounded-full bg-[#0f766e] px-3 py-1 text-[11px] font-semibold text-white hover:bg-[#0d645d]"
-                  >
-                    Clear filters
-                  </button>
-                </div>
-              ) : (
-                turnVisibility.visibleMessages.map((msg, idx) => {
-                  let previousUserMsg: ChatMessage | undefined;
-                  if (msg.role === 'model') {
-                    for (let j = idx - 1; j >= 0; j--) {
-                      if (turnVisibility.visibleMessages[j].role === 'user') {
-                        previousUserMsg = turnVisibility.visibleMessages[j];
-                        break;
-                      }
-                    }
-                  }
-                  return (
-                    <ChatMessageBubble
-                      key={msg.id}
-                      msg={msg}
-                      previousUserMsg={previousUserMsg}
-                      activeModel={activeModel}
-                      theme={settings.theme}
-                      isSending={isSending}
-                      isJumpHighlighted={jumpHighlightId === msg.id}
-                      onQuickSimpler={handleQuickSimpler}
-                      onRetryDiagram={handleRetryDiagram}
-                      onDeleteMessage={handleDeleteSingleMessage}
-                    />
-                  );
-                })
               )}
+            </div>
 
-              {isSending && (
-                <div
-                  id="popup-pending-indicator"
-                  className="flex items-center justify-between gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-3.5 py-2.5 text-xs text-[var(--text-secondary)]"
-                >
-                  <span className="flex min-w-0 items-center gap-2">
-                    <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[var(--accent)]" />
-                    <span className="truncate">
-                      Thinking with {requestState?.model || activeModel}… (safe to close)
-                    </span>
+            {/* Chat Log Outline Panel */}
+            {isChatLogOpen && chatTurns.length > 0 && (
+              <div
+                id="chat-log-panel"
+                role="region"
+                aria-label="Chat Log Outline"
+                className="animate-popup-in shrink-0 border-b border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-3 py-2"
+              >
+                <div className="mb-1.5 flex items-center justify-between gap-2">
+                  <span className="text-[10.5px] font-semibold tracking-wide text-[var(--text-secondary)] uppercase">
+                    Chat Log ({chatTurns.length} {chatTurns.length === 1 ? 'turn' : 'turns'})
                   </span>
                   <button
                     type="button"
-                    id="popup-stop-btn"
-                    onClick={() => onCancelRequest(thread.id)}
-                    className="flex shrink-0 items-center gap-1 rounded px-2 py-0.5 text-[11px] font-medium text-[var(--text-secondary)] hover:bg-black/5 hover:text-[var(--text-primary)] dark:hover:bg-white/10"
+                    onClick={() => setIsChatLogOpen(false)}
+                    aria-label="Close Chat Log"
+                    className="rounded p-0.5 text-[var(--text-muted)] hover:text-[var(--text-primary)]"
                   >
-                    <Square className="h-2.5 w-2.5 fill-current" />
-                    Stop
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+                <div className="max-h-52 space-y-1 overflow-y-auto pr-0.5">
+                  {chatTurns.map((turn) => {
+                    const matchesFilter =
+                      turnVisibility.matchesByAnchor.get(turn.anchorMessageId) ?? true;
+                    const isFilteredOut = isFiltering && !matchesFilter;
+                    const replyModel = turn.modelMsg
+                      ? getMessageModelFilterKey(turn.modelMsg)
+                      : undefined;
+                    const replyMode = turn.modelMsg?.modeName;
+                    const replyBrief = Boolean(turn.modelMsg?.briefMode);
+
+                    return (
+                      <button
+                        key={turn.anchorMessageId}
+                        type="button"
+                        onClick={() => jumpToMessage(turn.anchorMessageId, isFilteredOut)}
+                        className={`flex w-full items-start gap-2 rounded-lg border px-2.5 py-1.5 text-left transition-colors ${
+                          isFilteredOut
+                            ? 'border-dashed border-[var(--border-subtle)] bg-[var(--bg-surface)]/50 opacity-55 hover:border-[var(--accent)] hover:opacity-100'
+                            : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:border-[var(--accent)]'
+                        }`}
+                      >
+                        <span className="mt-0.5 inline-flex h-4 min-w-[18px] shrink-0 items-center justify-center rounded bg-[var(--bg-subtle)] px-1 font-mono-code text-[10px] font-semibold text-[var(--text-secondary)]">
+                          {turn.index}
+                        </span>
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-1">
+                            {turn.hasQuote && (
+                              <Quote className="h-2.5 w-2.5 shrink-0 text-[var(--accent)]" />
+                            )}
+                            <span className="truncate text-[11.5px] font-medium text-[var(--text-primary)]">
+                              {turn.summaryText}
+                            </span>
+                          </div>
+                          <div className="mt-0.5 flex flex-wrap items-center gap-1 text-[9.5px] text-[var(--text-muted)]">
+                            {replyMode && (
+                              <span className="rounded bg-[var(--bg-subtle)] px-1.5 py-0.2 font-medium text-[var(--text-secondary)]">
+                                {replyMode}
+                              </span>
+                            )}
+                            {replyModel && (
+                              <span className="rounded bg-[var(--bg-subtle)] px-1.5 py-0.2 font-mono-code">
+                                {replyModel}
+                              </span>
+                            )}
+                            {replyBrief && (
+                              <span className="rounded bg-[var(--accent-soft)] px-1.5 py-0.2 font-semibold text-[var(--accent)]">
+                                Brief
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            {/* Independent Mode & Provider/Model Filter Panel */}
+            {isFilterOpen && turnVisibility.totalReplies > 0 && (
+              <div
+                id="chat-filter-panel"
+                role="region"
+                aria-label="Filter Chat Replies"
+                className="animate-popup-in shrink-0 space-y-2 border-b border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-3 py-2.5 text-[11px]"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[10.5px] font-semibold tracking-wide text-[var(--text-secondary)] uppercase">
+                    Filter Replies (Mode &amp; Provider / Model)
+                  </span>
+                  <div className="flex items-center gap-2">
+                    {isFiltering && (
+                      <button
+                        type="button"
+                        onClick={clearAllFilters}
+                        className="text-[10.5px] font-semibold text-[var(--accent)] hover:underline"
+                      >
+                        Reset all
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setIsFilterOpen(false)}
+                      aria-label="Close Filters"
+                      className="rounded p-0.5 text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                </div>
+
+                {modeFilterOptions.length > 0 && (
+                  <div className="space-y-1">
+                    <p className="text-[10px] font-semibold text-[var(--text-muted)]">Mode</p>
+                    <div className="flex flex-wrap gap-1">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setPinnedAfterTimestamp(null);
+                          setSelectedModeFilters([]);
+                        }}
+                        className={`rounded-full border px-2 py-0.5 text-[10.5px] font-medium ${
+                          activeModeFilters.length === 0
+                            ? 'border-[#0f766e] bg-[#0f766e] text-white'
+                            : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)]'
+                        }`}
+                      >
+                        All Modes
+                      </button>
+                      {modeFilterOptions.map((opt) => {
+                        const selected = activeModeFilters.includes(opt.key);
+                        return (
+                          <button
+                            key={opt.key}
+                            type="button"
+                            onClick={() => toggleModeFilter(opt.key)}
+                            className={`rounded-full border px-2 py-0.5 text-[10.5px] font-medium ${
+                              selected
+                                ? 'border-[#0f766e] bg-[#0f766e] text-white'
+                                : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)]'
+                            }`}
+                          >
+                            {opt.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
+                {modelFilterOptions.length > 0 && (
+                  <div className="space-y-1">
+                    <p className="text-[10px] font-semibold text-[var(--text-muted)]">
+                      Provider / Model
+                    </p>
+                    <div className="flex flex-wrap gap-1">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setPinnedAfterTimestamp(null);
+                          setSelectedModelFilters([]);
+                        }}
+                        className={`rounded-full border px-2 py-0.5 text-[10.5px] font-medium ${
+                          activeModelFilters.length === 0
+                            ? 'border-[#0f766e] bg-[#0f766e] text-white'
+                            : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)]'
+                        }`}
+                      >
+                        All Models
+                      </button>
+                      {modelFilterOptions.map((modelName) => {
+                        const selected = activeModelFilters.includes(modelName);
+                        return (
+                          <button
+                            key={modelName}
+                            type="button"
+                            onClick={() => toggleModelFilter(modelName)}
+                            className={`rounded-full border px-2 py-0.5 font-mono-code text-[10.5px] font-medium ${
+                              selected
+                                ? 'border-[#0f766e] bg-[#0f766e] text-white'
+                                : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)]'
+                            }`}
+                          >
+                            {modelName}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Active Filter Banner */}
+            {isFiltering && (
+              <div
+                id="chat-active-filter-banner"
+                className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--accent)]/30 bg-[var(--accent-soft)] px-3 py-1.5 text-[11px]"
+              >
+                <div className="min-w-0 flex-1 text-[var(--text-primary)]">
+                  <span className="font-semibold text-[var(--accent)]">Filtered:</span>{' '}
+                  <span className="font-medium">{activeFilterSummaryLabel}</span>{' '}
+                  <span className="text-[var(--text-muted)]">
+                    ({turnVisibility.matchingReplies}/{turnVisibility.totalReplies})
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={clearAllFilters}
+                  className="shrink-0 rounded-full bg-[var(--bg-surface)] px-2.5 py-0.5 text-[10.5px] font-semibold text-[var(--accent)] ring-1 ring-[var(--accent)]/35 hover:bg-[var(--accent)] hover:text-white"
+                >
+                  Clear filters
+                </button>
+              </div>
+            )}
+
+            {/* Scrollable Messages Area + Floating Return & Delivery Pills */}
+            <div className="relative flex min-h-0 flex-1 flex-col">
+              <div
+                ref={messagesContainerRef}
+                id="chat-messages-scroll"
+                onScroll={() => {
+                  const el = messagesContainerRef.current;
+                  if (el) {
+                    const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+                    isNearBottomRef.current = distanceFromBottom <= 80;
+
+                    if (deliveredMessageId) {
+                      const targetEl = el.querySelector(
+                        `[data-assistant-bubble="${CSS.escape(deliveredMessageId)}"]`
+                      ) as HTMLElement | null;
+                      if (targetEl) {
+                        const containerRect = el.getBoundingClientRect();
+                        const targetRect = targetEl.getBoundingClientRect();
+                        if (targetRect.top <= containerRect.bottom - 28) {
+                          setDeliveredMessageId(null);
+                        }
+                      } else if (isNearBottomRef.current) {
+                        setDeliveredMessageId(null);
+                      }
+                    }
+                  }
+                  if (!isTouchDevice && replySelectionRef.current) {
+                    updateReplySelection(null);
+                  }
+                }}
+                className="min-h-0 flex-1 overflow-y-auto"
+              >
+                <div className="space-y-3 px-3.5 py-3">
+                  {thread.messages.length === 0 && !streamingPreviewMsg ? (
+                    <div className="flex flex-col items-start gap-2 py-2">
+                      {thread.cropDataUrl && !isPreviewExpanded && (
+                        <div className="mb-1 w-full overflow-hidden rounded-lg border border-[var(--border-subtle)] bg-white">
+                          <img
+                            src={thread.cropDataUrl}
+                            alt="Cropped PDF region"
+                            className="max-h-36 w-full cursor-zoom-in object-contain"
+                            onClick={() => setLightboxOpen(true)}
+                          />
+                        </div>
+                      )}
+                      <p className="text-xs leading-relaxed text-[var(--text-secondary)]">
+                        Ask anything about this{' '}
+                        {thread.type === 'box' ? 'diagram/region' : 'passage'}. Context includes
+                        this selection, bounded surrounding text, and{' '}
+                        {activeContext?.pageRangeLabel ?? `Page ${thread.pageNumber}`}.
+                      </p>
+                    </div>
+                  ) : turnVisibility.visibleMessages.length === 0 && !streamingPreviewMsg ? (
+                    <div className="rounded-xl border border-dashed border-[var(--border-subtle)] px-4 py-8 text-center">
+                      <p className="text-xs font-medium text-[var(--text-secondary)]">
+                        No replies match the active Mode &amp; Model filters.
+                      </p>
+                      <button
+                        type="button"
+                        onClick={clearAllFilters}
+                        className="mt-2 rounded-full bg-[#0f766e] px-3 py-1 text-[11px] font-semibold text-white hover:bg-[#0d645d]"
+                      >
+                        Clear filters
+                      </button>
+                    </div>
+                  ) : (
+                    turnVisibility.visibleMessages.map((msg, idx) => {
+                      let previousUserMsg: ChatMessage | undefined;
+                      if (msg.role === 'model') {
+                        for (let j = idx - 1; j >= 0; j--) {
+                          if (turnVisibility.visibleMessages[j].role === 'user') {
+                            previousUserMsg = turnVisibility.visibleMessages[j];
+                            break;
+                          }
+                        }
+                      }
+                      return (
+                        <ChatMessageBubble
+                          key={msg.id}
+                          msg={msg}
+                          previousUserMsg={previousUserMsg}
+                          activeModel={activeModel}
+                          theme={settings.theme}
+                          isSending={isSending}
+                          isJumpHighlighted={jumpHighlightId === msg.id}
+                          presets={presets}
+                          sideQuestions={
+                            msg.role === 'model' ? sideQuestionsByMessageId.get(msg.id) : undefined
+                          }
+                          displayPrefs={prefs}
+                          onQuickSimpler={handleQuickSimpler}
+                          onRetryDiagram={handleRetryDiagram}
+                          onDeleteMessage={handleDeleteSingleMessage}
+                          onJumpToQuote={handleJumpToQuote}
+                          onOpenSideQuestion={handleOpenExistingSideQuestion}
+                          onRetryOriginalAgent={handleRetryOriginalAgent}
+                        />
+                      );
+                    })
+                  )}
+
+                  {/* Isolated Live Streaming Bubble (never re-renders completed messages!) */}
+                  {streamingPreviewMsg && (
+                    <ChatMessageBubble
+                      msg={streamingPreviewMsg}
+                      activeModel={requestState?.model || activeModel}
+                      theme={settings.theme}
+                      isSending={true}
+                      isStreaming={true}
+                      presets={presets}
+                      displayPrefs={prefs}
+                      onQuickSimpler={() => {}}
+                      onRetryDiagram={() => {}}
+                      onDeleteMessage={() => {}}
+                    />
+                  )}
+
+                  {isSending && (
+                    <div
+                      id="popup-pending-indicator"
+                      className="flex items-center justify-between gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-3.5 py-2.5 text-xs text-[var(--text-secondary)]"
+                    >
+                      <span className="flex min-w-0 items-center gap-2">
+                        <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[var(--accent)]" />
+                        <span className="truncate">
+                          {requestState?.statusNotice ||
+                            `Thinking with ${requestState?.model || activeModel}… (safe to close)`}
+                        </span>
+                      </span>
+                      <button
+                        type="button"
+                        id="popup-stop-btn"
+                        onClick={() => onCancelRequest(thread.id)}
+                        className="flex shrink-0 items-center gap-1 rounded px-2 py-0.5 text-[11px] font-medium text-[var(--text-secondary)] hover:bg-black/5 hover:text-[var(--text-primary)] dark:hover:bg-white/10"
+                      >
+                        <Square className="h-2.5 w-2.5 fill-current" />
+                        Stop
+                      </button>
+                    </div>
+                  )}
+
+                  <div ref={messagesEndRef} />
+                </div>
+              </div>
+
+              {/* Temporary ← Return pill after long quote jump */}
+              {returnScrollTop !== null && (
+                <div className="pointer-events-none absolute top-2.5 right-3 z-20">
+                  <button
+                    type="button"
+                    id="quote-jump-return-pill"
+                    onClick={() => {
+                      const top = returnScrollTop;
+                      setReturnScrollTop(null);
+                      messagesContainerRef.current?.scrollTo({ top, behavior: 'smooth' });
+                    }}
+                    className="animate-popup-in pointer-events-auto inline-flex items-center gap-1 rounded-full bg-[#171b20] px-3 py-1 text-[11px] font-semibold text-white shadow-md dark:bg-[#eaf0f4] dark:text-[#101418]"
+                  >
+                    <ArrowUpLeft className="h-3 w-3" />
+                    <span>Return</span>
                   </button>
                 </div>
               )}
 
-              <div ref={messagesEndRef} />
-            </div>
-          </div>
-
-          {/* Subtle floating delivery notification when a reply arrives while user is scrolled up */}
-          {deliveredMessageId && (
-            <div className="pointer-events-none absolute inset-x-0 bottom-2.5 z-20 flex justify-center">
-              <button
-                type="button"
-                id="reply-delivered-pill"
-                onClick={scrollToDeliveredReply}
-                className="animate-popup-in pointer-events-auto inline-flex items-center gap-1.5 rounded-full bg-[#0f766e] px-3.5 py-1.5 text-xs font-semibold text-white shadow-md ring-1 ring-white/20 transition-colors hover:bg-[#0d645d] active:scale-[0.98]"
-              >
-                <span>Reply delivered</span>
-                <ArrowDown className="h-3.5 w-3.5" />
-              </button>
-            </div>
-          )}
-        </div>
-
-        {/* Desktop (fine pointer): Floating "Ask about this" pill clamped inside panel bounds */}
-        {replySelection && !isTouchDevice && (
-          <button
-            id="chat-quote-floating-btn"
-            type="button"
-            onPointerDown={(e) => {
-              e.preventDefault();
-              e.stopPropagation();
-              interactingWithQuoteRef.current = true;
-              confirmReplyQuote();
-            }}
-            onClick={(e) => {
-              e.preventDefault();
-              e.stopPropagation();
-              confirmReplyQuote();
-            }}
-            className="animate-popup-in absolute z-40 inline-flex items-center gap-1.5 rounded-full bg-[#0f766e] px-3 py-1.5 text-[11.5px] font-semibold text-white shadow-md ring-1 ring-white/20 transition-colors hover:bg-[#0d645d]"
-            style={{
-              left: `${replySelection.buttonX}px`,
-              top: `${replySelection.buttonY}px`,
-            }}
-          >
-            <Quote className="h-3 w-3" />
-            <span>Ask about this</span>
-          </button>
-        )}
-
-        {/* Touch / iPadOS: Docked "Ask about selected text" bar right above the composer */}
-        {replySelection && isTouchDevice && (
-          <div
-            id="chat-quote-touch-bar"
-            role="region"
-            aria-label="Ask about selected reply text"
-            onPointerDown={(e) => {
-              e.stopPropagation();
-              interactingWithQuoteRef.current = true;
-            }}
-            onPointerUp={() => {
-              window.setTimeout(() => {
-                interactingWithQuoteRef.current = false;
-              }, 160);
-            }}
-            onPointerCancel={() => {
-              interactingWithQuoteRef.current = false;
-            }}
-            className="animate-popup-in flex shrink-0 items-center gap-2 border-t border-[var(--accent)]/35 bg-[var(--accent-soft)] px-3 py-2"
-          >
-            <div className="min-w-0 flex-1">
-              <p className="text-[10px] font-semibold text-[var(--accent)]">
-                Ask about selected text
-              </p>
-              <p
-                id="chat-quote-touch-preview"
-                className="truncate text-xs text-[var(--text-primary)]"
-              >
-                “{replySelection.text}”
-              </p>
-            </div>
-            <button
-              id="chat-quote-touch-btn"
-              type="button"
-              onPointerDown={(e) => {
-                e.preventDefault();
-                e.stopPropagation();
-                interactingWithQuoteRef.current = true;
-                confirmReplyQuote();
-              }}
-              onClick={(e) => {
-                e.preventDefault();
-                e.stopPropagation();
-                confirmReplyQuote();
-              }}
-              className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-[#0f766e] px-2.5 py-1.5 text-[11.5px] font-semibold text-white hover:bg-[#0d645d]"
-            >
-              <Quote className="h-3 w-3" />
-              <span>Ask about this</span>
-            </button>
-            <button
-              id="chat-quote-touch-dismiss"
-              type="button"
-              aria-label="Dismiss reply selection"
-              onPointerDown={(e) => {
-                e.preventDefault();
-                e.stopPropagation();
-                dismissReplySelection();
-              }}
-              onClick={(e) => {
-                e.preventDefault();
-                e.stopPropagation();
-                dismissReplySelection();
-              }}
-              className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-[var(--text-secondary)] hover:bg-black/5 dark:hover:bg-white/10"
-            >
-              <X className="h-3.5 w-3.5" />
-            </button>
-          </div>
-        )}
-
-        {/* Inline Error / Rate-Limit Banner */}
-        {errorState && (
-          <div
-            id="popup-error-banner"
-            role="alert"
-            className="mx-3 mb-2 shrink-0 rounded-lg border border-amber-300/80 bg-amber-50 p-2.5 text-xs text-amber-950 dark:border-amber-700/60 dark:bg-amber-950/50 dark:text-amber-100"
-          >
-            <div className="flex items-start justify-between gap-2">
-              <div className="flex items-start gap-2">
-                <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
-                <p className="leading-snug">{errorState.errorMessage}</p>
-              </div>
-              <button
-                type="button"
-                onClick={() => onDismissError(thread.id)}
-                className="rounded p-0.5 opacity-70 hover:opacity-100"
-                aria-label="Dismiss error"
-              >
-                <X className="h-3.5 w-3.5" />
-              </button>
-            </div>
-
-            <div className="mt-2 flex flex-wrap items-center gap-1.5">
-              {errorState.errorCode === 'missing_key' || errorState.errorCode === 'auth' ? (
-                <button
-                  type="button"
-                  onClick={onOpenSettings}
-                  className="inline-flex items-center gap-1 rounded-md bg-amber-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-amber-700"
-                >
-                  <Settings className="h-3 w-3" />
-                  Open Settings
-                </button>
-              ) : (
-                <>
+              {/* Subtle floating delivery pill */}
+              {deliveredMessageId && (
+                <div className="pointer-events-none absolute inset-x-0 bottom-2.5 z-20 flex justify-center">
                   <button
                     type="button"
-                    id="popup-retry-btn"
-                    onClick={() =>
-                      handleSubmitFromComposer(
-                        composerRef.current?.getDraftText().trim() || errorState.promptText,
-                        errorState.useWebSearch,
-                        {
-                          presets: errorState.presets,
-                          quotedText: errorState.quotedText,
-                        }
-                      )
-                    }
-                    className="inline-flex items-center gap-1 rounded-md bg-amber-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-amber-700"
+                    id="reply-delivered-pill"
+                    onClick={scrollToDeliveredReply}
+                    className="animate-popup-in pointer-events-auto inline-flex items-center gap-1.5 rounded-full bg-[#0f766e] px-3.5 py-1.5 text-xs font-semibold text-white shadow-md ring-1 ring-white/20 hover:bg-[#0d645d]"
                   >
-                    <RefreshCw className="h-3 w-3" />
-                    Retry
+                    <span>Reply delivered</span>
+                    <ArrowDown className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {/* Desktop Dual Selection Popover inside AI Reply */}
+            {replySelection && !isTouchDevice && (
+              <div
+                id="chat-quote-floating-popover"
+                style={{ left: `${replySelection.buttonX}px`, top: `${replySelection.buttonY}px` }}
+                className="animate-popup-in absolute z-40 flex items-center gap-1 rounded-full bg-[#171b20] p-1 text-white shadow-lg ring-1 ring-white/15"
+              >
+                {(prefs.replySelectionAction === 'both' || prefs.replySelectionAction === 'quote') && (
+                  <button
+                    id="chat-quote-floating-btn"
+                    type="button"
+                    onPointerDown={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      interactingWithQuoteRef.current = true;
+                      confirmReplyQuote();
+                    }}
+                    onClick={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      confirmReplyQuote();
+                    }}
+                    className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-semibold text-white transition-colors hover:bg-white/15"
+                  >
+                    <Quote className="h-3 w-3" />
+                    <span>Quote in chat</span>
+                  </button>
+                )}
+                {(prefs.replySelectionAction === 'both' || prefs.replySelectionAction === 'side') && (
+                  <button
+                    id="chat-side-question-floating-btn"
+                    type="button"
+                    onPointerDown={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      interactingWithQuoteRef.current = true;
+                      void confirmAskInSideView();
+                    }}
+                    onClick={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      void confirmAskInSideView();
+                    }}
+                    className="inline-flex items-center gap-1 rounded-full bg-[#0f766e] px-2.5 py-1 text-[11px] font-semibold text-white transition-colors hover:bg-[#0d645d]"
+                  >
+                    <MessageSquarePlus className="h-3 w-3" />
+                    <span>Ask in side view</span>
+                  </button>
+                )}
+              </div>
+            )}
+
+            {/* Touch / iPadOS Dual Action Bar inside AI Reply */}
+            {replySelection && isTouchDevice && (
+              <div
+                id="chat-quote-touch-bar"
+                role="region"
+                aria-label="Ask about selected reply text"
+                onPointerDown={(e) => {
+                  e.stopPropagation();
+                  interactingWithQuoteRef.current = true;
+                }}
+                onPointerUp={() => {
+                  window.setTimeout(() => {
+                    interactingWithQuoteRef.current = false;
+                  }, 160);
+                }}
+                onPointerCancel={() => {
+                  interactingWithQuoteRef.current = false;
+                }}
+                className="animate-popup-in flex shrink-0 flex-wrap items-center gap-1.5 border-t border-[var(--accent)]/35 bg-[var(--accent-soft)] px-3 py-2"
+              >
+                <div className="min-w-[120px] flex-1">
+                  <p className="truncate text-xs text-[var(--text-primary)]">
+                    “{replySelection.text}”
+                  </p>
+                </div>
+                {(prefs.replySelectionAction === 'both' || prefs.replySelectionAction === 'quote') && (
+                  <button
+                    type="button"
+                    onPointerDown={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      confirmReplyQuote();
+                    }}
+                    className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-[var(--accent)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-[11px] font-semibold text-[var(--accent)]"
+                  >
+                    <Quote className="h-3 w-3" />
+                    <span>Quote</span>
+                  </button>
+                )}
+                {(prefs.replySelectionAction === 'both' || prefs.replySelectionAction === 'side') && (
+                  <button
+                    type="button"
+                    onPointerDown={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      void confirmAskInSideView();
+                    }}
+                    className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-[#0f766e] px-2.5 py-1.5 text-[11px] font-semibold text-white"
+                  >
+                    <MessageSquarePlus className="h-3 w-3" />
+                    <span>Side view</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  aria-label="Dismiss selection"
+                  onPointerDown={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    dismissReplySelection();
+                  }}
+                  className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-[var(--text-secondary)]"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            )}
+
+            {/* External App Bridge Active Catcher Bar */}
+            {isWaitingExternal && (
+              <div
+                id="external-bridge-catcher-bar"
+                className="mx-3 mb-2 shrink-0 space-y-2 rounded-xl border border-[var(--accent)]/45 bg-[var(--accent-soft)] p-2.5 text-xs"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <p className="font-semibold text-[var(--accent)]">
+                      Waiting for reply from {requestState?.externalTargetLabel || 'External AI'}…
+                    </p>
+                    <p className="text-[10.5px] text-[var(--text-secondary)]">
+                      Prompt copied! Paste in the external app, copy its reply, then tap Paste Reply (or press Cmd/Ctrl+V).
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => onCancelRequest(thread.id)}
+                    aria-label="Cancel waiting for external reply"
+                    className="rounded p-1 text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    id="external-bridge-paste-btn"
+                    onClick={() => void handleOneTapPasteButton()}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-[#0f766e] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#0d645d]"
+                  >
+                    <ClipboardCheck className="h-3.5 w-3.5" />
+                    <span>Paste Reply</span>
                   </button>
 
-                  {settings.availableModels.length > 1 && (
-                    <select
-                      aria-label="Quick switch Gemini model"
-                      value={activeModel}
-                      onChange={(e) => onQuickSwitchModel(e.target.value)}
-                      className="rounded-md border border-amber-400/70 bg-white px-2 py-1 font-mono-code text-[11px] text-neutral-900 dark:border-amber-700 dark:bg-neutral-900 dark:text-neutral-100"
+                  {requestState?.externalCompiledPrompt && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        void copyTextToClipboard(requestState.externalCompiledPrompt!).then(() => {
+                          onNotify('Prompt copied to clipboard again.');
+                        });
+                      }}
+                      className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-[11px] font-medium text-[var(--text-primary)]"
                     >
-                      {settings.availableModels.map((m) => (
-                        <option key={m.id} value={m.id}>
-                          Switch: {m.id}
-                        </option>
-                      ))}
-                    </select>
+                      <ClipboardCopy className="h-3 w-3" />
+                      <span>Copy prompt again</span>
+                    </button>
                   )}
 
                   <button
                     type="button"
-                    onClick={onOpenSettings}
-                    className="rounded-md px-2 py-1 text-[11px] font-medium underline underline-offset-2 hover:opacity-80"
+                    onClick={() => setIsPasteSheetOpen((v) => !v)}
+                    className="text-[11px] font-medium text-[var(--accent)] underline underline-offset-2"
                   >
-                    Settings
+                    Manual paste box
                   </button>
-                </>
-              )}
-            </div>
+                </div>
+
+                {isPasteSheetOpen && (
+                  <div className="space-y-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2">
+                    {selfPasteWarning && (
+                      <p className="rounded bg-amber-50 px-2 py-1 text-[11px] font-medium text-amber-900 dark:bg-amber-950/50 dark:text-amber-200">
+                        That looks like your own outgoing prompt! Copy the AI&apos;s reply first, or
+                        click &ldquo;Accept anyway&rdquo;.
+                      </p>
+                    )}
+                    <textarea
+                      rows={4}
+                      value={manualPasteDraft}
+                      onChange={(e) => {
+                        setManualPasteDraft(e.target.value);
+                        setSelfPasteWarning(false);
+                      }}
+                      placeholder="Paste the AI reply here…"
+                      className="w-full rounded-md border border-[var(--border-strong)] bg-[var(--bg-subtle)] p-2 text-xs text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
+                    />
+                    <div className="flex items-center justify-end gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setIsPasteSheetOpen(false)}
+                        className="rounded px-2 py-1 text-[11px] text-[var(--text-secondary)]"
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => acceptPastedReply(manualPasteDraft, selfPasteWarning)}
+                        className="rounded-md bg-[#0f766e] px-2.5 py-1 text-[11px] font-semibold text-white"
+                      >
+                        {selfPasteWarning ? 'Accept anyway' : 'Save Reply'}
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Inline Error / Rate-Limit / Relay Banner */}
+            {errorState && (
+              <div
+                id="popup-error-banner"
+                role="alert"
+                className="mx-3 mb-2 shrink-0 rounded-lg border border-amber-300/80 bg-amber-50 p-2.5 text-xs text-amber-950 dark:border-amber-700/60 dark:bg-amber-950/50 dark:text-amber-100"
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div className="flex items-start gap-2">
+                    <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
+                    <p className="leading-snug">{errorState.errorMessage}</p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => onDismissError(thread.id)}
+                    className="rounded p-0.5 opacity-70 hover:opacity-100"
+                    aria-label="Dismiss error"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+
+                <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                  {errorState.errorCode === 'missing_key' || errorState.errorCode === 'auth' ? (
+                    <button
+                      type="button"
+                      onClick={onOpenSettings}
+                      className="inline-flex items-center gap-1 rounded-md bg-amber-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-amber-700"
+                    >
+                      <Settings className="h-3 w-3" />
+                      Open Settings
+                    </button>
+                  ) : (
+                    <>
+                      <button
+                        type="button"
+                        id="popup-retry-btn"
+                        onClick={() =>
+                          handleSubmitFromComposer(
+                            composerRef.current?.getDraftText().trim() || errorState.promptText,
+                            errorState.useWebSearch,
+                            {
+                              presets: errorState.presets,
+                              quotedText: errorState.quotedText,
+                            }
+                          )
+                        }
+                        className="inline-flex items-center gap-1 rounded-md bg-amber-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-amber-700"
+                      >
+                        <RefreshCw className="h-3 w-3" />
+                        Retry
+                      </button>
+
+                      {isRelayError && onRetryViaDirectApi && (
+                        <button
+                          type="button"
+                          onClick={() => onRetryViaDirectApi(thread.id)}
+                          className="inline-flex items-center gap-1 rounded-md bg-[#0f766e] px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-[#0d645d]"
+                        >
+                          <Sparkles className="h-3 w-3" />
+                          Retry via API
+                        </button>
+                      )}
+
+                      {(isTransientApiError || isRelayError) &&
+                        prefs.externalBridge.visibility !== 'hide' && (
+                          <button
+                            type="button"
+                            onClick={() => onCopyPromptForExternalError(thread.id, 'gemini_app')}
+                            className="inline-flex items-center gap-1 rounded-md border border-amber-500/60 bg-white px-2.5 py-1 text-[11px] font-semibold text-amber-900 hover:bg-amber-100 dark:bg-neutral-900 dark:text-amber-100"
+                          >
+                            <ClipboardCopy className="h-3 w-3" />
+                            Copy prompt for Gemini App
+                          </button>
+                        )}
+
+                      <button
+                        type="button"
+                        onClick={onOpenSettings}
+                        className="rounded-md px-2 py-1 text-[11px] font-medium underline underline-offset-2 hover:opacity-80"
+                      >
+                        Settings
+                      </button>
+                    </>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {/* Isolated Composer */}
+            <ChatComposer
+              ref={composerRef}
+              hasMessages={thread.messages.length > 0}
+              isSending={isSending}
+              usedPresetIds={usedPresetIds}
+              quotedText={quoteDraft?.text ?? null}
+              presets={presets}
+              presetDrawerBehavior={prefs.presetDrawerBehavior}
+              defaultWebSearch={prefs.defaultWebSearch}
+              modes={modes}
+              activeMode={activeMode}
+              agentOptions={agentOptions}
+              activeAgentId={activeAgentId}
+              limitsSettings={prefs.limits}
+              relayPresence={relayPresence}
+              briefMode={settings.briefMode}
+              onSelectMode={onSelectMode}
+              onSelectAgent={onSelectAgent}
+              onOpenModesManager={onOpenModesManager}
+              onOpenPresetManager={onOpenPresetManager}
+              onToggleBriefMode={onToggleBriefMode}
+              onClearQuote={handleClearQuote}
+              onSubmit={handleSubmitFromComposer}
+            />
           </div>
         )}
 
-        {/* Isolated Composer Component (typing never re-renders chat history or PDF viewer) */}
-        <ChatComposer
-          ref={composerRef}
-          hasMessages={thread.messages.length > 0}
-          isSending={isSending}
-          usedPresetIds={usedPresetIds}
-          quotedText={quotedText}
+        {/* Optional Desktop Side-by-Side Split Side-Question Pane */}
+        {showDockedSideSplit && activeSideQuestion && (
+          <div className="flex h-full w-[340px] shrink-0 flex-col border-l border-[var(--border-subtle)]">
+            <SideQuestionPanel
+              sideQuestion={activeSideQuestion}
+              parentThread={thread}
+              layout="docked"
+              isSplitMode={true}
+              canSplitDesktop={canSplitDesktop}
+              requestState={sideQuestionRequestStates[activeSideQuestion.id] ?? null}
+              settings={settings}
+              modes={modes}
+              activeMode={activeMode}
+              presets={presets}
+              agentOptions={agentOptions}
+              activeAgentId={activeAgentId}
+              relayPresence={relayPresence}
+              onToggleLayout={() => {
+                setIsSideSplitMode(false);
+                setSideQuestionLayout('floating');
+              }}
+              onToggleSplit={() => setIsSideSplitMode(false)}
+              onBackToMain={handleBackFromDockedSideQuestion}
+              onClose={() => {
+                setActiveSideQuestionId(null);
+                setIsSideSplitMode(false);
+              }}
+              onJumpToParentQuote={() =>
+                handleJumpToQuote({
+                  messageId: activeSideQuestion.parentMessageId,
+                  quotedText: activeSideQuestion.quotedText,
+                  prefix: activeSideQuestion.quotedPrefix,
+                  suffix: activeSideQuestion.quotedSuffix,
+                })
+              }
+              onSendMessage={onSendSideQuestionMessage}
+              onCancelRequest={onCancelSideQuestionRequest}
+              onDeleteMessage={onDeleteSideQuestionMessage}
+              onDeleteSideQuestion={(id) => {
+                setActiveSideQuestionId(null);
+                setIsSideSplitMode(false);
+                onDeleteSideQuestion(id);
+              }}
+              onCopyOrMoveToMain={(sq, move) => {
+                onCopyOrMoveSideQuestionToMain(sq, move);
+                if (move) {
+                  setActiveSideQuestionId(null);
+                  setIsSideSplitMode(false);
+                }
+              }}
+              onSelectMode={onSelectMode}
+              onSelectAgent={onSelectAgent}
+              onOpenModesManager={onOpenModesManager}
+              onOpenPresetManager={onOpenPresetManager}
+              onToggleBriefMode={onToggleBriefMode}
+            />
+          </div>
+        )}
+      </aside>
+
+      {/* Floating Window Side-Question (draggable/resizable on desktop, modal/sheet on iPad) */}
+      {activeSideQuestion && sideQuestionLayout === 'floating' && (
+        <SideQuestionPanel
+          sideQuestion={activeSideQuestion}
+          parentThread={thread}
+          layout="floating"
+          requestState={sideQuestionRequestStates[activeSideQuestion.id] ?? null}
+          settings={settings}
           modes={modes}
           activeMode={activeMode}
-          availableModels={settings.availableModels}
-          activeModel={activeModel}
-          briefMode={settings.briefMode}
+          presets={presets}
+          agentOptions={agentOptions}
+          activeAgentId={activeAgentId}
+          relayPresence={relayPresence}
+          onToggleLayout={() => setSideQuestionLayout('docked')}
+          onBackToMain={() => setActiveSideQuestionId(null)}
+          onClose={() => setActiveSideQuestionId(null)}
+          onJumpToParentQuote={() =>
+            handleJumpToQuote({
+              messageId: activeSideQuestion.parentMessageId,
+              quotedText: activeSideQuestion.quotedText,
+              prefix: activeSideQuestion.quotedPrefix,
+              suffix: activeSideQuestion.quotedSuffix,
+            })
+          }
+          onSendMessage={onSendSideQuestionMessage}
+          onCancelRequest={onCancelSideQuestionRequest}
+          onDeleteMessage={onDeleteSideQuestionMessage}
+          onDeleteSideQuestion={(id) => {
+            setActiveSideQuestionId(null);
+            onDeleteSideQuestion(id);
+          }}
+          onCopyOrMoveToMain={(sq, move) => {
+            onCopyOrMoveSideQuestionToMain(sq, move);
+            if (move) setActiveSideQuestionId(null);
+          }}
           onSelectMode={onSelectMode}
-          onSelectModel={onQuickSwitchModel}
+          onSelectAgent={onSelectAgent}
           onOpenModesManager={onOpenModesManager}
+          onOpenPresetManager={onOpenPresetManager}
           onToggleBriefMode={onToggleBriefMode}
-          onClearQuote={handleClearQuote}
-          onSubmit={handleSubmitFromComposer}
         />
-      </aside>
+      )}
 
       {/* Optional Lightbox for Cropped Region Image */}
       {lightboxOpen && thread.cropDataUrl && (

@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Loader2, MessageSquare, Sparkles } from 'lucide-react';
+import { computeMarginBadgeLayout } from '../lib/badgeLayout';
 import { detectTouchDevice } from '../lib/device';
 import {
   computeHighlightHierarchy,
@@ -17,13 +18,29 @@ import {
 } from '../lib/pdf';
 import {
   assembleWordsText,
+  buildWordBoxesFromOcrWords,
+  detectColumnBoundsAroundWord,
   extractWordBoxesFromTextContent,
   extractWordBoxesFromTextLayer,
   findNearestWordIndex,
   mergeWordBoxesToLineRects,
+  sliceSelectedWords,
+  type ColumnBounds,
   type PageWordBox,
 } from '../lib/wordBoxes';
-import type { HighlightThread, NormalizedRect, SelectionMode, SwipeInputMode } from '../types';
+import type {
+  BadgeConnectorBehavior,
+  BadgePlacement,
+  BadgeSize,
+  BadgeStyle,
+  HighlightThread,
+  NormalizedRect,
+  PdfReadingFilter,
+  SelectionMode,
+  StoredOcrPage,
+  SwipeInputMode,
+  SwipeSnapSensitivity,
+} from '../types';
 
 export interface AnchorBox {
   left: number;
@@ -32,6 +49,21 @@ export interface AnchorBox {
   bottom: number;
   width: number;
   height: number;
+}
+
+export interface PageBadgePreferences {
+  showThreadBadges: boolean;
+  badgePlacement: BadgePlacement;
+  badgeSize: BadgeSize;
+  badgeStyle: BadgeStyle;
+  badgeConnector: BadgeConnectorBehavior;
+  borderContrast: number;
+}
+
+export interface PageSelectionPreferences {
+  swipeSnapSensitivity: SwipeSnapSensitivity;
+  tableColumnContainment: boolean;
+  normalizeSelectionSpaces: boolean;
 }
 
 interface PdfPageProps {
@@ -46,9 +78,16 @@ interface PdfPageProps {
   swipeInputMode: SwipeInputMode;
   threads: HighlightThread[];
   activeThreadId: string | null;
+  pulsingThreadId?: string | null;
   pendingThreadIds: ReadonlySet<string>;
   unreadThreadIds: ReadonlySet<string>;
+  ocrPage?: StoredOcrPage | null;
+  pdfReadingFilter?: PdfReadingFilter;
+  badgePrefs: PageBadgePreferences;
+  selectionPrefs: PageSelectionPreferences;
+  viewportWidth?: number;
   onPageMeasured: (pageNumber: number, width: number, height: number) => void;
+  onPageTextDensityDetected?: (pageNumber: number, nonWhitespaceChars: number) => void;
   onOpenThread: (
     thread: HighlightThread,
     anchor: AnchorBox,
@@ -64,7 +103,8 @@ interface PdfPageProps {
     pageNumber: number,
     box: NormalizedRect,
     cropDataUrl: string,
-    anchor: AnchorBox
+    anchor: AnchorBox,
+    nativeBoxText?: string
   ) => void;
   registerPageElement: (pageNumber: number, el: HTMLDivElement | null) => void;
 }
@@ -83,6 +123,7 @@ interface SwipeSession {
   startClientY: number;
   startWordIdx: number;
   currentWordIdx: number;
+  columnBounds: ColumnBounds | null;
   moved: boolean;
   captureEl: HTMLElement | null;
   rafId: number;
@@ -137,14 +178,21 @@ interface HighlightOverlaysLayerProps {
   pageHierarchy: Map<string, HighlightHierarchyNode>;
   overlappingIds: Set<string>;
   activeThreadId: string | null;
+  pulsingThreadId?: string | null;
   pendingThreadIds: ReadonlySet<string>;
   unreadThreadIds: ReadonlySet<string>;
+  displayWidth: number;
+  displayHeight: number;
+  viewportWidth: number;
+  badgePrefs: PageBadgePreferences;
   onBadgeClick: (e: React.MouseEvent, thread: HighlightThread) => void;
 }
 
 /**
- * Memoized highlight overlay layer. Uses lightweight translucent rgba fills + crisp 2px level
- * underlines (no expensive `mix-blend-mode: multiply` compositing) for smooth iPadOS Safari repaints.
+ * Memoized highlight & right-margin docked badge overlay layer.
+ * - Strict `pointer-events: none` on highlight shapes so existing highlights never intercept new text selections.
+ * - Deterministic per-page vertical anti-collision pass docks all badges cleanly in the right margin gutter.
+ * - Subtle SVG connector line + highlight pulse on hover/tap (configurable).
  */
 const HighlightOverlaysLayer: React.FC<HighlightOverlaysLayerProps> = React.memo(
   ({
@@ -152,24 +200,85 @@ const HighlightOverlaysLayer: React.FC<HighlightOverlaysLayerProps> = React.memo
     pageHierarchy,
     overlappingIds,
     activeThreadId,
+    pulsingThreadId,
     pendingThreadIds,
     unreadThreadIds,
+    displayWidth,
+    displayHeight,
+    viewportWidth,
+    badgePrefs,
     onBadgeClick,
   }) => {
+    const [hoveredThreadId, setHoveredThreadId] = useState<string | null>(null);
+
+    const badgeLayout = useMemo(() => {
+      if (!badgePrefs.showThreadBadges || sortedForRender.length === 0) return [];
+      return computeMarginBadgeLayout({
+        threads: sortedForRender,
+        pageWidthPx: displayWidth,
+        pageHeightPx: displayHeight,
+        badgeSize: badgePrefs.badgeSize,
+      });
+    }, [badgePrefs.showThreadBadges, badgePrefs.badgeSize, sortedForRender, displayWidth, displayHeight]);
+
     if (sortedForRender.length === 0) return null;
+
+    // Gracefully clamp gutter badges inward when page is zoomed wider than viewport
+    const isZoomedBeyondViewport = viewportWidth > 0 && displayWidth > viewportWidth - 48;
+    const isEdgePin = badgePrefs.badgePlacement === 'edge_pin' || isZoomedBeyondViewport;
+    const badgeHeightPx = badgePrefs.badgeSize === 'standard' ? 24 : 20;
+    const badgeAnchorX = isEdgePin ? displayWidth - 6 : displayWidth + 6;
+    const borderPx = Math.max(1, Math.round(2 * (badgePrefs.borderContrast || 1)));
 
     return (
       <div className="pointer-events-none absolute inset-0 z-[28]">
+        {/* Subtle SVG Connector Lines linking margin-docked badges to highlights */}
+        {badgePrefs.showThreadBadges &&
+          badgePrefs.badgeConnector !== 'off' &&
+          badgeLayout.length > 0 && (
+            <svg
+              aria-hidden="true"
+              width={displayWidth + 44}
+              height={displayHeight}
+              className="pointer-events-none absolute top-0 left-0 overflow-visible"
+            >
+              {badgeLayout.map((item) => {
+                const isActive = item.thread.id === activeThreadId;
+                const isHovered = item.thread.id === hoveredThreadId;
+                const showLine =
+                  badgePrefs.badgeConnector === 'always' || isActive || isHovered;
+                if (!showLine) return null;
+                const node = pageHierarchy.get(item.thread.id);
+                const color = node?.color ?? getDepthColorToken(node?.depth ?? 0);
+                const endX = isEdgePin ? displayWidth - 22 : displayWidth + 4;
+                const endY = item.badgeTopPx + badgeHeightPx / 2;
+                return (
+                  <path
+                    key={`conn-${item.thread.id}`}
+                    d={`M ${item.highlightRightPx} ${item.highlightAnchorYPx} C ${
+                      item.highlightRightPx + 18
+                    } ${item.highlightAnchorYPx}, ${endX - 18} ${endY}, ${endX} ${endY}`}
+                    fill="none"
+                    stroke={color.accent}
+                    strokeWidth={isHovered || isActive ? 1.6 : 1.1}
+                    strokeDasharray={isHovered || isActive ? undefined : '3 2'}
+                    opacity={isHovered || isActive ? 0.85 : 0.45}
+                  />
+                );
+              })}
+            </svg>
+          )}
+
+        {/* Highlight & Box Rects (strictly pointer-events-none) */}
         {sortedForRender.map((thread) => {
           const isActive = thread.id === activeThreadId;
+          const isHovered = thread.id === hoveredThreadId;
+          const isPulsing = thread.id === pulsingThreadId;
           const isOverlapping = overlappingIds.has(thread.id);
           const isPending = pendingThreadIds.has(thread.id);
-          const isUnread = unreadThreadIds.has(thread.id);
           const node = pageHierarchy.get(thread.id);
           const depth = node?.depth ?? 0;
           const color = node?.color ?? getDepthColorToken(depth);
-          const bbox = getThreadBoundingBox(thread.rects, thread.box);
-          const msgCount = thread.messages.length;
 
           return (
             <React.Fragment key={thread.id}>
@@ -184,16 +293,21 @@ const HighlightOverlaysLayer: React.FC<HighlightOverlaysLayerProps> = React.memo
                     data-pending={isPending ? 'true' : undefined}
                     className={`pointer-events-none absolute transition-colors duration-150 ${
                       depth >= 1 ? 'rounded-[3px]' : 'rounded-[2px]'
-                    } ${isPending ? 'animate-highlight-pulse' : ''}`}
+                    } ${isPending ? 'animate-highlight-pulse' : ''} ${
+                      isPulsing ? 'animate-pdf-jump-pulse' : ''
+                    }`}
                     style={{
                       left: `${r.x * 100}%`,
                       top: `${r.y * 100}%`,
                       width: `${r.width * 100}%`,
                       height: `${r.height * 100}%`,
-                      backgroundColor: isActive ? color.activeFill : color.fill,
+                      backgroundColor: isActive || isHovered ? color.activeFill : color.fill,
                       borderBottom:
-                        depth >= 1 || isActive ? `2px solid ${color.accent}` : 'none',
-                      boxShadow: isActive ? `0 0 0 2px ${color.accent}` : 'none',
+                        depth >= 1 || isActive || isHovered
+                          ? `${borderPx}px solid ${color.accent}`
+                          : 'none',
+                      boxShadow:
+                        isActive || isHovered ? `0 0 0 2px ${color.accent}` : 'none',
                     }}
                   />
                 ))}
@@ -207,72 +321,107 @@ const HighlightOverlaysLayer: React.FC<HighlightOverlaysLayerProps> = React.memo
                   data-pending={isPending ? 'true' : undefined}
                   className={`pointer-events-none absolute rounded-[4px] border-2 transition-all duration-150 ${
                     isPending ? 'animate-highlight-pulse' : ''
-                  }`}
+                  } ${isPulsing ? 'animate-pdf-jump-pulse' : ''}`}
                   style={{
                     left: `${thread.box.x * 100}%`,
                     top: `${thread.box.y * 100}%`,
                     width: `${thread.box.width * 100}%`,
                     height: `${thread.box.height * 100}%`,
-                    backgroundColor: isActive ? color.boxActiveFill : color.boxFill,
+                    backgroundColor:
+                      isActive || isHovered ? color.boxActiveFill : color.boxFill,
                     borderColor: color.accent,
-                    borderStyle: isActive || depth >= 1 ? 'solid' : 'dashed',
-                    boxShadow: isActive ? `0 0 0 2px ${color.accent}` : 'none',
+                    borderStyle: isActive || isHovered || depth >= 1 ? 'solid' : 'dashed',
+                    boxShadow: isActive || isHovered ? `0 0 0 2px ${color.accent}` : 'none',
                   }}
                 />
-              )}
-
-              {/* Subtle clickable message count / status badge anchored at top-right of highlight/box */}
-              {bbox && (
-                <button
-                  type="button"
-                  data-thread-badge={thread.id}
-                  data-highlight-depth={depth}
-                  title={
-                    isPending
-                      ? 'Gemini is generating a reply…'
-                      : isUnread
-                        ? `New reply ready (${msgCount} message${msgCount === 1 ? '' : 's'})`
-                        : msgCount > 0
-                          ? `Open conversation (${msgCount} message${msgCount === 1 ? '' : 's'})`
-                          : 'Open Gemini note'
-                  }
-                  onClick={(e) => onBadgeClick(e, thread)}
-                  className={`pointer-events-auto absolute z-30 flex items-center gap-1 rounded-full px-1.5 py-0.5 text-[10px] font-semibold leading-none text-white shadow-sm transition-transform hover:scale-110 ${
-                    isActive ? 'ring-2 ring-white dark:ring-neutral-900' : ''
-                  }`}
-                  style={{
-                    left: `${Math.min(97, (bbox.x + bbox.width) * 100)}%`,
-                    top: `${Math.max(0.5, bbox.y * 100)}%`,
-                    transform: 'translate(-40%, -55%)',
-                    backgroundColor: isActive ? color.accent : 'rgba(23, 27, 32, 0.88)',
-                  }}
-                >
-                  <span
-                    className="h-1.5 w-1.5 shrink-0 rounded-full"
-                    style={{ backgroundColor: isActive ? '#ffffff' : color.accent }}
-                  />
-                  {isPending ? (
-                    <Loader2 className="h-2.5 w-2.5 animate-spin" />
-                  ) : msgCount > 0 ? (
-                    <>
-                      <MessageSquare className="h-2.5 w-2.5" />
-                      <span>{msgCount}</span>
-                    </>
-                  ) : (
-                    <Sparkles className="h-2.5 w-2.5" />
-                  )}
-                  {isUnread && !isPending && (
-                    <span
-                      data-unread-dot={thread.id}
-                      className="absolute -top-1 -right-1 h-2.5 w-2.5 rounded-full bg-teal-400 ring-2 ring-white dark:ring-neutral-900"
-                      aria-label="Unread reply"
-                    />
-                  )}
-                </button>
               )}
             </React.Fragment>
           );
         })}
+
+        {/* Right-Margin Gutter Docked Comment / Thread Badges (Zero overlap with body text) */}
+        {badgePrefs.showThreadBadges &&
+          badgeLayout.map((item) => {
+            const { thread } = item;
+            const isActive = thread.id === activeThreadId;
+            const isPending = pendingThreadIds.has(thread.id);
+            const isUnread = unreadThreadIds.has(thread.id);
+            const node = pageHierarchy.get(thread.id);
+            const depth = node?.depth ?? 0;
+            const color = node?.color ?? getDepthColorToken(depth);
+            const msgCount = thread.messages.length;
+            const isMinimalDot = badgePrefs.badgeStyle === 'dot';
+            const isStandardSize = badgePrefs.badgeSize === 'standard';
+
+            return (
+              <button
+                key={`badge-${thread.id}`}
+                type="button"
+                data-thread-badge={thread.id}
+                data-highlight-depth={depth}
+                data-badge-docked={isEdgePin ? 'edge_pin' : 'margin_gutter'}
+                onMouseEnter={() => setHoveredThreadId(thread.id)}
+                onMouseLeave={() =>
+                  setHoveredThreadId((cur) => (cur === thread.id ? null : cur))
+                }
+                title={
+                  isPending
+                    ? 'AI is generating a reply…'
+                    : isUnread
+                      ? `New reply ready (${msgCount} message${msgCount === 1 ? '' : 's'})`
+                      : msgCount > 0
+                        ? `Open conversation (${msgCount} message${msgCount === 1 ? '' : 's'})`
+                        : 'Open study note'
+                }
+                onClick={(e) => onBadgeClick(e, thread)}
+                className={`pointer-events-auto absolute z-30 flex items-center justify-center gap-1 rounded-full font-semibold leading-none text-white shadow-sm transition-transform hover:scale-110 ${
+                  isMinimalDot
+                    ? isStandardSize
+                      ? 'h-4 w-4 p-0'
+                      : 'h-3 w-3 p-0'
+                    : isStandardSize
+                      ? 'h-6 min-w-[28px] px-2 text-[11px]'
+                      : 'h-5 min-w-[22px] px-1.5 text-[10px]'
+                } ${isActive ? 'ring-2 ring-white dark:ring-neutral-900' : ''}`}
+                style={{
+                  left: `${badgeAnchorX}px`,
+                  top: `${item.badgeTopPx}px`,
+                  transform: isEdgePin ? 'translateX(-100%)' : 'translateX(0)',
+                  backgroundColor: isMinimalDot
+                    ? color.accent
+                    : isActive
+                      ? color.accent
+                      : 'rgba(23, 27, 32, 0.88)',
+                }}
+              >
+                {!isMinimalDot && (
+                  <>
+                    <span
+                      className="h-1.5 w-1.5 shrink-0 rounded-full"
+                      style={{ backgroundColor: isActive ? '#ffffff' : color.accent }}
+                    />
+                    {isPending ? (
+                      <Loader2 className="h-2.5 w-2.5 animate-spin" />
+                    ) : msgCount > 0 ? (
+                      <>
+                        <MessageSquare className="h-2.5 w-2.5" />
+                        <span>{msgCount}</span>
+                      </>
+                    ) : (
+                      <Sparkles className="h-2.5 w-2.5" />
+                    )}
+                  </>
+                )}
+                {isUnread && !isPending && (
+                  <span
+                    data-unread-dot={thread.id}
+                    className="absolute -top-1 -right-1 h-2.5 w-2.5 rounded-full bg-teal-400 ring-2 ring-white dark:ring-neutral-900"
+                    aria-label="Unread reply"
+                  />
+                )}
+              </button>
+            );
+          })}
       </div>
     );
   }
@@ -293,9 +442,16 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
     swipeInputMode,
     threads,
     activeThreadId,
+    pulsingThreadId,
     pendingThreadIds,
     unreadThreadIds,
+    ocrPage,
+    pdfReadingFilter = 'original',
+    badgePrefs,
+    selectionPrefs,
+    viewportWidth = 900,
     onPageMeasured,
+    onPageTextDensityDetected,
     onOpenThread,
     onCreateTextThread,
     onCreateBoxThread,
@@ -318,10 +474,8 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
     const displayWidth = Math.max(1, Math.round(baseWidth * scale));
     const displayHeight = Math.max(1, Math.round(baseHeight * scale));
 
-    // Deterministic per-page nesting hierarchy, depth colors, and ascending depth render order
     const { pageHierarchy, sortedForRender, overlappingIds } = useMemo(() => {
       const hierarchy = computeHighlightHierarchy(threads);
-
       const overlapSet = new Set<string>();
       for (let i = 0; i < threads.length; i++) {
         for (let j = i + 1; j < threads.length; j++) {
@@ -332,7 +486,6 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
         }
       }
 
-      // Render in strict ascending depth order: Level 0 underneath, Level 1 above, Level 2 above that
       const ordered = [...threads].sort((a, b) => {
         const na = hierarchy.get(a.id);
         const nb = hierarchy.get(b.id);
@@ -355,7 +508,7 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
       return () => registerPageElement(pageNumber, null);
     }, [pageNumber, registerPageElement]);
 
-    // 1. Render PDF canvas when page is mounted & visible; cap DPR and release buffer on cleanup
+    // 1. Render PDF canvas cleanly, canceling stale off-screen render tasks immediately
     useEffect(() => {
       const canvas = canvasRef.current;
       if (!isVisible) {
@@ -386,7 +539,6 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
           const currentCanvas = canvasRef.current;
           if (!currentCanvas || cancelled) return;
 
-          // Cap DPR at 1.5 on touch/iPad to reduce GPU memory & repaint cost, <= 2 on desktop
           const maxDpr = detectTouchDevice() ? 1.5 : 2;
           const outputScale = Math.min(window.devicePixelRatio || 1, maxDpr);
           currentCanvas.width = Math.floor(viewport.width * outputScale);
@@ -405,7 +557,6 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
 
           await renderTask.promise;
           if (cancelled) return;
-
           setIsRendered(true);
         } catch (err: unknown) {
           const name =
@@ -429,7 +580,6 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
             // ignore
           }
         }
-        // Release GPU backing buffer immediately when unmounting or changing scale
         if (canvas) {
           canvas.width = 0;
           canvas.height = 0;
@@ -442,8 +592,7 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
       selectionModeRef.current = selectionMode;
     }, [selectionMode]);
 
-    // 2. Mount `.textLayer` DOM spans ONLY for visible page(s) within ±1 of active page.
-    //    Do NOT extract Swipe word boxes eagerly during normal scrolling—extract lazily only in Swipe mode!
+    // 2. Mount `.textLayer` DOM spans & piggyback on PDF.js's single getTextContent() for scanned-page detection
     useEffect(() => {
       const textDiv = textLayerRef.current;
       if (!isVisible || !mountTextLayer) {
@@ -470,6 +619,18 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
           const textContent = await page.getTextContent();
           if (cancelled) return;
 
+          // Zero-impact scanned-page detection piggybacking solely on existing getTextContent()
+          if (onPageTextDensityDetected) {
+            let nonWsChars = 0;
+            for (const item of textContent.items) {
+              if ('str' in item && typeof item.str === 'string') {
+                nonWsChars += item.str.replace(/\s+/g, '').length;
+                if (nonWsChars >= 25) break;
+              }
+            }
+            onPageTextDensityDetected(pageNumber, nonWsChars);
+          }
+
           textLayerInstance = new pdfjsLib.TextLayer({
             textContentSource: textContent,
             container: div,
@@ -478,8 +639,7 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
           await textLayerInstance.render();
           if (cancelled) return;
 
-          // Only cache Swipe word boxes eagerly if user is already in Swipe mode
-          if (selectionModeRef.current === 'swipe') {
+          if (selectionModeRef.current === 'swipe' && !ocrPage) {
             const pageEl = containerRef.current;
             if (pageEl) {
               const extracted = extractWordBoxesFromTextLayer(div, pageEl);
@@ -523,12 +683,25 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
           }
         }
       };
-    }, [pdfDoc, pageNumber, scale, isVisible, mountTextLayer]);
+    }, [pdfDoc, pageNumber, scale, isVisible, mountTextLayer, onPageTextDensityDetected, ocrPage]);
 
-    // 2b. Lazily populate Swipe word-box cache if user toggles into Swipe mode on an already-rendered page
+    // 2b. Sync OCR word boxes into Swipe engine when an OCR page is active
+    useEffect(() => {
+      if (ocrPage && ocrPage.words.length > 0) {
+        wordBoxesRef.current = buildWordBoxesFromOcrWords(ocrPage.words);
+      } else if (!ocrPage) {
+        wordBoxesRef.current = [];
+      }
+    }, [ocrPage]);
+
+    // 2c. Lazily populate Swipe word-box cache if user toggles into Swipe mode
     useEffect(() => {
       if (selectionMode !== 'swipe' || !isVisible || !mountTextLayer) return;
       if (wordBoxesRef.current.length > 0) return;
+      if (ocrPage && ocrPage.words.length > 0) {
+        wordBoxesRef.current = buildWordBoxesFromOcrWords(ocrPage.words);
+        return;
+      }
       const div = textLayerRef.current;
       const pageEl = containerRef.current;
       if (div && pageEl && div.childNodes.length > 0) {
@@ -537,12 +710,9 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
           wordBoxesRef.current = extracted;
         }
       }
-    }, [selectionMode, isVisible, mountTextLayer]);
+    }, [selectionMode, isVisible, mountTextLayer, ocrPage]);
 
-    // 3. iPadOS Safari non-passive touch listeners:
-    //    - In Swipe `pen-only` mode: call preventDefault() ONLY when touchType === 'stylus',
-    //      leaving 1-finger scrolling, 2-finger pinch-zoom, and finger taps 100% native!
-    //    - In Box mode: prevent page scrolling underneath while drawing a box.
+    // 3. iPadOS Safari non-passive touch listeners for Pencil-only Swipe and Box mode
     useEffect(() => {
       const el = containerRef.current;
       if (!el) return;
@@ -612,7 +782,6 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
         const matches = threads.filter((t) => pointHitsThread(t, nx, ny, tolX, tolY));
         if (matches.length === 0) return false;
 
-        // Pick innermost match first: highest depth, then smallest area, then newest created
         matches.sort((a, b) => {
           const na = pageHierarchy.get(a.id);
           const nb = pageHierarchy.get(b.id);
@@ -634,8 +803,6 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
       [threads, pageHierarchy, onOpenThread, computeAnchorFromNormalized]
     );
 
-    // Page-level hit-testing (Text mode & Swipe pen-only finger taps) so highlight overlays stay
-    // pointer-events: none and users can freely select text inside any existing highlight.
     const handlePageClick = useCallback(
       (e: React.MouseEvent<HTMLDivElement>) => {
         if (selectionMode === 'box') return;
@@ -643,11 +810,9 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
         if (performance.now() - lastSwipeEndAtRef.current < 260) return;
         if (threads.length === 0) return;
 
-        // Ignore clicks on message-count badges (they handle their own clicks directly)
         const target = e.target as HTMLElement | null;
         if (target?.closest('[data-thread-badge]')) return;
 
-        // Ignore clicks when text is actively selected so sub-phrase selection never hijacks into popup
         const sel = window.getSelection();
         if (sel && !sel.isCollapsed && sel.toString().trim().length > 0) {
           return;
@@ -668,7 +833,6 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
         const bbox = getThreadBoundingBox(thread.rects, thread.box);
         if (!bbox) return;
 
-        // Include any overlapping threads alongside the clicked badge's thread in hierarchy order
         const overlapping = threads.filter((t) => t.id === thread.id || threadsOverlap(thread, t));
         const orderedForSwitcher = sortOverlappingThreadsForSwitcher(overlapping, pageHierarchy);
 
@@ -681,7 +845,7 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
       [threads, pageHierarchy, onOpenThread, computeAnchorFromNormalized]
     );
 
-    // --- 60fps Word-Snapping Swipe Engine (Zero React re-renders during drag) ---
+    // --- 60fps Column-Aware Word-Snapping Swipe Engine ---
     const clearSwipePreview = useCallback(() => {
       const previewEl = swipePreviewRef.current;
       if (previewEl && previewEl.childNodes.length > 0) {
@@ -695,6 +859,10 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
 
     const ensureWordBoxesReady = useCallback((): PageWordBox[] => {
       if (wordBoxesRef.current.length > 0) return wordBoxesRef.current;
+      if (ocrPage && ocrPage.words.length > 0) {
+        wordBoxesRef.current = buildWordBoxesFromOcrWords(ocrPage.words);
+        return wordBoxesRef.current;
+      }
       const textDiv = textLayerRef.current;
       const pageEl = containerRef.current;
       if (textDiv && pageEl && textDiv.childNodes.length > 0) {
@@ -705,7 +873,7 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
         }
       }
       return wordBoxesRef.current;
-    }, []);
+    }, [ocrPage]);
 
     const shouldAcceptSwipePointer = useCallback(
       (pointerType: string): boolean => {
@@ -713,7 +881,6 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
         if (swipeInputMode === 'touch-and-pen') {
           return pointerType === 'touch' || pointerType === 'pen' || pointerType === 'mouse';
         }
-        // `pen-only`: strictly accept 'pen' on touch/iPadOS devices (allow 'mouse' on desktop for testing)
         if (pointerType === 'pen') return true;
         if (pointerType === 'mouse' && !detectTouchDevice()) return true;
         return false;
@@ -732,19 +899,29 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
       const words = wordBoxesRef.current;
       if (words.length === 0) return;
 
-      const hitIdx = findNearestWordIndex(words, session.pendingNx, session.pendingNy);
+      const hitIdx = findNearestWordIndex(words, session.pendingNx, session.pendingNy, {
+        sensitivity: selectionPrefs.swipeSnapSensitivity,
+        columnBounds: session.columnBounds,
+      });
       if (hitIdx < 0) return;
 
       if (session.startWordIdx < 0) {
         session.startWordIdx = hitIdx;
+        if (selectionPrefs.tableColumnContainment) {
+          session.columnBounds = detectColumnBoundsAroundWord(words, hitIdx);
+        }
       }
       session.currentWordIdx = hitIdx;
 
-      const from = Math.min(session.startWordIdx, session.currentWordIdx);
-      const to = Math.max(session.startWordIdx, session.currentWordIdx);
-      const rects = mergeWordBoxesToLineRects(words.slice(from, to + 1));
+      const sliced = sliceSelectedWords(
+        words,
+        session.startWordIdx,
+        session.currentWordIdx,
+        session.columnBounds
+      );
+      const rects = mergeWordBoxesToLineRects(sliced);
       drawSwipePreview(rects);
-    }, [drawSwipePreview]);
+    }, [drawSwipePreview, selectionPrefs.swipeSnapSensitivity, selectionPrefs.tableColumnContainment]);
 
     const cancelActiveSwipeSession = useCallback(() => {
       const session = swipeSessionRef.current;
@@ -776,7 +953,6 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
         if (selectionMode !== 'swipe') return;
         if (e.pointerType === 'mouse' && e.button !== 0) return;
 
-        // Let badge buttons handle their own clicks cleanly
         const target = e.target as HTMLElement | null;
         if (target?.closest('[data-thread-badge]')) return;
 
@@ -791,13 +967,19 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
         try {
           e.currentTarget.setPointerCapture(e.pointerId);
         } catch {
-          // Synthetic pointer events in tests may not have an active pointerId to capture
+          // ignore
         }
 
         const words = ensureWordBoxesReady();
         const nx = Math.max(0, Math.min(1, (e.clientX - pr.left) / pr.width));
         const ny = Math.max(0, Math.min(1, (e.clientY - pr.top) / pr.height));
-        const startWordIdx = findNearestWordIndex(words, nx, ny);
+        const startWordIdx = findNearestWordIndex(words, nx, ny, {
+          sensitivity: selectionPrefs.swipeSnapSensitivity,
+        });
+        const columnBounds =
+          selectionPrefs.tableColumnContainment && startWordIdx >= 0
+            ? detectColumnBoundsAroundWord(words, startWordIdx)
+            : null;
 
         swipeSessionRef.current = {
           pointerId: e.pointerId,
@@ -806,6 +988,7 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
           startClientY: e.clientY,
           startWordIdx,
           currentWordIdx: startWordIdx,
+          columnBounds,
           moved: false,
           captureEl: e.currentTarget,
           rafId: 0,
@@ -818,7 +1001,14 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
           drawSwipePreview(mergeWordBoxesToLineRects([words[startWordIdx]]));
         }
       },
-      [selectionMode, shouldAcceptSwipePointer, ensureWordBoxesReady, drawSwipePreview]
+      [
+        selectionMode,
+        shouldAcceptSwipePointer,
+        ensureWordBoxesReady,
+        drawSwipePreview,
+        selectionPrefs.swipeSnapSensitivity,
+        selectionPrefs.tableColumnContainment,
+      ]
     );
 
     const handleSwipePointerMove = useCallback(
@@ -867,7 +1057,6 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
         const pageEl = containerRef.current;
         const words = wordBoxesRef.current;
 
-        // Incorporate the final pointerup coordinates accurately
         if (pageEl && words.length > 0) {
           const pr = pageEl.getBoundingClientRect();
           if (pr.width > 0 && pr.height > 0) {
@@ -880,7 +1069,10 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
             }
             const nx = Math.max(0, Math.min(1, (e.clientX - pr.left) / pr.width));
             const ny = Math.max(0, Math.min(1, (e.clientY - pr.top) / pr.height));
-            const hitIdx = findNearestWordIndex(words, nx, ny);
+            const hitIdx = findNearestWordIndex(words, nx, ny, {
+              sensitivity: selectionPrefs.swipeSnapSensitivity,
+              columnBounds: session.columnBounds,
+            });
             if (hitIdx >= 0) {
               if (session.startWordIdx < 0) session.startWordIdx = hitIdx;
               session.currentWordIdx = hitIdx;
@@ -888,30 +1080,31 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
           }
         }
 
+        const columnBounds = session.columnBounds;
+        const startWordIdx = session.startWordIdx;
+        const currentWordIdx = session.currentWordIdx;
+        const moved = session.moved;
+
         swipeSessionRef.current = null;
         clearSwipePreview();
 
-        // Short tap (< 6px): treat as a tap to open an existing highlight instead of creating a new one
-        if (!session.moved) {
+        if (!moved) {
           lastSwipeEndAtRef.current = performance.now();
           openExistingHighlightAtClientPoint(e.clientX, e.clientY);
           return;
         }
 
-        if (
-          words.length === 0 ||
-          session.startWordIdx < 0 ||
-          session.currentWordIdx < 0
-        ) {
+        if (words.length === 0 || startWordIdx < 0 || currentWordIdx < 0) {
           return;
         }
 
-        const from = Math.min(session.startWordIdx, session.currentWordIdx);
-        const to = Math.max(session.startWordIdx, session.currentWordIdx);
-        const selectedWords = words.slice(from, to + 1);
+        const selectedWords = sliceSelectedWords(words, startWordIdx, currentWordIdx, columnBounds);
         if (selectedWords.length === 0) return;
 
-        const selectedText = assembleWordsText(selectedWords);
+        const selectedText = assembleWordsText(
+          selectedWords,
+          selectionPrefs.normalizeSelectionSpaces
+        );
         const rects = mergeWordBoxesToLineRects(selectedWords);
         const bbox = getThreadBoundingBox(rects, null);
         if (!selectedText || rects.length === 0 || !bbox) return;
@@ -925,6 +1118,8 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
         onCreateTextThread,
         pageNumber,
         computeAnchorFromNormalized,
+        selectionPrefs.swipeSnapSensitivity,
+        selectionPrefs.normalizeSelectionSpaces,
       ]
     );
 
@@ -948,7 +1143,7 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
       try {
         e.currentTarget.setPointerCapture(e.pointerId);
       } catch {
-        // ignore synthetic events
+        // ignore
       }
       const rect = el.getBoundingClientRect();
       const x = Math.max(0, Math.min(rect.width, e.clientX - rect.left));
@@ -1003,6 +1198,25 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
         height: Math.max(0.005, Math.min(1 - y1 / rect.height, h / rect.height)),
       };
 
+      // Check for clean native text inside the boxed region (keeps readable PDF boxes text-only unless sparse)
+      let nativeBoxText = '';
+      const words = ensureWordBoxesReady();
+      if (words.length > 0) {
+        const inside = words.filter((wb) => {
+          const cx = wb.x + wb.width * 0.5;
+          const cy = wb.y + wb.height * 0.5;
+          return (
+            cx >= normalizedBox.x &&
+            cx <= normalizedBox.x + normalizedBox.width &&
+            cy >= normalizedBox.y &&
+            cy <= normalizedBox.y + normalizedBox.height
+          );
+        });
+        if (inside.length > 0) {
+          nativeBoxText = assembleWordsText(inside, selectionPrefs.normalizeSelectionSpaces);
+        }
+      }
+
       const cropDataUrl = cropCanvasRegion(canvas, normalizedBox, 1024, 0.8);
       if (!cropDataUrl) return;
 
@@ -1010,12 +1224,15 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
         pageNumber,
         normalizedBox,
         cropDataUrl,
-        computeAnchorFromNormalized(normalizedBox)
+        computeAnchorFromNormalized(normalizedBox),
+        nativeBoxText || undefined
       );
     };
 
     const isPenOnlySwipe = selectionMode === 'swipe' && swipeInputMode === 'pen-only';
     const isTouchAndPenSwipe = selectionMode === 'swipe' && swipeInputMode === 'touch-and-pen';
+    const readingFilterClass =
+      pdfReadingFilter !== 'original' ? `pdf-filter-${pdfReadingFilter}` : '';
 
     return (
       <div
@@ -1026,7 +1243,7 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
         onPointerMove={isPenOnlySwipe ? handleSwipePointerMove : undefined}
         onPointerUp={isPenOnlySwipe ? handleSwipePointerUp : undefined}
         onPointerCancel={isPenOnlySwipe ? handleSwipePointerCancel : undefined}
-        className={`pdf-page-container relative mx-auto mb-5 select-none overflow-hidden rounded-[3px] border border-black/12 bg-white dark:border-white/12 ${
+        className={`pdf-page-container relative mx-auto mb-5 select-none overflow-visible rounded-[3px] border border-black/12 bg-white dark:border-white/12 ${readingFilterClass} ${
           selectionMode === 'box' ? 'box-mode-active' : ''
         } ${selectionMode === 'swipe' ? 'swipe-mode-active' : ''}`}
         style={{
@@ -1038,7 +1255,7 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
       >
         {/* Subtle page placeholder before render */}
         {(!isVisible || !isRendered) && (
-          <div className="absolute inset-0 flex items-center justify-center bg-[#faf9f6] text-xs font-medium text-neutral-400">
+          <div className="absolute inset-0 flex items-center justify-center rounded-[3px] bg-[#faf9f6] text-xs font-medium text-neutral-400">
             Page {pageNumber}
           </div>
         )}
@@ -1046,36 +1263,70 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
         {/* PDF Canvas */}
         <canvas
           ref={canvasRef}
-          className="block select-none"
+          className="block rounded-[3px] select-none"
           style={{ width: `${displayWidth}px`, height: `${displayHeight}px` }}
         />
 
-        {/* PDF.js Text Layer (mounted only for activePage ± 1) */}
+        {/* PDF.js Native Text Layer (hidden when active OCR overlay takes over) */}
         <div
           ref={textLayerRef}
           className="textLayer"
-          style={{ '--total-scale-factor': scale } as React.CSSProperties}
+          style={
+            {
+              '--total-scale-factor': scale,
+              ...(ocrPage && ocrPage.words.length > 0 ? { pointerEvents: 'none', opacity: 0 } : {}),
+            } as React.CSSProperties
+          }
         />
 
-        {/* Saved Highlights & Boxes Overlay (memoized, pointer-events-none, zero multiply blend) */}
+        {/* Zero-Impact Guardrail: Renders NULL on all untouched readable pages */}
+        {ocrPage && ocrPage.words.length > 0 ? (
+          <div
+            data-ocr-layer-page={pageNumber}
+            className="ocr-text-layer"
+            aria-label={`OCR selectable text for page ${pageNumber}`}
+          >
+            {ocrPage.words.map((w, idx) => (
+              <span
+                key={idx}
+                style={{
+                  left: `${w.x * 100}%`,
+                  top: `${w.y * 100}%`,
+                  width: `${w.width * 100}%`,
+                  height: `${w.height * 100}%`,
+                  fontSize: `${Math.max(8, Math.round(w.height * displayHeight * 0.85))}px`,
+                }}
+              >
+                {w.text}{' '}
+              </span>
+            ))}
+          </div>
+        ) : null}
+
+        {/* Saved Highlights, Boxes & Right-Margin Docked Badges */}
         <HighlightOverlaysLayer
           sortedForRender={sortedForRender}
           pageHierarchy={pageHierarchy}
           overlappingIds={overlappingIds}
           activeThreadId={activeThreadId}
+          pulsingThreadId={pulsingThreadId}
           pendingThreadIds={pendingThreadIds}
           unreadThreadIds={unreadThreadIds}
+          displayWidth={displayWidth}
+          displayHeight={displayHeight}
+          viewportWidth={viewportWidth}
+          badgePrefs={badgePrefs}
           onBadgeClick={handleBadgeClick}
         />
 
-        {/* Real-time 60fps Swipe Preview Layer (mutated directly via DOM inside rAF, 0 React re-renders) */}
+        {/* Real-time 60fps Swipe Preview Layer */}
         <div
           ref={swipePreviewRef}
           data-swipe-preview-page={pageNumber}
           className="pointer-events-none absolute inset-0 z-[24]"
         />
 
-        {/* Swipe Capture Surface for `touch-and-pen` mode (blocks native scroll/handles cleanly) */}
+        {/* Swipe Capture Surface for `touch-and-pen` mode */}
         {isTouchAndPenSwipe && (
           <div
             data-swipe-capture-page={pageNumber}
@@ -1115,7 +1366,7 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
           </div>
         )}
 
-        {/* Subtle page number watermark in bottom-right corner */}
+        {/* Subtle page number watermark */}
         <div className="pointer-events-none absolute right-2 bottom-1.5 z-10 rounded bg-black/5 px-1.5 py-0.5 font-mono-code text-[10px] text-neutral-500">
           {pageNumber}
         </div>

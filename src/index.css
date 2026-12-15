@@ -382,3 +382,98 @@ header,
 .animate-highlight-pulse {
   animation: highlightPendingPulse 1.35s ease-in-out infinite;
 }
+
+/* Click-to-jump exact text-span highlight via CSS Custom Highlight API */
+::highlight(marginmd-quote-jump) {
+  background-color: rgba(250, 204, 21, 0.55);
+  color: inherit;
+}
+
+.dark ::highlight(marginmd-quote-jump) {
+  background-color: rgba(45, 212, 191, 0.42);
+  color: inherit;
+}
+
+/* PDF highlight pulse when jumping from a chat PDF quote */
+@keyframes pdfJumpPulse {
+  0%, 100% {
+    box-shadow: 0 0 0 2px var(--accent), 0 0 0 0 rgba(15, 118, 110, 0.55);
+  }
+  50% {
+    box-shadow: 0 0 0 4px var(--accent), 0 0 18px 4px rgba(15, 118, 110, 0.45);
+  }
+}
+
+.animate-pdf-jump-pulse {
+  animation: pdfJumpPulse 0.7s ease-in-out 2;
+}
+
+/* Zero dead-zone PDF.js textLayer spans without altering visual alignment */
+.textLayer span {
+  padding: 2px 1px;
+  margin: -2px -1px;
+}
+
+/* Invisible, zoom-accurate selectable OCR text overlay */
+.ocr-text-layer {
+  position: absolute;
+  inset: 0;
+  z-index: 12;
+  overflow: clip;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+.ocr-text-layer span {
+  position: absolute;
+  color: transparent;
+  white-space: pre;
+  cursor: text;
+  line-height: 1;
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+.ocr-text-layer ::selection {
+  background: rgba(15, 118, 110, 0.28);
+  color: transparent;
+}
+
+.box-mode-active .ocr-text-layer,
+.box-mode-active .ocr-text-layer span,
+.swipe-mode-active .ocr-text-layer,
+.swipe-mode-active .ocr-text-layer span {
+  pointer-events: none !important;
+  -webkit-user-select: none !important;
+  user-select: none !important;
+}
+
+/* Independent PDF page canvas Reading Filters (separate from app UI theme) */
+.pdf-filter-soft_warm canvas {
+  filter: sepia(0.16) brightness(0.98) contrast(0.97);
+}
+
+.pdf-filter-dimmed canvas {
+  filter: brightness(0.84) contrast(0.95);
+}
+
+.pdf-filter-smart_dark canvas {
+  filter: invert(0.9) hue-rotate(180deg) brightness(0.96) contrast(0.95);
+}
+
+/* Chat density & font scale variants */
+.chat-density-compact .chat-markdown {
+  font-size: 0.83rem;
+  line-height: 1.5;
+}
+
+.chat-density-comfortable .chat-markdown {
+  font-size: 0.96rem;
+  line-height: 1.72;
+}
+
+/* Selective CSS containment for completed chat cards (never paint, so popovers/rings never clip) */
+.chat-card-contain {
+  contain: layout style;
+}
+

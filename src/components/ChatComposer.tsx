@@ -1,4 +1,4 @@
-import React, { useEffect, useImperativeHandle, useRef, useState } from 'react';
+import React, { useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react';
 import {
   Check,
   ChevronDown,
@@ -8,6 +8,7 @@ import {
   GitBranch,
   Globe,
   Layers,
+  Pencil,
   Send,
   Settings2,
   Sparkles,
@@ -17,10 +18,20 @@ import {
 import {
   MAX_PRESETS_PER_MESSAGE,
   QUESTION_PRESETS,
+  resolvePresetOverrides,
   sortPresetsChronologically,
   type PresetId,
+  type QuestionPreset,
 } from '../lib/presets';
-import type { GeminiModelInfo, SendMessageOptions, StudyMode } from '../types';
+import { evaluateAgentHealth, subscribeUsageRecords } from '../lib/usageLimits';
+import type {
+  LimitsSettings,
+  LocalUsageRecord,
+  RelayPresenceStatus,
+  SendMessageOptions,
+  StudyMode,
+  UnifiedAgentOption,
+} from '../types';
 
 export interface ChatComposerHandle {
   focus: () => void;
@@ -33,24 +44,29 @@ interface ChatComposerProps {
   isSending: boolean;
   usedPresetIds: ReadonlySet<string>;
   quotedText: string | null;
+  presets?: readonly QuestionPreset[];
+  presetDrawerBehavior?: 'auto_collapse' | 'keep_expanded';
+  defaultWebSearch?: boolean;
   modes: StudyMode[];
   activeMode: StudyMode;
-  availableModels: GeminiModelInfo[];
-  activeModel: string;
+  agentOptions: UnifiedAgentOption[];
+  activeAgentId: string;
+  limitsSettings?: LimitsSettings;
+  relayPresence?: RelayPresenceStatus;
   briefMode: boolean;
   onSelectMode: (modeId: string) => void;
-  onSelectModel: (modelId: string) => void;
+  onSelectAgent: (agentId: string) => void;
   onOpenModesManager: () => void;
+  onOpenPresetManager?: () => void;
   onToggleBriefMode: () => void;
   onClearQuote: () => void;
   onSubmit: (userText: string, useWebSearch: boolean, options?: SendMessageOptions) => void;
 }
 
 /**
- * Isolated chat composer + compact collapsible 22-preset chronological drawer
- * + independent mid-chat Mode picker, Model picker, Brief toggle, and Web Search toggle.
- * Owns its own textarea & preset selection state so typing never re-renders the
- * chat message list, Markdown/KaTeX/Mermaid/SVG output, or the PDF viewer.
+ * Isolated chat composer + customizable collapsible preset drawer
+ * + independent mid-chat Mode picker, Unified Agent/Model picker (with live quota dots & Relay presence),
+ * Brief toggle, and Web Search toggle.
  */
 export const ChatComposer = React.memo(
   React.forwardRef<ChatComposerHandle, ChatComposerProps>(
@@ -60,14 +76,20 @@ export const ChatComposer = React.memo(
         isSending,
         usedPresetIds,
         quotedText,
+        presets = QUESTION_PRESETS,
+        presetDrawerBehavior = 'auto_collapse',
+        defaultWebSearch = false,
         modes,
         activeMode,
-        availableModels,
-        activeModel,
+        agentOptions,
+        activeAgentId,
+        limitsSettings,
+        relayPresence = 'offline',
         briefMode,
         onSelectMode,
-        onSelectModel,
+        onSelectAgent,
         onOpenModesManager,
+        onOpenPresetManager,
         onToggleBriefMode,
         onClearQuote,
         onSubmit,
@@ -77,12 +99,27 @@ export const ChatComposer = React.memo(
       const [inputText, setInputText] = useState('');
       const [selectedPresets, setSelectedPresets] = useState<PresetId[]>([]);
       const [presetCapHint, setPresetCapHint] = useState(false);
-      const [useWebSearch, setUseWebSearch] = useState(false);
-      const [isPresetsExpanded, setIsPresetsExpanded] = useState(false);
+      const [useWebSearch, setUseWebSearch] = useState(defaultWebSearch);
+      const [isPresetsExpanded, setIsPresetsExpanded] = useState(
+        presetDrawerBehavior === 'keep_expanded'
+      );
       const [isModeMenuOpen, setIsModeMenuOpen] = useState(false);
+      const [isAgentMenuOpen, setIsAgentMenuOpen] = useState(false);
+      const [usageRecords, setUsageRecords] = useState<Record<string, LocalUsageRecord>>({});
+      const [nowTick, setNowTick] = useState(() => Date.now());
 
       const textareaRef = useRef<HTMLTextAreaElement | null>(null);
       const capTimerRef = useRef<number | null>(null);
+
+      useEffect(() => {
+        if (!limitsSettings?.showQuotaBadgesInPicker) return;
+        const unsub = subscribeUsageRecords(setUsageRecords);
+        const timer = window.setInterval(() => setNowTick(Date.now()), 2000);
+        return () => {
+          unsub();
+          window.clearInterval(timer);
+        };
+      }, [limitsSettings?.showQuotaBadgesInPicker]);
 
       useImperativeHandle(
         ref,
@@ -98,7 +135,6 @@ export const ChatComposer = React.memo(
         [inputText]
       );
 
-      // Auto-grow textarea cleanly while typing (stays slim single-row when empty)
       useEffect(() => {
         const el = textareaRef.current;
         if (!el) return;
@@ -113,6 +149,38 @@ export const ChatComposer = React.memo(
         };
       }, []);
 
+      const visiblePresets = useMemo(
+        () => presets.filter((p) => !p.hidden),
+        [presets]
+      );
+
+      const activeAgentObj = useMemo(
+        () =>
+          agentOptions.find((a) => a.agentId === activeAgentId) ??
+          agentOptions[0] ?? {
+            agentId: activeAgentId,
+            category: 'api' as const,
+            providerId: 'gemini-default',
+            providerLabel: 'Google Gemini',
+            modelId: 'gemini-2.5-flash',
+            displayName: 'Gemini 2.5 Flash',
+            supportsVision: true,
+            supportsWebSearch: true,
+          },
+        [agentOptions, activeAgentId]
+      );
+
+      const groupedAgents = useMemo(() => {
+        const groups = new Map<string, UnifiedAgentOption[]>();
+        for (const opt of agentOptions) {
+          const groupKey = opt.providerLabel;
+          const list = groups.get(groupKey);
+          if (list) list.push(opt);
+          else groups.set(groupKey, [opt]);
+        }
+        return Array.from(groups.entries());
+      }, [agentOptions]);
+
       const showCapNotice = () => {
         setPresetCapHint(true);
         if (capTimerRef.current) window.clearTimeout(capTimerRef.current);
@@ -126,7 +194,6 @@ export const ChatComposer = React.memo(
             setPresetCapHint(false);
             return prev.filter((id) => id !== presetId);
           }
-          // Toggling Auto deselects manual chips; tapping any manual chip deselects Auto
           if (presetId === 'auto_decide') {
             setPresetCapHint(false);
             return ['auto_decide'];
@@ -137,27 +204,36 @@ export const ChatComposer = React.memo(
             return withoutAuto;
           }
           setPresetCapHint(false);
-          return sortPresetsChronologically([...withoutAuto, presetId]);
+          return sortPresetsChronologically([...withoutAuto, presetId], presets);
         });
       };
 
       const dispatchSend = (overridePresets?: PresetId[]) => {
         const trimmed = inputText.trim();
-        const presetsToSend = sortPresetsChronologically(overridePresets ?? selectedPresets).slice(
-          0,
-          MAX_PRESETS_PER_MESSAGE
-        );
+        const presetsToSend = sortPresetsChronologically(
+          overridePresets ?? selectedPresets,
+          presets
+        ).slice(0, MAX_PRESETS_PER_MESSAGE);
         if ((!trimmed && presetsToSend.length === 0) || isSending) return;
+
+        // Resolve optional per-preset overrides (Agent, Brief, Web Search)
+        const overrides = resolvePresetOverrides(presetsToSend, presets);
+        const effectiveBrief = overrides.briefMode ?? briefMode;
+        const effectiveWebSearch = overrides.useWebSearch ?? useWebSearch;
+        const effectiveAgentId = overrides.agentId || activeAgentId;
 
         setInputText('');
         setSelectedPresets([]);
         setPresetCapHint(false);
-        setIsPresetsExpanded(false);
+        if (presetDrawerBehavior === 'auto_collapse') {
+          setIsPresetsExpanded(false);
+        }
 
-        onSubmit(trimmed, useWebSearch, {
+        onSubmit(trimmed, effectiveWebSearch, {
           ...(presetsToSend.length > 0 ? { presets: presetsToSend } : {}),
           ...(quotedText?.trim() ? { quotedText: quotedText.trim() } : {}),
-          briefMode,
+          briefMode: effectiveBrief,
+          agentId: effectiveAgentId,
         });
       };
 
@@ -172,12 +248,36 @@ export const ChatComposer = React.memo(
         }
       };
 
-      // Include current activeModel in the dropdown even if set via manualModelOverride
-      const modelOptions = availableModels.some((m) => m.id === activeModel)
-        ? availableModels
-        : [{ id: activeModel, displayName: activeModel }, ...availableModels];
+      const getHealthDot = (opt: UnifiedAgentOption) => {
+        if (opt.category === 'relay') {
+          const color =
+            relayPresence === 'online'
+              ? 'bg-emerald-500'
+              : relayPresence === 'busy'
+                ? 'bg-amber-500'
+                : 'bg-neutral-400';
+          return { dotClass: color, label: relayPresence };
+        }
+        if (opt.category !== 'api' || !limitsSettings?.showQuotaBadgesInPicker) return null;
+        const h = evaluateAgentHealth(
+          opt.providerId,
+          opt.modelId,
+          limitsSettings,
+          usageRecords,
+          nowTick
+        );
+        const dotClass =
+          h.status === 'red'
+            ? 'bg-red-500'
+            : h.status === 'amber'
+              ? 'bg-amber-500'
+              : 'bg-emerald-500';
+        return { dotClass, label: h.summaryText };
+      };
 
-      const renderPresetChip = (preset: (typeof QUESTION_PRESETS)[number]) => {
+      const activeHealth = getHealthDot(activeAgentObj);
+
+      const renderPresetChip = (preset: QuestionPreset) => {
         const isSelected = selectedPresets.includes(preset.id);
         const wasUsed = usedPresetIds.has(preset.id);
         const isAuto = Boolean(preset.isAuto);
@@ -225,9 +325,11 @@ export const ChatComposer = React.memo(
         );
       };
 
+      const isExpandedDrawer = isPresetsExpanded || presetDrawerBehavior === 'keep_expanded';
+
       return (
         <div className="shrink-0 border-t border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 pt-1.5 pb-2">
-          {/* Pinned Quote Chip (from selecting a part of Gemini's reply) */}
+          {/* Pinned Quote Chip */}
           {quotedText && (
             <div
               id="composer-quote-chip"
@@ -250,7 +352,7 @@ export const ChatComposer = React.memo(
             </div>
           )}
 
-          {/* Compact Collapsible 22-Preset Flat Chronological Drawer */}
+          {/* Compact Collapsible Customizable Preset Drawer */}
           <div id="preset-chips-bar" className="mb-1.5">
             {(selectedPresets.length > 0 || presetCapHint) && (
               <div className="mb-1 flex items-center justify-between gap-2 px-0.5 text-[10.5px]">
@@ -281,8 +383,7 @@ export const ChatComposer = React.memo(
               </div>
             )}
 
-            {hasMessages && !isPresetsExpanded ? (
-              /* Active thread: slim single-line drawer toggle + quick 1-tap Auto, Diagram & Summary figure */
+            {hasMessages && !isExpandedDrawer ? (
               <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
                 <button
                   type="button"
@@ -335,12 +436,23 @@ export const ChatComposer = React.memo(
                   <GitBranch className="h-2.5 w-2.5 shrink-0" />
                   <span>Summary figure</span>
                 </button>
+
+                {onOpenPresetManager && (
+                  <button
+                    type="button"
+                    onClick={onOpenPresetManager}
+                    title="Edit / customize presets"
+                    aria-label="Edit presets"
+                    className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full border border-[var(--border-subtle)] bg-[var(--bg-subtle)] text-[var(--text-muted)] hover:border-[var(--accent)] hover:text-[var(--accent)]"
+                  >
+                    <Pencil className="h-2.5 w-2.5" />
+                  </button>
+                )}
               </div>
-            ) : !hasMessages && !isPresetsExpanded ? (
-              /* Brand-new empty thread: single horizontally scrollable flat strip + All ▾ expander */
+            ) : !hasMessages && !isExpandedDrawer ? (
               <div className="flex items-center gap-1.5">
                 <div className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto pb-0.5">
-                  {QUESTION_PRESETS.slice(0, 7).map(renderPresetChip)}
+                  {visiblePresets.slice(0, 7).map(renderPresetChip)}
                 </div>
                 <button
                   type="button"
@@ -352,33 +464,57 @@ export const ChatComposer = React.memo(
                   <span>All</span>
                   <ChevronDown className="h-3 w-3" />
                 </button>
+                {onOpenPresetManager && (
+                  <button
+                    type="button"
+                    onClick={onOpenPresetManager}
+                    title="Edit / customize presets"
+                    aria-label="Edit presets"
+                    className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full border border-[var(--border-subtle)] bg-[var(--bg-subtle)] text-[var(--text-muted)] hover:border-[var(--accent)] hover:text-[var(--accent)]"
+                  >
+                    <Pencil className="h-2.5 w-2.5" />
+                  </button>
+                )}
               </div>
             ) : (
-              /* Expanded flat 22-preset list (strictly ungrouped 1 -> 22, identical across all Modes) */
               <div className="space-y-1">
                 <div className="flex items-center justify-between px-0.5">
                   <span className="text-[10px] font-semibold tracking-wide text-[var(--text-muted)] uppercase">
                     Presets (up to {MAX_PRESETS_PER_MESSAGE})
                   </span>
-                  <button
-                    type="button"
-                    id="presets-drawer-toggle"
-                    aria-expanded={true}
-                    onClick={() => setIsPresetsExpanded(false)}
-                    className="inline-flex items-center gap-0.5 text-[10.5px] font-medium text-[var(--text-secondary)] hover:text-[var(--accent)]"
-                  >
-                    <span>Hide</span>
-                    <ChevronUp className="h-3 w-3" />
-                  </button>
+                  <div className="flex items-center gap-2">
+                    {onOpenPresetManager && (
+                      <button
+                        type="button"
+                        onClick={onOpenPresetManager}
+                        className="inline-flex items-center gap-0.5 text-[10.5px] font-medium text-[var(--accent)] hover:underline"
+                      >
+                        <Pencil className="h-2.5 w-2.5" />
+                        <span>Edit presets</span>
+                      </button>
+                    )}
+                    {presetDrawerBehavior !== 'keep_expanded' && (
+                      <button
+                        type="button"
+                        id="presets-drawer-toggle"
+                        aria-expanded={true}
+                        onClick={() => setIsPresetsExpanded(false)}
+                        className="inline-flex items-center gap-0.5 text-[10.5px] font-medium text-[var(--text-secondary)] hover:text-[var(--accent)]"
+                      >
+                        <span>Hide</span>
+                        <ChevronUp className="h-3 w-3" />
+                      </button>
+                    )}
+                  </div>
                 </div>
                 <div className="max-h-36 overflow-y-auto pr-0.5">
-                  <div className="flex flex-wrap gap-1">{QUESTION_PRESETS.map(renderPresetChip)}</div>
+                  <div className="flex flex-wrap gap-1">{visiblePresets.map(renderPresetChip)}</div>
                 </div>
               </div>
             )}
           </div>
 
-          {/* Independent Mid-Chat Mode & Model Pickers */}
+          {/* Independent Mid-Chat Mode & Unified Agent/Model Pickers */}
           <div className="mb-1.5 flex items-center gap-1.5">
             {/* Independent Mode Picker */}
             <div className="relative min-w-0">
@@ -387,9 +523,12 @@ export const ChatComposer = React.memo(
                 id="chat-mode-picker-btn"
                 aria-haspopup="menu"
                 aria-expanded={isModeMenuOpen}
-                onClick={() => setIsModeMenuOpen((v) => !v)}
-                title={`Active Mode: ${activeMode.name} (switches Mode independently without changing Model)`}
-                className="inline-flex max-w-[165px] items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-2 py-1 text-[11px] font-medium text-[var(--text-primary)] transition-colors hover:border-[var(--accent)]"
+                onClick={() => {
+                  setIsModeMenuOpen((v) => !v);
+                  setIsAgentMenuOpen(false);
+                }}
+                title={`Active Mode: ${activeMode.name} (switches Mode independently without changing Agent)`}
+                className="inline-flex max-w-[155px] items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-2 py-1 text-[11px] font-medium text-[var(--text-primary)] transition-colors hover:border-[var(--accent)]"
               >
                 <Layers className="h-3 w-3 shrink-0 text-[var(--accent)]" />
                 <span data-active-mode-label="true" className="truncate">
@@ -412,7 +551,7 @@ export const ChatComposer = React.memo(
                     className="animate-popup-in absolute bottom-full left-0 z-50 mb-1.5 w-64 max-w-[calc(100vw-24px)] rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-1.5 shadow-xl"
                   >
                     <p className="px-2 py-1 text-[10px] font-semibold tracking-wide text-[var(--text-muted)] uppercase">
-                      Mode (per PDF · independent of Model)
+                      Mode (independent of Agent/Model)
                     </p>
                     <div className="max-h-56 space-y-0.5 overflow-y-auto">
                       {modes.map((m) => {
@@ -470,26 +609,105 @@ export const ChatComposer = React.memo(
               )}
             </div>
 
-            {/* Independent Model Picker */}
-            <label
-              className="relative flex min-w-0 flex-1 items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-2 py-1 text-[11px] text-[var(--text-secondary)] focus-within:border-[var(--accent)]"
-              title="Switch Gemini Model independently without changing Mode"
-            >
-              <Cpu className="h-3 w-3 shrink-0 opacity-75" />
-              <select
-                id="chat-model-select"
-                aria-label="Select Gemini model"
-                value={activeModel}
-                onChange={(e) => onSelectModel(e.target.value)}
-                className="min-w-0 flex-1 cursor-pointer truncate bg-transparent font-mono-code text-[11px] text-[var(--text-primary)] focus:outline-none"
+            {/* Unified Grouped Agent / Model Picker with Quota & Relay Health Dots */}
+            <div className="relative min-w-0 flex-1">
+              <button
+                type="button"
+                id="chat-agent-picker-btn"
+                aria-haspopup="menu"
+                aria-expanded={isAgentMenuOpen}
+                onClick={() => {
+                  setIsAgentMenuOpen((v) => !v);
+                  setIsModeMenuOpen(false);
+                }}
+                title={`Active Agent: ${activeAgentObj.providerLabel} · ${activeAgentObj.displayName}`}
+                className="flex w-full items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-2 py-1 text-left text-[11px] text-[var(--text-primary)] transition-colors hover:border-[var(--accent)]"
               >
-                {modelOptions.map((m) => (
-                  <option key={m.id} value={m.id}>
-                    {m.id}
-                  </option>
-                ))}
-              </select>
-            </label>
+                {activeHealth ? (
+                  <span
+                    className={`h-2 w-2 shrink-0 rounded-full ${activeHealth.dotClass}`}
+                    title={activeHealth.label}
+                  />
+                ) : (
+                  <Cpu className="h-3 w-3 shrink-0 opacity-75" />
+                )}
+                <span className="min-w-0 flex-1 truncate font-mono-code text-[11px]">
+                  {activeAgentObj.category === 'api'
+                    ? activeAgentObj.modelId
+                    : activeAgentObj.displayName}
+                </span>
+                <ChevronDown className="h-3 w-3 shrink-0 opacity-65" />
+              </button>
+
+              {isAgentMenuOpen && (
+                <>
+                  <div
+                    className="fixed inset-0 z-40"
+                    onClick={() => setIsAgentMenuOpen(false)}
+                    aria-hidden="true"
+                  />
+                  <div
+                    id="chat-agent-picker-menu"
+                    role="menu"
+                    aria-label="Select AI Agent or Model"
+                    className="animate-popup-in absolute right-0 bottom-full z-50 mb-1.5 w-72 max-w-[calc(100vw-24px)] rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-1.5 shadow-xl"
+                  >
+                    <div className="max-h-64 space-y-2 overflow-y-auto p-0.5">
+                      {groupedAgents.map(([groupLabel, opts]) => (
+                        <div key={groupLabel} className="space-y-0.5">
+                          <p className="px-2 py-0.5 text-[10px] font-semibold tracking-wide text-[var(--text-muted)] uppercase">
+                            {groupLabel}
+                          </p>
+                          {opts.map((opt) => {
+                            const selected = opt.agentId === activeAgentId;
+                            const h = getHealthDot(opt);
+                            return (
+                              <button
+                                key={opt.agentId}
+                                type="button"
+                                role="menuitemradio"
+                                aria-checked={selected}
+                                data-agent-option={opt.agentId}
+                                onClick={() => {
+                                  onSelectAgent(opt.agentId);
+                                  setIsAgentMenuOpen(false);
+                                }}
+                                className={`flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left text-xs transition-colors ${
+                                  selected
+                                    ? 'bg-[var(--accent-soft)] text-[var(--accent)]'
+                                    : 'text-[var(--text-primary)] hover:bg-[var(--bg-subtle)]'
+                                }`}
+                              >
+                                <span className="flex min-w-0 flex-1 items-center gap-1.5">
+                                  {h && (
+                                    <span
+                                      className={`h-2 w-2 shrink-0 rounded-full ${h.dotClass}`}
+                                      title={h.label}
+                                    />
+                                  )}
+                                  <span className="truncate font-mono-code text-[11px]">
+                                    {opt.category === 'api' ? opt.modelId : opt.displayName}
+                                  </span>
+                                </span>
+                                <span className="flex shrink-0 items-center gap-1 text-[9.5px] text-[var(--text-muted)]">
+                                  {h && h.label !== 'Ready' && (
+                                    <span className="max-w-[72px] truncate">{h.label}</span>
+                                  )}
+                                  {opt.supportsWebSearch && (
+                                    <Globe className="h-2.5 w-2.5 opacity-70" />
+                                  )}
+                                  {selected && <Check className="h-3 w-3 text-[var(--accent)]" />}
+                                </span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                </>
+              )}
+            </div>
           </div>
 
           {/* Compact Auto-Growing Input Box */}
@@ -506,16 +724,18 @@ export const ChatComposer = React.memo(
                   ? 'Ask about this quote, or pick presets above…'
                   : selectedPresets.length > 0
                     ? 'Add an optional custom question, or hit Send…'
-                    : hasMessages
-                      ? 'Ask a follow-up…'
-                      : 'Ask Gemini about this highlight…'
+                    : activeAgentObj.category === 'external'
+                      ? `Prepare prompt to copy for ${activeAgentObj.displayName}…`
+                      : hasMessages
+                        ? 'Ask a follow-up…'
+                        : 'Ask AI about this highlight…'
               }
               disabled={isSending}
               className="block max-h-[116px] w-full resize-none bg-transparent px-3 pt-1.5 pb-1 text-[13.5px] leading-snug text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none disabled:opacity-60"
             />
             <div className="flex items-center justify-between gap-1.5 px-2 pb-1.5">
               <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-                {/* Optional Web Search toggle (strictly OFF by default) */}
+                {/* Optional Web Search toggle with provider capability hint */}
                 <button
                   type="button"
                   id="web-nice-check-toggle"
@@ -523,19 +743,25 @@ export const ChatComposer = React.memo(
                   role="switch"
                   aria-checked={useWebSearch}
                   onClick={() => setUseWebSearch((v) => !v)}
-                  title="Optional Google Search grounding for live guideline/web verification (OFF by default to protect Free Tier quota)"
+                  title={
+                    activeAgentObj.supportsWebSearch
+                      ? 'Web Search grounding supported by this agent'
+                      : `Note: ${activeAgentObj.providerLabel} may not support native web search on ${activeAgentObj.modelId}`
+                  }
                   className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10.5px] font-medium transition-colors ${
                     useWebSearch
                       ? 'bg-[var(--accent)] text-white'
                       : 'bg-[var(--bg-surface)] text-[var(--text-secondary)] ring-1 ring-[var(--border-subtle)] hover:text-[var(--text-primary)]'
-                  }`}
+                  } ${!activeAgentObj.supportsWebSearch ? 'opacity-65' : ''}`}
                 >
                   <Globe className="h-3 w-3" />
                   <span>Web Search</span>
-                  <span className="text-[9.5px] opacity-80">{useWebSearch ? 'ON' : 'OFF'}</span>
+                  <span className="text-[9.5px] opacity-80">
+                    {!activeAgentObj.supportsWebSearch ? 'N/A' : useWebSearch ? 'ON' : 'OFF'}
+                  </span>
                 </button>
 
-                {/* Persistent Brief Modifier toggle (independent of Mode, Model, and Presets) */}
+                {/* Persistent Brief Modifier toggle */}
                 <button
                   type="button"
                   id="brief-mode-toggle"

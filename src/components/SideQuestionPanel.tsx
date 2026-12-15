@@ -1,0 +1,570 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  ArrowLeft,
+  ArrowUpRight,
+  Columns2,
+  Copy,
+  GripHorizontal,
+  Loader2,
+  MoreVertical,
+  PanelRight,
+  PictureInPicture2,
+  Quote,
+  Square,
+  Trash2,
+  X,
+} from 'lucide-react';
+import { detectTouchDevice } from '../lib/device';
+import type { QuestionPreset } from '../lib/presets';
+import { resolveCanonicalPresetId } from '../lib/presets';
+import type {
+  AppSettings,
+  ChatMessage,
+  HighlightThread,
+  RelayPresenceStatus,
+  SendMessageOptions,
+  SideQuestionLayoutPref,
+  SideQuestionThread,
+  StudyMode,
+  ThreadRequestState,
+  UnifiedAgentOption,
+} from '../types';
+import { ChatComposer, type ChatComposerHandle } from './ChatComposer';
+import { ChatMessageBubble } from './ChatMessageBubble';
+
+interface SideQuestionPanelProps {
+  sideQuestion: SideQuestionThread;
+  parentThread: HighlightThread;
+  layout: SideQuestionLayoutPref;
+  isSplitMode?: boolean;
+  canSplitDesktop?: boolean;
+  requestState: ThreadRequestState | null;
+  settings: AppSettings;
+  modes: StudyMode[];
+  activeMode: StudyMode;
+  presets: readonly QuestionPreset[];
+  agentOptions: UnifiedAgentOption[];
+  activeAgentId: string;
+  relayPresence: RelayPresenceStatus;
+  onToggleLayout: () => void;
+  onToggleSplit?: () => void;
+  onBackToMain: () => void;
+  onClose: () => void;
+  onJumpToParentQuote: () => void;
+  onSendMessage: (
+    sqId: string,
+    text: string,
+    useWebSearch: boolean,
+    options?: SendMessageOptions
+  ) => void;
+  onCancelRequest: (sqId: string) => void;
+  onDeleteMessage: (sqId: string, messageId: string) => void;
+  onDeleteSideQuestion: (sqId: string) => void;
+  onCopyOrMoveToMain: (sq: SideQuestionThread, move: boolean) => void;
+  onSelectMode: (modeId: string) => void;
+  onSelectAgent: (agentId: string) => void;
+  onOpenModesManager: () => void;
+  onOpenPresetManager: () => void;
+  onToggleBriefMode: () => void;
+}
+
+export const SideQuestionPanel: React.FC<SideQuestionPanelProps> = ({
+  sideQuestion,
+  parentThread,
+  layout,
+  isSplitMode = false,
+  canSplitDesktop = false,
+  requestState,
+  settings,
+  modes,
+  activeMode,
+  presets,
+  agentOptions,
+  activeAgentId,
+  relayPresence,
+  onToggleLayout,
+  onToggleSplit,
+  onBackToMain,
+  onClose,
+  onJumpToParentQuote,
+  onSendMessage,
+  onCancelRequest,
+  onDeleteMessage,
+  onDeleteSideQuestion,
+  onCopyOrMoveToMain,
+  onSelectMode,
+  onSelectAgent,
+  onOpenModesManager,
+  onOpenPresetManager,
+  onToggleBriefMode,
+}) => {
+  const [isMenuOpen, setIsMenuOpen] = useState(false);
+  const [isTouchDevice] = useState(() => detectTouchDevice());
+  const [floatingBounds, setFloatingBounds] = useState(() => ({
+    x: typeof window !== 'undefined' ? Math.max(24, window.innerWidth - 520) : 240,
+    y: 74,
+    width: 440,
+    height: typeof window !== 'undefined' ? Math.min(580, window.innerHeight - 110) : 540,
+  }));
+
+  const composerRef = useRef<ChatComposerHandle | null>(null);
+  const messagesEndRef = useRef<HTMLDivElement | null>(null);
+  const dragRef = useRef<{ startX: number; startY: number; origX: number; origY: number } | null>(
+    null
+  );
+  const resizeRef = useRef<{ startX: number; startY: number; origW: number; origH: number } | null>(
+    null
+  );
+
+  const isSending = requestState?.status === 'pending';
+  const streamingText = requestState?.streamingText || '';
+
+  const usedPresetIds = useMemo(() => {
+    const used = new Set<string>();
+    for (const m of sideQuestion.messages) {
+      if (m.role === 'user' && m.presets) {
+        for (const p of m.presets) used.add(resolveCanonicalPresetId(p) ?? p);
+      }
+    }
+    return used;
+  }, [sideQuestion.messages]);
+
+  useEffect(() => {
+    composerRef.current?.focus();
+  }, [sideQuestion.id]);
+
+  const handleDragStart = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (layout !== 'floating' || isTouchDevice) return;
+    if ((e.target as HTMLElement).closest('button')) return;
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // ignore
+    }
+    dragRef.current = {
+      startX: e.clientX,
+      startY: e.clientY,
+      origX: floatingBounds.x,
+      origY: floatingBounds.y,
+    };
+  };
+
+  const handleDragMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!dragRef.current) return;
+    const dx = e.clientX - dragRef.current.startX;
+    const dy = e.clientY - dragRef.current.startY;
+    setFloatingBounds((prev) => ({
+      ...prev,
+      x: Math.max(8, Math.min(window.innerWidth - prev.width - 8, dragRef.current!.origX + dx)),
+      y: Math.max(56, Math.min(window.innerHeight - 120, dragRef.current!.origY + dy)),
+    }));
+  };
+
+  const handleDragEnd = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!dragRef.current) return;
+    try {
+      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      }
+    } catch {
+      // ignore
+    }
+    dragRef.current = null;
+  };
+
+  const handleResizeStart = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (layout !== 'floating' || isTouchDevice) return;
+    e.stopPropagation();
+    e.preventDefault();
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // ignore
+    }
+    resizeRef.current = {
+      startX: e.clientX,
+      startY: e.clientY,
+      origW: floatingBounds.width,
+      origH: floatingBounds.height,
+    };
+  };
+
+  const handleResizeMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!resizeRef.current) return;
+    const dx = e.clientX - resizeRef.current.startX;
+    const dy = e.clientY - resizeRef.current.startY;
+    setFloatingBounds((prev) => ({
+      ...prev,
+      width: Math.max(340, Math.min(window.innerWidth - prev.x - 12, resizeRef.current!.origW + dx)),
+      height: Math.max(360, Math.min(window.innerHeight - prev.y - 12, resizeRef.current!.origH + dy)),
+    }));
+  };
+
+  const handleResizeEnd = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!resizeRef.current) return;
+    try {
+      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      }
+    } catch {
+      // ignore
+    }
+    resizeRef.current = null;
+  };
+
+  const prefs = settings.preferences;
+  const densityClass =
+    prefs.chatDensity === 'compact'
+      ? 'chat-density-compact'
+      : prefs.chatDensity === 'comfortable'
+        ? 'chat-density-comfortable'
+        : '';
+
+  const streamingPreviewMsg: ChatMessage | null =
+    isSending && streamingText
+      ? {
+          id: '__streaming_sq__',
+          role: 'model',
+          text: streamingText,
+          timestamp: requestState?.startedAt ?? 0,
+          model: requestState?.model,
+          providerLabel: requestState?.providerLabel,
+          modeName: requestState?.modeName,
+          briefMode: requestState?.briefMode,
+        }
+      : null;
+
+  const content = (
+    <div
+      data-side-question-panel={sideQuestion.id}
+      data-side-question-layout={layout}
+      className={`flex h-full flex-col overflow-hidden bg-[var(--bg-surface)] ${densityClass}`}
+    >
+      {/* Header */}
+      <div
+        onPointerDown={handleDragStart}
+        onPointerMove={handleDragMove}
+        onPointerUp={handleDragEnd}
+        onPointerCancel={handleDragEnd}
+        className={`flex shrink-0 items-center justify-between gap-1.5 border-b border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-3 py-2 select-none ${
+          layout === 'floating' && !isTouchDevice ? 'cursor-grab active:cursor-grabbing' : ''
+        }`}
+      >
+        <div className="flex min-w-0 items-center gap-1.5">
+          {layout === 'docked' && !isSplitMode ? (
+            <button
+              type="button"
+              id="side-question-back-btn"
+              onClick={onBackToMain}
+              className="inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-xs font-semibold text-[var(--accent)] hover:bg-[var(--accent-soft)]"
+            >
+              <ArrowLeft className="h-3.5 w-3.5" />
+              <span>Back to main thread</span>
+            </button>
+          ) : (
+            <>
+              {layout === 'floating' && !isTouchDevice && (
+                <GripHorizontal className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
+              )}
+              <span className="rounded-full bg-[var(--accent-soft)] px-2 py-0.5 text-[10px] font-semibold text-[var(--accent)]">
+                Side Question
+              </span>
+              <span className="truncate text-[11px] text-[var(--text-muted)]">
+                p.{parentThread.pageNumber}
+              </span>
+            </>
+          )}
+        </div>
+
+        <div className="flex shrink-0 items-center gap-0.5">
+          {layout === 'docked' && canSplitDesktop && onToggleSplit && (
+            <button
+              type="button"
+              onClick={onToggleSplit}
+              title={isSplitMode ? 'Full sidebar side-question view' : 'Side-by-side split view'}
+              className={`rounded-md p-1.5 transition-colors ${
+                isSplitMode
+                  ? 'bg-[var(--accent-soft)] text-[var(--accent)]'
+                  : 'text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)]'
+              }`}
+            >
+              <Columns2 className="h-3.5 w-3.5" />
+            </button>
+          )}
+
+          {/* 1-tap Dock to sidebar / Pop out window toggle */}
+          <button
+            type="button"
+            id="side-question-layout-toggle"
+            onClick={onToggleLayout}
+            title={layout === 'docked' ? 'Pop out floating window' : 'Dock to sidebar'}
+            className="inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-[10.5px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
+          >
+            {layout === 'docked' ? (
+              <>
+                <PictureInPicture2 className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">Pop out</span>
+              </>
+            ) : (
+              <>
+                <PanelRight className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">Dock</span>
+              </>
+            )}
+          </button>
+
+          {/* Menu: Move / Copy to main chat, Delete */}
+          <div className="relative">
+            <button
+              type="button"
+              onClick={() => setIsMenuOpen((v) => !v)}
+              aria-label="Side question actions"
+              className="rounded-md p-1.5 text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)]"
+            >
+              <MoreVertical className="h-3.5 w-3.5" />
+            </button>
+            {isMenuOpen && (
+              <>
+                <div className="fixed inset-0 z-40" onClick={() => setIsMenuOpen(false)} />
+                <div className="animate-popup-in absolute top-full right-0 z-50 mt-1 w-48 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-1 shadow-xl">
+                  <button
+                    type="button"
+                    disabled={sideQuestion.messages.length === 0}
+                    onClick={() => {
+                      setIsMenuOpen(false);
+                      onCopyOrMoveToMain(sideQuestion, false);
+                    }}
+                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs text-[var(--text-primary)] hover:bg-[var(--bg-subtle)] disabled:opacity-40"
+                  >
+                    <Copy className="h-3.5 w-3.5 text-[var(--accent)]" />
+                    Copy to main chat
+                  </button>
+                  <button
+                    type="button"
+                    disabled={sideQuestion.messages.length === 0}
+                    onClick={() => {
+                      setIsMenuOpen(false);
+                      onCopyOrMoveToMain(sideQuestion, true);
+                    }}
+                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs text-[var(--text-primary)] hover:bg-[var(--bg-subtle)] disabled:opacity-40"
+                  >
+                    <ArrowUpRight className="h-3.5 w-3.5 text-[var(--accent)]" />
+                    Move to main chat
+                  </button>
+                  <div className="my-1 border-t border-[var(--border-subtle)]" />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsMenuOpen(false);
+                      onDeleteSideQuestion(sideQuestion.id);
+                    }}
+                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs text-red-600 hover:bg-red-500/10 dark:text-red-400"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                    Delete side-question
+                  </button>
+                </div>
+              </>
+            )}
+          </div>
+
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close side-question"
+            className="rounded-md p-1.5 text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+      </div>
+
+      {/* Pinned Click-to-Jump Quote Header */}
+      <button
+        type="button"
+        data-side-question-pinned-quote="true"
+        onClick={onJumpToParentQuote}
+        title="Click to jump back to this exact segment in the main AI reply"
+        className="flex shrink-0 items-start gap-2 border-b border-[var(--border-subtle)] bg-[var(--accent-soft)]/60 px-3.5 py-2 text-left transition-colors hover:bg-[var(--accent-soft)]"
+      >
+        <Quote className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />
+        <div className="min-w-0 flex-1">
+          <p className="text-[10px] font-semibold tracking-wide text-[var(--accent)] uppercase">
+            Asking about AI excerpt · tap to jump to source
+          </p>
+          <p className="line-clamp-3 text-xs leading-snug italic text-[var(--text-primary)]">
+            “{sideQuestion.quotedText}”
+          </p>
+        </div>
+      </button>
+
+      {/* Messages Area */}
+      <div className="min-h-0 flex-1 overflow-y-auto px-3.5 py-3">
+        <div className="space-y-3">
+          {sideQuestion.messages.length === 0 && !streamingPreviewMsg ? (
+            <p className="py-2 text-xs leading-relaxed text-[var(--text-secondary)]">
+              Ask a quick tangent or clarification about this excerpt. It stays cleanly separated
+              from your main highlight thread and carries the parent AI reply + original PDF
+              highlight as scoped context.
+            </p>
+          ) : (
+            sideQuestion.messages.map((msg, idx) => {
+              let prevUser: ChatMessage | undefined;
+              if (msg.role === 'model') {
+                for (let j = idx - 1; j >= 0; j--) {
+                  if (sideQuestion.messages[j].role === 'user') {
+                    prevUser = sideQuestion.messages[j];
+                    break;
+                  }
+                }
+              }
+              return (
+                <ChatMessageBubble
+                  key={msg.id}
+                  msg={msg}
+                  previousUserMsg={prevUser}
+                  activeModel={requestState?.model || settings.selectedModel}
+                  theme={settings.theme}
+                  isSending={isSending}
+                  presets={presets}
+                  displayPrefs={prefs}
+                  onQuickSimpler={() =>
+                    onSendMessage(
+                      sideQuestion.id,
+                      'Re-explain this in simpler, plain English.',
+                      false,
+                      { presets: ['simplify'], briefMode: settings.briefMode }
+                    )
+                  }
+                  onRetryDiagram={() =>
+                    onSendMessage(
+                      sideQuestion.id,
+                      'Regenerate the visual diagram using clean valid Mermaid syntax.',
+                      false,
+                      { presets: ['diagram'] }
+                    )
+                  }
+                  onDeleteMessage={(msgId) => onDeleteMessage(sideQuestion.id, msgId)}
+                />
+              );
+            })
+          )}
+
+          {streamingPreviewMsg && (
+            <ChatMessageBubble
+              msg={streamingPreviewMsg}
+              activeModel={requestState?.model || settings.selectedModel}
+              theme={settings.theme}
+              isSending={true}
+              isStreaming={true}
+              presets={presets}
+              displayPrefs={prefs}
+              onQuickSimpler={() => {}}
+              onRetryDiagram={() => {}}
+              onDeleteMessage={() => {}}
+            />
+          )}
+
+          {isSending && (
+            <div className="flex items-center justify-between gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-3 py-2 text-xs text-[var(--text-secondary)]">
+              <span className="flex min-w-0 items-center gap-2">
+                <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[var(--accent)]" />
+                <span className="truncate">
+                  {requestState?.statusNotice || `Thinking with ${requestState?.model || 'AI'}…`}
+                </span>
+              </span>
+              <button
+                type="button"
+                onClick={() => onCancelRequest(sideQuestion.id)}
+                className="flex shrink-0 items-center gap-1 rounded px-2 py-0.5 text-[11px] font-medium hover:bg-black/5 dark:hover:bg-white/10"
+              >
+                <Square className="h-2.5 w-2.5 fill-current" />
+                Stop
+              </button>
+            </div>
+          )}
+
+          {requestState?.status === 'error' && (
+            <div className="rounded-lg border border-amber-300 bg-amber-50 p-2.5 text-xs text-amber-950 dark:border-amber-700 dark:bg-amber-950/50 dark:text-amber-100">
+              {requestState.errorMessage}
+            </div>
+          )}
+
+          <div ref={messagesEndRef} />
+        </div>
+      </div>
+
+      {/* Full-Parity Composer */}
+      <ChatComposer
+        ref={composerRef}
+        hasMessages={sideQuestion.messages.length > 0}
+        isSending={isSending}
+        usedPresetIds={usedPresetIds}
+        quotedText={null}
+        presets={presets}
+        presetDrawerBehavior={prefs.presetDrawerBehavior}
+        defaultWebSearch={prefs.defaultWebSearch}
+        modes={modes}
+        activeMode={activeMode}
+        agentOptions={agentOptions}
+        activeAgentId={activeAgentId}
+        limitsSettings={prefs.limits}
+        relayPresence={relayPresence}
+        briefMode={settings.briefMode}
+        onSelectMode={onSelectMode}
+        onSelectAgent={onSelectAgent}
+        onOpenModesManager={onOpenModesManager}
+        onOpenPresetManager={onOpenPresetManager}
+        onToggleBriefMode={onToggleBriefMode}
+        onClearQuote={() => {}}
+        onSubmit={(text, webSearch, opts) =>
+          onSendMessage(sideQuestion.id, text, webSearch, opts)
+        }
+      />
+    </div>
+  );
+
+  if (layout === 'docked') {
+    return content;
+  }
+
+  // Floating mode: responsive modal/sheet on touch/iPad; draggable & resizable window on desktop
+  if (isTouchDevice) {
+    return (
+      <div
+        className="fixed inset-0 z-[60] flex items-end justify-center bg-black/40 p-2 sm:items-center sm:p-6"
+        onClick={onClose}
+      >
+        <div
+          onClick={(e) => e.stopPropagation()}
+          className="animate-sheet-in flex h-[82dvh] w-full max-w-lg flex-col overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] shadow-2xl"
+        >
+          {content}
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div
+      style={{
+        left: `${floatingBounds.x}px`,
+        top: `${floatingBounds.y}px`,
+        width: `${floatingBounds.width}px`,
+        height: `${floatingBounds.height}px`,
+      }}
+      className="animate-popup-in fixed z-[60] flex flex-col overflow-hidden rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface)] shadow-2xl"
+    >
+      {content}
+      {/* Bottom-right resize handle */}
+      <div
+        onPointerDown={handleResizeStart}
+        onPointerMove={handleResizeMove}
+        onPointerUp={handleResizeEnd}
+        onPointerCancel={handleResizeEnd}
+        title="Drag to resize window"
+        className="absolute right-0 bottom-0 z-30 h-4 w-4 cursor-nwse-resize"
+      />
+    </div>
+  );
+};
