@@ -47,7 +47,6 @@ let config = { ...DEFAULT_CONFIG };
 let tokenHash = '';
 let realtimeClient = null;
 let presenceChannel = null;
-let jobsChannel = null;
 let wsConnected = false;
 let channelJoined = false;
 let isTearingDown = false;
@@ -172,7 +171,6 @@ async function disconnectRealtime() {
   const client = realtimeClient;
   realtimeClient = null;
   presenceChannel = null;
-  jobsChannel = null;
 
   if (client) {
     try {
@@ -215,24 +213,17 @@ async function connectRealtime() {
     client.setAuth(config.supabaseAnonKey);
     realtimeClient = client;
 
-    client.onOpen(() => {
+    client.onHeartbeat((hbStatus) => {
       if (realtimeClient !== client || isTearingDown) return;
-      wsConnected = true;
-      lastError = '';
-      void saveRuntimeStatus();
-    });
-
-    client.onClose(() => {
-      if (realtimeClient !== client || isTearingDown) return;
-      wsConnected = false;
-      channelJoined = false;
-      void saveRuntimeStatus();
-    });
-
-    client.onError((err) => {
-      if (realtimeClient !== client || isTearingDown) return;
-      lastError = err instanceof Error ? err.message : 'Supabase Realtime socket error';
-      void saveRuntimeStatus();
+      if (hbStatus === 'ok') {
+        wsConnected = true;
+      } else if (hbStatus === 'disconnected' || hbStatus === 'timeout') {
+        wsConnected = false;
+        channelJoined = false;
+        lastError = hbStatus === 'timeout' ? 'Realtime heartbeat timed out' : 'Realtime disconnected';
+        void saveRuntimeStatus();
+        scheduleReconnect();
+      }
     });
 
     // Refresh active model label from any open Gemini tab before announcing presence
@@ -257,13 +248,14 @@ async function connectRealtime() {
         wsConnected = true;
         channelJoined = true;
         lastError = '';
-        await pushPresenceTrack();
         await saveRuntimeStatus();
+        void pushPresenceTrack();
         // Catch any queued jobs created while offline/reconnecting
         void pollQueuedJobs();
         return;
       }
       if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
+        wsConnected = client.isConnected();
         channelJoined = false;
         lastError =
           (err && err.message) ||
@@ -273,6 +265,7 @@ async function connectRealtime() {
         return;
       }
       if (status === 'CLOSED') {
+        wsConnected = client.isConnected();
         channelJoined = false;
         await saveRuntimeStatus();
       }
@@ -286,7 +279,6 @@ async function connectRealtime() {
         presence: { enabled: false, key: '' },
       },
     });
-    jobsChannel = jChan;
 
     jChan.on(
       'postgres_changes',
@@ -576,24 +568,27 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
       await loadStoredConfig();
       const tab = await findGeminiTab();
       const activeModel = tab ? await refreshActiveGeminiModelLabel() : '';
-      const stored = await chrome.storage.local.get(['relayJobLog', 'relayRuntime']);
+      const stored = await chrome.storage.local.get(['relayJobLog']);
+      const liveStatus = !config.enabled
+        ? 'paused'
+        : !wsConnected || !channelJoined
+          ? 'offline'
+          : isBusy
+            ? 'busy'
+            : 'online';
       sendResponse({
         ok: true,
         config,
         hasGeminiTab: Boolean(tab),
         activeModel,
-        runtime: stored.relayRuntime || {
-          status: config.enabled
-            ? wsConnected && channelJoined
-              ? isBusy
-                ? 'busy'
-                : 'online'
-              : 'offline'
-            : 'paused',
+        runtime: {
+          status: liveStatus,
           wsConnected,
           channelJoined,
           isBusy,
+          activeModel: currentActiveModel,
           lastError,
+          updatedAt: Date.now(),
         },
         jobLog: stored.relayJobLog || [],
       });
@@ -619,7 +614,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
         selectors: config.selectors,
       });
       currentActiveModel = (res && res.activeModel) || '';
-      await pushPresenceTrack();
+      void pushPresenceTrack();
       await saveRuntimeStatus();
       sendResponse({
         ok: true,
