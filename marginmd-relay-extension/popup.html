@@ -22,12 +22,48 @@
       <section class="card toggle-row">
         <div>
           <div class="label-strong">Active Listening</div>
-          <div id="tab-status" class="muted">Checking Gemini tab…</div>
+          <div id="tab-status" class="muted">Checking bound Relay tab…</div>
         </div>
         <label class="switch">
           <input id="enabled-toggle" type="checkbox" />
           <span class="slider"></span>
         </label>
+      </section>
+
+      <!-- Dedicated Relay Tab & Chat Isolation -->
+      <section class="card form-card">
+        <div class="log-header" style="margin-bottom: 0">
+          <span class="label-strong">Dedicated Relay Tab</span>
+          <button id="unbind-tab-btn" type="button" class="btn-link">Unbind</button>
+        </div>
+        <div id="bound-tab-meta" class="muted">
+          Not bound — personal Gemini tabs are never touched.
+        </div>
+
+        <div class="btn-row">
+          <button id="open-bind-btn" type="button" class="btn-primary">
+            Open / Bind Relay Tab
+          </button>
+          <button id="bind-current-btn" type="button" class="btn-secondary">
+            Bind Current Tab
+          </button>
+        </div>
+
+        <div class="field">
+          <label for="chat-mode-select">Chat Isolation Mode</label>
+          <select id="chat-mode-select">
+            <option value="reuse">Reuse bound Relay chat (default)</option>
+            <option value="new_chat">New chat per job (inside bound tab)</option>
+          </select>
+        </div>
+
+        <div class="btn-row">
+          <button id="test-tab-btn" type="button" class="btn-secondary">Test Relay Tab</button>
+          <button id="test-scrape-btn" type="button" class="btn-secondary">
+            Test Scrape Last Reply
+          </button>
+        </div>
+        <pre id="scrape-preview" class="scrape-preview hidden"></pre>
       </section>
 
       <section class="card form-card">
@@ -61,14 +97,18 @@
 
         <div class="btn-row">
           <button id="save-btn" type="button" class="btn-primary">Save &amp; Connect</button>
-          <button id="test-tab-btn" type="button" class="btn-secondary">Test Gemini Tab</button>
         </div>
         <div id="feedback" class="feedback" aria-live="polite"></div>
       </section>
 
       <details class="card advanced-card">
-        <summary>Advanced: Model Labels &amp; CSS Selectors</summary>
+        <summary>Advanced: Timeout, Model Labels &amp; CSS Selectors</summary>
         <div class="adv-body">
+          <div class="field">
+            <label for="timeout-seconds">Job Timeout (30–300s, default 120s)</label>
+            <input id="timeout-seconds" type="number" min="30" max="300" value="120" />
+          </div>
+
           <div class="grid-3">
             <div class="field">
               <label for="label-fast">Fast Label</label>
@@ -114,7 +154,7 @@
           </div>
 
           <button id="reset-selectors-btn" type="button" class="btn-link">
-            Reset selectors &amp; labels to defaults
+            Reset selectors, labels &amp; timeout to defaults
           </button>
         </div>
       </details>

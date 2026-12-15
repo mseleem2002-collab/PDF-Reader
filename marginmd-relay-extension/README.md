@@ -24,14 +24,17 @@ This unpacked Manifest V3 extension pairs an active `https://gemini.google.com` 
    - Open the **MarginMD Relay** extension popup on your PC.
    - Enter your **Supabase Project URL** (`https://<ref>.supabase.co`), **Supabase Anon Key**, and the exact **Pairing Token**.
    - Toggle **Active Listening** ON and click **Save & Connect**.
-4. **Keep Gemini Web open:**
-   - Open [https://gemini.google.com](https://gemini.google.com) in a tab on your PC and sign in.
-   - Click **Test Gemini Tab** in the extension popup to verify the composer and active model label are detected.
+4. **Bind a Dedicated Relay Tab (keeps your personal Gemini chats untouched):**
+   - In the extension popup, click **Open / Bind Relay Tab** to open a dedicated `https://gemini.google.com/app` tab (or open a dedicated Gemini chat and click **Bind Current Tab**).
+   - The extension **never** injects into unbound personal Gemini tabs.
+   - Choose **Reuse bound Relay chat (default)** or **New chat per job (inside bound tab)**.
+   - Click **Test Relay Tab** and **Test Scrape Last Reply** to confirm composer detection and clean Markdown extraction.
    - MarginMD's Agent Picker and Settings will immediately show **`PC Relay: Online`**.
 
 ---
 
 ## Troubleshooting
 - **Status stays `Offline`:** Confirm Realtime is enabled on `public.bridge_jobs` in Supabase (`Database → Replication`) and that the Pairing Token matches MarginMD exactly (no leading/trailing spaces).
-- **`Composer not found` or `Timed out`:** Open **Advanced: Model Labels & CSS Selectors** in the popup to adjust selectors if Google updates Gemini's DOM, or refresh your `gemini.google.com` tab.
+- **`No dedicated Relay tab is bound/open`:** Click **Open / Bind Relay Tab** in the extension popup to open/re-open your dedicated Relay tab.
+- **`Composer not found` or `Timed out`:** Open **Advanced: Timeout, Model Labels & CSS Selectors** in the popup to raise timeout (default `120s`, up to `300s`) or adjust selectors if Google updates Gemini's DOM, then click **Test Scrape Last Reply**.
 - **Model switch didn't change model:** Update the `Fast` / `Thinking` / `Pro` text labels in **Advanced** to match the exact strings shown in Gemini's model picker menu, or use **`Tab Default`** in MarginMD.

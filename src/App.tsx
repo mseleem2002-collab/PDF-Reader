@@ -2656,6 +2656,22 @@ export function App() {
                 return { ...prev, [sqId]: { ...cur, statusNotice: notice || undefined } };
               });
             },
+            executePcRelay: async (compiledPrompt, relaySignal) => {
+              const r = await executePcRelayJob({
+                relaySettings: curSettings.preferences.pcRelay,
+                presenceStatus: relayPresenceRef.current,
+                prompt: compiledPrompt,
+                signal: relaySignal,
+                onStatusNotice: (msg) => {
+                  setSqRequestStates((prev) => {
+                    const cur = prev[sqId];
+                    if (!cur || cur.status !== 'pending') return prev;
+                    return { ...prev, [sqId]: { ...cur, statusNotice: msg } };
+                  });
+                },
+              });
+              return { text: r.text, resolvedModel: r.resolvedModel };
+            },
           });
 
           const latestSq = (await dbGetSideQuestion(sqId)) ?? updatedSq;

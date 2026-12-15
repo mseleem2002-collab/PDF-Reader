@@ -918,18 +918,18 @@ export const PreferencesHub: React.FC<PreferencesHubProps> = ({
 
                 <label className="space-y-1 text-xs">
                   <span className="block font-medium text-[var(--text-secondary)]">
-                    Job Timeout (seconds)
+                    PC Relay Job Timeout (30–300s, default 120s)
                   </span>
                   <input
                     type="number"
-                    min={20}
+                    min={30}
                     max={300}
                     value={prefs.pcRelay.timeoutSeconds}
                     onChange={(e) =>
                       updatePrefs({
                         pcRelay: {
                           ...prefs.pcRelay,
-                          timeoutSeconds: Math.max(20, Math.min(300, Number(e.target.value) || 90)),
+                          timeoutSeconds: Math.max(30, Math.min(300, Number(e.target.value) || 120)),
                         },
                       })
                     }

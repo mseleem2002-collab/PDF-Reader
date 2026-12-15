@@ -1,9 +1,14 @@
 /* MarginMD PC Gemini Web Relay — Content Script (https://gemini.google.com/*)
  *
- * Reads the active Gemini model label, optionally switches models with graceful
- * fallback to Tab Default, injects prompts into Gemini's composer, waits for
- * generation to complete, and extracts clean Markdown (preserving headings,
- * lists, bold/italic, code blocks, and Markdown tables).
+ * - Strictly snapshots existing response nodes before submitting so only the
+ *   newly generated answer is tracked (never scrapes older turns or thinking traces).
+ * - Prevents duplicate submissions per jobId via an in-memory Set.
+ * - Supports background-driven polling (SUBMIT_GEMINI_PROMPT + POLL_GEMINI_RESPONSE)
+ *   so background-tab timer throttling never stalls completion detection.
+ * - Uses layered completion signals: new response text, stop/streaming gone,
+ *   post-response action buttons (copy/thumbs/redo), and text stability fallback.
+ * - Serializes DOM cleanly to Markdown (headings, lists, bold/italic, code blocks,
+ *   and Markdown tables) and supports 1-click SCRAPE_LAST_REPLY testing.
  */
 
 (() => {
@@ -11,8 +16,39 @@
   window.__MARGINMD_RELAY_CONTENT_LOADED__ = true;
 
   const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  const submittedJobIds = new Set();
 
-  function queryFirst(selectorList) {
+  const RESPONSE_WRAPPER_FALLBACKS = [
+    'model-response',
+    '.response-container',
+    'article[data-turn="model"]',
+    '[data-message-author-role="model"]',
+    'message-content',
+  ];
+
+  const ANSWER_BODY_SELECTORS = [
+    '.markdown-main-panel',
+    'message-content .markdown',
+    '.markdown',
+    '.model-response-text',
+    'message-content',
+  ];
+
+  const ACTION_BUTTON_SELECTORS = [
+    'button[aria-label*="Copy"]',
+    'button[aria-label*="Good response"]',
+    'button[aria-label*="Bad response"]',
+    'button[aria-label*="Redo"]',
+    'button[aria-label*="Modify"]',
+    'button[aria-label*="Share"]',
+    'button[aria-label*="More"]',
+    'button[data-test-id*="copy"]',
+    'message-actions button',
+    '.response-footer button',
+    'copy-button button',
+  ].join(', ');
+
+  function queryFirst(selectorList, root = document) {
     if (!selectorList) return null;
     const parts = String(selectorList)
       .split(',')
@@ -20,7 +56,7 @@
       .filter(Boolean);
     for (const sel of parts) {
       try {
-        const el = document.querySelector(sel);
+        const el = root.querySelector(sel);
         if (el) return el;
       } catch {
         // Ignore invalid custom CSS selector
@@ -29,7 +65,7 @@
     return null;
   }
 
-  function queryAllCombined(selectorList) {
+  function queryAllCombined(selectorList, root = document) {
     if (!selectorList) return [];
     const parts = String(selectorList)
       .split(',')
@@ -37,13 +73,21 @@
       .filter(Boolean);
     for (const sel of parts) {
       try {
-        const found = Array.from(document.querySelectorAll(sel));
+        const found = Array.from(root.querySelectorAll(sel));
         if (found.length > 0) return found;
       } catch {
         // Ignore invalid custom CSS selector
       }
     }
     return [];
+  }
+
+  function isElementVisible(el) {
+    if (!el) return false;
+    const rect = el.getBoundingClientRect();
+    if (rect.width === 0 && rect.height === 0) return false;
+    const style = window.getComputedStyle(el);
+    return style.display !== 'none' && style.visibility !== 'hidden' && style.opacity !== '0';
   }
 
   function cleanModelLabel(raw) {
@@ -56,19 +100,93 @@
   }
 
   function readActiveModelLabel(selectors) {
-    const el = queryFirst(selectors.activeModelLabel);
+    const el = queryFirst(selectors && selectors.activeModelLabel);
     if (el) {
       const txt = cleanModelLabel(el.textContent || el.getAttribute('aria-label') || '');
       if (txt && txt !== 'Gemini Web') return txt;
     }
-    // Secondary fallback: look for top-left mode switcher text
     const fallbackBtn = document.querySelector(
-      'header button[aria-haspopup="menu"], bard-mode-switcher button'
+      'header button[aria-haspopup="menu"], bard-mode-switcher button, button[data-test-id="bard-mode-menu-button"]'
     );
     if (fallbackBtn) {
       return cleanModelLabel(fallbackBtn.textContent || '');
     }
     return 'Gemini Web';
+  }
+
+  function getResponseWrappers(selectors) {
+    // Prefer semantic turn wrappers so each model turn is counted once
+    for (const sel of RESPONSE_WRAPPER_FALLBACKS) {
+      try {
+        const els = Array.from(document.querySelectorAll(sel)).filter(
+          (el) => !el.closest('model-thoughts') && !el.closest('.thoughts-container')
+        );
+        if (els.length > 0) return els;
+      } catch {
+        // Ignore selector error
+      }
+    }
+    // Fallback to user's custom responseContainer selector
+    if (selectors && selectors.responseContainer) {
+      return queryAllCombined(selectors.responseContainer).filter(
+        (el) => !el.closest('model-thoughts') && !el.closest('.thoughts-container')
+      );
+    }
+    return [];
+  }
+
+  function resolveAnswerBodyElement(wrapper, selectors) {
+    if (!wrapper) return null;
+    // Try custom selector inside wrapper first
+    if (selectors && selectors.responseContainer) {
+      const innerCustom = queryAllCombined(selectors.responseContainer, wrapper).filter(
+        (el) => !el.closest('model-thoughts') && !el.closest('.thoughts-container')
+      );
+      if (innerCustom.length > 0) return innerCustom[innerCustom.length - 1];
+    }
+    // Try known Gemini answer body containers inside the turn wrapper
+    for (const sel of ANSWER_BODY_SELECTORS) {
+      try {
+        const matches = Array.from(wrapper.querySelectorAll(sel)).filter(
+          (el) => !el.closest('model-thoughts') && !el.closest('.thoughts-container')
+        );
+        if (matches.length > 0) {
+          // Pick the match with the longest non-thought text
+          matches.sort((a, b) => (b.textContent || '').trim().length - (a.textContent || '').trim().length);
+          return matches[0];
+        }
+      } catch {
+        // Ignore
+      }
+    }
+    return wrapper;
+  }
+
+  function hasPostResponseActions(wrapper) {
+    if (!wrapper) return false;
+    try {
+      const candidates = Array.from(wrapper.querySelectorAll(ACTION_BUTTON_SELECTORS));
+      if (candidates.some((btn) => isElementVisible(btn))) return true;
+      // Some Gemini layouts place message-actions as the immediate sibling of message-content
+      const parent = wrapper.parentElement;
+      if (parent) {
+        const siblingBtns = Array.from(parent.querySelectorAll(ACTION_BUTTON_SELECTORS));
+        if (siblingBtns.some((btn) => isElementVisible(btn))) return true;
+      }
+    } catch {
+      // Ignore
+    }
+    return false;
+  }
+
+  function isGenerating(selectors) {
+    const stopBtn = queryFirst(selectors && selectors.stopButton);
+    if (stopBtn && isElementVisible(stopBtn)) return true;
+    const streamingEl = document.querySelector(
+      '[data-is-streaming="true"], .response-streaming, mat-progress-bar[mode="indeterminate"], .stop-icon'
+    );
+    if (streamingEl && isElementVisible(streamingEl)) return true;
+    return false;
   }
 
   async function maybeSwitchModel(requestedModel, selectors, modelLabels) {
@@ -84,9 +202,8 @@
       return current;
     }
 
-    const pickerBtn = queryFirst(selectors.modelPickerButton);
+    const pickerBtn = queryFirst(selectors && selectors.modelPickerButton);
     if (!pickerBtn) {
-      // Graceful fallback to Tab Default if selector changed
       return current;
     }
 
@@ -94,7 +211,7 @@
       pickerBtn.click();
       await sleep(450);
 
-      const items = queryAllCombined(selectors.modelOptionItem);
+      const items = queryAllCombined(selectors && selectors.modelOptionItem);
       const match = items.find((item) => {
         const t = (item.textContent || '').toLowerCase();
         return t.includes(desiredLabel.toLowerCase());
@@ -106,11 +223,10 @@
         return readActiveModelLabel(selectors);
       }
 
-      // Close menu gracefully without failing the job
       document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
       await sleep(150);
     } catch {
-      // Fallback to active tab model
+      // Graceful fallback to active tab model
     }
     return readActiveModelLabel(selectors);
   }
@@ -128,7 +244,6 @@
       return;
     }
 
-    // ContentEditable / Quill rich-textarea
     composer.innerHTML = '';
     const lines = String(promptText).split('\n');
     for (const line of lines) {
@@ -152,24 +267,6 @@
     composer.dispatchEvent(new Event('change', { bubbles: true }));
   }
 
-  function isElementVisible(el) {
-    if (!el) return false;
-    const rect = el.getBoundingClientRect();
-    if (rect.width === 0 && rect.height === 0) return false;
-    const style = window.getComputedStyle(el);
-    return style.display !== 'none' && style.visibility !== 'hidden' && style.opacity !== '0';
-  }
-
-  function isGenerating(selectors) {
-    const stopBtn = queryFirst(selectors.stopButton);
-    if (stopBtn && isElementVisible(stopBtn)) return true;
-    const streamingEl = document.querySelector(
-      '[data-is-streaming="true"], .response-streaming, mat-progress-bar'
-    );
-    if (streamingEl && isElementVisible(streamingEl)) return true;
-    return false;
-  }
-
   // ---- Clean DOM-to-Markdown Serializer ----
   function escapeTableCell(text) {
     return text
@@ -181,12 +278,31 @@
   function shouldSkipNode(el) {
     if (el.nodeType !== Node.ELEMENT_NODE) return false;
     const tag = el.tagName.toLowerCase();
-    if (['button', 'svg', 'style', 'script', 'mat-icon'].includes(tag)) return true;
+    if (
+      [
+        'button',
+        'svg',
+        'style',
+        'script',
+        'mat-icon',
+        'model-thoughts',
+        'message-actions',
+        'copy-button',
+        'tts-control',
+      ].includes(tag)
+    ) {
+      return true;
+    }
     if (el.getAttribute('aria-hidden') === 'true') return true;
     if (
       el.classList.contains('code-block-decoration') ||
       el.classList.contains('buttons') ||
-      el.classList.contains('header-formatted')
+      el.classList.contains('header-formatted') ||
+      el.classList.contains('thoughts-container') ||
+      el.classList.contains('thought-content') ||
+      el.classList.contains('response-footer') ||
+      el.classList.contains('table-footer') ||
+      el.classList.contains('export-sheets-button')
     ) {
       return true;
     }
@@ -331,6 +447,7 @@
   }
 
   function extractResponseMarkdown(containerEl) {
+    if (!containerEl) return '';
     const raw = serializeNode(containerEl, {});
     return raw
       .replace(/[ \t]+\n/g, '\n')
@@ -338,30 +455,53 @@
       .trim();
   }
 
-  async function executeGeminiJob({ prompt, requestedModel, selectors, modelLabels, timeoutMs }) {
-    const composer = queryFirst(selectors.composer);
+  function quickHash(str) {
+    let h = 2166136261;
+    for (let i = 0; i < str.length; i++) {
+      h ^= str.charCodeAt(i);
+      h = Math.imul(h, 16777619);
+    }
+    return `${str.length}:${(h >>> 0).toString(16)}`;
+  }
+
+  async function submitGeminiPrompt({ jobId, prompt, requestedModel, selectors, modelLabels }) {
+    if (jobId && submittedJobIds.has(jobId)) {
+      return {
+        ok: true,
+        duplicateSkipped: true,
+        resolvedModel: readActiveModelLabel(selectors),
+      };
+    }
+
+    const composer = queryFirst(selectors && selectors.composer);
     if (!composer) {
       return {
         ok: false,
         error:
-          'Gemini prompt composer not found. Open an active Gemini chat or update CSS selectors in the extension popup.',
+          'Gemini prompt composer not found in the bound Relay tab. Open a Gemini chat or update CSS selectors in Advanced.',
       };
     }
 
     const resolvedModel = await maybeSwitchModel(requestedModel, selectors, modelLabels);
 
-    const beforeResponses = queryAllCombined(selectors.responseContainer);
-    const initialCount = beforeResponses.length;
-    const prevLastText =
-      initialCount > 0 ? (beforeResponses[initialCount - 1].textContent || '').trim() : '';
+    // Strictly snapshot & tag all pre-existing model response nodes before sending
+    const existingWrappers = getResponseWrappers(selectors);
+    for (const el of existingWrappers) {
+      el.setAttribute('data-mmd-seen', '1');
+    }
+    const initialCount = existingWrappers.length;
+    const prevLastBody =
+      initialCount > 0 ? resolveAnswerBodyElement(existingWrappers[initialCount - 1], selectors) : null;
+    const prevLastText = prevLastBody ? extractResponseMarkdown(prevLastBody) : '';
+
+    if (jobId) submittedJobIds.add(jobId);
 
     injectPromptIntoComposer(composer, prompt);
     await sleep(300);
 
-    // Trigger Send button (or Enter fallback)
     let sent = false;
-    for (let attempt = 0; attempt < 8; attempt++) {
-      const sendBtn = queryFirst(selectors.sendButton);
+    for (let attempt = 0; attempt < 10; attempt++) {
+      const sendBtn = queryFirst(selectors && selectors.sendButton);
       if (sendBtn && !sendBtn.disabled && sendBtn.getAttribute('aria-disabled') !== 'true') {
         sendBtn.click();
         sent = true;
@@ -382,52 +522,86 @@
       );
     }
 
-    const deadline = Date.now() + (timeoutMs || 110_000);
-    let targetEl = null;
-    let lastSnapshot = '';
-    let stableSince = 0;
+    return {
+      ok: true,
+      resolvedModel,
+      initialCount,
+      prevLastTextHash: quickHash(prevLastText),
+      submittedAt: Date.now(),
+    };
+  }
 
-    // Wait for a new response container or updated final container
-    while (Date.now() < deadline) {
-      await sleep(350);
-      const currentList = queryAllCombined(selectors.responseContainer);
-      if (currentList.length > initialCount) {
-        targetEl = currentList[currentList.length - 1];
-      } else if (currentList.length > 0 && initialCount > 0) {
-        const candidate = currentList[currentList.length - 1];
-        const txt = (candidate.textContent || '').trim();
-        if (txt && txt !== prevLastText) {
-          targetEl = candidate;
-        }
-      }
-
-      if (!targetEl) continue;
-
-      const generating = isGenerating(selectors);
-      const snapshot = (targetEl.innerHTML || '').trim();
-      const plainLen = (targetEl.textContent || '').trim().length;
-
-      if (snapshot !== lastSnapshot) {
-        lastSnapshot = snapshot;
-        stableSince = Date.now();
-      }
-
-      if (!generating && plainLen > 0 && stableSince > 0 && Date.now() - stableSince >= 1800) {
-        const markdown = extractResponseMarkdown(targetEl);
-        if (markdown) {
-          return {
-            ok: true,
-            markdown,
-            resolvedModel: readActiveModelLabel(selectors) || resolvedModel,
-          };
-        }
+  function pollGeminiResponse({ selectors, initialCount, prevLastTextHash, includeMarkdown }) {
+    const wrappers = getResponseWrappers(selectors);
+    // Prefer newly inserted response elements that weren't tagged before submit
+    let targetWrapper = wrappers.findLast((el) => el.getAttribute('data-mmd-seen') !== '1') || null;
+    if (!targetWrapper && wrappers.length > (initialCount || 0)) {
+      targetWrapper = wrappers[wrappers.length - 1];
+    }
+    if (!targetWrapper && wrappers.length > 0 && prevLastTextHash) {
+      const last = wrappers[wrappers.length - 1];
+      const body = resolveAnswerBodyElement(last, selectors);
+      const md = extractResponseMarkdown(body);
+      if (md && quickHash(md) !== prevLastTextHash) {
+        targetWrapper = last;
       }
     }
 
-    // If timed out but we already captured partial text, return clean timeout error
+    const generating = isGenerating(selectors);
+    if (!targetWrapper) {
+      return {
+        ok: true,
+        hasNewResponse: false,
+        textLength: 0,
+        snapshotHash: '0:0',
+        isGenerating: generating,
+        hasActionButtons: false,
+        resolvedModel: readActiveModelLabel(selectors),
+      };
+    }
+
+    const bodyEl = resolveAnswerBodyElement(targetWrapper, selectors);
+    const md = extractResponseMarkdown(bodyEl);
+    const textLength = md.length;
+    const hasActions = hasPostResponseActions(targetWrapper);
+
     return {
-      ok: false,
-      error: 'Timed out waiting for Gemini Web to finish generating.',
+      ok: true,
+      hasNewResponse: true,
+      textLength,
+      snapshotHash: quickHash(md),
+      isGenerating: generating,
+      hasActionButtons: hasActions,
+      resolvedModel: readActiveModelLabel(selectors),
+      markdown: includeMarkdown ? md : undefined,
+    };
+  }
+
+  function scrapeLastReply(selectors) {
+    const wrappers = getResponseWrappers(selectors);
+    if (wrappers.length === 0) {
+      return {
+        ok: false,
+        error: 'No Gemini replies found on this page yet.',
+      };
+    }
+    const lastWrapper = wrappers[wrappers.length - 1];
+    const bodyEl = resolveAnswerBodyElement(lastWrapper, selectors);
+    const markdown = extractResponseMarkdown(bodyEl);
+    if (!markdown) {
+      return {
+        ok: false,
+        error: 'Found response element, but extracted Markdown was empty.',
+      };
+    }
+    return {
+      ok: true,
+      markdown,
+      charCount: markdown.length,
+      responseCount: wrappers.length,
+      hasActionButtons: hasPostResponseActions(lastWrapper),
+      isGenerating: isGenerating(selectors),
+      resolvedModel: readActiveModelLabel(selectors),
     };
   }
 
@@ -445,20 +619,45 @@
         ok: true,
         activeModel: readActiveModelLabel(selectors),
         composerFound: Boolean(queryFirst(selectors.composer)),
+        responseCount: getResponseWrappers(selectors).length,
       });
       return false;
     }
 
-    if (msg.type === 'EXECUTE_GEMINI_JOB') {
-      void executeGeminiJob(msg)
+    if (msg.type === 'SUBMIT_GEMINI_PROMPT') {
+      void submitGeminiPrompt(msg)
         .then((res) => sendResponse(res))
         .catch((err) =>
           sendResponse({
             ok: false,
-            error: err instanceof Error ? err.message : 'Content script error',
+            error: err instanceof Error ? err.message : 'Prompt submission error',
           })
         );
       return true;
+    }
+
+    if (msg.type === 'POLL_GEMINI_RESPONSE') {
+      try {
+        sendResponse(pollGeminiResponse(msg));
+      } catch (err) {
+        sendResponse({
+          ok: false,
+          error: err instanceof Error ? err.message : 'Poll error',
+        });
+      }
+      return false;
+    }
+
+    if (msg.type === 'SCRAPE_LAST_REPLY') {
+      try {
+        sendResponse(scrapeLastReply(msg.selectors || {}));
+      } catch (err) {
+        sendResponse({
+          ok: false,
+          error: err instanceof Error ? err.message : 'Scrape error',
+        });
+      }
+      return false;
     }
 
     return false;

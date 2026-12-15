@@ -1299,7 +1299,10 @@ export async function dispatchAiPipeline(
     resolved: NonNullable<ReturnType<typeof resolveProviderAndLabel>>,
     timeoutSec: number
   ): Promise<SingleCallResult> => {
-    const tCtrl = createTimeoutController(signal, Math.max(5, timeoutSec) * 1000);
+    const effectiveTimeoutSec = resolved.isRelay
+      ? Math.max(30, Math.min(300, prefs.pcRelay.timeoutSeconds || 120))
+      : Math.max(5, timeoutSec);
+    const tCtrl = createTimeoutController(signal, effectiveTimeoutSec * 1000);
     try {
       if (resolved.isRelay) {
         if (!executePcRelay) {
@@ -1334,7 +1337,7 @@ export async function dispatchAiPipeline(
       }
       if (tCtrl.didTimeout()) {
         throw new AiPipelineError(
-          `Request timed out after ${timeoutSec}s (${resolved.label}).`,
+          `Request timed out after ${effectiveTimeoutSec}s (${resolved.label}).`,
           'timeout'
         );
       }
@@ -1351,9 +1354,9 @@ export async function dispatchAiPipeline(
     }
   };
 
-  // Primary attempt + configurable short jittered retries
+  // Primary attempt + configurable short jittered retries (never auto-retry PC Relay to prevent duplicate Gemini Web submissions)
   let lastError: AiPipelineError | null = null;
-  const maxRetries = disableFallback ? 0 : fallback.primaryRetries;
+  const maxRetries = disableFallback || primaryResolved.isRelay ? 0 : fallback.primaryRetries;
 
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
     try {

@@ -264,7 +264,7 @@ export function getDefaultPcRelaySettings(): PcRelaySettings {
     enabled: false,
     pairingToken: '',
     defaultModelChoice: 'tab_default',
-    timeoutSeconds: 90,
+    timeoutSeconds: 120,
     queueMode: 'sequential',
     pruneRetentionHours: 48,
     wrapper: getDefaultPromptWrapper(),

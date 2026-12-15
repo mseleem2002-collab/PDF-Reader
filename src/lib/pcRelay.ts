@@ -214,7 +214,7 @@ export async function executePcRelayJob(params: {
     let timeoutTimer: number | null = null;
 
     try {
-      onStatusNotice?.('PC Relay: Queuing job for Gemini Web…');
+      onStatusNotice?.('PC Relay: Queued for PC…');
       const { data: inserted, error: insertErr } = await supabase
         .from('bridge_jobs')
         .insert({
@@ -237,6 +237,9 @@ export async function executePcRelayJob(params: {
       const row = inserted as BridgeJobRecord;
       jobId = row.id;
       onJobId?.(jobId);
+      onStatusNotice?.('PC Relay: Queued → Waiting for PC…');
+
+      const effectiveTimeoutSec = Math.max(30, Math.min(300, relaySettings.timeoutSeconds || 120));
 
       const cancelRemoteJob = () => {
         if (!jobId) return;
@@ -264,8 +267,12 @@ export async function executePcRelayJob(params: {
           };
 
           const handleRowUpdate = (updated: BridgeJobRecord) => {
+            if (updated.status === 'queued') {
+              onStatusNotice?.('PC Relay: Queued → Waiting for PC…');
+              return;
+            }
             if (updated.status === 'running') {
-              onStatusNotice?.('PC Relay: Gemini Web is generating response…');
+              onStatusNotice?.('PC Relay: Running on PC (Gemini Web)…');
               return;
             }
             if (updated.status === 'completed') {
@@ -313,12 +320,12 @@ export async function executePcRelayJob(params: {
             finish(() =>
               reject(
                 new AiPipelineError(
-                  `PC Relay timed out after ${relaySettings.timeoutSeconds}s.`,
+                  `PC Relay timed out after ${effectiveTimeoutSec}s.`,
                   'timeout'
                 )
               )
             );
-          }, Math.max(15, relaySettings.timeoutSeconds) * 1000);
+          }, effectiveTimeoutSec * 1000);
 
           // Realtime listener for immediate transitions
           jobChannel = supabase
@@ -339,7 +346,7 @@ export async function executePcRelayJob(params: {
             )
             .subscribe();
 
-          // Lightweight backup poll every 5s in case mobile browser suspends websocket briefly
+          // Lightweight backup poll every 2.5s in case mobile browser suspends websocket briefly
           pollTimer = window.setInterval(() => {
             void supabase
               .from('bridge_jobs')
@@ -349,7 +356,7 @@ export async function executePcRelayJob(params: {
               .then(({ data }) => {
                 if (data) handleRowUpdate(data as BridgeJobRecord);
               });
-          }, 5000);
+          }, 2500);
         }
       );
     } finally {
