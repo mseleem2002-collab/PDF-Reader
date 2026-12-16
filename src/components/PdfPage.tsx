@@ -295,8 +295,6 @@ const HighlightOverlaysLayer: React.FC<HighlightOverlaysLayerProps> = React.memo
     const isEdgePin = badgePrefs.badgePlacement === 'edge_pin' || isZoomedBeyondViewport;
     const badgeHeightPx = badgePrefs.badgeSize === 'standard' ? 24 : 20;
     const badgeAnchorX = isEdgePin ? displayWidth - 6 : displayWidth + 6;
-    const contrast = badgePrefs.borderContrast || 1;
-    const activeRingStrokeWidth = Number((1.5 * Math.min(1.4, Math.max(0.75, contrast))).toFixed(2));
     const isSmartDark = pdfReadingFilter === 'smart_dark';
     const blendMode: React.CSSProperties['mixBlendMode'] = isSmartDark ? 'screen' : 'multiply';
 
@@ -343,15 +341,22 @@ const HighlightOverlaysLayer: React.FC<HighlightOverlaysLayerProps> = React.memo
               })}
             </defs>
 
-            {/* 1. Group-composited highlight fill layers (zero seam stacking, zero muddy nested overlap) */}
+            {/* Group-composited highlight fill layers (zero seam stacking, zero muddy nested overlap, no per-rect borders) */}
             {preparedTextHighlights.map((item) => {
               const { thread, depth, color, mergedRects, maskId } = item;
               const isActive = thread.id === activeThreadId;
               const isHovered = thread.id === hoveredThreadId;
+              const isPulsing = thread.id === pulsingThreadId;
               const isOverlapping = overlappingIds.has(thread.id);
               const isPending = pendingThreadIds.has(thread.id);
+              const activeOpacity = Math.min(
+                0.42,
+                Number((color.groupOpacity + 0.13).toFixed(2))
+              );
               const groupOpacity =
-                isActive || isHovered ? color.activeGroupOpacity : color.groupOpacity;
+                isActive || isHovered || isPulsing
+                  ? Math.max(color.groupOpacity, activeOpacity)
+                  : color.groupOpacity;
               const cornerRadius = depth >= 1 ? 2.5 : 2;
 
               return (
@@ -360,12 +365,17 @@ const HighlightOverlaysLayer: React.FC<HighlightOverlaysLayerProps> = React.memo
                   data-thread-id={thread.id}
                   data-highlight-depth={depth}
                   data-highlight-color={color.name}
+                  data-active={isActive ? 'true' : undefined}
                   data-overlapping={isOverlapping ? 'true' : undefined}
                   data-masked={maskId ? 'true' : undefined}
                   data-pending={isPending ? 'true' : undefined}
                   opacity={groupOpacity}
                   mask={maskId ? `url(#${maskId})` : undefined}
-                  className={isPending ? 'animate-highlight-pulse' : undefined}
+                  className={
+                    isPending
+                      ? 'animate-highlight-pulse transition-opacity duration-150'
+                      : 'transition-opacity duration-150'
+                  }
                   style={{ mixBlendMode: blendMode }}
                 >
                   {mergedRects.map((r, idx) => (
@@ -378,41 +388,6 @@ const HighlightOverlaysLayer: React.FC<HighlightOverlaysLayerProps> = React.memo
                       rx={cornerRadius}
                       ry={cornerRadius}
                       fill={color.solidFill}
-                    />
-                  ))}
-                </g>
-              );
-            })}
-
-            {/* 2. Active / hovered / pulsing focus rings (no permanent bottom underlines) */}
-            {preparedTextHighlights.map((item) => {
-              const { thread, depth, color, mergedRects, maskId } = item;
-              const isActive = thread.id === activeThreadId;
-              const isHovered = thread.id === hoveredThreadId;
-              const isPulsing = thread.id === pulsingThreadId;
-              if (!isActive && !isHovered && !isPulsing) return null;
-
-              return (
-                <g
-                  key={`ring-${thread.id}`}
-                  data-thread-ring={thread.id}
-                  data-highlight-depth={depth}
-                >
-                  {mergedRects.map((r, idx) => (
-                    <rect
-                      key={`${thread.id}-ring-${idx}`}
-                      x={r.x * displayWidth}
-                      y={r.y * displayHeight}
-                      width={Math.max(1, r.width * displayWidth)}
-                      height={Math.max(1, r.height * displayHeight)}
-                      rx={depth >= 1 ? 2.5 : 2}
-                      ry={depth >= 1 ? 2.5 : 2}
-                      fill="none"
-                      stroke={color.accent}
-                      strokeWidth={isPulsing ? 2.5 : activeRingStrokeWidth}
-                      strokeOpacity={isPulsing ? 1 : 0.85}
-                      mask={maskId ? `url(#${maskId})` : undefined}
-                      className={isPulsing ? 'animate-pdf-svg-pulse' : undefined}
                     />
                   ))}
                 </g>
