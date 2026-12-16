@@ -9,7 +9,6 @@ import {
   pointHitsThread,
   rectsIntersect,
   sortOverlappingThreadsForSwitcher,
-  subtractUnderlineIntervals,
   threadsOverlap,
   type HighlightHierarchyNode,
 } from '../lib/hierarchy';
@@ -210,7 +209,6 @@ interface PreparedSvgHighlight {
  * - Merges overlapping/adjacent same-line rects before rendering.
  * - Computes SVG `<mask>` punch-outs on parent/lower highlights for any overlapping child/higher
  *   highlights so nested colors never blend into mud.
- * - Adds crisp subtle 1.5px bottom underlines per highlight line with parent/child interval subtraction.
  * - Strict `pointer-events: none` on highlight shapes so native selection & innermost-child tap hit-testing
  *   work accurately without interference.
  */
@@ -298,8 +296,7 @@ const HighlightOverlaysLayer: React.FC<HighlightOverlaysLayerProps> = React.memo
     const badgeHeightPx = badgePrefs.badgeSize === 'standard' ? 24 : 20;
     const badgeAnchorX = isEdgePin ? displayWidth - 6 : displayWidth + 6;
     const contrast = badgePrefs.borderContrast || 1;
-    const underlineStrokeWidth = Number((1.5 * Math.min(1.4, Math.max(0.75, contrast))).toFixed(2));
-    const activeUnderlineStrokeWidth = Number(Math.max(2, underlineStrokeWidth + 0.5).toFixed(2));
+    const activeRingStrokeWidth = Number((1.5 * Math.min(1.4, Math.max(0.75, contrast))).toFixed(2));
     const isSmartDark = pdfReadingFilter === 'smart_dark';
     const blendMode: React.CSSProperties['mixBlendMode'] = isSmartDark ? 'screen' : 'multiply';
 
@@ -387,57 +384,37 @@ const HighlightOverlaysLayer: React.FC<HighlightOverlaysLayerProps> = React.memo
               );
             })}
 
-            {/* 2. Crisp subtle bottom underlines per highlight line (non-overlapping parent/child boundaries) */}
+            {/* 2. Active / hovered / pulsing focus rings (no permanent bottom underlines) */}
             {preparedTextHighlights.map((item) => {
-              const { thread, depth, color, mergedRects, punchOutRects } = item;
+              const { thread, depth, color, mergedRects, maskId } = item;
               const isActive = thread.id === activeThreadId;
               const isHovered = thread.id === hoveredThreadId;
               const isPulsing = thread.id === pulsingThreadId;
-              const strokeW =
-                isActive || isHovered ? activeUnderlineStrokeWidth : underlineStrokeWidth;
-              const strokeOp = isActive || isHovered ? 0.95 : depth >= 1 ? 0.85 : 0.65;
+              if (!isActive && !isHovered && !isPulsing) return null;
 
               return (
                 <g
-                  key={`ul-${thread.id}`}
-                  data-thread-underline={thread.id}
+                  key={`ring-${thread.id}`}
+                  data-thread-ring={thread.id}
                   data-highlight-depth={depth}
                 >
-                  {mergedRects.map((r, idx) => {
-                    const y = (r.y + r.height) * displayHeight + 1.25;
-                    const segments = subtractUnderlineIntervals(r, punchOutRects);
-                    return segments.map((seg, sIdx) => (
-                      <line
-                        key={`${thread.id}-ul-${idx}-${sIdx}`}
-                        x1={seg.x1 * displayWidth}
-                        y1={y}
-                        x2={seg.x2 * displayWidth}
-                        y2={y}
-                        stroke={color.accent}
-                        strokeWidth={strokeW}
-                        strokeOpacity={strokeOp}
-                        strokeLinecap="round"
-                      />
-                    ));
-                  })}
-                  {(isActive || isHovered || isPulsing) &&
-                    mergedRects.map((r, idx) => (
-                      <rect
-                        key={`${thread.id}-ring-${idx}`}
-                        x={r.x * displayWidth}
-                        y={r.y * displayHeight}
-                        width={Math.max(1, r.width * displayWidth)}
-                        height={Math.max(1, r.height * displayHeight)}
-                        rx={depth >= 1 ? 2.5 : 2}
-                        ry={depth >= 1 ? 2.5 : 2}
-                        fill="none"
-                        stroke={color.accent}
-                        strokeWidth={isPulsing ? 2.5 : 1.5}
-                        strokeOpacity={isPulsing ? 1 : 0.85}
-                        mask={item.maskId ? `url(#${item.maskId})` : undefined}
-                        className={isPulsing ? 'animate-pdf-svg-pulse' : undefined}
-                      />
-                    ))}
+                  {mergedRects.map((r, idx) => (
+                    <rect
+                      key={`${thread.id}-ring-${idx}`}
+                      x={r.x * displayWidth}
+                      y={r.y * displayHeight}
+                      width={Math.max(1, r.width * displayWidth)}
+                      height={Math.max(1, r.height * displayHeight)}
+                      rx={depth >= 1 ? 2.5 : 2}
+                      ry={depth >= 1 ? 2.5 : 2}
+                      fill="none"
+                      stroke={color.accent}
+                      strokeWidth={isPulsing ? 2.5 : activeRingStrokeWidth}
+                      strokeOpacity={isPulsing ? 1 : 0.85}
+                      mask={maskId ? `url(#${maskId})` : undefined}
+                      className={isPulsing ? 'animate-pdf-svg-pulse' : undefined}
+                    />
+                  ))}
                 </g>
               );
             })}

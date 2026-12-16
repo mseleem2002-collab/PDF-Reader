@@ -497,7 +497,7 @@ export function buildSidebarHierarchyList(
 
 /**
  * Merges overlapping or adjacent normalized rectangles on the same visual line before SVG rendering.
- * Keeps horizontal seams clean and ensures one continuous subtle bottom underline per visual line.
+ * Keeps horizontal seams clean across fragmented PDF text runs.
  */
 export function mergeSameLineRects(rects: readonly NormalizedRect[]): NormalizedRect[] {
   const valid = rects.filter((r) => r.width > 1e-5 && r.height > 1e-5);
@@ -565,52 +565,5 @@ export function mergeSameLineRects(rects: readonly NormalizedRect[]): Normalized
   }
 
   return merged.sort((a, b) => (Math.abs(a.y - b.y) > 0.002 ? a.y - b.y : a.x - b.x));
-}
-
-/**
- * Subtracts horizontal X-intervals covered by higher-layer (child/overlapping) highlight rects
- * from a parent highlight line's bottom underline so parent and child underlines never clash.
- */
-export function subtractUnderlineIntervals(
-  lineRect: NormalizedRect,
-  higherRects: readonly NormalizedRect[]
-): Array<{ x1: number; x2: number }> {
-  let intervals: Array<{ x1: number; x2: number }> = [
-    { x1: lineRect.x, x2: lineRect.x + lineRect.width },
-  ];
-  if (higherRects.length === 0) return intervals;
-
-  const lineTop = lineRect.y;
-  const lineBottom = lineRect.y + lineRect.height;
-
-  for (const hr of higherRects) {
-    // Only subtract if higher rect substantially occupies this same visual line (>=40% vertical overlap)
-    const hrTop = hr.y;
-    const hrBottom = hr.y + hr.height;
-    const overlapY = Math.min(lineBottom, hrBottom) - Math.max(lineTop, hrTop);
-    const minH = Math.min(lineRect.height, hr.height);
-    if (minH <= 0 || overlapY < minH * 0.4) continue;
-
-    const cutStart = hr.x;
-    const cutEnd = hr.x + hr.width;
-    const next: Array<{ x1: number; x2: number }> = [];
-
-    for (const seg of intervals) {
-      if (cutEnd <= seg.x1 || cutStart >= seg.x2) {
-        next.push(seg);
-      } else {
-        if (cutStart > seg.x1 + 0.001) {
-          next.push({ x1: seg.x1, x2: cutStart });
-        }
-        if (cutEnd < seg.x2 - 0.001) {
-          next.push({ x1: cutEnd, x2: seg.x2 });
-        }
-      }
-    }
-    intervals = next;
-    if (intervals.length === 0) break;
-  }
-
-  return intervals;
 }
 
