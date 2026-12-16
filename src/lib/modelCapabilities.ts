@@ -370,7 +370,7 @@ export function formatCompactModelName(modelId: string, relayModel?: NativeRelay
   if (lower === 'gemini-4-neon') return 'Neon';
   if (lower === 'gemini-4-carbon') return 'Carbon';
   if (lower === 'gemini-3.8-flash') return '3.8 Flash';
-  if (lower === 'gemini-3.6-flash-lite') return '3.6 Flash-Lite';
+  if (lower === 'gemini-3.5-flash-lite') return '3.5 Flash-Lite';
   if (lower === 'gemini-3.6-flash') return '3.6 Flash';
   if (lower === 'gemini-2.5-flash') return '2.5 Flash';
   if (lower === 'gemini-2.5-flash-lite') return '2.5 Flash-Lite';
@@ -464,8 +464,8 @@ export function getDefaultFailoverChainEntries(): FailoverChainEntry[] {
       label: 'Gemini 3.6 Flash / Flash-Lite (Free API)',
       enabled: true,
       slotKind: 'gemini_free',
-      agentId: 'api:gemini-default:gemini-3.6-flash-lite',
-      modelId: 'gemini-3.6-flash-lite',
+      agentId: 'api:gemini-default:gemini-3.5-flash-lite',
+      modelId: 'gemini-3.5-flash-lite',
       isFreeTier: true,
     },
     {

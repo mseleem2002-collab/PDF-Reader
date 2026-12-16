@@ -433,6 +433,10 @@ export async function recordApiCallOutcome(params: {
       const waitSec = retrySec && retrySec > 0 ? Math.min(300, retrySec) : 60;
       cooldownUntil = Math.max(cooldownUntil, now + waitSec * 1000);
     }
+  } else if (params.errorStatus === 404) {
+    // Missing / unsupported / restricted model endpoint: park it for 10 minutes so failover skips it
+    cooldownKind = 'overload';
+    cooldownUntil = Math.max(cooldownUntil, now + 600_000);
   } else if (params.errorStatus === 503 || params.errorStatus === 529) {
     cooldownKind = 'overload';
     const retrySec = parsedHeaders?.retryAfterSec;

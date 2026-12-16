@@ -1,8 +1,6 @@
 import React, { useState } from 'react';
 import { FailoverEntriesEditor } from './FailoverEntriesEditor';
 import {
-  ArrowDown,
-  ArrowUp,
   CheckCircle2,
   Eye,
   EyeOff,
@@ -392,32 +390,6 @@ export const FallbackChainEditor: React.FC<FallbackChainEditorProps> = ({
   agentOptions,
   onChange,
 }) => {
-  const [selectedToAdd, setSelectedToAdd] = useState('');
-
-  const eligibleOptions = agentOptions.filter(
-    (o) => o.category === 'api' || o.category === 'relay'
-  );
-  const labelForAgent = (agentId: string) => {
-    const found = eligibleOptions.find((o) => o.agentId === agentId);
-    return found ? `${found.providerLabel} · ${found.displayName}` : agentId;
-  };
-
-  const addToChain = () => {
-    const target = selectedToAdd || eligibleOptions.find((o) => !fallback.chain.includes(o.agentId))?.agentId;
-    if (!target || fallback.chain.includes(target)) return;
-    onChange({ ...fallback, chain: [...fallback.chain, target] });
-    setSelectedToAdd('');
-  };
-
-  const moveItem = (idx: number, delta: -1 | 1) => {
-    const nextIdx = idx + delta;
-    if (nextIdx < 0 || nextIdx >= fallback.chain.length) return;
-    const copy = [...fallback.chain];
-    const [item] = copy.splice(idx, 1);
-    copy.splice(nextIdx, 0, item);
-    onChange({ ...fallback, chain: copy });
-  };
-
   return (
     <div className="space-y-3">
       <label className="flex items-center justify-between rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-3 py-2">
@@ -439,90 +411,6 @@ export const FallbackChainEditor: React.FC<FallbackChainEditorProps> = ({
       </label>
 
       <FailoverEntriesEditor fallback={fallback} agentOptions={agentOptions} onChange={onChange} />
-
-      {/* Ordered Chain */}
-      <div className="space-y-1.5">
-        <p className="text-[11px] font-semibold text-[var(--text-secondary)]">
-          Ordered Fallback Agents (skips active primary &amp; text-only models during Vision OCR)
-        </p>
-        {fallback.chain.length === 0 ? (
-          <p className="rounded-lg border border-dashed border-[var(--border-subtle)] px-3 py-2 text-[11px] text-[var(--text-muted)]">
-            No fallback agents added yet. Add one or more backup models below.
-          </p>
-        ) : (
-          <div className="space-y-1">
-            {fallback.chain.map((agentId, idx) => (
-              <div
-                key={agentId}
-                className="flex items-center justify-between gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-2.5 py-1.5 text-xs"
-              >
-                <span className="min-w-0 flex-1 truncate">
-                  <span className="mr-1.5 font-mono-code text-[10px] text-[var(--text-muted)]">
-                    #{idx + 1}
-                  </span>
-                  <span className="font-medium text-[var(--text-primary)]">
-                    {labelForAgent(agentId)}
-                  </span>
-                </span>
-                <div className="flex shrink-0 items-center gap-1">
-                  <button
-                    type="button"
-                    disabled={idx === 0}
-                    onClick={() => moveItem(idx, -1)}
-                    className="rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-1 text-[var(--text-secondary)] disabled:opacity-30"
-                  >
-                    <ArrowUp className="h-3 w-3" />
-                  </button>
-                  <button
-                    type="button"
-                    disabled={idx === fallback.chain.length - 1}
-                    onClick={() => moveItem(idx, 1)}
-                    className="rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-1 text-[var(--text-secondary)] disabled:opacity-30"
-                  >
-                    <ArrowDown className="h-3 w-3" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      onChange({
-                        ...fallback,
-                        chain: fallback.chain.filter((id) => id !== agentId),
-                      })
-                    }
-                    className="rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-1 text-[var(--text-muted)] hover:text-red-600"
-                  >
-                    <Trash2 className="h-3 w-3" />
-                  </button>
-                </div>
-              </div>
-            ))}
-          </div>
-        )}
-
-        <div className="flex items-center gap-1.5">
-          <select
-            value={selectedToAdd}
-            onChange={(e) => setSelectedToAdd(e.target.value)}
-            className="min-w-0 flex-1 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-subtle)] px-2.5 py-1.5 text-xs text-[var(--text-primary)]"
-          >
-            <option value="">Choose agent to add to fallback chain…</option>
-            {eligibleOptions
-              .filter((o) => !fallback.chain.includes(o.agentId))
-              .map((o) => (
-                <option key={o.agentId} value={o.agentId}>
-                  {o.providerLabel} · {o.displayName}
-                </option>
-              ))}
-          </select>
-          <button
-            type="button"
-            onClick={addToChain}
-            className="rounded-lg bg-[#0f766e] px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-[#0d645d]"
-          >
-            Add
-          </button>
-        </div>
-      </div>
 
       {/* Triggers */}
       <div className="space-y-1.5">

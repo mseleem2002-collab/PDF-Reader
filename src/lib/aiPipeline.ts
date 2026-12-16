@@ -1413,6 +1413,8 @@ function shouldTriggerFailover(
     return true;
   }
   if (err.code === 'relay_offline' && triggers.relay_offline) return true;
+  // Missing / unsupported / restricted model endpoint: always eligible (model is put on cooldown)
+  if (err.status === 404 || err.code === 'not_found') return true;
   if (err.status === 503 && triggers.http_503) return true;
   if ((err.status === 429 || err.code === 'rate_limit') && triggers.http_429) return true;
   if (err.status === 529 && triggers.http_529) return true;
@@ -1707,7 +1709,7 @@ export async function runAiQuestionTriage(params: {
     provider = prefs.providers.find(
       (p) => p.kind === 'gemini' && p.enabled && Boolean(p.apiKey.trim())
     );
-    modelId = 'gemini-3.6-flash-lite';
+    modelId = 'gemini-3.5-flash-lite';
   }
   if (!provider) {
     provider = prefs.providers.find(
@@ -1834,6 +1836,8 @@ export interface DispatchPipelineParams {
   signal?: AbortSignal;
   onTokenDelta?: (fullTextSoFar: string) => void;
   onStatusNotice?: (notice: string | null) => void;
+  /** Fires with the agent actually being executed (primary first, then each failover hop) */
+  onActiveAgent?: (agentId: string) => void;
   /** Optional executor injected by PC Relay module so fallback chain can invoke PC Relay cleanly */
   executePcRelay?: (
     prompt: string,
@@ -1889,6 +1893,7 @@ export async function dispatchAiPipeline(
     signal,
     onTokenDelta,
     onStatusNotice,
+    onActiveAgent,
     executePcRelay,
   } = params;
 
@@ -2095,6 +2100,7 @@ export async function dispatchAiPipeline(
           onStatusNotice?.(`Primary busy — retrying (${attempt}/${maxRetries})…`);
           await sleepWithAbort(retryWaitMs, signal);
         }
+        onActiveAgent?.(primaryResolved.agentId);
         const res = await runSingleAttempt(primaryResolved, fallback.timeoutSeconds, false);
         onStatusNotice?.(null);
         return { ...res, fallbackTriggered: false };
@@ -2157,6 +2163,7 @@ export async function dispatchAiPipeline(
         `${primaryResolved.shortLabel} (${primaryReason}) → Trying ${candidate.shortLabel}…`
       );
       try {
+        onActiveAgent?.(candidate.agentId);
         const res = await runSingleAttempt(candidate, fallback.timeoutSeconds, true);
         onStatusNotice?.(null);
         const completedTrail: FailoverTrailStep[] = [
@@ -2209,7 +2216,9 @@ export async function runVisionOcrRequest(params: {
   const candidates = [
     prefs.visionAgentId,
     prefs.activeAgentId,
-    ...(prefs.fallback.enabled ? prefs.fallback.chain : []),
+    ...(prefs.fallback.enabled
+      ? (prefs.fallback.entries ?? []).filter((e) => e.enabled && e.agentId).map((e) => e.agentId)
+      : []),
   ].filter(Boolean);
 
   const tried = new Set<string>();

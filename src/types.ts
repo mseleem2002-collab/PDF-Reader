@@ -766,6 +766,15 @@ export interface SendMessageOptions {
   contextMaxCharsOverride?: number;
 }
 
+/** Agent + thinking level actually recruited for the latest turn (router pick or failover hop). */
+export interface LiveRunInfo {
+  activeRunningAgentId: string;
+  activeRunningThinking: string;
+  /** Chat-bar picks at send time; the live value is dropped once the user changes them. */
+  pickAgentId: string;
+  pickThinking: string;
+}
+
 export interface ThreadRequestState {
   threadId: string;
   pdfFingerprint: string;

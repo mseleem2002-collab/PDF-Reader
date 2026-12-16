@@ -224,6 +224,7 @@ import type {
   ThinkingSelection,
   ThreadContextSnapshot,
   ThreadRequestState,
+  LiveRunInfo,
   TopicSource,
   UpgradeLadderRung,
 } from './types';
@@ -393,6 +394,8 @@ export function App() {
   }, [paletteVersionKey]);
 
   const [requestStates, setRequestStates] = useState<Record<string, ThreadRequestState>>({});
+  // Live agent/thinking actually executing (router pick or Auto-Failover hop) per thread
+  const [liveRunByThread, setLiveRunByThread] = useState<Record<string, LiveRunInfo>>({});
   const [unreadThreadIds, setUnreadThreadIds] = useState<Set<string>>(() => new Set());
   const [isPendingPopoverOpen, setIsPendingPopoverOpen] = useState(false);
 
@@ -2527,6 +2530,24 @@ export function App() {
             baselineAvailable,
           });
           resolvedEffectiveAgentId = routePlan.effectiveAgentId;
+          const livePickAgentId = requestedAgentId;
+          const livePickThinking = chatBarThinkingVal;
+          const publishLiveRun = (agentId: string) => {
+            const isRelayLive = parseAgentId(agentId)?.category === 'relay';
+            const thinking: string = isRelayLive
+              ? String(routePlan.requestedRelayThinking ?? 'auto')
+              : String(routePlan.directThinkingLevel);
+            setLiveRunByThread((prev) => ({
+              ...prev,
+              [threadId]: {
+                activeRunningAgentId: agentId,
+                activeRunningThinking: thinking,
+                pickAgentId: livePickAgentId,
+                pickThinking: String(livePickThinking),
+              },
+            }));
+          };
+          publishLiveRun(routePlan.effectiveAgentId);
 
           const result = await dispatchAiPipeline({
             settings: curSettings,
@@ -2551,6 +2572,7 @@ export function App() {
             skipAgentIds: options?.skipAgentIds,
             signal: controller.signal,
             onTokenDelta,
+            onActiveAgent: publishLiveRun,
             onStatusNotice: (notice) => {
               setRequestStates((prev) => {
                 const cur = prev[threadId];
@@ -4059,6 +4081,7 @@ export function App() {
       activeMode={activeMode}
       presets={presets}
       agentOptions={agentOptions}
+      liveRun={liveRunByThread[activeThread.id] ?? null}
       relayPresence={relayPresence}
       sideQuestions={activeSideQuestions}
       sideQuestionRequestStates={sqRequestStates}

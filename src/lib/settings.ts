@@ -51,8 +51,8 @@ export const DEFAULT_MODELS: GeminiModelInfo[] = [
     supportsWebSearch: true,
   },
   {
-    id: 'gemini-3.6-flash-lite',
-    displayName: 'Gemini 3.6 Flash-Lite',
+    id: 'gemini-3.5-flash-lite',
+    displayName: 'Gemini 3.5 Flash-Lite',
     description: 'Ultra-lightweight model with generous free-tier throughput.',
     supportsVision: true,
     supportsWebSearch: false,
@@ -611,12 +611,26 @@ function normalizeBridgeRetentionHours(raw: unknown): BridgeJobRetentionHours {
   return 168;
 }
 
+/** Rewrites retired/invalid Gemini model IDs inside any serialized settings blob. */
+export function sanitizeLegacyGeminiIds(text: string): string {
+  return text
+    .replace(/gemini-3\.6-flash-lite/g, 'gemini-3.5-flash-lite')
+    .replace(/gemini-3\.7-flash(-lite)?/g, 'gemini-3.8-flash')
+    .replace(/gemini-3\.5-flash(?!-lite)/g, 'gemini-3.6-flash')
+    .replace(/gemini-4-argon/g, 'gemini-4-carbon');
+}
+
 export function mergePreferencesWithDefaults(
-  raw: Partial<PreferencesConfig> | undefined,
+  rawInput: Partial<PreferencesConfig> | undefined,
   legacyApiKey: string,
-  legacyModel: string,
+  legacyModelInput: string,
   legacyModels: GeminiModelInfo[]
 ): PreferencesConfig {
+  const legacyModel = sanitizeLegacyGeminiIds(legacyModelInput);
+  const raw: Partial<PreferencesConfig> | undefined =
+    rawInput && typeof rawInput === 'object'
+      ? (JSON.parse(sanitizeLegacyGeminiIds(JSON.stringify(rawInput))) as Partial<PreferencesConfig>)
+      : rawInput;
   const def = getDefaultPreferences(legacyApiKey, legacyModel, legacyModels);
   if (!raw || typeof raw !== 'object') return def;
 
@@ -865,7 +879,7 @@ export function loadSettings(): AppSettings {
   try {
     const raw = localStorage.getItem(SETTINGS_STORAGE_KEY);
     if (!raw) return defaults;
-    const parsed = JSON.parse(raw) as Partial<AppSettings>;
+    const parsed = JSON.parse(sanitizeLegacyGeminiIds(raw)) as Partial<AppSettings>;
     const validAutoSend =
       typeof parsed.autoSendOnNewHighlight === 'string' && parsed.autoSendOnNewHighlight.trim()
         ? parsed.autoSendOnNewHighlight.trim()

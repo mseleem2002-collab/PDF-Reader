@@ -26,11 +26,14 @@ import {
 import {
   agentSupportsXhigh,
   formatThinkingLabel,
+  resolveSmartRoutePlan,
   normalizeNativeRelayModel,
   normalizeNativeRelayThinking,
 } from '../lib/smartRouter';
 import { evaluateAgentHealth, subscribeUsageRecords } from '../lib/usageLimits';
 import type {
+  LiveRunInfo,
+  SmartRouterSettings,
   LimitsSettings,
   LocalUsageRecord,
   NativeRelayModel,
@@ -61,6 +64,9 @@ interface ChatComposerProps {
   activeMode: StudyMode;
   agentOptions: UnifiedAgentOption[];
   activeAgentId: string;
+  /** Agent/thinking actually recruited for the latest/current turn (router pick or failover hop) */
+  liveRun?: LiveRunInfo | null;
+  smartRouter?: SmartRouterSettings;
   activeRelayModel?: NativeRelayModel;
   activeRelayThinking?: NativeRelayThinking;
   relayOverrideMode?: RelayOverrideMode;
@@ -100,6 +106,8 @@ export const ChatComposer = React.memo(
         activeMode,
         agentOptions,
         activeAgentId,
+        liveRun = null,
+        smartRouter,
         activeRelayModel = 'gemini_auto',
         activeRelayThinking = 'low',
         relayOverrideMode = 'chat_bar',
@@ -332,7 +340,52 @@ export const ChatComposer = React.memo(
         return { dotClass, label: h.summaryText };
       };
 
-      const activeHealth = getHealthDot(activeAgentObj);
+      // Live-synced display agent + thinking: live recruited run > resolved preview > manual pick
+      const previewPlan = useMemo(() => {
+        if (!smartRouter) return null;
+        const ov = resolvePresetOverrides(selectedPresets, presets);
+        const isRelay = activeAgentObj.category === 'relay';
+        return resolveSmartRoutePlan({
+          primaryAgentId: activeAgentId,
+          isRelayAgent: isRelay,
+          relayOverrideMode,
+          chatBarRelayModel: normalizedRelayModel,
+          chatBarRelayThinking: normalizedRelayThinking,
+          chatBarThinking: effectiveDirectThinking,
+          presetAgentOverride: ov.agentId,
+          presetThinkingOverride: ov.thinkingLevel ?? 'follow',
+          smartRouter,
+        });
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+      }, [
+        smartRouter,
+        selectedPresets,
+        presets,
+        activeAgentId,
+        activeAgentObj.category,
+        relayOverrideMode,
+        normalizedRelayModel,
+        normalizedRelayThinking,
+        effectiveDirectThinking,
+      ]);
+      const displayAgentId =
+        liveRun?.activeRunningAgentId ?? previewPlan?.effectiveAgentId ?? activeAgentId;
+      const displayAgentObj =
+        agentOptions.find((a) => a.agentId === displayAgentId) ?? activeAgentObj;
+      const displayDirectThinking: ThinkingSelection = (() => {
+        const raw = liveRun?.activeRunningThinking ?? previewPlan?.directThinkingLevel;
+        if (
+          raw === 'low' ||
+          raw === 'medium' ||
+          raw === 'high' ||
+          raw === 'xhigh' ||
+          raw === 'auto'
+        ) {
+          return raw === 'xhigh' && !agentSupportsXhigh(displayAgentObj) ? 'high' : raw;
+        }
+        return effectiveDirectThinking;
+      })();
+      const activeHealth = getHealthDot(displayAgentObj);
 
       const renderPresetChip = (preset: QuestionPreset) => {
         const isSelected = selectedPresets.includes(preset.id);
@@ -677,7 +730,7 @@ export const ChatComposer = React.memo(
                   setIsAgentMenuOpen((v) => !v);
                   setIsModeMenuOpen(false);
                 }}
-                title={`Active Agent: ${activeAgentObj.providerLabel} · ${activeAgentObj.displayName}`}
+                title={`Active Agent: ${displayAgentObj.providerLabel} · ${displayAgentObj.displayName}`}
                 className="flex w-full items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-2 py-1 text-left text-[11px] text-[var(--text-primary)] transition-colors hover:border-[var(--accent)]"
               >
                 {activeHealth ? (
@@ -689,9 +742,9 @@ export const ChatComposer = React.memo(
                   <Cpu className="h-3 w-3 shrink-0 opacity-75" />
                 )}
                 <span className="min-w-0 flex-1 truncate font-mono-code text-[11px]">
-                  {activeAgentObj.category === 'api'
-                    ? activeAgentObj.modelId
-                    : activeAgentObj.displayName}
+                  {displayAgentObj.category === 'api'
+                    ? displayAgentObj.modelId
+                    : displayAgentObj.displayName}
                 </span>
                 <ChevronDown className="h-3 w-3 shrink-0 opacity-65" />
               </button>
@@ -833,7 +886,7 @@ export const ChatComposer = React.memo(
                   ) : (
                     onSelectThinking && (
                       <label
-                        title={`Thinking depth: ${formatThinkingLabel(effectiveDirectThinking)}`}
+                        title={`Thinking depth: ${formatThinkingLabel(displayDirectThinking)}`}
                         className="inline-flex min-w-0 flex-1 items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-2 py-0.5 text-[10.5px] text-[var(--text-secondary)]"
                       >
                         <span className="shrink-0 font-semibold text-[var(--text-muted)]">
@@ -842,7 +895,7 @@ export const ChatComposer = React.memo(
                         <select
                           id="chat-direct-thinking-select"
                           aria-label="Thinking Level"
-                          value={effectiveDirectThinking}
+                          value={displayDirectThinking}
                           onChange={(e) => onSelectThinking(e.target.value as ThinkingSelection)}
                           className="min-w-0 flex-1 bg-transparent font-medium text-[var(--text-primary)] focus:outline-none"
                         >

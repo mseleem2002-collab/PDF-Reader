@@ -83,6 +83,7 @@ import type {
   ThinkingSelection,
   ThreadContextSnapshot,
   ThreadRequestState,
+  LiveRunInfo,
   UnifiedAgentOption,
   UpgradeLadderRung,
 } from '../types';
@@ -192,6 +193,7 @@ interface ChatPopupProps {
   overlappingThreads?: HighlightThread[];
   hierarchyMap: Map<string, HighlightHierarchyNode>;
   requestState: ThreadRequestState | null;
+  liveRun?: LiveRunInfo | null;
   contextPreview: ThreadContextSnapshot | null;
   contextOverride?: ContextRadiusOption | null;
   onChangeContextOverride?: (next: ContextRadiusOption | null) => void;
@@ -333,6 +335,7 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
   overlappingThreads,
   hierarchyMap,
   requestState,
+  liveRun = null,
   contextPreview,
   contextOverride = null,
   onChangeContextOverride,
@@ -2812,6 +2815,14 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
               activeMode={activeMode}
               agentOptions={agentOptions}
               activeAgentId={activeAgentId}
+              liveRun={
+                liveRun &&
+                liveRun.pickAgentId === activeAgentId &&
+                liveRun.pickThinking === String(prefs.activeThinking)
+                  ? liveRun
+                  : null
+              }
+              smartRouter={prefs.smartRouter}
               activeRelayModel={prefs.activeRelayModel}
               activeRelayThinking={prefs.pcRelay.defaultThinkingChoice}
               relayOverrideMode={prefs.pcRelay.overrideMode}
