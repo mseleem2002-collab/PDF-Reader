@@ -327,28 +327,28 @@ export interface ExternalBridgeSettings {
 // --- PC Gemini Web Remote Relay & Smart Auto Router ---
 
 export type ThinkingLevel = 'low' | 'medium' | 'high' | 'xhigh';
+export type NativeRelayThinking = 'low' | 'medium' | 'high';
 export type ThinkingSelection = 'auto' | 'extension_default' | 'tab_default' | ThinkingLevel;
 export type PresetThinkingOverride = 'follow' | ThinkingLevel;
 export type SmartRouterTier = 'quick' | 'standard' | 'deep';
 
-export type RelayModelChoice =
-  | 'auto_smart'
-  | 'extension_default'
-  | 'tab_default'
-  | 'gemini_auto'
-  | 'hydrogen'
-  | 'neon'
-  | 'carbon'
-  | 'fast'
-  | 'thinking'
-  | 'pro';
+export type NativeRelayModel = 'gemini_auto' | 'hydrogen' | 'neon' | 'carbon';
+export type RelayOverrideMode = 'chat_bar' | 'extension_default' | 'tab_default';
+
+export type RelayModelChoice = NativeRelayModel | 'extension_default' | 'tab_default';
+
+export type RelayDiagnosticErrorCode =
+  | 'MODEL_UNAVAILABLE'
+  | 'RATE_LIMIT'
+  | 'TIMEOUT'
+  | 'DOM_SWITCH_FAILED';
 
 export type RelayPartitionMode = 'temporary' | 'notebook' | 'bound_rotate';
 export type RelayPresenceStatus = 'offline' | 'online' | 'busy';
 
 export interface RelayTierRoute {
-  model: Exclude<RelayModelChoice, 'auto_smart'>;
-  thinking: ThinkingLevel;
+  model: RelayModelChoice;
+  thinking: NativeRelayThinking;
 }
 
 export interface ApiTierRoute {
@@ -365,8 +365,10 @@ export interface SmartRouterSettings {
 export interface PcRelaySettings {
   enabled: boolean;
   pairingToken: string;
-  defaultModelChoice: RelayModelChoice;
-  defaultThinkingChoice: ThinkingSelection;
+  /** Controls whether the chat bar drives Gemini Web or Settings overrides delegate to extension/tab defaults */
+  overrideMode: RelayOverrideMode;
+  defaultModelChoice: NativeRelayModel;
+  defaultThinkingChoice: NativeRelayThinking;
   partitionMode: RelayPartitionMode;
   notebookUrl: string;
   notebookRotateEvery: number;
@@ -387,9 +389,13 @@ export interface BridgeJobRecord {
   requested_thinking?: string | null;
   resolved_model?: string | null;
   resolved_thinking?: string | null;
+  actual_model?: string | null;
+  actual_thinking?: string | null;
   routing_mode?: string | null;
   response_markdown?: string | null;
   error_message?: string | null;
+  error_code?: RelayDiagnosticErrorCode | string | null;
+  error_detail?: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -487,7 +493,7 @@ export interface PreferencesConfig {
   providers: ProviderConfig[];
   activeAgentId: string;
   activeThinking: ThinkingSelection;
-  activeRelayModel: RelayModelChoice;
+  activeRelayModel: NativeRelayModel;
   visionAgentId: string;
   syncApiKeysToCloud: boolean;
   pipeline: PipelineSettings;
@@ -615,7 +621,11 @@ export interface SendMessageOptions {
   modelId?: string;
   agentId?: string;
   thinkingLevel?: ThinkingSelection;
-  relayModelChoice?: RelayModelChoice;
+  relayModelChoice?: NativeRelayModel;
+  relayThinkingChoice?: NativeRelayThinking;
+  /** Optional preset defaults (strictly lower priority than explicit manual chat-bar choices) */
+  presetAgentOverride?: string;
+  presetThinkingOverride?: PresetThinkingOverride;
   /** Skip fallback chain (e.g. when user clicks "Retry with original agent") */
   disableFallback?: boolean;
   /** Temporary per-highlight context override */

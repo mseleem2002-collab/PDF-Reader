@@ -176,6 +176,8 @@ import {
 import {
   buildAutoFooterBadge,
   classifyQuestionTier,
+  modelSupportsXhigh,
+  normalizeNativeRelayThinking,
   resolveSmartRoutePlan,
 } from './lib/smartRouter';
 import { getSupabaseConfigStatus } from './lib/supabase';
@@ -186,10 +188,11 @@ import type {
   ContextRadiusOption,
   HighlightThread,
   ImportSummary,
+  NativeRelayModel,
+  NativeRelayThinking,
   NormalizedRect,
   OutlineEntry,
   PreferencesConfig,
-  RelayModelChoice,
   RelayPresenceStatus,
   SavedPdfSummary,
   SelectionMode,
@@ -785,30 +788,63 @@ export function App() {
   const handleSelectAgent = useCallback(
     (agentId: string) => {
       const parsed = parseAgentId(agentId);
-      setSettings((prev) => ({
-        ...prev,
-        ...(parsed?.category === 'api' && parsed.providerId === 'gemini-default'
-          ? { selectedModel: parsed.modelId, manualModelOverride: '' }
-          : { manualModelOverride: '' }),
-        preferences: {
-          ...prev.preferences,
-          activeAgentId: agentId,
-          updatedAt: Date.now(),
-        },
-      }));
+      setSettings((prev) => {
+        const shouldClampXhigh =
+          parsed?.category === 'api' &&
+          prev.preferences.activeThinking === 'xhigh' &&
+          !modelSupportsXhigh(parsed.modelId);
+        return {
+          ...prev,
+          ...(parsed?.category === 'api' && parsed.providerId === 'gemini-default'
+            ? { selectedModel: parsed.modelId, manualModelOverride: '' }
+            : { manualModelOverride: '' }),
+          preferences: {
+            ...prev.preferences,
+            activeAgentId: agentId,
+            ...(shouldClampXhigh ? { activeThinking: 'high' } : {}),
+            updatedAt: Date.now(),
+          },
+        };
+      });
     },
     []
   );
 
-  const handleSelectRelayModel = useCallback((model: RelayModelChoice) => {
+  const handleSelectRelayModel = useCallback((model: NativeRelayModel) => {
+    setSettings((prev) => {
+      const prevModel = prev.preferences.activeRelayModel;
+      // Default Thinking to Low when transitioning from Auto to a manual Gemini model
+      const nextRelayThinking: NativeRelayThinking =
+        model !== 'gemini_auto' && prevModel === 'gemini_auto'
+          ? 'low'
+          : normalizeNativeRelayThinking(prev.preferences.pcRelay.defaultThinkingChoice);
+      return {
+        ...prev,
+        preferences: {
+          ...prev.preferences,
+          activeRelayModel: model,
+          pcRelay: {
+            ...prev.preferences.pcRelay,
+            overrideMode: 'chat_bar',
+            defaultModelChoice: model,
+            defaultThinkingChoice: nextRelayThinking,
+          },
+          updatedAt: Date.now(),
+        },
+      };
+    });
+  }, []);
+
+  const handleSelectRelayThinking = useCallback((thinking: NativeRelayThinking) => {
+    const clean = normalizeNativeRelayThinking(thinking);
     setSettings((prev) => ({
       ...prev,
       preferences: {
         ...prev.preferences,
-        activeRelayModel: model,
         pcRelay: {
           ...prev.preferences.pcRelay,
-          defaultModelChoice: model,
+          overrideMode: 'chat_bar',
+          defaultThinkingChoice: clean,
         },
         updatedAt: Date.now(),
       },
@@ -816,18 +852,21 @@ export function App() {
   }, []);
 
   const handleSelectThinking = useCallback((thinking: ThinkingSelection) => {
-    setSettings((prev) => ({
-      ...prev,
-      preferences: {
-        ...prev.preferences,
-        activeThinking: thinking,
-        pcRelay: {
-          ...prev.preferences.pcRelay,
-          defaultThinkingChoice: thinking,
+    setSettings((prev) => {
+      const parsed = parseAgentId(prev.preferences.activeAgentId);
+      const clamped: ThinkingSelection =
+        thinking === 'xhigh' && (!parsed || parsed.category !== 'api' || !modelSupportsXhigh(parsed.modelId))
+          ? 'high'
+          : thinking;
+      return {
+        ...prev,
+        preferences: {
+          ...prev.preferences,
+          activeThinking: clamped,
+          updatedAt: Date.now(),
         },
-        updatedAt: Date.now(),
-      },
-    }));
+      };
+    });
   }, []);
 
   // Multi-tab BroadcastChannel sync so deletes/updates in another open tab keep this tab fresh
@@ -2351,16 +2390,13 @@ export function App() {
           const routePlan = resolveSmartRoutePlan({
             primaryAgentId: requestedAgentId,
             isRelayAgent: parsedReqAgent?.category === 'relay',
+            relayOverrideMode: curSettings.preferences.pcRelay.overrideMode,
             chatBarRelayModel: options?.relayModelChoice ?? curSettings.preferences.activeRelayModel,
+            chatBarRelayThinking:
+              options?.relayThinkingChoice ?? curSettings.preferences.pcRelay.defaultThinkingChoice,
             chatBarThinking: options?.thinkingLevel ?? curSettings.preferences.activeThinking,
-            presetAgentOverride: options?.agentId && options.agentId !== getActiveAgentId(curSettings) ? options.agentId : undefined,
-            presetThinkingOverride:
-              options?.thinkingLevel &&
-              options.thinkingLevel !== 'auto' &&
-              options.thinkingLevel !== 'extension_default' &&
-              options.thinkingLevel !== 'tab_default'
-                ? options.thinkingLevel
-                : 'follow',
+            presetAgentOverride: options?.presetAgentOverride,
+            presetThinkingOverride: options?.presetThinkingOverride ?? 'follow',
             smartRouter: curSettings.preferences.smartRouter,
             classification,
           });
@@ -2841,16 +2877,13 @@ export function App() {
           const sqRoutePlan = resolveSmartRoutePlan({
             primaryAgentId: requestedAgentId,
             isRelayAgent: parsedSqAgent?.category === 'relay',
+            relayOverrideMode: curSettings.preferences.pcRelay.overrideMode,
             chatBarRelayModel: options?.relayModelChoice ?? curSettings.preferences.activeRelayModel,
+            chatBarRelayThinking:
+              options?.relayThinkingChoice ?? curSettings.preferences.pcRelay.defaultThinkingChoice,
             chatBarThinking: options?.thinkingLevel ?? curSettings.preferences.activeThinking,
-            presetAgentOverride: options?.agentId && options.agentId !== getActiveAgentId(curSettings) ? options.agentId : undefined,
-            presetThinkingOverride:
-              options?.thinkingLevel &&
-              options.thinkingLevel !== 'auto' &&
-              options.thinkingLevel !== 'extension_default' &&
-              options.thinkingLevel !== 'tab_default'
-                ? options.thinkingLevel
-                : 'follow',
+            presetAgentOverride: options?.presetAgentOverride,
+            presetThinkingOverride: options?.presetThinkingOverride ?? 'follow',
             smartRouter: curSettings.preferences.smartRouter,
             classification: sqClassification,
           });
@@ -3729,6 +3762,7 @@ export function App() {
       onToggleBriefMode={handleToggleBriefMode}
       onSelectAgent={handleSelectAgent}
       onSelectRelayModel={handleSelectRelayModel}
+      onSelectRelayThinking={handleSelectRelayThinking}
       onSelectThinking={handleSelectThinking}
       onOpenSettings={() => {
         setSettingsInitialSection('apis');

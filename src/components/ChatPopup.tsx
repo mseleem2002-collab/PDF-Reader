@@ -69,7 +69,8 @@ import type {
   ChatMessage,
   ContextRadiusOption,
   HighlightThread,
-  RelayModelChoice,
+  NativeRelayModel,
+  NativeRelayThinking,
   RelayPresenceStatus,
   SendMessageOptions,
   SideQuestionAnchor,
@@ -250,7 +251,8 @@ interface ChatPopupProps {
   onOpenPresetManager: () => void;
   onToggleBriefMode: () => void;
   onSelectAgent: (agentId: string) => void;
-  onSelectRelayModel?: (model: RelayModelChoice) => void;
+  onSelectRelayModel?: (model: NativeRelayModel) => void;
+  onSelectRelayThinking?: (thinking: NativeRelayThinking) => void;
   onSelectThinking?: (thinking: ThinkingSelection) => void;
   onOpenSettings: () => void;
 }
@@ -355,6 +357,7 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
   onToggleBriefMode,
   onSelectAgent,
   onSelectRelayModel,
+  onSelectRelayThinking,
   onSelectThinking,
   onOpenSettings,
 }) => {
@@ -1349,7 +1352,10 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
       errorState.errorCode === 'overload');
   const isRelayError =
     errorState &&
-    (errorState.agentId === 'relay:gemini_web' || errorState.errorCode === 'relay_offline');
+    (errorState.agentId === 'relay:gemini_web' ||
+      errorState.errorCode === 'relay_offline' ||
+      errorState.errorCode === 'model_unavailable' ||
+      errorState.errorCode === 'dom_switch_failed');
 
   return (
     <>
@@ -1444,6 +1450,7 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
               onSelectMode={onSelectMode}
               onSelectAgent={onSelectAgent}
               onSelectRelayModel={onSelectRelayModel}
+              onSelectRelayThinking={onSelectRelayThinking}
               onSelectThinking={onSelectThinking}
               onOpenModesManager={onOpenModesManager}
               onOpenPresetManager={onOpenPresetManager}
@@ -2745,6 +2752,8 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
               agentOptions={agentOptions}
               activeAgentId={activeAgentId}
               activeRelayModel={prefs.activeRelayModel}
+              activeRelayThinking={prefs.pcRelay.defaultThinkingChoice}
+              relayOverrideMode={prefs.pcRelay.overrideMode}
               activeThinking={prefs.activeThinking}
               limitsSettings={prefs.limits}
               relayPresence={relayPresence}
@@ -2752,6 +2761,7 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
               onSelectMode={onSelectMode}
               onSelectAgent={onSelectAgent}
               onSelectRelayModel={onSelectRelayModel}
+              onSelectRelayThinking={onSelectRelayThinking}
               onSelectThinking={onSelectThinking}
               onOpenModesManager={onOpenModesManager}
               onOpenPresetManager={onOpenPresetManager}
@@ -2819,6 +2829,7 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
               onSelectMode={onSelectMode}
               onSelectAgent={onSelectAgent}
               onSelectRelayModel={onSelectRelayModel}
+              onSelectRelayThinking={onSelectRelayThinking}
               onSelectThinking={onSelectThinking}
               onOpenModesManager={onOpenModesManager}
               onOpenPresetManager={onOpenPresetManager}
@@ -2871,6 +2882,7 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
           onSelectMode={onSelectMode}
           onSelectAgent={onSelectAgent}
           onSelectRelayModel={onSelectRelayModel}
+          onSelectRelayThinking={onSelectRelayThinking}
           onSelectThinking={onSelectThinking}
           onOpenModesManager={onOpenModesManager}
           onOpenPresetManager={onOpenPresetManager}

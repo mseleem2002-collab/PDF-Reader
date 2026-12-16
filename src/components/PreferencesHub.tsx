@@ -42,7 +42,12 @@ import {
   getDefaultPromptWrapper,
   stripSecretsFromPreferences,
 } from '../lib/settings';
-import { getDefaultSmartRouterSettings } from '../lib/smartRouter';
+import {
+  agentSupportsXhigh,
+  getDefaultSmartRouterSettings,
+  normalizeNativeRelayModel,
+  normalizeNativeRelayThinking,
+} from '../lib/smartRouter';
 import type {
   AppSettings,
   BadgeConnectorBehavior,
@@ -53,11 +58,14 @@ import type {
   ContextRadiusOption,
   DefaultZoomMode,
   ImportSummary,
+  NativeRelayModel,
+  NativeRelayThinking,
   OcrLanguagePack,
   PdfReadingFilter,
   PreferencesConfig,
   ReasoningPreference,
   RelayModelChoice,
+  RelayOverrideMode,
   RelayPartitionMode,
   RelayPresenceStatus,
   ReplySelectionActionPref,
@@ -70,7 +78,6 @@ import type {
   SwipeSnapSensitivity,
   TemperatureMode,
   ThinkingLevel,
-  ThinkingSelection,
   UnifiedAgentOption,
 } from '../types';
 import { CloudSyncPanel, type CloudSyncPanelProps } from './CloudSyncModal';
@@ -946,6 +953,12 @@ export const PreferencesHub: React.FC<PreferencesHubProps> = ({
                   <div className="space-y-1.5">
                     {(['quick', 'standard', 'deep'] as SmartRouterTier[]).map((tier) => {
                       const cfg = prefs.smartRouter.apiTiers[tier];
+                      const targetAgent =
+                        agentOptions.find((o) => o.agentId === (cfg.agentId || prefs.activeAgentId)) ??
+                        null;
+                      const tierSupportsXhigh = agentSupportsXhigh(targetAgent);
+                      const effectiveTierThinking: ThinkingLevel =
+                        cfg.thinking === 'xhigh' && !tierSupportsXhigh ? 'high' : cfg.thinking;
                       const tierTitle =
                         tier === 'quick'
                           ? 'Quick (Brief / definitions)'
@@ -963,17 +976,26 @@ export const PreferencesHub: React.FC<PreferencesHubProps> = ({
                           <select
                             aria-label={`Direct API agent for ${tier}`}
                             value={cfg.agentId}
-                            onChange={(e) =>
+                            onChange={(e) => {
+                              const nextAgentId = e.target.value;
+                              const nextAgent =
+                                agentOptions.find(
+                                  (o) => o.agentId === (nextAgentId || prefs.activeAgentId)
+                                ) ?? null;
+                              const nextThinking: ThinkingLevel =
+                                cfg.thinking === 'xhigh' && !agentSupportsXhigh(nextAgent)
+                                  ? 'high'
+                                  : cfg.thinking;
                               updatePrefs({
                                 smartRouter: {
                                   ...prefs.smartRouter,
                                   apiTiers: {
                                     ...prefs.smartRouter.apiTiers,
-                                    [tier]: { ...cfg, agentId: e.target.value },
+                                    [tier]: { agentId: nextAgentId, thinking: nextThinking },
                                   },
                                 },
-                              })
-                            }
+                              });
+                            }}
                             className="rounded border border-[var(--border-strong)] bg-[var(--bg-subtle)] px-2 py-1 text-[11px] text-[var(--text-primary)]"
                           >
                             <option value="">Active chat API agent</option>
@@ -987,7 +1009,7 @@ export const PreferencesHub: React.FC<PreferencesHubProps> = ({
                           </select>
                           <select
                             aria-label={`Direct API thinking level for ${tier}`}
-                            value={cfg.thinking}
+                            value={effectiveTierThinking}
                             onChange={(e) =>
                               updatePrefs({
                                 smartRouter: {
@@ -1004,7 +1026,7 @@ export const PreferencesHub: React.FC<PreferencesHubProps> = ({
                             <option value="low">Thinking: Low</option>
                             <option value="medium">Thinking: Medium</option>
                             <option value="high">Thinking: High</option>
-                            <option value="xhigh">Thinking: xHigh</option>
+                            {tierSupportsXhigh && <option value="xhigh">Thinking: xHigh</option>}
                           </select>
                         </div>
                       );
@@ -1336,32 +1358,66 @@ export const PreferencesHub: React.FC<PreferencesHubProps> = ({
                 )}
               </div>
 
+              {/* Relay Model & Thinking Override Policy (Extension/Tab Default live here instead of the Chat Bar) */}
+              <div className="space-y-2.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)] p-3">
+                <div>
+                  <p className="text-xs font-semibold text-[var(--text-primary)]">
+                    Model &amp; Thinking Control Source
+                  </p>
+                  <p className="text-[11px] text-[var(--text-muted)]">
+                    By default, the chat bar mirrors Gemini natively (Auto, Hydrogen, Neon, Carbon).
+                    Use the override options below if you prefer delegating to the PC extension popup
+                    or keeping the bound tab&apos;s active selection.
+                  </p>
+                </div>
+                <select
+                  aria-label="PC Relay Model & Thinking Source"
+                  value={prefs.pcRelay.overrideMode}
+                  onChange={(e) =>
+                    updatePrefs({
+                      pcRelay: {
+                        ...prefs.pcRelay,
+                        overrideMode: e.target.value as RelayOverrideMode,
+                      },
+                    })
+                  }
+                  className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs text-[var(--text-primary)]"
+                >
+                  <option value="chat_bar">Chat Bar (Gemini Native — recommended)</option>
+                  <option value="extension_default">Use Extension Default (Chrome extension popup)</option>
+                  <option value="tab_default">Tab Default (do not switch Gemini Web menus)</option>
+                </select>
+              </div>
+
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <label className="space-y-1 text-xs">
                   <span className="block font-medium text-[var(--text-secondary)]">
-                    Default Relay Model Choice
+                    Default Gemini Model
                   </span>
                   <select
-                    value={prefs.activeRelayModel}
+                    value={normalizeNativeRelayModel(prefs.activeRelayModel)}
                     onChange={(e) => {
-                      const val = e.target.value as RelayModelChoice;
+                      const val = e.target.value as NativeRelayModel;
+                      const prevModel = normalizeNativeRelayModel(prefs.activeRelayModel);
+                      const nextThinking: NativeRelayThinking =
+                        val !== 'gemini_auto' && prevModel === 'gemini_auto'
+                          ? 'low'
+                          : normalizeNativeRelayThinking(prefs.pcRelay.defaultThinkingChoice);
                       updatePrefs({
                         activeRelayModel: val,
-                        pcRelay: { ...prefs.pcRelay, defaultModelChoice: val },
+                        pcRelay: {
+                          ...prefs.pcRelay,
+                          defaultModelChoice: val,
+                          defaultThinkingChoice: nextThinking,
+                        },
                       });
                     }}
                     className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-subtle)] px-2.5 py-1.5 text-xs text-[var(--text-primary)]"
                   >
-                    <option value="auto_smart">Auto (Smart — recommended)</option>
-                    <option value="extension_default">Use Extension Default</option>
-                    <option value="tab_default">Tab Default</option>
-                    <option value="gemini_auto">Gemini Auto</option>
+                    <option value="gemini_auto">Auto</option>
                     <option value="hydrogen">Hydrogen</option>
                     <option value="neon">Neon</option>
                     <option value="carbon">Carbon</option>
-                    <option value="fast">Fast</option>
-                    <option value="thinking">Thinking</option>
-                    <option value="pro">Pro</option>
                   </select>
                 </label>
 
@@ -1369,25 +1425,30 @@ export const PreferencesHub: React.FC<PreferencesHubProps> = ({
                   <span className="block font-medium text-[var(--text-secondary)]">
                     Default Thinking Level
                   </span>
-                  <select
-                    value={prefs.activeThinking}
-                    onChange={(e) => {
-                      const val = e.target.value as ThinkingSelection;
-                      updatePrefs({
-                        activeThinking: val,
-                        pcRelay: { ...prefs.pcRelay, defaultThinkingChoice: val },
-                      });
-                    }}
-                    className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-subtle)] px-2.5 py-1.5 text-xs text-[var(--text-primary)]"
-                  >
-                    <option value="auto">Auto (Smart — recommended)</option>
-                    <option value="extension_default">Use Extension Default</option>
-                    <option value="tab_default">Tab Default</option>
-                    <option value="low">Low</option>
-                    <option value="medium">Medium</option>
-                    <option value="high">High</option>
-                    <option value="xhigh">xHigh</option>
-                  </select>
+                  {normalizeNativeRelayModel(prefs.activeRelayModel) === 'gemini_auto' ? (
+                    <select
+                      value="managed_by_gemini"
+                      disabled
+                      className="w-full cursor-not-allowed rounded-lg border border-[var(--border-strong)] bg-[var(--bg-subtle)] px-2.5 py-1.5 text-xs text-[var(--text-muted)] opacity-70"
+                    >
+                      <option value="managed_by_gemini">Managed by Gemini</option>
+                    </select>
+                  ) : (
+                    <select
+                      value={normalizeNativeRelayThinking(prefs.pcRelay.defaultThinkingChoice)}
+                      onChange={(e) => {
+                        const val = normalizeNativeRelayThinking(e.target.value);
+                        updatePrefs({
+                          pcRelay: { ...prefs.pcRelay, defaultThinkingChoice: val },
+                        });
+                      }}
+                      className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-subtle)] px-2.5 py-1.5 text-xs text-[var(--text-primary)]"
+                    >
+                      <option value="low">Low</option>
+                      <option value="medium">Medium</option>
+                      <option value="high">High</option>
+                    </select>
+                  )}
                 </label>
 
                 <label className="space-y-1 text-xs">
@@ -1453,16 +1514,17 @@ export const PreferencesHub: React.FC<PreferencesHubProps> = ({
                 </label>
               </div>
 
-              {/* Smart Auto Router — PC Relay Tiers */}
+              {/* PC Relay Tier Presets (Reference / Future Auto-Failover) */}
               <div className="space-y-2.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)] p-3">
                 <div className="flex items-center justify-between gap-2">
                   <div>
                     <p className="text-xs font-semibold text-[var(--text-primary)]">
-                      Smart Auto Router (PC Relay Tiers)
+                      PC Relay Complexity Tiers
                     </p>
                     <p className="text-[11px] text-[var(--text-muted)]">
-                      Customize which Gemini Web Model + Thinking Level is selected automatically for
-                      Quick, Standard, and Deep clinical prompts.
+                      Explicit manual model/thinking selections in the chat bar always take top
+                      priority. When Auto is chosen, Gemini Web&apos;s native server-side router runs
+                      untouched.
                     </p>
                   </div>
                   <button
@@ -1508,7 +1570,7 @@ export const PreferencesHub: React.FC<PreferencesHubProps> = ({
                                   ...prefs.smartRouter.relayTiers,
                                   [tier]: {
                                     ...cfg,
-                                    model: e.target.value as Exclude<RelayModelChoice, 'auto_smart'>,
+                                    model: e.target.value as RelayModelChoice,
                                   },
                                 },
                               },
@@ -1516,40 +1578,47 @@ export const PreferencesHub: React.FC<PreferencesHubProps> = ({
                           }
                           className="rounded border border-[var(--border-strong)] bg-[var(--bg-subtle)] px-2 py-1 text-[11px] text-[var(--text-primary)]"
                         >
+                          <option value="gemini_auto">Auto</option>
                           <option value="hydrogen">Hydrogen</option>
                           <option value="neon">Neon</option>
                           <option value="carbon">Carbon</option>
-                          <option value="gemini_auto">Gemini Auto</option>
-                          <option value="fast">Fast</option>
-                          <option value="thinking">Thinking</option>
-                          <option value="pro">Pro</option>
                           <option value="tab_default">Tab Default</option>
-                          <option value="extension_default">Extension Default</option>
+                          <option value="extension_default">Use Extension Default</option>
                         </select>
-                        <select
-                          aria-label={`PC Relay thinking for ${tier}`}
-                          value={cfg.thinking}
-                          onChange={(e) =>
-                            updatePrefs({
-                              smartRouter: {
-                                ...prefs.smartRouter,
-                                relayTiers: {
-                                  ...prefs.smartRouter.relayTiers,
-                                  [tier]: {
-                                    ...cfg,
-                                    thinking: e.target.value as ThinkingLevel,
+                        {cfg.model === 'gemini_auto' ? (
+                          <select
+                            aria-label={`PC Relay thinking for ${tier}`}
+                            value="managed_by_gemini"
+                            disabled
+                            className="cursor-not-allowed rounded border border-[var(--border-strong)] bg-[var(--bg-subtle)] px-2 py-1 text-[11px] text-[var(--text-muted)] opacity-70"
+                          >
+                            <option value="managed_by_gemini">Managed by Gemini</option>
+                          </select>
+                        ) : (
+                          <select
+                            aria-label={`PC Relay thinking for ${tier}`}
+                            value={normalizeNativeRelayThinking(cfg.thinking)}
+                            onChange={(e) =>
+                              updatePrefs({
+                                smartRouter: {
+                                  ...prefs.smartRouter,
+                                  relayTiers: {
+                                    ...prefs.smartRouter.relayTiers,
+                                    [tier]: {
+                                      ...cfg,
+                                      thinking: normalizeNativeRelayThinking(e.target.value),
+                                    },
                                   },
                                 },
-                              },
-                            })
-                          }
-                          className="rounded border border-[var(--border-strong)] bg-[var(--bg-subtle)] px-2 py-1 text-[11px] text-[var(--text-primary)]"
-                        >
-                          <option value="low">Low</option>
-                          <option value="medium">Medium</option>
-                          <option value="high">High</option>
-                          <option value="xhigh">xHigh</option>
-                        </select>
+                              })
+                            }
+                            className="rounded border border-[var(--border-strong)] bg-[var(--bg-subtle)] px-2 py-1 text-[11px] text-[var(--text-primary)]"
+                          >
+                            <option value="low">Low</option>
+                            <option value="medium">Medium</option>
+                            <option value="high">High</option>
+                          </select>
+                        )}
                       </div>
                     );
                   })}

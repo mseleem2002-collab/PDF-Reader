@@ -205,7 +205,7 @@ export async function executePcRelayJob(params: {
   presenceStatus: RelayPresenceStatus;
   prompt: string;
   requestedModel?: RelayModelChoice;
-  requestedThinking?: ThinkingSelection;
+  requestedThinking?: ThinkingSelection | null;
   routingMode?: string;
   signal?: AbortSignal;
   onStatusNotice?: (msg: string) => void;
@@ -222,6 +222,9 @@ export async function executePcRelayJob(params: {
     onStatusNotice,
     onJobId,
   } = params;
+
+  const effectiveRequestedThinking =
+    requestedModel === 'gemini_auto' ? null : (requestedThinking ?? null);
 
   if (!relaySettings.enabled) {
     throw new AiPipelineError('PC Remote Relay is turned OFF in Settings.', 'relay_offline');
@@ -287,7 +290,7 @@ export async function executePcRelayJob(params: {
           status: 'queued',
           prompt,
           requested_model: requestedModel,
-          requested_thinking: requestedThinking,
+          requested_thinking: effectiveRequestedThinking,
           routing_mode: routingMode,
         })
         .select('*')
@@ -372,20 +375,42 @@ export async function executePcRelayJob(params: {
               );
               return;
             }
-            const resolvedModel = updated.resolved_model?.trim()
-              ? updated.resolved_model.trim()
-              : 'Gemini Web';
-            const resolvedThinking = updated.resolved_thinking?.trim() || undefined;
+            const resolvedModel =
+              updated.actual_model?.trim() ||
+              updated.resolved_model?.trim() ||
+              'Gemini Web';
+            const resolvedThinking =
+              updated.actual_thinking?.trim() ||
+              updated.resolved_thinking?.trim() ||
+              undefined;
             finish(() => resolve({ text: md, resolvedModel, resolvedThinking, jobId }));
             return;
           }
           if (updated.status === 'failed') {
+            const rawCode = (updated.error_code || '').trim().toUpperCase();
+            const detail =
+              updated.error_detail?.trim() ||
+              updated.error_message?.trim() ||
+              'PC Relay extension reported a failure.';
+            const actualModel = updated.actual_model?.trim() || updated.resolved_model?.trim() || null;
+            const mappedCode =
+              rawCode === 'MODEL_UNAVAILABLE'
+                ? 'model_unavailable'
+                : rawCode === 'RATE_LIMIT'
+                  ? 'rate_limit'
+                  : rawCode === 'TIMEOUT'
+                    ? 'timeout'
+                    : rawCode === 'DOM_SWITCH_FAILED'
+                      ? 'dom_switch_failed'
+                      : 'api_error';
+            const displayMessage = rawCode ? `[${rawCode}] ${detail}` : detail;
             finish(() =>
               reject(
-                new AiPipelineError(
-                  updated.error_message || 'PC Relay extension reported a failure.',
-                  'api_error'
-                )
+                new AiPipelineError(displayMessage, mappedCode, {
+                  relayErrorCode: rawCode || null,
+                  errorDetail: detail,
+                  actualModel,
+                })
               )
             );
             return;

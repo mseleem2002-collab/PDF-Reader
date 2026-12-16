@@ -96,13 +96,10 @@
             <label for="default-model-select">Default Model</label>
             <select id="default-model-select">
               <option value="tab_default">Tab Default</option>
-              <option value="gemini_auto">Gemini Auto</option>
+              <option value="gemini_auto">Auto</option>
               <option value="hydrogen">Hydrogen</option>
               <option value="neon">Neon</option>
               <option value="carbon">Carbon</option>
-              <option value="fast">Fast</option>
-              <option value="thinking">Thinking</option>
-              <option value="pro">Pro</option>
             </select>
           </div>
           <div class="field" style="flex: 1">
@@ -112,9 +109,11 @@
               <option value="low">Low</option>
               <option value="medium">Medium</option>
               <option value="high">High</option>
-              <option value="xhigh">xHigh</option>
             </select>
           </div>
+        </div>
+        <div id="auto-thinking-hint" class="muted hidden" style="font-size: 10px">
+          When Model is set to <strong>Auto</strong>, Thinking is managed by Gemini Web.
         </div>
         <label class="toggle-row" style="cursor: pointer">
           <div>
@@ -176,7 +175,7 @@
 
           <div class="grid-3">
             <div class="field">
-              <label for="label-gemini-auto">Gemini Auto</label>
+              <label for="label-gemini-auto">Auto</label>
               <input id="label-gemini-auto" type="text" placeholder="Auto" />
             </div>
             <div class="field">
@@ -190,14 +189,6 @@
             <div class="field">
               <label for="label-carbon">Carbon</label>
               <input id="label-carbon" type="text" placeholder="Carbon" />
-            </div>
-            <div class="field">
-              <label for="label-fast">Fast</label>
-              <input id="label-fast" type="text" placeholder="Fast" />
-            </div>
-            <div class="field">
-              <label for="label-pro">Pro</label>
-              <input id="label-pro" type="text" placeholder="Pro" />
             </div>
           </div>
 
@@ -214,10 +205,6 @@
               <label for="tlabel-high">Think: High</label>
               <input id="tlabel-high" type="text" placeholder="High" />
             </div>
-          </div>
-          <div class="field">
-            <label for="tlabel-xhigh">Think: xHigh</label>
-            <input id="tlabel-xhigh" type="text" placeholder="xHigh" />
           </div>
 
           <div class="field">

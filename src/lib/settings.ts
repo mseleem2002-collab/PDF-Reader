@@ -16,7 +16,11 @@ import type {
   UnifiedAgentOption,
 } from '../types';
 import { clampContextMaxChars } from './context';
-import { getDefaultSmartRouterSettings } from './smartRouter';
+import {
+  getDefaultSmartRouterSettings,
+  normalizeNativeRelayModel,
+  normalizeNativeRelayThinking,
+} from './smartRouter';
 import { BRIEF_MODE_DIRECTIVE, BUILT_IN_MODES, DEFAULT_MODE_ID } from './modes';
 
 const SETTINGS_STORAGE_KEY = 'marginmd_settings_v1';
@@ -267,8 +271,9 @@ export function getDefaultPcRelaySettings(): PcRelaySettings {
   return {
     enabled: false,
     pairingToken: '',
-    defaultModelChoice: 'auto_smart',
-    defaultThinkingChoice: 'auto',
+    overrideMode: 'chat_bar',
+    defaultModelChoice: 'gemini_auto',
+    defaultThinkingChoice: 'low',
     partitionMode: 'temporary',
     notebookUrl: '',
     notebookRotateEvery: 5,
@@ -365,7 +370,7 @@ export function getDefaultPreferences(
     providers: [createDefaultGeminiProvider(legacyApiKey, legacyModels)],
     activeAgentId: defaultAgentId,
     activeThinking: 'auto',
-    activeRelayModel: 'auto_smart',
+    activeRelayModel: 'gemini_auto',
     visionAgentId: defaultAgentId,
     syncApiKeysToCloud: false,
     pipeline: getDefaultPipelineSettings(),
@@ -621,9 +626,24 @@ export function mergePreferencesWithDefaults(
     },
   };
 
+  const rawRelayModel = (raw.pcRelay?.defaultModelChoice ?? raw.activeRelayModel) as string | undefined;
+  const inferredOverrideMode =
+    raw.pcRelay?.overrideMode === 'chat_bar' ||
+    raw.pcRelay?.overrideMode === 'extension_default' ||
+    raw.pcRelay?.overrideMode === 'tab_default'
+      ? raw.pcRelay.overrideMode
+      : rawRelayModel === 'extension_default' || rawRelayModel === 'tab_default'
+        ? rawRelayModel
+        : def.pcRelay.overrideMode;
+  const normalizedRelayModel = normalizeNativeRelayModel(raw.activeRelayModel ?? raw.pcRelay?.defaultModelChoice);
+  const normalizedRelayThinking = normalizeNativeRelayThinking(raw.pcRelay?.defaultThinkingChoice);
+
   const pcRelay: PcRelaySettings = {
     ...def.pcRelay,
     ...(raw.pcRelay ?? {}),
+    overrideMode: inferredOverrideMode,
+    defaultModelChoice: normalizedRelayModel,
+    defaultThinkingChoice: normalizedRelayThinking,
     wrapper: {
       ...def.pcRelay.wrapper,
       ...(raw.pcRelay?.wrapper ?? {}),
@@ -661,19 +681,30 @@ export function mergePreferencesWithDefaults(
     ...(raw.ocr ?? {}),
   };
 
+  const normalizeTierModel = (m: string | undefined): PcRelaySettings['defaultModelChoice'] | 'extension_default' | 'tab_default' => {
+    if (m === 'extension_default' || m === 'tab_default') return m;
+    return normalizeNativeRelayModel(m);
+  };
+
   const smartRouter: SmartRouterSettings = {
     relayTiers: {
       quick: {
-        ...def.smartRouter.relayTiers.quick,
-        ...(raw.smartRouter?.relayTiers?.quick ?? {}),
+        model: normalizeTierModel(raw.smartRouter?.relayTiers?.quick?.model ?? def.smartRouter.relayTiers.quick.model),
+        thinking: normalizeNativeRelayThinking(
+          raw.smartRouter?.relayTiers?.quick?.thinking ?? def.smartRouter.relayTiers.quick.thinking
+        ),
       },
       standard: {
-        ...def.smartRouter.relayTiers.standard,
-        ...(raw.smartRouter?.relayTiers?.standard ?? {}),
+        model: normalizeTierModel(raw.smartRouter?.relayTiers?.standard?.model ?? def.smartRouter.relayTiers.standard.model),
+        thinking: normalizeNativeRelayThinking(
+          raw.smartRouter?.relayTiers?.standard?.thinking ?? def.smartRouter.relayTiers.standard.thinking
+        ),
       },
       deep: {
-        ...def.smartRouter.relayTiers.deep,
-        ...(raw.smartRouter?.relayTiers?.deep ?? {}),
+        model: normalizeTierModel(raw.smartRouter?.relayTiers?.deep?.model ?? def.smartRouter.relayTiers.deep.model),
+        thinking: normalizeNativeRelayThinking(
+          raw.smartRouter?.relayTiers?.deep?.thinking ?? def.smartRouter.relayTiers.deep.thinking
+        ),
       },
     },
     apiTiers: {
@@ -701,7 +732,7 @@ export function mergePreferencesWithDefaults(
         ? raw.activeAgentId.trim()
         : def.activeAgentId,
     activeThinking: raw.activeThinking ?? def.activeThinking,
-    activeRelayModel: raw.activeRelayModel ?? def.activeRelayModel,
+    activeRelayModel: normalizedRelayModel,
     visionAgentId:
       typeof raw.visionAgentId === 'string' && raw.visionAgentId.trim()
         ? raw.visionAgentId.trim()

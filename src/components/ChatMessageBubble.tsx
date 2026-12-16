@@ -1,4 +1,5 @@
-import React, { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import 'katex/dist/katex.min.css';
 import ReactMarkdown, { type Components } from 'react-markdown';
 import rehypeKatex from 'rehype-katex';
@@ -6,13 +7,18 @@ import remarkGfm from 'remark-gfm';
 import remarkMath from 'remark-math';
 import {
   CornerDownRight,
+  Download,
   ExternalLink,
   Globe,
+  Maximize2,
   MessageSquarePlus,
   Quote,
   RefreshCw,
   Sparkles,
   Trash2,
+  X,
+  ZoomIn,
+  ZoomOut,
 } from 'lucide-react';
 import {
   applySideQuestionHighlights,
@@ -87,6 +93,170 @@ function hasUnclosedFence(text: string): boolean {
   return Boolean(fences && fences.length % 2 === 1);
 }
 
+/**
+ * Self-contained inline Markdown image with responsive sizing, graceful error fallback,
+ * and portal-rendered tap-to-zoom fullscreen lightbox (touch/iPad friendly).
+ */
+const MarkdownInlineImage: React.FC<{ src?: string; alt?: string }> = React.memo(({ src, alt }) => {
+  const [isOpen, setIsOpen] = useState(false);
+  const [zoom, setZoom] = useState(1);
+  const [loadFailed, setLoadFailed] = useState(false);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setIsOpen(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isOpen]);
+
+  if (!src) return null;
+
+  const cleanAlt = (alt || '').trim();
+  const displayAlt = cleanAlt && cleanAlt.toLowerCase() !== 'gemini image' ? cleanAlt : '';
+
+  if (loadFailed) {
+    return (
+      <span className="my-2 inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-[11px] text-[var(--text-muted)]">
+        <span>Image unavailable{displayAlt ? `: ${displayAlt}` : ''}</span>
+        {/^https?:\/\//i.test(src) && (
+          <a
+            href={src}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="font-medium text-[var(--accent)] underline"
+          >
+            Open link
+          </a>
+        )}
+      </span>
+    );
+  }
+
+  return (
+    <>
+      <span className="chat-inline-image-wrap my-2.5 block">
+        <button
+          type="button"
+          onClick={() => {
+            setZoom(1);
+            setIsOpen(true);
+          }}
+          title="Tap to zoom image"
+          aria-label={displayAlt ? `Zoom image: ${displayAlt}` : 'Zoom image'}
+          className="group/img relative block max-w-full overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-left transition-colors hover:border-[var(--accent)] focus:outline-none focus:ring-2 focus:ring-[var(--accent)]"
+        >
+          <img
+            src={src}
+            alt={cleanAlt || 'Relay image'}
+            loading="lazy"
+            decoding="async"
+            onError={() => setLoadFailed(true)}
+            className="block max-h-[360px] max-w-full cursor-zoom-in object-contain"
+          />
+          <span className="pointer-events-none absolute right-2 bottom-2 inline-flex items-center gap-1 rounded-full bg-black/60 px-2 py-0.5 text-[10px] font-medium text-white opacity-85 backdrop-blur-xs transition-opacity group-hover/img:opacity-100">
+            <Maximize2 className="h-2.5 w-2.5" />
+            <span>Tap to zoom</span>
+          </span>
+        </button>
+        {displayAlt && (
+          <span className="mt-1 block text-[11px] leading-snug text-[var(--text-muted)]">
+            {displayAlt}
+          </span>
+        )}
+      </span>
+
+      {isOpen &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            data-image-lightbox="true"
+            role="dialog"
+            aria-modal="true"
+            aria-label={cleanAlt || 'Expanded image'}
+            className="fixed inset-0 z-[90] flex flex-col bg-black/85 backdrop-blur-xs"
+            onClick={() => setIsOpen(false)}
+          >
+            <div
+              className="flex shrink-0 items-center justify-between gap-2 border-b border-white/10 bg-black/50 px-4 py-2.5 text-white"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <span className="min-w-0 flex-1 truncate text-xs font-medium text-white/90">
+                {cleanAlt || 'Image Preview'}
+              </span>
+              <div className="flex shrink-0 items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setZoom((z) => Math.max(0.5, Number((z - 0.25).toFixed(2))))}
+                  aria-label="Zoom out"
+                  className="inline-flex h-8 w-8 items-center justify-center rounded-lg bg-white/10 text-white hover:bg-white/20"
+                >
+                  <ZoomOut className="h-4 w-4" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setZoom(1)}
+                  className="rounded-lg bg-white/10 px-2 py-1 font-mono-code text-[11px] text-white hover:bg-white/20"
+                >
+                  {Math.round(zoom * 100)}%
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setZoom((z) => Math.min(4, Number((z + 0.25).toFixed(2))))}
+                  aria-label="Zoom in"
+                  className="inline-flex h-8 w-8 items-center justify-center rounded-lg bg-white/10 text-white hover:bg-white/20"
+                >
+                  <ZoomIn className="h-4 w-4" />
+                </button>
+                <a
+                  href={src}
+                  download={cleanAlt ? `${cleanAlt.slice(0, 40).replace(/[^a-z0-9_-]+/gi, '_')}.webp` : 'relay-image.webp'}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  aria-label="Download or open image"
+                  className="inline-flex h-8 w-8 items-center justify-center rounded-lg bg-white/10 text-white hover:bg-white/20"
+                >
+                  <Download className="h-4 w-4" />
+                </a>
+                <button
+                  type="button"
+                  data-image-lightbox-close="true"
+                  onClick={() => setIsOpen(false)}
+                  aria-label="Close image preview"
+                  className="inline-flex h-8 w-8 items-center justify-center rounded-lg bg-white/15 text-white hover:bg-white/25"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+            </div>
+
+            <div
+              className="flex flex-1 items-center justify-center overflow-auto p-4"
+              onClick={() => setIsOpen(false)}
+            >
+              <img
+                src={src}
+                alt={cleanAlt || 'Expanded image'}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setZoom((z) => (z > 1.05 ? 1 : 2));
+                }}
+                style={{ transform: `scale(${zoom})`, transformOrigin: 'center center' }}
+                className={`max-h-[82vh] max-w-[92vw] rounded-lg object-contain shadow-2xl transition-transform duration-150 ${
+                  zoom > 1.05 ? 'cursor-zoom-out' : 'cursor-zoom-in'
+                }`}
+              />
+            </div>
+          </div>,
+          document.body
+        )}
+    </>
+  );
+});
+
+MarkdownInlineImage.displayName = 'MarkdownInlineImage';
+
 interface MemoizedMarkdownBodyProps {
   sanitizedText: string;
   theme: ThemeMode;
@@ -108,6 +278,16 @@ const MemoizedMarkdownBody: React.FC<MemoizedMarkdownBodyProps> = React.memo(
 
     const markdownComponents = useMemo<Components>(
       () => ({
+        img({ src, alt }) {
+          return <MarkdownInlineImage src={src} alt={alt} />;
+        },
+        a({ href, children, ...rest }) {
+          return (
+            <a href={href} target="_blank" rel="noopener noreferrer" {...rest}>
+              {children}
+            </a>
+          );
+        },
         table({ children, ...rest }) {
           return (
             <div className="chat-table-scroll" role="region" aria-label="Comparison table">

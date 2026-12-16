@@ -30,16 +30,12 @@ const DEFAULT_MODEL_LABELS = {
   hydrogen: 'Hydrogen',
   neon: 'Neon',
   carbon: 'Carbon',
-  fast: 'Fast',
-  thinking: 'Thinking',
-  pro: 'Pro',
 };
 
 const DEFAULT_THINKING_LABELS = {
   low: 'Low',
   medium: 'Medium',
   high: 'High',
-  xhigh: 'xHigh',
 };
 
 const $ = (id) => document.getElementById(id);
@@ -47,6 +43,23 @@ const $ = (id) => document.getElementById(id);
 let currentBoundTabId = null;
 let currentBoundTabUrl = '';
 let currentThreadJobCount = 0;
+
+function normalizePopupModel(raw) {
+  const clean = String(raw || '').trim().toLowerCase();
+  if (clean === 'gemini_auto' || clean === 'auto' || clean === 'auto_smart') return 'gemini_auto';
+  if (clean === 'hydrogen' || clean === 'fast') return 'hydrogen';
+  if (clean === 'neon' || clean === 'thinking') return 'neon';
+  if (clean === 'carbon' || clean === 'pro') return 'carbon';
+  return 'tab_default';
+}
+
+function normalizePopupThinking(raw) {
+  const clean = String(raw || '').trim().toLowerCase();
+  if (clean === 'low' || clean === 'minimal') return 'low';
+  if (clean === 'medium') return 'medium';
+  if (clean === 'high' || clean === 'xhigh') return 'high';
+  return 'tab_default';
+}
 
 function setFeedback(text, isError = false) {
   const el = $('feedback');
@@ -58,6 +71,14 @@ function updatePartitionFieldVisibility() {
   const mode = $('partition-mode-select').value;
   $('notebook-fields').classList.toggle('hidden', mode !== 'notebook');
   $('bound-rotate-fields').classList.toggle('hidden', mode !== 'bound_rotate');
+}
+
+function updateAutoThinkingState() {
+  const isAuto = $('default-model-select').value === 'gemini_auto';
+  const thinkSelect = $('default-thinking-select');
+  thinkSelect.disabled = isAuto;
+  const hint = $('auto-thinking-hint');
+  if (hint) hint.classList.toggle('hidden', !isAuto);
 }
 
 function renderStatus(res) {
@@ -117,10 +138,11 @@ function renderJobLog(list) {
 
     const statusSpan = document.createElement('span');
     statusSpan.className = item.status === 'completed' ? 'job-ok' : 'job-fail';
+    const errTag = item.errorCode ? ` [${item.errorCode}]` : '';
     statusSpan.textContent =
       item.status === 'completed'
         ? `✓ ${item.resolvedModel || item.requestedModel || 'Gemini Web'}`
-        : `✕ Failed (${item.requestedModel || 'tab_default'})`;
+        : `✕ Failed${errTag} (${item.requestedModel || 'tab_default'})`;
 
     const timeSpan = document.createElement('span');
     timeSpan.className = 'muted';
@@ -161,8 +183,9 @@ function populateForm(cfg) {
   );
   updatePartitionFieldVisibility();
 
-  $('default-model-select').value = cfg.defaultModel || 'tab_default';
-  $('default-thinking-select').value = cfg.defaultThinking || 'tab_default';
+  $('default-model-select').value = normalizePopupModel(cfg.defaultModel);
+  $('default-thinking-select').value = normalizePopupThinking(cfg.defaultThinking);
+  updateAutoThinkingState();
   $('allow-override-toggle').checked = cfg.allowAppOverride !== false;
   $('timeout-seconds').value = String(
     Math.max(30, Math.min(300, Number(cfg.timeoutSeconds) || 120))
@@ -173,14 +196,11 @@ function populateForm(cfg) {
   $('label-hydrogen').value = mLabels.hydrogen;
   $('label-neon').value = mLabels.neon;
   $('label-carbon').value = mLabels.carbon;
-  $('label-fast').value = mLabels.fast;
-  $('label-pro').value = mLabels.pro;
 
   const tLabels = { ...DEFAULT_THINKING_LABELS, ...(cfg.thinkingLabels || {}) };
   $('tlabel-low').value = tLabels.low;
   $('tlabel-medium').value = tLabels.medium;
   $('tlabel-high').value = tLabels.high;
-  $('tlabel-xhigh').value = tLabels.xhigh;
 
   const sel = { ...DEFAULT_SELECTORS, ...(cfg.selectors || {}) };
   $('sel-composer').value = sel.composer;
@@ -218,15 +238,11 @@ function readFormConfig() {
       hydrogen: $('label-hydrogen').value.trim() || DEFAULT_MODEL_LABELS.hydrogen,
       neon: $('label-neon').value.trim() || DEFAULT_MODEL_LABELS.neon,
       carbon: $('label-carbon').value.trim() || DEFAULT_MODEL_LABELS.carbon,
-      fast: $('label-fast').value.trim() || DEFAULT_MODEL_LABELS.fast,
-      thinking: DEFAULT_MODEL_LABELS.thinking,
-      pro: $('label-pro').value.trim() || DEFAULT_MODEL_LABELS.pro,
     },
     thinkingLabels: {
       low: $('tlabel-low').value.trim() || DEFAULT_THINKING_LABELS.low,
       medium: $('tlabel-medium').value.trim() || DEFAULT_THINKING_LABELS.medium,
       high: $('tlabel-high').value.trim() || DEFAULT_THINKING_LABELS.high,
-      xhigh: $('tlabel-xhigh').value.trim() || DEFAULT_THINKING_LABELS.xhigh,
     },
     selectors: {
       composer: $('sel-composer').value.trim() || DEFAULT_SELECTORS.composer,
@@ -286,6 +302,7 @@ document.addEventListener('DOMContentLoaded', () => {
   });
 
   $('default-model-select').addEventListener('change', () => {
+    updateAutoThinkingState();
     void saveAndNotify('Default Model saved.');
   });
 
@@ -369,9 +386,12 @@ document.addEventListener('DOMContentLoaded', () => {
         const snippet =
           res.markdown.length > 420 ? `${res.markdown.slice(0, 420)}\n…` : res.markdown;
         const thinkPart = res.resolvedThinking ? ` · ${res.resolvedThinking}` : '';
-        preview.textContent = `[${res.resolvedModel}${thinkPart} · ${res.charCount} chars · actions:${res.hasActionButtons ? 'yes' : 'no'} · streaming:${res.isGenerating ? 'yes' : 'no'}]\n\n${snippet}`;
+        const imgPart = res.imageCount ? ` · ${res.imageCount} img` : '';
+        preview.textContent = `[${res.resolvedModel}${thinkPart} · ${res.charCount} chars${imgPart} · actions:${res.hasActionButtons ? 'yes' : 'no'} · streaming:${res.isGenerating ? 'yes' : 'no'}]\n\n${snippet}`;
         preview.classList.remove('hidden');
-        setFeedback(`Scraped ${res.charCount} chars cleanly from reply #${res.responseCount}.`);
+        setFeedback(
+          `Scraped ${res.charCount} chars${imgPart} cleanly from reply #${res.responseCount}.`
+        );
       } else {
         preview.classList.add('hidden');
         setFeedback((res && res.error) || 'Scrape test failed', true);
@@ -388,12 +408,9 @@ document.addEventListener('DOMContentLoaded', () => {
     $('label-hydrogen').value = DEFAULT_MODEL_LABELS.hydrogen;
     $('label-neon').value = DEFAULT_MODEL_LABELS.neon;
     $('label-carbon').value = DEFAULT_MODEL_LABELS.carbon;
-    $('label-fast').value = DEFAULT_MODEL_LABELS.fast;
-    $('label-pro').value = DEFAULT_MODEL_LABELS.pro;
     $('tlabel-low').value = DEFAULT_THINKING_LABELS.low;
     $('tlabel-medium').value = DEFAULT_THINKING_LABELS.medium;
     $('tlabel-high').value = DEFAULT_THINKING_LABELS.high;
-    $('tlabel-xhigh').value = DEFAULT_THINKING_LABELS.xhigh;
     $('sel-composer').value = DEFAULT_SELECTORS.composer;
     $('sel-send').value = DEFAULT_SELECTORS.sendButton;
     $('sel-stop').value = DEFAULT_SELECTORS.stopButton;

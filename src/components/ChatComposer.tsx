@@ -23,12 +23,19 @@ import {
   type PresetId,
   type QuestionPreset,
 } from '../lib/presets';
-import { formatThinkingLabel } from '../lib/smartRouter';
+import {
+  agentSupportsXhigh,
+  formatThinkingLabel,
+  normalizeNativeRelayModel,
+  normalizeNativeRelayThinking,
+} from '../lib/smartRouter';
 import { evaluateAgentHealth, subscribeUsageRecords } from '../lib/usageLimits';
 import type {
   LimitsSettings,
   LocalUsageRecord,
-  RelayModelChoice,
+  NativeRelayModel,
+  NativeRelayThinking,
+  RelayOverrideMode,
   RelayPresenceStatus,
   SendMessageOptions,
   StudyMode,
@@ -54,14 +61,17 @@ interface ChatComposerProps {
   activeMode: StudyMode;
   agentOptions: UnifiedAgentOption[];
   activeAgentId: string;
-  activeRelayModel?: RelayModelChoice;
+  activeRelayModel?: NativeRelayModel;
+  activeRelayThinking?: NativeRelayThinking;
+  relayOverrideMode?: RelayOverrideMode;
   activeThinking?: ThinkingSelection;
   limitsSettings?: LimitsSettings;
   relayPresence?: RelayPresenceStatus;
   briefMode: boolean;
   onSelectMode: (modeId: string) => void;
   onSelectAgent: (agentId: string) => void;
-  onSelectRelayModel?: (model: RelayModelChoice) => void;
+  onSelectRelayModel?: (model: NativeRelayModel) => void;
+  onSelectRelayThinking?: (thinking: NativeRelayThinking) => void;
   onSelectThinking?: (thinking: ThinkingSelection) => void;
   onOpenModesManager: () => void;
   onOpenPresetManager?: () => void;
@@ -90,7 +100,9 @@ export const ChatComposer = React.memo(
         activeMode,
         agentOptions,
         activeAgentId,
-        activeRelayModel = 'auto_smart',
+        activeRelayModel = 'gemini_auto',
+        activeRelayThinking = 'low',
+        relayOverrideMode = 'chat_bar',
         activeThinking = 'auto',
         limitsSettings,
         relayPresence = 'offline',
@@ -98,6 +110,7 @@ export const ChatComposer = React.memo(
         onSelectMode,
         onSelectAgent,
         onSelectRelayModel,
+        onSelectRelayThinking,
         onSelectThinking,
         onOpenModesManager,
         onOpenPresetManager,
@@ -219,6 +232,16 @@ export const ChatComposer = React.memo(
         });
       };
 
+      const normalizedRelayModel = normalizeNativeRelayModel(activeRelayModel);
+      const normalizedRelayThinking = normalizeNativeRelayThinking(activeRelayThinking);
+      const supportsXhigh = agentSupportsXhigh(activeAgentObj);
+      const effectiveDirectThinking: ThinkingSelection =
+        activeThinking === 'xhigh' && !supportsXhigh
+          ? 'high'
+          : activeThinking === 'extension_default' || activeThinking === 'tab_default'
+            ? 'auto'
+            : activeThinking;
+
       const dispatchSend = (overridePresets?: PresetId[]) => {
         const trimmed = inputText.trim();
         const presetsToSend = sortPresetsChronologically(
@@ -227,12 +250,27 @@ export const ChatComposer = React.memo(
         ).slice(0, MAX_PRESETS_PER_MESSAGE);
         if ((!trimmed && presetsToSend.length === 0) || isSending) return;
 
-        // Resolve optional per-preset overrides (Agent, Thinking, Brief, Web Search)
+        // Resolve optional per-preset overrides (Brief, Web Search, and lower-priority Agent/Thinking defaults)
         const overrides = resolvePresetOverrides(presetsToSend, presets);
         const effectiveBrief = overrides.briefMode ?? briefMode;
         const effectiveWebSearch = overrides.useWebSearch ?? useWebSearch;
-        const effectiveAgentId = overrides.agentId || activeAgentId;
-        const effectiveThinking: ThinkingSelection = overrides.thinkingLevel ?? activeThinking;
+
+        // Strict priority: an explicit manual model/thinking choice in the chat bar ALWAYS
+        // overrides preset defaults and automatic routing.
+        const isManualRelayChoice =
+          activeAgentObj.category === 'relay' &&
+          relayOverrideMode === 'chat_bar' &&
+          normalizedRelayModel !== 'gemini_auto';
+        const isManualDirectThinking =
+          activeAgentObj.category === 'api' &&
+          (effectiveDirectThinking === 'low' ||
+            effectiveDirectThinking === 'medium' ||
+            effectiveDirectThinking === 'high' ||
+            effectiveDirectThinking === 'xhigh');
+
+        const allowPresetAgentOverride = !isManualRelayChoice && !isManualDirectThinking;
+        const effectiveAgentId =
+          allowPresetAgentOverride && overrides.agentId ? overrides.agentId : activeAgentId;
 
         setInputText('');
         setSelectedPresets([]);
@@ -246,8 +284,13 @@ export const ChatComposer = React.memo(
           ...(quotedText?.trim() ? { quotedText: quotedText.trim() } : {}),
           briefMode: effectiveBrief,
           agentId: effectiveAgentId,
-          thinkingLevel: effectiveThinking,
-          relayModelChoice: activeRelayModel,
+          thinkingLevel: effectiveDirectThinking,
+          relayModelChoice: normalizedRelayModel,
+          relayThinkingChoice: normalizedRelayThinking,
+          ...(allowPresetAgentOverride && overrides.agentId
+            ? { presetAgentOverride: overrides.agentId }
+            : {}),
+          ...(overrides.thinkingLevel ? { presetThinkingOverride: overrides.thinkingLevel } : {}),
         });
       };
 
@@ -724,60 +767,119 @@ export const ChatComposer = React.memo(
             </div>
           </div>
 
-          {/* Compact Side-by-Side Model & Thinking Controls (PC Relay & Direct APIs) */}
-          {activeAgentObj.category !== 'external' && (onSelectThinking || onSelectRelayModel) && (
-            <div className="mb-1.5 flex flex-wrap items-center gap-1.5">
-              {activeAgentObj.category === 'relay' && onSelectRelayModel && (
-                <label className="inline-flex min-w-0 flex-1 items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-2 py-0.5 text-[10.5px] text-[var(--text-secondary)]">
-                  <span className="shrink-0 font-semibold text-[var(--text-muted)]">Model</span>
-                  <select
-                    aria-label="PC Relay Gemini Web Model"
-                    value={activeRelayModel}
-                    onChange={(e) => onSelectRelayModel(e.target.value as RelayModelChoice)}
-                    className="min-w-0 flex-1 bg-transparent font-medium text-[var(--text-primary)] focus:outline-none"
-                  >
-                    <option value="auto_smart">Auto (Smart)</option>
-                    <option value="extension_default">Use Extension Default</option>
-                    <option value="tab_default">Tab Default</option>
-                    <option value="gemini_auto">Gemini Auto</option>
-                    <option value="hydrogen">Hydrogen</option>
-                    <option value="neon">Neon</option>
-                    <option value="carbon">Carbon</option>
-                    <option value="fast">Fast</option>
-                    <option value="thinking">Thinking</option>
-                    <option value="pro">Pro</option>
-                  </select>
-                </label>
-              )}
+          {/* Compact Side-by-Side Model & Thinking Controls (Gemini Native PC Relay & Direct APIs) */}
+          {activeAgentObj.category !== 'external' &&
+            (onSelectThinking || onSelectRelayModel || onSelectRelayThinking) && (
+              <div className="mb-1.5 space-y-1">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {activeAgentObj.category === 'relay' && onSelectRelayModel && (
+                    <label className="inline-flex min-w-0 flex-1 items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-2 py-0.5 text-[10.5px] text-[var(--text-secondary)]">
+                      <span className="shrink-0 font-semibold text-[var(--text-muted)]">Model</span>
+                      <select
+                        id="chat-relay-model-select"
+                        aria-label="Gemini Model"
+                        value={normalizedRelayModel}
+                        onChange={(e) => onSelectRelayModel(e.target.value as NativeRelayModel)}
+                        className="min-w-0 flex-1 bg-transparent font-medium text-[var(--text-primary)] focus:outline-none"
+                      >
+                        <option value="gemini_auto">Auto</option>
+                        <option value="hydrogen">Hydrogen</option>
+                        <option value="neon">Neon</option>
+                        <option value="carbon">Carbon</option>
+                      </select>
+                    </label>
+                  )}
 
-              {onSelectThinking && (
-                <label
-                  title={`Thinking depth: ${formatThinkingLabel(activeThinking)}`}
-                  className="inline-flex min-w-0 flex-1 items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-2 py-0.5 text-[10.5px] text-[var(--text-secondary)]"
-                >
-                  <span className="shrink-0 font-semibold text-[var(--text-muted)]">Thinking</span>
-                  <select
-                    aria-label="Thinking Level"
-                    value={activeThinking}
-                    onChange={(e) => onSelectThinking(e.target.value as ThinkingSelection)}
-                    className="min-w-0 flex-1 bg-transparent font-medium text-[var(--text-primary)] focus:outline-none"
-                  >
-                    <option value="auto">Auto (Smart)</option>
-                    {activeAgentObj.category === 'relay' && (
-                      <>
-                        <option value="extension_default">Use Extension Default</option>
-                        <option value="tab_default">Tab Default</option>
-                      </>
+                  {activeAgentObj.category === 'relay' ? (
+                    <label
+                      title={
+                        normalizedRelayModel === 'gemini_auto'
+                          ? 'Thinking depth is managed automatically by Gemini when Auto is selected'
+                          : `Thinking depth: ${formatThinkingLabel(normalizedRelayThinking)}`
+                      }
+                      className={`inline-flex min-w-0 flex-1 items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-2 py-0.5 text-[10.5px] text-[var(--text-secondary)] ${
+                        normalizedRelayModel === 'gemini_auto' ? 'cursor-not-allowed opacity-65' : ''
+                      }`}
+                    >
+                      <span className="shrink-0 font-semibold text-[var(--text-muted)]">
+                        Thinking
+                      </span>
+                      {normalizedRelayModel === 'gemini_auto' ? (
+                        <select
+                          id="chat-relay-thinking-select"
+                          aria-label="Thinking Level (Managed by Gemini)"
+                          value="managed_by_gemini"
+                          disabled
+                          className="min-w-0 flex-1 cursor-not-allowed bg-transparent font-medium text-[var(--text-muted)] focus:outline-none"
+                        >
+                          <option value="managed_by_gemini">Managed by Gemini</option>
+                        </select>
+                      ) : (
+                        <select
+                          id="chat-relay-thinking-select"
+                          aria-label="Thinking Level"
+                          value={normalizedRelayThinking}
+                          onChange={(e) =>
+                            onSelectRelayThinking?.(e.target.value as NativeRelayThinking)
+                          }
+                          className="min-w-0 flex-1 bg-transparent font-medium text-[var(--text-primary)] focus:outline-none"
+                        >
+                          <option value="low">Low</option>
+                          <option value="medium">Medium</option>
+                          <option value="high">High</option>
+                        </select>
+                      )}
+                    </label>
+                  ) : (
+                    onSelectThinking && (
+                      <label
+                        title={`Thinking depth: ${formatThinkingLabel(effectiveDirectThinking)}`}
+                        className="inline-flex min-w-0 flex-1 items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-2 py-0.5 text-[10.5px] text-[var(--text-secondary)]"
+                      >
+                        <span className="shrink-0 font-semibold text-[var(--text-muted)]">
+                          Thinking
+                        </span>
+                        <select
+                          id="chat-direct-thinking-select"
+                          aria-label="Thinking Level"
+                          value={effectiveDirectThinking}
+                          onChange={(e) => onSelectThinking(e.target.value as ThinkingSelection)}
+                          className="min-w-0 flex-1 bg-transparent font-medium text-[var(--text-primary)] focus:outline-none"
+                        >
+                          <option value="auto">Auto (Smart)</option>
+                          <option value="low">Low</option>
+                          <option value="medium">Medium</option>
+                          <option value="high">High</option>
+                          {supportsXhigh && <option value="xhigh">xHigh</option>}
+                        </select>
+                      </label>
+                    )
+                  )}
+                </div>
+
+                {activeAgentObj.category === 'relay' && relayOverrideMode !== 'chat_bar' && (
+                  <div className="flex items-center justify-between gap-2 rounded-md border border-amber-400/40 bg-amber-50/70 px-2 py-0.5 text-[10px] text-amber-900 dark:border-amber-700/50 dark:bg-amber-950/30 dark:text-amber-200">
+                    <span className="truncate">
+                      Settings → PC Relay override active:{' '}
+                      <strong>
+                        {relayOverrideMode === 'extension_default'
+                          ? 'Use Extension Default'
+                          : 'Tab Default'}
+                      </strong>
+                    </span>
+                    {onSelectRelayModel && (
+                      <button
+                        type="button"
+                        onClick={() => onSelectRelayModel(normalizedRelayModel)}
+                        className="shrink-0 font-semibold underline underline-offset-2 hover:opacity-80"
+                      >
+                        Use Chat Bar
+                      </button>
                     )}
-                    <option value="low">Low</option>
-                    <option value="medium">Medium</option>
-                    <option value="high">High</option>
-                    <option value="xhigh">xHigh</option>
-                  </select>
-                </label>
-              )}
-            </div>
-          )}
+                  </div>
+                )}
+              </div>
+            )}
 
           {/* Compact Auto-Growing Input Box */}
           <div className="rounded-xl border border-[var(--border-strong)] bg-[var(--bg-subtle)] transition-colors focus-within:border-[var(--accent)]">

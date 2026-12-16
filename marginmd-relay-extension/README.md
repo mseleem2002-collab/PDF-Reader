@@ -6,8 +6,8 @@ This unpacked Manifest V3 extension pairs an active `https://gemini.google.com` 
 - **Zero DB heartbeat overhead:** Publishes `Online / Busy / Offline` status via Supabase Realtime Presence (`marginmd-relay-presence:<tokenHash>`).
 - **CSP-safe background execution:** Maintains WebSocket & Supabase REST connections inside the extension service worker (outside `gemini.google.com`'s page CSP).
 - **Dedicated Relay Tab + 3 Partition Modes:** Never injects into unbound personal Gemini tabs. Choose **Temporary Chat per job** (default — zero sidebar clutter & lowest context overhead), **Dedicated Gemini Notebook** (auto-rotates every `N` jobs inside your chosen Notebook URL), or **Bound Chat with Auto-Rotate** (rotates every `N` jobs). If the bound Relay tab was closed, the extension automatically re-opens a dedicated Relay tab.
-- **Model & Thinking Controls + App Override:** Set default Model (`Tab Default`, `Gemini Auto`, `Hydrogen`, `Neon`, `Carbon`, `Fast`, `Thinking`, `Pro`) and Thinking Level (`Low`, `Medium`, `High`, `xHigh`) in the popup, with an **Allow MarginMD app to override** toggle (ON by default) so MarginMD's Smart Auto Router or chat-bar pickers can drive each job dynamically.
-- **Clean Markdown Extraction:** Snapshots existing responses before submission, detects completion via layered signals (non-empty text, streaming/stop button cleared + action buttons, and 3s text-stability fallback), preserves headings, lists, bold/italic, fenced code blocks, and tables, and reports both `resolved_model` and `resolved_thinking` back to MarginMD.
+- **Native Model & Thinking Controls + Structured Diagnostics:** Set default Model (`Tab Default`, `Auto`, `Hydrogen`, `Neon`, `Carbon`) and Thinking Level (`Tab Default`, `Low`, `Medium`, `High`) in the popup, with **Allow MarginMD app to override** (ON by default). Verifies active model/thinking pills after menu selection (with 1 automatic retry), leaves Gemini Web's thinking menu untouched when `Auto` is selected, and writes `actual_model`, `actual_thinking`, `error_code` (`MODEL_UNAVAILABLE` | `RATE_LIMIT` | `TIMEOUT` | `DOM_SWITCH_FAILED`), and `error_detail` back to `bridge_jobs`.
+- **High-Fidelity Markdown, Math & Inline Image Capture:** Runs a DOM-to-Markdown serializer directly on the new Gemini response (zero clipboard hijacking), preserving headings, bold/italic/strikethrough, nested lists, GFM tables, blockquotes, fenced code blocks (including `mermaid`), hyperlinks, and KaTeX/MathJax/Gemini raw TeX math (`$...$` / `$$...$$`). Meaningful content images are compressed (max `1024px`, WebP/JPEG `~0.8`), uploaded to Supabase Storage (`relay-images` bucket), and embedded inline with a size-capped data-URI fallback if Storage upload fails.
 - **Future-proof Selector Overrides:** Edit timeout, CSS selectors, model labels, and thinking labels directly in the extension popup's **Advanced** drawer without modifying code.
 
 ---
@@ -15,7 +15,7 @@ This unpacked Manifest V3 extension pairs an active `https://gemini.google.com` 
 ## Setup (3 Minutes)
 
 1. **Apply the Supabase SQL migrations:**
-   Run `supabase/migrations/20261215_marginmd_upgrade.sql` (and `supabase/migrations/20261215_bridge_jobs_thinking_routing.sql` if upgrading an existing `bridge_jobs` table) in your Supabase SQL Editor so the `bridge_jobs` table, thinking/routing columns, and Realtime publication exist.
+   Run `supabase/migrations/20261215_marginmd_upgrade.sql`, `supabase/migrations/20261215_bridge_jobs_thinking_routing.sql`, and `supabase/migrations/20261216_bridge_jobs_diagnostics_and_images.sql` in your Supabase SQL Editor so `bridge_jobs` diagnostic columns, Realtime publication, and the `relay-images` Storage bucket + RLS policies exist.
 2. **Load unpacked in Chrome or Edge:**
    - Open `chrome://extensions` (or `edge://extensions`).
    - Enable **Developer mode** (top right).

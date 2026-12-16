@@ -37,6 +37,8 @@ export type AiErrorCode =
   | 'server_error'
   | 'timeout'
   | 'relay_offline'
+  | 'model_unavailable'
+  | 'dom_switch_failed'
   | 'network'
   | 'aborted'
   | 'api_error';
@@ -46,11 +48,21 @@ export class AiPipelineError extends Error {
   status?: number;
   retryAfterSec?: number;
   limitSource?: string | null;
+  relayErrorCode?: string | null;
+  errorDetail?: string | null;
+  actualModel?: string | null;
 
   constructor(
     message: string,
     code: AiErrorCode,
-    options?: { status?: number; retryAfterSec?: number; limitSource?: string | null }
+    options?: {
+      status?: number;
+      retryAfterSec?: number;
+      limitSource?: string | null;
+      relayErrorCode?: string | null;
+      errorDetail?: string | null;
+      actualModel?: string | null;
+    }
   ) {
     super(message);
     this.name = 'AiPipelineError';
@@ -58,6 +70,9 @@ export class AiPipelineError extends Error {
     this.status = options?.status;
     this.retryAfterSec = options?.retryAfterSec;
     this.limitSource = options?.limitSource;
+    this.relayErrorCode = options?.relayErrorCode;
+    this.errorDetail = options?.errorDetail;
+    this.actualModel = options?.actualModel;
   }
 }
 
@@ -1253,7 +1268,7 @@ export interface DispatchPipelineParams {
   briefMode?: boolean;
   explicitThinkingLevel?: 'auto' | ThinkingLevel;
   relayRequestedModel?: RelayModelChoice;
-  relayRequestedThinking?: ThinkingSelection;
+  relayRequestedThinking?: ThinkingSelection | null;
   routingMode?: string;
   useWebSearch: boolean;
   requiresVision?: boolean;
@@ -1268,7 +1283,7 @@ export interface DispatchPipelineParams {
     signal?: AbortSignal,
     relayMeta?: {
       requestedModel?: RelayModelChoice;
-      requestedThinking?: ThinkingSelection;
+      requestedThinking?: ThinkingSelection | null;
       routingMode?: string;
     }
   ) => Promise<{ text: string; resolvedModel: string; resolvedThinking?: string }>;

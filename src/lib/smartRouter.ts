@@ -1,10 +1,14 @@
 import type {
+  NativeRelayModel,
+  NativeRelayThinking,
   PresetThinkingOverride,
   RelayModelChoice,
+  RelayOverrideMode,
   SmartRouterSettings,
   SmartRouterTier,
   ThinkingLevel,
   ThinkingSelection,
+  UnifiedAgentOption,
 } from '../types';
 
 export interface SmartClassificationInput {
@@ -147,18 +151,50 @@ export function getDefaultSmartRouterSettings(): SmartRouterSettings {
   };
 }
 
+export const NATIVE_RELAY_MODELS: readonly NativeRelayModel[] = [
+  'gemini_auto',
+  'hydrogen',
+  'neon',
+  'carbon',
+];
+
+export const NATIVE_RELAY_THINKING_LEVELS: readonly NativeRelayThinking[] = [
+  'low',
+  'medium',
+  'high',
+];
+
 export const RELAY_MODEL_LABELS: Record<RelayModelChoice, string> = {
-  auto_smart: 'Auto (Smart)',
-  extension_default: 'Use Extension Default',
-  tab_default: 'Tab Default',
-  gemini_auto: 'Gemini Auto',
+  gemini_auto: 'Auto',
   hydrogen: 'Hydrogen',
   neon: 'Neon',
   carbon: 'Carbon',
-  fast: 'Fast',
-  thinking: 'Thinking',
-  pro: 'Pro',
+  extension_default: 'Use Extension Default',
+  tab_default: 'Tab Default',
 };
+
+/**
+ * Normalizes any persisted or legacy relay model value into one of the four native
+ * Gemini Web models (`gemini_auto`, `hydrogen`, `neon`, `carbon`).
+ */
+export function normalizeNativeRelayModel(raw: string | undefined | null): NativeRelayModel {
+  const clean = String(raw || '').trim().toLowerCase();
+  if (clean === 'hydrogen' || clean === 'fast') return 'hydrogen';
+  if (clean === 'neon' || clean === 'thinking') return 'neon';
+  if (clean === 'carbon' || clean === 'pro') return 'carbon';
+  return 'gemini_auto';
+}
+
+/**
+ * Normalizes any persisted relay thinking value into one of the three native
+ * Gemini Web thinking depths (`low`, `medium`, `high`), defaulting to `low`.
+ */
+export function normalizeNativeRelayThinking(raw: string | undefined | null): NativeRelayThinking {
+  const clean = String(raw || '').trim().toLowerCase();
+  if (clean === 'medium') return 'medium';
+  if (clean === 'high' || clean === 'xhigh') return 'high';
+  return 'low';
+}
 
 export function formatRelayModelLabel(choice: string | undefined | null): string {
   if (!choice) return 'Gemini Web';
@@ -172,6 +208,9 @@ export function formatThinkingLabel(level: string | undefined | null): string {
     case 'auto':
     case 'auto_smart':
       return 'Auto (Smart)';
+    case 'managed_by_gemini':
+    case 'managed by gemini':
+      return 'Managed by Gemini';
     case 'extension_default':
       return 'Ext. Default';
     case 'tab_default':
@@ -191,9 +230,26 @@ export function formatThinkingLabel(level: string | undefined | null): string {
 }
 
 /**
+ * Reports whether a Direct API model ID supports `xHigh` thinking depth.
+ * Strictly FALSE for PC Relay and unsupported Direct API models.
+ */
+export function modelSupportsXhigh(modelId: string | undefined | null): boolean {
+  if (!modelId) return false;
+  const lower = modelId.toLowerCase();
+  return /hydrogen|neon|carbon|gemini-?4|o[34]|gpt-5|claude-4|claude-opus-4|claude-sonnet-4/i.test(
+    lower
+  );
+}
+
+export function agentSupportsXhigh(agent: UnifiedAgentOption | undefined | null): boolean {
+  if (!agent || agent.category !== 'api') return false;
+  return modelSupportsXhigh(agent.modelId);
+}
+
+/**
  * Clamps thinking levels cleanly for Direct API models.
  * Specifically guards `gemini-4-hydrogen`: NEVER returns `minimal` (maps `minimal` -> `low`),
- * preserving `low` | `medium` | `high` | `xhigh`.
+ * preserving `low` | `medium` | `high` | `xhigh` where supported.
  */
 export function clampThinkingLevelForDirectModel(
   modelId: string,
@@ -207,10 +263,7 @@ export function clampThinkingLevelForDirectModel(
     return normalized;
   }
 
-  // Models that support xhigh (Hydrogen, Neon, Carbon, Gemini 4 Pro, OpenAI o3/o4/gpt-5)
-  const supportsXhigh =
-    /hydrogen|neon|carbon|gemini-?4|o[34]|gpt-5|claude-4|claude-opus-4|claude-sonnet-4/i.test(lower);
-  if (normalized === 'xhigh' && !supportsXhigh) {
+  if (normalized === 'xhigh' && !modelSupportsXhigh(modelId)) {
     return 'high';
   }
   return normalized;
@@ -221,8 +274,8 @@ export interface ResolvedRoutePlan {
   effectiveAgentId: string;
   /** For PC Relay jobs: model sent to `bridge_jobs.requested_model` */
   requestedRelayModel: RelayModelChoice;
-  /** For PC Relay jobs: thinking sent to `bridge_jobs.requested_thinking` */
-  requestedRelayThinking: ThinkingSelection;
+  /** For PC Relay jobs: thinking sent to `bridge_jobs.requested_thinking` (null when Gemini Auto manages it) */
+  requestedRelayThinking: ThinkingSelection | null;
   /** For Direct API calls: resolved thinking level (or `'auto'` for model default) */
   directThinkingLevel: 'auto' | ThinkingLevel;
   /** Clean `routing_mode` stamp for `bridge_jobs` and footer */
@@ -233,10 +286,20 @@ export interface ResolvedRoutePlan {
   tier?: SmartRouterTier;
 }
 
+/**
+ * Enforces strict priority:
+ * 1. Explicit manual model/thinking choice in the chat bar ALWAYS overrides preset defaults
+ *    and automatic routing.
+ * 2. Preset defaults only apply when the chat bar is in automatic mode (never overriding
+ *    an explicit manual chat-bar selection or Gemini Web's locked `Auto` thinking state).
+ * 3. Smart Auto Router applies only for Direct API `auto` mode.
+ */
 export function resolveSmartRoutePlan(params: {
   primaryAgentId: string;
   isRelayAgent: boolean;
-  chatBarRelayModel: RelayModelChoice;
+  relayOverrideMode?: RelayOverrideMode;
+  chatBarRelayModel: NativeRelayModel;
+  chatBarRelayThinking?: NativeRelayThinking;
   chatBarThinking: ThinkingSelection;
   presetAgentOverride?: string;
   presetThinkingOverride?: PresetThinkingOverride;
@@ -246,7 +309,9 @@ export function resolveSmartRoutePlan(params: {
   const {
     primaryAgentId,
     isRelayAgent,
+    relayOverrideMode = 'chat_bar',
     chatBarRelayModel,
+    chatBarRelayThinking,
     chatBarThinking,
     presetAgentOverride,
     presetThinkingOverride,
@@ -259,68 +324,77 @@ export function resolveSmartRoutePlan(params: {
     presetThinkingOverride && presetThinkingOverride !== 'follow' ? presetThinkingOverride : null;
 
   if (isRelayAgent) {
-    const useAutoModel = chatBarRelayModel === 'auto_smart';
-    const useAutoThinking = !presetHasThinking && chatBarThinking === 'auto';
-    const tierCfg = smartRouter.relayTiers[tier];
+    // Settings -> PC Relay explicit delegation to Extension Default or Tab Default
+    if (relayOverrideMode === 'extension_default' || relayOverrideMode === 'tab_default') {
+      return {
+        effectiveAgentId: primaryAgentId,
+        requestedRelayModel: relayOverrideMode,
+        requestedRelayThinking: relayOverrideMode,
+        directThinkingLevel: 'auto',
+        routingMode: relayOverrideMode,
+        autoRouted: false,
+      };
+    }
 
-    const requestedRelayModel: RelayModelChoice = useAutoModel ? tierCfg.model : chatBarRelayModel;
-    const requestedRelayThinking: ThinkingSelection = presetHasThinking
-      ? presetHasThinking
-      : useAutoThinking
-        ? tierCfg.thinking
-        : chatBarThinking;
+    const nativeModel = normalizeNativeRelayModel(chatBarRelayModel);
 
-    const autoRouted = useAutoModel || useAutoThinking;
-    const routingMode = autoRouted
-      ? `auto:${tier}`
-      : requestedRelayModel === 'extension_default' &&
-          requestedRelayThinking === 'extension_default'
-        ? 'extension_default'
-        : 'manual';
+    // Native Gemini Auto: select Auto on gemini.google.com and NEVER touch thinking dropdown
+    if (nativeModel === 'gemini_auto') {
+      return {
+        effectiveAgentId: primaryAgentId,
+        requestedRelayModel: 'gemini_auto',
+        requestedRelayThinking: null,
+        directThinkingLevel: 'auto',
+        routingMode: 'gemini_auto',
+        autoRouted: false,
+      };
+    }
 
+    // Explicit manual native Gemini model (Hydrogen / Neon / Carbon) + manual thinking (Low / Medium / High)
+    // Strictly overrides any preset defaults or automatic routing.
+    const nativeThinking = normalizeNativeRelayThinking(chatBarRelayThinking ?? chatBarThinking);
     return {
       effectiveAgentId: primaryAgentId,
-      requestedRelayModel,
-      requestedRelayThinking,
-      directThinkingLevel:
-        requestedRelayThinking === 'low' ||
-        requestedRelayThinking === 'medium' ||
-        requestedRelayThinking === 'high' ||
-        requestedRelayThinking === 'xhigh'
-          ? requestedRelayThinking
-          : 'auto',
-      routingMode,
-      autoRouted,
-      tier: autoRouted ? tier : undefined,
+      requestedRelayModel: nativeModel,
+      requestedRelayThinking: nativeThinking,
+      directThinkingLevel: nativeThinking,
+      routingMode: 'manual',
+      autoRouted: false,
     };
   }
 
   // Direct API routing
   const apiTierCfg = smartRouter.apiTiers[tier];
-  const useAutoThinking = !presetHasThinking && chatBarThinking === 'auto';
+  const isManualDirectThinking =
+    chatBarThinking === 'low' ||
+    chatBarThinking === 'medium' ||
+    chatBarThinking === 'high' ||
+    chatBarThinking === 'xhigh';
+
+  // Strict priority: explicit manual chat-bar thinking overrides preset defaults and Smart Auto Router
+  if (isManualDirectThinking) {
+    return {
+      effectiveAgentId: primaryAgentId,
+      requestedRelayModel: normalizeNativeRelayModel(chatBarRelayModel),
+      requestedRelayThinking: normalizeNativeRelayThinking(chatBarRelayThinking ?? chatBarThinking),
+      directThinkingLevel: chatBarThinking,
+      routingMode: 'manual',
+      autoRouted: false,
+    };
+  }
+
+  // Chat bar is on Auto (Smart) for Direct API: allow preset defaults first, then Smart Auto Router
   const effectiveAgentId =
-    !presetAgentOverride && chatBarThinking === 'auto' && apiTierCfg.agentId
-      ? apiTierCfg.agentId
-      : primaryAgentId;
+    presetAgentOverride || (apiTierCfg.agentId ? apiTierCfg.agentId : primaryAgentId);
+  const directThinkingLevel: 'auto' | ThinkingLevel = presetHasThinking ?? apiTierCfg.thinking;
+  const autoRouted = !presetHasThinking;
 
-  const directThinkingLevel: 'auto' | ThinkingLevel = presetHasThinking
-    ? presetHasThinking
-    : useAutoThinking
-      ? apiTierCfg.thinking
-      : chatBarThinking === 'low' ||
-          chatBarThinking === 'medium' ||
-          chatBarThinking === 'high' ||
-          chatBarThinking === 'xhigh'
-        ? chatBarThinking
-        : 'auto';
-
-  const autoRouted = useAutoThinking;
   return {
     effectiveAgentId,
-    requestedRelayModel: chatBarRelayModel,
-    requestedRelayThinking: chatBarThinking,
+    requestedRelayModel: normalizeNativeRelayModel(chatBarRelayModel),
+    requestedRelayThinking: normalizeNativeRelayThinking(chatBarRelayThinking ?? chatBarThinking),
     directThinkingLevel,
-    routingMode: autoRouted ? `auto:${tier}` : 'manual',
+    routingMode: autoRouted ? `auto:${tier}` : 'preset',
     autoRouted,
     tier: autoRouted ? tier : undefined,
   };
@@ -333,7 +407,9 @@ export function buildAutoFooterBadge(params: {
   resolvedThinking?: string | null;
 }): string {
   const cleanModel = params.resolvedModel.replace(/^PC Relay\s*·\s*/i, '').trim() || 'Gemini Web';
-  const thinkLbl = params.resolvedThinking ? formatThinkingLabel(params.resolvedThinking) : '';
+  const rawThink = params.resolvedThinking?.trim() || '';
+  const thinkLbl =
+    rawThink && !/^managed by gemini$/i.test(rawThink) ? formatThinkingLabel(rawThink) : '';
   const modelWithThink = thinkLbl ? `${cleanModel} (${thinkLbl})` : cleanModel;
   if (params.isRelay) {
     return params.autoRouted

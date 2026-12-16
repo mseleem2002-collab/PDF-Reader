@@ -21,7 +21,8 @@ import type {
   AppSettings,
   ChatMessage,
   HighlightThread,
-  RelayModelChoice,
+  NativeRelayModel,
+  NativeRelayThinking,
   RelayPresenceStatus,
   SendMessageOptions,
   SideQuestionLayoutPref,
@@ -66,7 +67,8 @@ interface SideQuestionPanelProps {
   onCopyOrMoveToMain: (sq: SideQuestionThread, move: boolean) => void;
   onSelectMode: (modeId: string) => void;
   onSelectAgent: (agentId: string) => void;
-  onSelectRelayModel?: (model: RelayModelChoice) => void;
+  onSelectRelayModel?: (model: NativeRelayModel) => void;
+  onSelectRelayThinking?: (thinking: NativeRelayThinking) => void;
   onSelectThinking?: (thinking: ThinkingSelection) => void;
   onOpenModesManager: () => void;
   onOpenPresetManager: () => void;
@@ -101,6 +103,7 @@ export const SideQuestionPanel: React.FC<SideQuestionPanelProps> = ({
   onSelectMode,
   onSelectAgent,
   onSelectRelayModel,
+  onSelectRelayThinking,
   onSelectThinking,
   onOpenModesManager,
   onOpenPresetManager,
@@ -534,6 +537,8 @@ export const SideQuestionPanel: React.FC<SideQuestionPanelProps> = ({
         agentOptions={agentOptions}
         activeAgentId={activeAgentId}
         activeRelayModel={prefs.activeRelayModel}
+        activeRelayThinking={prefs.pcRelay.defaultThinkingChoice}
+        relayOverrideMode={prefs.pcRelay.overrideMode}
         activeThinking={prefs.activeThinking}
         limitsSettings={prefs.limits}
         relayPresence={relayPresence}
@@ -541,6 +546,7 @@ export const SideQuestionPanel: React.FC<SideQuestionPanelProps> = ({
         onSelectMode={onSelectMode}
         onSelectAgent={onSelectAgent}
         onSelectRelayModel={onSelectRelayModel}
+        onSelectRelayThinking={onSelectRelayThinking}
         onSelectThinking={onSelectThinking}
         onOpenModesManager={onOpenModesManager}
         onOpenPresetManager={onOpenPresetManager}

@@ -376,7 +376,9 @@ export const PresetManagerPanel: React.FC<PresetManagerPanelProps> = ({
                   <option value="low">Low</option>
                   <option value="medium">Medium</option>
                   <option value="high">High</option>
-                  <option value="xhigh">xHigh</option>
+                  {draft.overrideAgentId !== 'relay:gemini_web' && (
+                    <option value="xhigh">xHigh (Direct API only)</option>
+                  )}
                 </select>
               </label>
 
