@@ -26,6 +26,17 @@ export const FailoverEntriesEditor: React.FC<Props> = ({ fallback, agentOptions,
   const setEntries = (next: FailoverChainEntry[]) => onChange({ ...fallback, entries: next });
   const patch = (id: string, p: Partial<FailoverChainEntry>) =>
     setEntries(entries.map((e) => (e.id === id ? { ...e, ...p } : e)));
+  const builtInName = (e: FailoverChainEntry): string | null =>
+    e.slotKind === 'secondary_free'
+      ? 'Secondary Free API (Groq / OpenRouter) · Auto-resolve'
+      : e.slotKind === 'paid_api'
+        ? 'Paid Direct API · Auto-resolve'
+        : null;
+  const labelFor = (e: FailoverChainEntry, agentId: string): string => {
+    const o = eligible.find((x) => x.agentId === agentId);
+    if (o) return `${o.providerLabel} · ${o.displayName}`;
+    return builtInName(e) ?? 'Auto-resolve';
+  };
   const move = (idx: number, d: -1 | 1) => {
     const j = idx + d;
     if (j < 0 || j >= entries.length) return;
@@ -92,19 +103,13 @@ export const FailoverEntriesEditor: React.FC<Props> = ({ fallback, agentOptions,
                 className="h-4 w-4 accent-[#0f766e]"
               />
               <span className="font-mono-code text-[10px] text-[var(--text-muted)]">#{idx + 1}</span>
-              <input
-                value={e.label}
-                onChange={(ev) => patch(e.id, { label: ev.target.value })}
-                aria-label="Slot label"
-                className="min-w-[120px] flex-1 rounded border border-transparent bg-transparent px-1 py-0.5 font-medium text-[var(--text-primary)] hover:border-[var(--border-subtle)]"
-              />
               <select
                 aria-label={`Agent for ${e.label}`}
                 value={e.agentId}
-                onChange={(ev) => patch(e.id, { agentId: ev.target.value })}
-                className="max-w-[190px] rounded border border-[var(--border-strong)] bg-[var(--bg-subtle)] px-1 py-0.5 text-[11px]"
+                onChange={(ev) => patch(e.id, { agentId: ev.target.value, label: labelFor(e, ev.target.value) })}
+                className="min-w-0 flex-1 rounded border border-[var(--border-strong)] bg-[var(--bg-subtle)] px-1 py-0.5 text-[11px]"
               >
-                <option value="">Auto-resolve</option>
+                <option value="">{builtInName(e) ?? 'Auto-resolve'}</option>
                 {eligible.map((o) => (
                   <option key={o.agentId} value={o.agentId}>
                     {o.providerLabel} · {o.displayName}
@@ -157,7 +162,7 @@ export const FailoverEntriesEditor: React.FC<Props> = ({ fallback, agentOptions,
               ...entries,
               {
                 id: `fo_custom_${Date.now().toString(36)}`,
-                label: 'Custom slot',
+                label: eligible[0] ? `${eligible[0].providerLabel} · ${eligible[0].displayName}` : 'Auto-resolve',
                 enabled: true,
                 slotKind: 'custom',
                 agentId: eligible[0]?.agentId ?? '',

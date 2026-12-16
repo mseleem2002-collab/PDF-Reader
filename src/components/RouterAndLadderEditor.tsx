@@ -50,8 +50,18 @@ export const RouterAndLadderEditor: React.FC<Props> = ({ router, agentOptions, o
   const apiOptions = agentOptions.filter((o) => o.category === 'api');
   const ladder = router.upgradeLadder ?? [];
   const setLadder = (next: UpgradeLadderRung[]) => onChange({ ...router, upgradeLadder: next });
+  const cap = (t: string) => t.charAt(0).toUpperCase() + t.slice(1);
+  const withLabel = (r: UpgradeLadderRung): UpgradeLadderRung => {
+    const th = cap(r.thinking === 'xhigh' ? 'xHigh' : r.thinking);
+    if (r.targetType === 'relay') {
+      const m = r.relayModel ?? 'neon';
+      return { ...r, label: `PC Relay · ${m === 'gemini_auto' ? 'Auto' : cap(m)} (${th})` };
+    }
+    const o = apiOptions.find((x) => x.agentId === r.agentId);
+    return { ...r, label: `${o ? o.displayName : r.agentId} (${th})` };
+  };
   const patch = (id: string, p: Partial<UpgradeLadderRung>) =>
-    setLadder(ladder.map((r) => (r.id === id ? { ...r, ...p } : r)));
+    setLadder(ladder.map((r) => (r.id === id ? withLabel({ ...r, ...p }) : r)));
   const move = (idx: number, d: -1 | 1) => {
     const j = idx + d;
     if (j < 0 || j >= ladder.length) return;
@@ -168,12 +178,6 @@ export const RouterAndLadderEditor: React.FC<Props> = ({ router, agentOptions, o
                 className="h-4 w-4 accent-[#0f766e]"
               />
               <span className="font-mono-code text-[10px] text-[var(--text-muted)]">#{idx + 1}</span>
-              <input
-                value={r.label}
-                aria-label="Rung label"
-                onChange={(e) => patch(r.id, { label: e.target.value })}
-                className="min-w-[110px] flex-1 rounded border border-transparent bg-transparent px-1 py-0.5 font-medium hover:border-[var(--border-subtle)]"
-              />
               <select
                 aria-label="Rung target"
                 value={r.targetType}
@@ -207,7 +211,7 @@ export const RouterAndLadderEditor: React.FC<Props> = ({ router, agentOptions, o
                   aria-label="Rung model"
                   value={r.agentId}
                   onChange={(e) => patch(r.id, { agentId: e.target.value })}
-                  className="max-w-[180px] rounded border border-[var(--border-strong)] bg-[var(--bg-subtle)] px-1 py-0.5 text-[11px]"
+                  className="min-w-0 flex-1 rounded border border-[var(--border-strong)] bg-[var(--bg-subtle)] px-1 py-0.5 text-[11px]"
                 >
                   {apiOptions.map((o) => (
                     <option key={o.agentId} value={o.agentId}>
@@ -249,14 +253,14 @@ export const RouterAndLadderEditor: React.FC<Props> = ({ router, agentOptions, o
           onClick={() =>
             setLadder([
               ...ladder,
-              {
+              withLabel({
                 id: `rung_custom_${Date.now().toString(36)}`,
-                label: 'Custom rung',
+                label: '',
                 enabled: true,
                 targetType: 'api',
                 agentId: apiOptions[0]?.agentId ?? router.baselineAgentId,
                 thinking: 'high',
-              },
+              }),
             ])
           }
           className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-subtle)] px-2 py-1 text-[11px] font-medium"
