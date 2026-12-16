@@ -17,6 +17,108 @@ export const SPARSE_PAGE_TEXT_THRESHOLD = 150;
 export const FULL_PAGE_FALLBACK_MAX_WIDTH = 900;
 export const FULL_PAGE_FALLBACK_QUALITY = 0.65;
 
+export interface ContextExtentStopMeta {
+  id: ContextRadiusOption;
+  index: number;
+  label: string;
+  shortLabel: string;
+  description: string;
+  defaultMaxChars: number;
+  minChars: number;
+  maxChars: number;
+  stepChars: number;
+  multiPage: boolean;
+}
+
+export const CONTEXT_EXTENT_STOPS: readonly ContextExtentStopMeta[] = [
+  {
+    id: 'highlight_only',
+    index: 0,
+    label: 'Highlight only',
+    shortLabel: 'Highlight only',
+    description: '0 surrounding context — sends only your highlight and active topic.',
+    defaultMaxChars: 0,
+    minChars: 0,
+    maxChars: 0,
+    stepChars: 100,
+    multiPage: false,
+  },
+  {
+    id: 'tight',
+    index: 1,
+    label: 'Tight',
+    shortLabel: 'Tight',
+    description: '~600–800 chars — immediate paragraph or table rows around the highlight.',
+    defaultMaxChars: 700,
+    minChars: 200,
+    maxChars: 1600,
+    stepChars: 100,
+    multiPage: false,
+  },
+  {
+    id: 'standard',
+    index: 2,
+    label: 'Balanced — Current Page',
+    shortLabel: 'Balanced',
+    description:
+      '~1,500–2,000 chars — capped strictly to the current page so adjacent topics never bleed in.',
+    defaultMaxChars: 1800,
+    minChars: 600,
+    maxChars: 4500,
+    stepChars: 100,
+    multiPage: false,
+  },
+  {
+    id: 'wide',
+    index: 3,
+    label: 'Wide — Multi-Page',
+    shortLabel: 'Wide (±1p)',
+    description: '±1 adjacent page (~4,000–6,000 chars) — includes neighboring page lead-in and continuation.',
+    defaultMaxChars: 5000,
+    minChars: 2000,
+    maxChars: 12000,
+    stepChars: 250,
+    multiPage: true,
+  },
+] as const;
+
+export function getContextExtentMeta(radius: ContextRadiusOption = 'standard'): ContextExtentStopMeta {
+  return CONTEXT_EXTENT_STOPS.find((s) => s.id === radius) ?? CONTEXT_EXTENT_STOPS[2];
+}
+
+export function stepContextExtent(
+  current: ContextRadiusOption,
+  delta: -1 | 1
+): ContextRadiusOption {
+  const curIdx = getContextExtentMeta(current).index;
+  const nextIdx = Math.max(0, Math.min(CONTEXT_EXTENT_STOPS.length - 1, curIdx + delta));
+  return CONTEXT_EXTENT_STOPS[nextIdx].id;
+}
+
+export function clampContextMaxChars(
+  radius: ContextRadiusOption,
+  rawMaxChars?: number | null
+): number {
+  const meta = getContextExtentMeta(radius);
+  if (radius === 'highlight_only') return 0;
+  if (typeof rawMaxChars !== 'number' || !Number.isFinite(rawMaxChars) || rawMaxChars <= 0) {
+    return meta.defaultMaxChars;
+  }
+  return Math.max(meta.minChars, Math.min(meta.maxChars, Math.round(rawMaxChars)));
+}
+
+export function estimateTokensFromChars(chars: number): number {
+  if (!Number.isFinite(chars) || chars <= 0) return 0;
+  return Math.max(1, Math.round(chars / 4));
+}
+
+export function formatContextBudgetReadout(chars: number): string {
+  const safe = Math.max(0, Math.round(chars));
+  const tokens = estimateTokensFromChars(safe);
+  if (safe === 0) return '0 chars · ~0 tokens';
+  return `~${safe.toLocaleString()} chars · ~${tokens.toLocaleString()} tokens`;
+}
+
 interface NormalizedTextItem {
   str: string;
   hasEOL: boolean;
@@ -436,58 +538,151 @@ function normalizeNeedle(text: string): string {
     .toLowerCase();
 }
 
-function expandToBoundaryBackward(text: string, targetIdx: number, minIdx: number): number {
-  const start = Math.max(0, targetIdx);
-  const floor = Math.max(0, minIdx);
-  if (start <= 0) return 0;
+/**
+ * Snaps a candidate start index cleanly to a paragraph, sentence, line, or word boundary
+ * inside `[floor, ceiling]` without cutting mid-word.
+ */
+function snapStartToCleanBoundary(
+  text: string,
+  targetIdx: number,
+  floorIdx: number,
+  ceilingIdx: number
+): number {
+  const target = Math.max(0, Math.min(text.length, targetIdx));
+  const floor = Math.max(0, Math.min(target, floorIdx));
+  const ceiling = Math.max(target, Math.min(text.length, ceilingIdx));
+  if (target <= 0) return 0;
 
-  // Prefer paragraph break near target
-  const windowSlice = text.slice(floor, start);
-  const paraBreak = windowSlice.lastIndexOf('\n\n');
-  if (paraBreak !== -1) {
-    return floor + paraBreak + 2;
+  // 1. Prefer paragraph boundary within [floor, ceiling] closest to target
+  const windowSlice = text.slice(floor, ceiling);
+  let bestPara = -1;
+  let searchPos = 0;
+  while (searchPos < windowSlice.length) {
+    const idx = windowSlice.indexOf('\n\n', searchPos);
+    if (idx === -1) break;
+    const candidate = floor + idx + 2;
+    if (bestPara === -1 || Math.abs(candidate - target) < Math.abs(bestPara - target)) {
+      bestPara = candidate;
+    }
+    searchPos = idx + 2;
   }
+  if (bestPara !== -1) return bestPara;
 
-  // Next prefer sentence boundary (. ! ? followed by whitespace)
-  const sentenceMatches = Array.from(windowSlice.matchAll(/[.!?]\s+/g));
-  if (sentenceMatches.length > 0) {
-    const last = sentenceMatches[sentenceMatches.length - 1];
-    if (last.index !== undefined) {
-      return floor + last.index + last[0].length;
+  // 2. Prefer sentence start after `. `, `! `, `? ` closest to target
+  const sentenceMatches = Array.from(windowSlice.matchAll(/[.!?](?:["')\]]+)?\s+/g));
+  let bestSentence = -1;
+  for (const m of sentenceMatches) {
+    if (m.index === undefined) continue;
+    const candidate = floor + m.index + m[0].length;
+    if (bestSentence === -1 || Math.abs(candidate - target) < Math.abs(bestSentence - target)) {
+      bestSentence = candidate;
     }
   }
+  if (bestSentence !== -1) return bestSentence;
 
-  // Next prefer newline or word boundary
-  const nl = windowSlice.lastIndexOf('\n');
-  if (nl !== -1) return floor + nl + 1;
-  const sp = windowSlice.lastIndexOf(' ');
-  if (sp !== -1) return floor + sp + 1;
+  // 3. Prefer newline boundary
+  const nlBack = text.slice(floor, target).lastIndexOf('\n');
+  if (nlBack !== -1) return floor + nlBack + 1;
+  const nlFwd = text.slice(target, ceiling).indexOf('\n');
+  if (nlFwd !== -1) return target + nlFwd + 1;
 
-  return start;
+  // 4. Never cut mid-word: advance past partial word or step back to whitespace
+  if (target > 0 && !/\s/.test(text[target - 1]) && !/\s/.test(text[target] ?? ' ')) {
+    const spFwd = text.slice(target, ceiling).search(/\s/);
+    if (spFwd !== -1) return target + spFwd + 1;
+    const spBack = text.slice(floor, target).lastIndexOf(' ');
+    if (spBack !== -1) return floor + spBack + 1;
+  }
+
+  return target;
 }
 
-function expandToBoundaryForward(text: string, targetIdx: number, maxIdx: number): number {
-  const end = Math.min(text.length, targetIdx);
-  const ceiling = Math.min(text.length, maxIdx);
-  if (end >= text.length) return text.length;
+/**
+ * Snaps a candidate end index cleanly to a paragraph, sentence, line, or word boundary
+ * inside `[floor, ceiling]` without cutting mid-word.
+ */
+function snapEndToCleanBoundary(
+  text: string,
+  targetIdx: number,
+  floorIdx: number,
+  ceilingIdx: number
+): number {
+  const target = Math.max(0, Math.min(text.length, targetIdx));
+  const floor = Math.max(0, Math.min(target, floorIdx));
+  const ceiling = Math.max(target, Math.min(text.length, ceilingIdx));
+  if (target >= text.length) return text.length;
 
-  const windowSlice = text.slice(end, ceiling);
-  const paraBreak = windowSlice.indexOf('\n\n');
-  if (paraBreak !== -1) {
-    return end + paraBreak;
+  const windowSlice = text.slice(floor, ceiling);
+
+  // 1. Prefer paragraph boundary closest to target
+  let bestPara = -1;
+  let searchPos = 0;
+  while (searchPos < windowSlice.length) {
+    const idx = windowSlice.indexOf('\n\n', searchPos);
+    if (idx === -1) break;
+    const candidate = floor + idx;
+    if (bestPara === -1 || Math.abs(candidate - target) < Math.abs(bestPara - target)) {
+      bestPara = candidate;
+    }
+    searchPos = idx + 2;
+  }
+  if (bestPara !== -1) return bestPara;
+
+  // 2. Prefer sentence boundary closest to target
+  const sentenceMatches = Array.from(windowSlice.matchAll(/[.!?](?:["')\]]+)?(?=\s|$)/g));
+  let bestSentence = -1;
+  for (const m of sentenceMatches) {
+    if (m.index === undefined) continue;
+    const candidate = floor + m.index + m[0].length;
+    if (bestSentence === -1 || Math.abs(candidate - target) < Math.abs(bestSentence - target)) {
+      bestSentence = candidate;
+    }
+  }
+  if (bestSentence !== -1) return bestSentence;
+
+  // 3. Prefer newline boundary
+  const nlBack = text.slice(floor, target).lastIndexOf('\n');
+  if (nlBack !== -1) return floor + nlBack;
+  const nlFwd = text.slice(target, ceiling).indexOf('\n');
+  if (nlFwd !== -1) return target + nlFwd;
+
+  // 4. Never cut mid-word
+  if (target < text.length && !/\s/.test(text[target - 1] ?? ' ') && !/\s/.test(text[target])) {
+    const spBack = text.slice(floor, target).lastIndexOf(' ');
+    if (spBack !== -1) return floor + spBack;
+    const spFwd = text.slice(target, ceiling).search(/\s/);
+    if (spFwd !== -1) return target + spFwd;
   }
 
-  const sentenceMatch = /[.!?](?:\s|$)/.exec(windowSlice);
-  if (sentenceMatch && sentenceMatch.index !== undefined) {
-    return end + sentenceMatch.index + 1;
-  }
+  return target;
+}
 
-  const nl = windowSlice.indexOf('\n');
-  if (nl !== -1) return end + nl;
-  const sp = windowSlice.indexOf(' ');
-  if (sp !== -1) return end + sp;
+/**
+ * Trims text from the start (keeping the head) to fit cleanly within `maxChars` on a paragraph/sentence/word boundary.
+ */
+export function trimHeadAtBoundary(raw: string, maxChars: number): string {
+  const trimmed = raw.trim();
+  if (!trimmed || maxChars <= 0) return '';
+  if (trimmed.length <= maxChars) return trimmed;
+  const floor = Math.max(0, Math.floor(maxChars * 0.68));
+  const ceiling = Math.min(trimmed.length, Math.round(maxChars * 1.06));
+  const end = snapEndToCleanBoundary(trimmed, maxChars, floor, ceiling);
+  return trimmed.slice(0, end).trimEnd();
+}
 
-  return end;
+/**
+ * Trims text from the end (keeping the tail, e.g. previous page lead-in) to fit cleanly within `maxChars`
+ * on a paragraph/sentence/word boundary.
+ */
+export function trimTailAtBoundary(raw: string, maxChars: number): string {
+  const trimmed = raw.trim();
+  if (!trimmed || maxChars <= 0) return '';
+  if (trimmed.length <= maxChars) return trimmed;
+  const targetStart = Math.max(0, trimmed.length - maxChars);
+  const floor = Math.max(0, targetStart - Math.round(maxChars * 0.06));
+  const ceiling = Math.min(trimmed.length, targetStart + Math.floor(maxChars * 0.32));
+  const start = snapStartToCleanBoundary(trimmed, targetStart, floor, ceiling);
+  return trimmed.slice(start).trimStart();
 }
 
 function extractSpatialRegionText(
@@ -497,6 +692,7 @@ function extractSpatialRegionText(
   horizontalMargin: number,
   maxChars: number
 ): string {
+  if (maxChars <= 0) return '';
   const yMin = clamp01(region.y - verticalMargin);
   const yMax = clamp01(region.y + region.height + verticalMargin);
 
@@ -522,45 +718,36 @@ function extractSpatialRegionText(
     .replace(/\n{3,}/g, '\n\n')
     .trim();
 
-  return joined.slice(0, maxChars);
-}
-
-function getContextRadiusChars(radius: ContextRadiusOption = 'standard'): {
-  before: number;
-  after: number;
-  maxBoxChars: number;
-  skipSurrounding: boolean;
-} {
-  switch (radius) {
-    case 'highlight_only':
-      return { before: 0, after: 0, maxBoxChars: 0, skipSurrounding: true };
-    case 'tight':
-      return { before: 400, after: 400, maxBoxChars: 900, skipSurrounding: false };
-    case 'wide':
-      return { before: 3500, after: 3500, maxBoxChars: 4200, skipSurrounding: false };
-    case 'standard':
-    default:
-      return { before: 1500, after: 1500, maxBoxChars: 2000, skipSurrounding: false };
-  }
+  return trimHeadAtBoundary(joined, maxChars);
 }
 
 /**
- * Layer 2: Extracts immediate surrounding paragraph/bullet context around either a Text Highlight
- * or a Box / Region crop, respecting the user's configured surrounding context radius.
+ * Layer 2: Extracts immediate surrounding paragraph/table/bullet context around either a Text Highlight
+ * or a Box / Region crop, respecting the user's configured extent and max-character cap and snapping
+ * cleanly to sentence or paragraph boundaries.
  */
 function extractImmediateSurroundingContext(
   thread: HighlightThread,
   layout: PageLayoutData,
-  contextRadius: ContextRadiusOption = 'standard'
+  contextRadius: ContextRadiusOption = 'standard',
+  currentPageBudgetChars: number
 ): { text: string; source: 'text-match' | 'spatial' | 'box-region' | 'none' } {
-  const rad = getContextRadiusChars(contextRadius);
-  if (rad.skipSurrounding) {
+  if (contextRadius === 'highlight_only' || currentPageBudgetChars <= 0) {
     return { text: '', source: 'none' };
   }
 
+  const verticalMargin = contextRadius === 'tight' ? 0.1 : contextRadius === 'wide' ? 0.36 : 0.22;
+  const horizontalMargin = contextRadius === 'tight' ? 0.1 : 0.16;
+
   // Box / Region mode: use spatial neighborhood around normalized box
   if (thread.type === 'box' && thread.box) {
-    const text = extractSpatialRegionText(layout.items, thread.box, 0.15, 0.14, rad.maxBoxChars);
+    const text = extractSpatialRegionText(
+      layout.items,
+      thread.box,
+      verticalMargin,
+      horizontalMargin,
+      currentPageBudgetChars
+    );
     return text ? { text, source: 'box-region' } : { text: '', source: 'none' };
   }
 
@@ -580,24 +767,53 @@ function extractImmediateSurroundingContext(
       if (hIdx !== -1) {
         matchStart = hIdx;
         const tIdx = norm.indexOf(tailProbe, hIdx);
-        matchEnd = tIdx !== -1 ? tIdx + tailProbe.length : Math.min(norm.length, hIdx + needle.length);
+        matchEnd =
+          tIdx !== -1 ? tIdx + tailProbe.length : Math.min(norm.length, hIdx + needle.length);
       }
     }
 
     if (matchStart !== -1 && matchEnd > matchStart) {
       const origStart = toOrig[matchStart] ?? 0;
       const origEnd = (toOrig[Math.min(toOrig.length - 1, matchEnd - 1)] ?? origStart) + 1;
+      const highlightLen = origEnd - origStart;
 
-      const sliceStart = expandToBoundaryBackward(
-        rawText,
-        origStart - rad.before,
-        origStart - Math.round(rad.before * 1.25)
-      );
-      const sliceEnd = expandToBoundaryForward(
-        rawText,
-        origEnd + rad.after,
-        origEnd + Math.round(rad.after * 1.25)
-      );
+      // Distribute surrounding budget symmetrically around the highlight, redistributing edge slack
+      const surroundingPool = Math.max(120, currentPageBudgetChars - highlightLen);
+      let beforeTarget = Math.floor(surroundingPool * 0.5);
+      let afterTarget = surroundingPool - beforeTarget;
+
+      const availBefore = origStart;
+      const availAfter = rawText.length - origEnd;
+      if (availBefore < beforeTarget) {
+        afterTarget += beforeTarget - availBefore;
+        beforeTarget = availBefore;
+      } else if (availAfter < afterTarget) {
+        beforeTarget = Math.min(availBefore, beforeTarget + (afterTarget - availAfter));
+        afterTarget = availAfter;
+      }
+
+      const idealStart = Math.max(0, origStart - beforeTarget);
+      const idealEnd = Math.min(rawText.length, origEnd + afterTarget);
+      const slack = Math.min(180, Math.max(40, Math.round(surroundingPool * 0.18)));
+
+      const sliceStart =
+        idealStart === 0
+          ? 0
+          : snapStartToCleanBoundary(
+              rawText,
+              idealStart,
+              Math.max(0, idealStart - slack),
+              Math.min(origStart, idealStart + slack)
+            );
+      const sliceEnd =
+        idealEnd === rawText.length
+          ? rawText.length
+          : snapEndToCleanBoundary(
+              rawText,
+              idealEnd,
+              Math.max(origEnd, idealEnd - slack),
+              Math.min(rawText.length, idealEnd + slack)
+            );
 
       const excerpt = rawText.slice(sliceStart, sliceEnd).trim();
       if (excerpt) {
@@ -608,24 +824,19 @@ function extractImmediateSurroundingContext(
 
   const bbox = getThreadBoundingBox(thread.rects, thread.box);
   if (bbox && layout.items.length > 0) {
-    const spatial = extractSpatialRegionText(layout.items, bbox, 0.18, 0.15, rad.maxBoxChars);
+    const spatial = extractSpatialRegionText(
+      layout.items,
+      bbox,
+      verticalMargin,
+      horizontalMargin,
+      currentPageBudgetChars
+    );
     if (spatial) {
       return { text: spatial, source: 'spatial' };
     }
   }
 
   return { text: '', source: 'none' };
-}
-
-function buildPreviousPageExcerpt(raw: string): string {
-  const trimmed = raw.trim();
-  if (!trimmed) return '';
-  if (trimmed.length <= PREV_PAGE_HEAD_CHARS + PREV_PAGE_TAIL_CHARS) {
-    return trimmed;
-  }
-  const head = trimmed.slice(0, PREV_PAGE_HEAD_CHARS).trimEnd();
-  const tail = trimmed.slice(-PREV_PAGE_TAIL_CHARS).trimStart();
-  return `${head}\n\n[... middle of page omitted ...]\n\n${tail}`;
 }
 
 /**
@@ -678,8 +889,12 @@ function formatPageRangeLabel(startPage: number, endPage: number): string {
 }
 
 /**
- * Builds the full 3-layer study context (Topic + Immediate Surrounding Context + Rolling 3-Page Context
- * + Scanned/Sparse-Text Full-Page Image Fallback) for any highlight or box thread.
+ * Builds the study context respecting the user's configured PDF Context Window extent & max-char cap:
+ * - `highlight_only`: 0 surrounding context (highlight + topic only).
+ * - `tight`: immediate paragraph/table neighborhood on the current page (~600–800 chars default).
+ * - `standard` (`Balanced — Current Page`): strictly capped to the current page (~1,500–2,000 chars default)
+ *   so unrelated topics on adjacent pages never bleed in.
+ * - `wide` (`Wide — Multi-Page`): ±1 adjacent page lead-in/continuation (~4,000–6,000 chars default).
  */
 export async function buildStudyContext(params: {
   pdfDoc: PDFDocumentProxy;
@@ -690,6 +905,7 @@ export async function buildStudyContext(params: {
   cache: PdfContextCache;
   includeFullPageImage?: boolean;
   contextRadius?: ContextRadiusOption;
+  contextMaxChars?: number;
   ocrTextByPage?: ReadonlyMap<number, string>;
 }): Promise<ResolvedStudyContext> {
   const {
@@ -701,12 +917,17 @@ export async function buildStudyContext(params: {
     cache,
     includeFullPageImage = true,
     contextRadius = 'standard',
+    contextMaxChars,
     ocrTextByPage,
   } = params;
 
+  const stopMeta = getContextExtentMeta(contextRadius);
+  const effectiveMaxChars = clampContextMaxChars(contextRadius, contextMaxChars);
+  const includeAdjacentPages = stopMeta.multiPage && effectiveMaxChars > 0;
+
   const pageNumber = Math.max(1, Math.min(pdfDoc.numPages, thread.pageNumber));
-  const prevPageNum = pageNumber > 1 ? pageNumber - 1 : null;
-  const nextPageNum = pageNumber < pdfDoc.numPages ? pageNumber + 1 : null;
+  const prevPageNum = includeAdjacentPages && pageNumber > 1 ? pageNumber - 1 : null;
+  const nextPageNum = includeAdjacentPages && pageNumber < pdfDoc.numPages ? pageNumber + 1 : null;
 
   const [rawCurrLayout, prevLayout, nextLayout, detectedHeading] = await Promise.all([
     getPageLayout(pdfDoc, pageNumber, cache),
@@ -722,19 +943,67 @@ export async function buildStudyContext(params: {
     ? { ...rawCurrLayout, plainText: ocrCurr }
     : rawCurrLayout;
 
-  const surrounding = extractImmediateSurroundingContext(thread, currLayout, contextRadius);
-  const prevPlain = (prevPageNum && ocrTextByPage?.get(prevPageNum)) || prevLayout?.plainText || '';
-  const nextPlain = (nextPageNum && ocrTextByPage?.get(nextPageNum)) || nextLayout?.plainText || '';
+  let surrounding: { text: string; source: 'text-match' | 'spatial' | 'box-region' | 'none' } = {
+    text: '',
+    source: 'none',
+  };
+  let previousPageExcerpt = '';
+  let currentPageText = '';
+  let nextPageExcerpt = '';
 
-  const previousPageExcerpt =
-    contextRadius === 'highlight_only' ? '' : buildPreviousPageExcerpt(prevPlain);
-  const currentPageText =
-    contextRadius === 'highlight_only' ? '' : currLayout.plainText.slice(0, CURRENT_PAGE_MAX_CHARS);
-  const nextPageExcerpt =
-    contextRadius === 'highlight_only' ? '' : nextPlain.slice(0, NEXT_PAGE_HEAD_CHARS).trim();
+  if (contextRadius !== 'highlight_only' && effectiveMaxChars > 0) {
+    if (includeAdjacentPages) {
+      const prevPlain =
+        (prevPageNum && ocrTextByPage?.get(prevPageNum)) || prevLayout?.plainText || '';
+      const nextPlain =
+        (nextPageNum && ocrTextByPage?.get(nextPageNum)) || nextLayout?.plainText || '';
 
-  const pageRangeStart = prevPageNum ?? pageNumber;
-  const pageRangeEnd = nextPageNum ?? pageNumber;
+      const hasPrev = Boolean(prevPlain.trim());
+      const hasNext = Boolean(nextPlain.trim());
+
+      // Budget total characters cleanly across current page and ±1 adjacent pages
+      const prevRatio = hasPrev ? (hasNext ? 0.25 : 0.35) : 0;
+      const nextRatio = hasNext ? (hasPrev ? 0.2 : 0.3) : 0;
+      const currRatio = 1 - prevRatio - nextRatio;
+
+      const currBudget = Math.round(effectiveMaxChars * currRatio);
+      surrounding = extractImmediateSurroundingContext(thread, currLayout, contextRadius, currBudget);
+
+      if (!surrounding.text && currLayout.plainText.trim()) {
+        currentPageText = trimHeadAtBoundary(currLayout.plainText, currBudget);
+      }
+
+      const usedCurr = surrounding.text.length + currentPageText.length;
+      const remainingPool = Math.max(0, effectiveMaxChars - usedCurr);
+
+      if (hasPrev && remainingPool > 120) {
+        const prevBudget = hasNext
+          ? Math.round(remainingPool * (prevRatio / (prevRatio + nextRatio)))
+          : remainingPool;
+        previousPageExcerpt = trimTailAtBoundary(prevPlain, prevBudget);
+      }
+
+      const remainingAfterPrev = Math.max(0, remainingPool - previousPageExcerpt.length);
+      if (hasNext && remainingAfterPrev > 120) {
+        nextPageExcerpt = trimHeadAtBoundary(nextPlain, remainingAfterPrev);
+      }
+    } else {
+      // Strictly current page only (`tight` and `Balanced — Current Page`)
+      surrounding = extractImmediateSurroundingContext(
+        thread,
+        currLayout,
+        contextRadius,
+        effectiveMaxChars
+      );
+      // Fallback to cleanly trimmed current-page text only if highlight wasn't located spatially/textually
+      if (!surrounding.text && currLayout.plainText.trim()) {
+        currentPageText = trimHeadAtBoundary(currLayout.plainText, effectiveMaxChars);
+      }
+    }
+  }
+
+  const pageRangeStart = previousPageExcerpt && prevPageNum ? prevPageNum : pageNumber;
+  const pageRangeEnd = nextPageExcerpt && nextPageNum ? nextPageNum : pageNumber;
   const pageRangeLabel = formatPageRangeLabel(pageRangeStart, pageRangeEnd);
 
   const isSparsePage = currLayout.plainText.trim().length < SPARSE_PAGE_TEXT_THRESHOLD;
@@ -742,17 +1011,25 @@ export async function buildStudyContext(params: {
   if (isSparsePage && includeFullPageImage) {
     fullPageFallbackDataUrl = await renderFullPageFallbackJpeg(pdfDoc, pageNumber, cache);
   }
-  const usedFullPageFallback = isSparsePage && (includeFullPageImage ? Boolean(fullPageFallbackDataUrl) : true);
+  const usedFullPageFallback =
+    isSparsePage && (includeFullPageImage ? Boolean(fullPageFallbackDataUrl) : true);
+
+  const contextChars =
+    surrounding.text.length +
+    previousPageExcerpt.length +
+    currentPageText.length +
+    nextPageExcerpt.length;
+  const estimatedTokens = estimateTokensFromChars(contextChars);
 
   let summaryBadge: string;
   if (usedFullPageFallback) {
     summaryBadge = `Full-page image fallback · ${pageRangeLabel}`;
+  } else if (contextRadius === 'highlight_only') {
+    summaryBadge = `Highlight only · ${pageRangeLabel}`;
   } else if (ocrCurr) {
-    summaryBadge = `OCR text + Topic + ${pageRangeLabel}`;
-  } else if (surrounding.text) {
-    summaryBadge = `Topic + Surrounding ${thread.type === 'box' ? 'text' : 'para'} + ${pageRangeLabel}`;
+    summaryBadge = `OCR · ${stopMeta.shortLabel} · ${pageRangeLabel}`;
   } else {
-    summaryBadge = `Topic + ${pageRangeLabel}`;
+    summaryBadge = `${stopMeta.shortLabel} · ${pageRangeLabel}`;
   }
 
   return {
@@ -771,6 +1048,10 @@ export async function buildStudyContext(params: {
     usedFullPageFallback,
     fullPageFallbackDataUrl,
     summaryBadge,
+    contextRadius,
+    contextMaxChars: effectiveMaxChars,
+    contextChars,
+    estimatedTokens,
   };
 }
 
@@ -782,5 +1063,9 @@ export function toThreadContextSnapshot(ctx: ResolvedStudyContext): ThreadContex
     pageRangeLabel: ctx.pageRangeLabel,
     usedFullPageFallback: ctx.usedFullPageFallback,
     summaryBadge: ctx.summaryBadge,
+    contextRadius: ctx.contextRadius,
+    contextMaxChars: ctx.contextMaxChars,
+    contextChars: ctx.contextChars,
+    estimatedTokens: ctx.estimatedTokens,
   };
 }

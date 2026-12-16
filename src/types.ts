@@ -61,6 +61,8 @@ export interface ChatMessage {
   addressedLabel?: string;
   presetsUsed?: string[];
   quotedExcerpt?: string;
+  /** Optional version identifier prepared for future reply regeneration/versioning */
+  versionId?: string;
 }
 
 export type HighlightType = 'text' | 'box';
@@ -74,6 +76,10 @@ export interface ThreadContextSnapshot {
   pageRangeLabel: string;
   usedFullPageFallback: boolean;
   summaryBadge: string;
+  contextRadius?: ContextRadiusOption;
+  contextMaxChars?: number;
+  contextChars?: number;
+  estimatedTokens?: number;
 }
 
 export interface OutlineEntry {
@@ -98,6 +104,10 @@ export interface ResolvedStudyContext {
   usedFullPageFallback: boolean;
   fullPageFallbackDataUrl: string | null;
   summaryBadge: string;
+  contextRadius: ContextRadiusOption;
+  contextMaxChars: number;
+  contextChars: number;
+  estimatedTokens: number;
 }
 
 export interface HighlightThread {
@@ -121,6 +131,20 @@ export interface HighlightThread {
 }
 
 /**
+ * Resilient text-quote selector anchoring an inline highlight inside an AI reply.
+ * Scoped to `messageId` and prepared for future `versionId` scoping.
+ */
+export interface SideQuestionAnchor {
+  messageId: string;
+  versionId?: string;
+  exact: string;
+  prefix?: string;
+  suffix?: string;
+  startOffset: number;
+  endOffset: number;
+}
+
+/**
  * Isolated tangent side-question thread linked to a specific AI reply inside a parent HighlightThread.
  */
 export interface SideQuestionThread {
@@ -132,6 +156,8 @@ export interface SideQuestionThread {
   quotedText: string;
   quotedPrefix?: string;
   quotedSuffix?: string;
+  /** Resilient text-quote anchor for re-hydrating inline <mark> spans across reloads & devices */
+  anchor?: SideQuestionAnchor;
   parentReplyExcerpt: string;
   createdAt: number;
   updatedAt: number;
@@ -199,6 +225,8 @@ export interface PipelineSettings {
   streamingEnabled: boolean;
   reasoningPreference: ReasoningPreference;
   contextRadius: ContextRadiusOption;
+  /** Editable max character cap aligned with contextRadius */
+  contextMaxChars: number;
   briefInstruction: string;
   globalSystemAddendum: string;
   temperatureMode: TemperatureMode;
@@ -590,6 +618,9 @@ export interface SendMessageOptions {
   relayModelChoice?: RelayModelChoice;
   /** Skip fallback chain (e.g. when user clicks "Retry with original agent") */
   disableFallback?: boolean;
+  /** Temporary per-highlight context override */
+  contextRadiusOverride?: ContextRadiusOption;
+  contextMaxCharsOverride?: number;
 }
 
 export interface ThreadRequestState {

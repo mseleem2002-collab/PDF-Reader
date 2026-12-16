@@ -6,6 +6,12 @@ export interface DepthColorToken {
   semanticLabel?: string;
   fill: string;
   activeFill: string;
+  /** Solid opaque fill used inside single-group SVG highlight rendering */
+  solidFill: string;
+  /** Group-level opacity applied once per highlight <g> (~0.24–0.30) */
+  groupOpacity: number;
+  /** Slightly elevated group-level opacity when active or hovered */
+  activeGroupOpacity: number;
   accent: string;
   softBg: string;
   boxFill: string;
@@ -31,22 +37,38 @@ function hexToRgb(hex: string): { r: number; g: number; b: number } {
   return { r: 217, g: 119, b: 6 };
 }
 
+/**
+ * Maps default accent hexes to vivid highlighter fills so SVG multiply blending stays luminous,
+ * while preserving exact custom user-picked hex colors.
+ */
+const DEFAULT_VIVID_FILL_MAP: Record<string, string> = {
+  '#d97706': '#f59e0b',
+  '#0284c7': '#38bdf8',
+  '#db2777': '#f472b6',
+  '#059669': '#34d399',
+};
+
 function buildTokenFromHex(
   level: number,
   name: string,
   hex: string,
   semanticLabel?: string,
-  baseOpacity = 0.32
+  baseOpacity = 0.27
 ): DepthColorToken {
-  const { r, g, b } = hexToRgb(hex);
-  const clampedOp = Math.max(0.12, Math.min(0.65, baseOpacity));
-  const activeOp = Math.min(0.75, clampedOp + 0.16);
+  const normalizedHex = hex.trim().toLowerCase();
+  const solidFill = DEFAULT_VIVID_FILL_MAP[normalizedHex] ?? hex;
+  const { r, g, b } = hexToRgb(solidFill);
+  const clampedOp = Math.max(0.14, Math.min(0.55, baseOpacity));
+  const activeOp = Math.min(0.62, clampedOp + 0.13);
   return {
     level,
     name,
     semanticLabel,
     fill: `rgba(${r}, ${g}, ${b}, ${clampedOp.toFixed(2)})`,
     activeFill: `rgba(${r}, ${g}, ${b}, ${activeOp.toFixed(2)})`,
+    solidFill,
+    groupOpacity: Number(clampedOp.toFixed(2)),
+    activeGroupOpacity: Number(activeOp.toFixed(2)),
     accent: hex,
     softBg: `rgba(${r}, ${g}, ${b}, 0.14)`,
     boxFill: `rgba(${r}, ${g}, ${b}, ${Math.max(0.1, clampedOp * 0.56).toFixed(2)})`,
@@ -63,45 +85,57 @@ export const DEPTH_COLOR_PALETTE: readonly DepthColorToken[] = [
     level: 0,
     name: 'Amber',
     semanticLabel: 'Key Fact',
-    fill: 'rgba(250, 204, 21, 0.30)',
-    activeFill: 'rgba(250, 204, 21, 0.48)',
+    fill: 'rgba(245, 158, 11, 0.27)',
+    activeFill: 'rgba(245, 158, 11, 0.40)',
+    solidFill: '#f59e0b',
+    groupOpacity: 0.27,
+    activeGroupOpacity: 0.4,
     accent: '#d97706',
     softBg: 'rgba(217, 119, 6, 0.14)',
-    boxFill: 'rgba(250, 204, 21, 0.16)',
-    boxActiveFill: 'rgba(250, 204, 21, 0.30)',
+    boxFill: 'rgba(245, 158, 11, 0.15)',
+    boxActiveFill: 'rgba(245, 158, 11, 0.27)',
   },
   {
     level: 1,
     name: 'Sky Blue',
     semanticLabel: 'Mechanism',
-    fill: 'rgba(56, 189, 248, 0.32)',
-    activeFill: 'rgba(56, 189, 248, 0.48)',
+    fill: 'rgba(56, 189, 248, 0.27)',
+    activeFill: 'rgba(56, 189, 248, 0.40)',
+    solidFill: '#38bdf8',
+    groupOpacity: 0.27,
+    activeGroupOpacity: 0.4,
     accent: '#0284c7',
     softBg: 'rgba(2, 132, 199, 0.14)',
-    boxFill: 'rgba(56, 189, 248, 0.18)',
-    boxActiveFill: 'rgba(56, 189, 248, 0.32)',
+    boxFill: 'rgba(56, 189, 248, 0.15)',
+    boxActiveFill: 'rgba(56, 189, 248, 0.27)',
   },
   {
     level: 2,
     name: 'Rose',
     semanticLabel: 'Side Effect',
-    fill: 'rgba(244, 114, 182, 0.32)',
-    activeFill: 'rgba(244, 114, 182, 0.48)',
+    fill: 'rgba(244, 114, 182, 0.27)',
+    activeFill: 'rgba(244, 114, 182, 0.40)',
+    solidFill: '#f472b6',
+    groupOpacity: 0.27,
+    activeGroupOpacity: 0.4,
     accent: '#db2777',
     softBg: 'rgba(219, 39, 119, 0.14)',
-    boxFill: 'rgba(244, 114, 182, 0.18)',
-    boxActiveFill: 'rgba(244, 114, 182, 0.32)',
+    boxFill: 'rgba(244, 114, 182, 0.15)',
+    boxActiveFill: 'rgba(244, 114, 182, 0.27)',
   },
   {
     level: 3,
     name: 'Emerald',
     semanticLabel: 'Exam Trap',
-    fill: 'rgba(52, 211, 153, 0.32)',
-    activeFill: 'rgba(52, 211, 153, 0.48)',
+    fill: 'rgba(52, 211, 153, 0.27)',
+    activeFill: 'rgba(52, 211, 153, 0.40)',
+    solidFill: '#34d399',
+    groupOpacity: 0.27,
+    activeGroupOpacity: 0.4,
     accent: '#059669',
     softBg: 'rgba(5, 150, 105, 0.14)',
-    boxFill: 'rgba(52, 211, 153, 0.18)',
-    boxActiveFill: 'rgba(52, 211, 153, 0.32)',
+    boxFill: 'rgba(52, 211, 153, 0.15)',
+    boxActiveFill: 'rgba(52, 211, 153, 0.27)',
   },
 ] as const;
 
@@ -460,3 +494,123 @@ export function buildSidebarHierarchyList(
 
   return output;
 }
+
+/**
+ * Merges overlapping or adjacent normalized rectangles on the same visual line before SVG rendering.
+ * Keeps horizontal seams clean and ensures one continuous subtle bottom underline per visual line.
+ */
+export function mergeSameLineRects(rects: readonly NormalizedRect[]): NormalizedRect[] {
+  const valid = rects.filter((r) => r.width > 1e-5 && r.height > 1e-5);
+  if (valid.length <= 1) return valid.map((r) => ({ ...r }));
+
+  // Group rectangles into visual lines using vertical center proximity or >=50% vertical overlap
+  const sortedByY = [...valid].sort((a, b) => {
+    const cyA = a.y + a.height * 0.5;
+    const cyB = b.y + b.height * 0.5;
+    if (Math.abs(cyA - cyB) > 1e-4) return cyA - cyB;
+    return a.x - b.x;
+  });
+
+  const lineGroups: Array<{ cy: number; maxH: number; rects: NormalizedRect[] }> = [];
+  for (const r of sortedByY) {
+    const cy = r.y + r.height * 0.5;
+    let matchedGroup: (typeof lineGroups)[number] | null = null;
+
+    for (let i = lineGroups.length - 1; i >= Math.max(0, lineGroups.length - 4); i--) {
+      const g = lineGroups[i];
+      const maxH = Math.max(g.maxH, r.height);
+      const centerClose = Math.abs(cy - g.cy) <= maxH * 0.45;
+      const sample = g.rects[0];
+      const overlapY =
+        Math.min(sample.y + sample.height, r.y + r.height) - Math.max(sample.y, r.y);
+      const minH = Math.min(sample.height, r.height);
+      const strongVertOverlap = minH > 0 && overlapY >= minH * 0.5;
+
+      if (centerClose || strongVertOverlap) {
+        matchedGroup = g;
+        break;
+      }
+    }
+
+    if (matchedGroup) {
+      matchedGroup.rects.push(r);
+      matchedGroup.cy =
+        (matchedGroup.cy * (matchedGroup.rects.length - 1) + cy) / matchedGroup.rects.length;
+      matchedGroup.maxH = Math.max(matchedGroup.maxH, r.height);
+    } else {
+      lineGroups.push({ cy, maxH: r.height, rects: [r] });
+    }
+  }
+
+  const merged: NormalizedRect[] = [];
+  const HORIZONTAL_MERGE_GAP = 0.01;
+
+  for (const group of lineGroups) {
+    const row = group.rects.sort((a, b) => a.x - b.x);
+    let cur: NormalizedRect = { ...row[0] };
+    for (let i = 1; i < row.length; i++) {
+      const next = row[i];
+      if (next.x <= cur.x + cur.width + HORIZONTAL_MERGE_GAP) {
+        const x1 = Math.min(cur.x, next.x);
+        const y1 = Math.min(cur.y, next.y);
+        const x2 = Math.max(cur.x + cur.width, next.x + next.width);
+        const y2 = Math.max(cur.y + cur.height, next.y + next.height);
+        cur = { x: x1, y: y1, width: x2 - x1, height: y2 - y1 };
+      } else {
+        merged.push(cur);
+        cur = { ...next };
+      }
+    }
+    merged.push(cur);
+  }
+
+  return merged.sort((a, b) => (Math.abs(a.y - b.y) > 0.002 ? a.y - b.y : a.x - b.x));
+}
+
+/**
+ * Subtracts horizontal X-intervals covered by higher-layer (child/overlapping) highlight rects
+ * from a parent highlight line's bottom underline so parent and child underlines never clash.
+ */
+export function subtractUnderlineIntervals(
+  lineRect: NormalizedRect,
+  higherRects: readonly NormalizedRect[]
+): Array<{ x1: number; x2: number }> {
+  let intervals: Array<{ x1: number; x2: number }> = [
+    { x1: lineRect.x, x2: lineRect.x + lineRect.width },
+  ];
+  if (higherRects.length === 0) return intervals;
+
+  const lineTop = lineRect.y;
+  const lineBottom = lineRect.y + lineRect.height;
+
+  for (const hr of higherRects) {
+    // Only subtract if higher rect substantially occupies this same visual line (>=40% vertical overlap)
+    const hrTop = hr.y;
+    const hrBottom = hr.y + hr.height;
+    const overlapY = Math.min(lineBottom, hrBottom) - Math.max(lineTop, hrTop);
+    const minH = Math.min(lineRect.height, hr.height);
+    if (minH <= 0 || overlapY < minH * 0.4) continue;
+
+    const cutStart = hr.x;
+    const cutEnd = hr.x + hr.width;
+    const next: Array<{ x1: number; x2: number }> = [];
+
+    for (const seg of intervals) {
+      if (cutEnd <= seg.x1 || cutStart >= seg.x2) {
+        next.push(seg);
+      } else {
+        if (cutStart > seg.x1 + 0.001) {
+          next.push({ x1: seg.x1, x2: cutStart });
+        }
+        if (cutEnd < seg.x2 - 0.001) {
+          next.push({ x1: cutEnd, x2: seg.x2 });
+        }
+      }
+    }
+    intervals = next;
+    if (intervals.length === 0) break;
+  }
+
+  return intervals;
+}
+

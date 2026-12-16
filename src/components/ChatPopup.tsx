@@ -20,10 +20,13 @@ import {
   Maximize2,
   MessageSquarePlus,
   Minimize2,
+  Minus,
   PanelRight,
   PictureInPicture2,
+  Plus,
   Quote,
   RefreshCw,
+  RotateCcw,
   ScanText,
   Settings,
   SlidersHorizontal,
@@ -33,6 +36,13 @@ import {
   X,
   Zap,
 } from 'lucide-react';
+import {
+  CONTEXT_EXTENT_STOPS,
+  clampContextMaxChars,
+  formatContextBudgetReadout,
+  getContextExtentMeta,
+  stepContextExtent,
+} from '../lib/context';
 import { detectTouchDevice } from '../lib/device';
 import {
   cleanPastedExternalReply,
@@ -45,6 +55,7 @@ import {
   sortOverlappingThreadsForSwitcher,
   type HighlightHierarchyNode,
 } from '../lib/hierarchy';
+import { captureSideQuestionAnchor } from '../lib/inlineHighlights';
 import {
   formatUserMessagePreview,
   resolveCanonicalPresetId,
@@ -56,10 +67,12 @@ import type {
   AppSettings,
   AutoSendMode,
   ChatMessage,
+  ContextRadiusOption,
   HighlightThread,
   RelayModelChoice,
   RelayPresenceStatus,
   SendMessageOptions,
+  SideQuestionAnchor,
   SideQuestionLayoutPref,
   SideQuestionThread,
   StudyMode,
@@ -86,6 +99,7 @@ interface ReplyTextSelection {
   messageId: string;
   quotedPrefix?: string;
   quotedSuffix?: string;
+  anchor?: SideQuestionAnchor;
   buttonX: number;
   buttonY: number;
 }
@@ -173,6 +187,8 @@ interface ChatPopupProps {
   hierarchyMap: Map<string, HighlightHierarchyNode>;
   requestState: ThreadRequestState | null;
   contextPreview: ThreadContextSnapshot | null;
+  contextOverride?: ContextRadiusOption | null;
+  onChangeContextOverride?: (next: ContextRadiusOption | null) => void;
   anchor: AnchorBox | null;
   settings: AppSettings;
   modes: StudyMode[];
@@ -211,6 +227,7 @@ interface ChatPopupProps {
     quotedText: string;
     quotedPrefix?: string;
     quotedSuffix?: string;
+    anchor?: SideQuestionAnchor;
     parentReplyExcerpt: string;
   }) => Promise<SideQuestionThread>;
   onSendSideQuestionMessage: (
@@ -295,6 +312,8 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
   hierarchyMap,
   requestState,
   contextPreview,
+  contextOverride = null,
+  onChangeContextOverride,
   anchor,
   settings,
   modes,
@@ -360,6 +379,7 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
 
   // Side-question state (switchable Docked sidebar vs Floating window + optional desktop split)
   const [activeSideQuestionId, setActiveSideQuestionId] = useState<string | null>(null);
+  const [sideQuestionFocusNonce, setSideQuestionFocusNonce] = useState<number>(0);
   const [sideQuestionLayout, setSideQuestionLayout] = useState<SideQuestionLayoutPref>(
     () => prefs.defaultSideQuestionLayout
   );
@@ -787,17 +807,25 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
     const buttonY = Math.max(44, Math.min(popupRect.height - 130, rawRelY));
 
     const cappedText = rawText.length > 600 ? `${rawText.slice(0, 600).trim()}…` : rawText;
-    const { quotedPrefix, quotedSuffix } = captureQuoteAnchorContext(startBubble, cappedText, range);
+    const markdownRoot =
+      (startBubble.querySelector('.chat-markdown') as HTMLElement | null) ?? startBubble;
+    const targetMsg = thread.messages.find((m) => m.id === messageId);
+    const capturedAnchor =
+      captureSideQuestionAnchor(markdownRoot, range, messageId, targetMsg?.versionId) ?? undefined;
+    const fallbackCtx = capturedAnchor
+      ? { quotedPrefix: capturedAnchor.prefix, quotedSuffix: capturedAnchor.suffix }
+      : captureQuoteAnchorContext(startBubble, cappedText, range);
 
     updateReplySelection({
       text: cappedText,
       messageId,
-      quotedPrefix,
-      quotedSuffix,
+      quotedPrefix: fallbackCtx.quotedPrefix,
+      quotedSuffix: fallbackCtx.quotedSuffix,
+      anchor: capturedAnchor,
       buttonX,
       buttonY,
     });
-  }, [updateReplySelection, prefs.replySelectionAction]);
+  }, [updateReplySelection, prefs.replySelectionAction, thread.messages]);
 
   useEffect(() => {
     const onSelectionChange = () => {
@@ -866,10 +894,12 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
       quotedText: snap.text,
       quotedPrefix: snap.quotedPrefix,
       quotedSuffix: snap.quotedSuffix,
+      anchor: snap.anchor,
       parentReplyExcerpt: parentMsg?.text ?? '',
     });
     setSideQuestionLayout(prefs.defaultSideQuestionLayout);
     setActiveSideQuestionId(created.id);
+    setSideQuestionFocusNonce((n) => n + 1);
   }, [thread, onCreateSideQuestion, prefs.defaultSideQuestionLayout]);
 
   const handleOpenExistingSideQuestion = useCallback(
@@ -879,6 +909,7 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
       }
       setSideQuestionLayout(prefs.defaultSideQuestionLayout);
       setActiveSideQuestionId(sq.id);
+      setSideQuestionFocusNonce((n) => n + 1);
     },
     [prefs.defaultSideQuestionLayout]
   );
@@ -934,7 +965,14 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
     (
       messageId: string,
       clearFiltersFirst = false,
-      quoteFlash?: { text: string; prefix?: string; suffix?: string }
+      quoteFlash?: {
+        text: string;
+        prefix?: string;
+        suffix?: string;
+        sideHighlightId?: string;
+        startOffset?: number;
+        endOffset?: number;
+      }
     ) => {
       setIsChatLogOpen(false);
       if (clearFiltersFirst) {
@@ -959,10 +997,13 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
           container.scrollTo({ top: nextTop, behavior: 'smooth' });
 
           let spanFlashed = false;
-          if (quoteFlash?.text) {
+          if (quoteFlash?.text || quoteFlash?.sideHighlightId) {
             spanFlashed = flashQuotedSpanInMessage(targetEl, quoteFlash.text, {
               prefix: quoteFlash.prefix,
               suffix: quoteFlash.suffix,
+              sideHighlightId: quoteFlash.sideHighlightId,
+              startOffset: quoteFlash.startOffset,
+              endOffset: quoteFlash.endOffset,
             });
           }
           if (!spanFlashed) {
@@ -1021,6 +1062,9 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
               text: payload.quotedText,
               prefix: payload.prefix,
               suffix: payload.suffix,
+              sideHighlightId: payload.sideHighlightId,
+              startOffset: payload.startOffset,
+              endOffset: payload.endOffset,
             }),
         });
         return;
@@ -1030,6 +1074,9 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
         text: payload.quotedText,
         prefix: payload.prefix,
         suffix: payload.suffix,
+        sideHighlightId: payload.sideHighlightId,
+        startOffset: payload.startOffset,
+        endOffset: payload.endOffset,
       });
     },
     [thread.messages, isFiltering, turnVisibility.visibleMessages, jumpToMessage, onNotify]
@@ -1351,6 +1398,7 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
               layout="docked"
               isSplitMode={false}
               canSplitDesktop={canSplitDesktop}
+              focusPulseNonce={sideQuestionFocusNonce}
               requestState={sideQuestionRequestStates[activeSideQuestion.id] ?? null}
               settings={settings}
               modes={modes}
@@ -1373,9 +1421,12 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
                 requestAnimationFrame(() => {
                   handleJumpToQuote({
                     messageId: sq.parentMessageId,
-                    quotedText: sq.quotedText,
-                    prefix: sq.quotedPrefix,
-                    suffix: sq.quotedSuffix,
+                    quotedText: sq.anchor?.exact ?? sq.quotedText,
+                    prefix: sq.anchor?.prefix ?? sq.quotedPrefix,
+                    suffix: sq.anchor?.suffix ?? sq.quotedSuffix,
+                    sideHighlightId: sq.id,
+                    startOffset: sq.anchor?.startOffset,
+                    endOffset: sq.anchor?.endOffset,
                   });
                 });
               }}
@@ -1734,12 +1785,21 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
                   </div>
                   <span className="font-mono-code text-[10px] text-[var(--text-muted)]">
                     {activeContext.pageRangeLabel}
+                    {typeof activeContext.contextChars === 'number'
+                      ? ` · ${formatContextBudgetReadout(activeContext.contextChars)}`
+                      : ''}
                   </span>
                 </div>
-                {activeContext.surroundingContext && (
+                {activeContext.surroundingContext ? (
                   <div className="mt-1.5 max-h-24 overflow-y-auto rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2 leading-relaxed whitespace-pre-wrap text-[var(--text-secondary)]">
                     {activeContext.surroundingContext}
                   </div>
+                ) : (
+                  <p className="mt-1 text-[10.5px] italic text-[var(--text-muted)]">
+                    {activeContext.contextRadius === 'highlight_only'
+                      ? 'Highlight only — no surrounding PDF text included.'
+                      : 'No surrounding PDF text extracted for this selection.'}
+                  </p>
                 )}
               </div>
             )}
@@ -1792,6 +1852,14 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
                   <span className="shrink-0">
                     {thread.type === 'box' ? 'Captured Region' : 'Excerpt'}
                   </span>
+                  {contextOverride && !isPreviewExpanded && (
+                    <span
+                      data-excerpt-override-pill="true"
+                      className="shrink-0 rounded-full bg-[var(--accent-soft)] px-1.5 py-0.2 font-mono-code text-[9.5px] font-semibold text-[var(--accent)]"
+                    >
+                      {getContextExtentMeta(contextOverride).shortLabel}
+                    </span>
+                  )}
                   {!isPreviewExpanded && thread.selectedText && (
                     <span className="truncate font-normal text-[var(--text-muted)]">
                       — “{thread.selectedText}”
@@ -1836,7 +1904,7 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
               </div>
 
               {isPreviewExpanded && (
-                <div className="space-y-1.5 px-3 pb-2">
+                <div className="space-y-2 px-3 pb-2.5">
                   {thread.cropDataUrl && (
                     <div className="group relative overflow-hidden rounded-lg border border-[var(--border-subtle)] bg-white">
                       <img
@@ -1858,6 +1926,99 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
                       <span className="line-clamp-4">“{thread.selectedText}”</span>
                     </button>
                   )}
+
+                  {/* Per-Highlight Quick Context-Range Override (temporary; leaves global default unchanged) */}
+                  {onChangeContextOverride &&
+                    (() => {
+                      const globalRadius = prefs.pipeline.contextRadius;
+                      const effectiveRadius = contextOverride ?? globalRadius;
+                      const meta = getContextExtentMeta(effectiveRadius);
+                      const isOverridden =
+                        contextOverride !== null && contextOverride !== globalRadius;
+                      const readoutChars =
+                        typeof activeContext?.contextChars === 'number'
+                          ? activeContext.contextChars
+                          : isOverridden
+                            ? meta.defaultMaxChars
+                            : clampContextMaxChars(globalRadius, prefs.pipeline.contextMaxChars);
+
+                      const handleStep = (delta: -1 | 1) => {
+                        const next = stepContextExtent(effectiveRadius, delta);
+                        onChangeContextOverride(next === globalRadius ? null : next);
+                      };
+
+                      return (
+                        <div
+                          data-excerpt-context-override="true"
+                          data-context-radius={effectiveRadius}
+                          className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-[10.5px]"
+                        >
+                          <div className="flex min-w-0 items-center gap-1.5">
+                            <Layers className="h-3 w-3 shrink-0 text-[var(--accent)]" />
+                            <span className="font-semibold text-[var(--text-primary)]">
+                              Context
+                            </span>
+                            {isOverridden && (
+                              <span className="rounded bg-[var(--accent-soft)] px-1 py-0.2 text-[9px] font-semibold text-[var(--accent)]">
+                                Override
+                              </span>
+                            )}
+                            <span
+                              data-excerpt-context-readout="true"
+                              className="truncate font-mono-code text-[10px] text-[var(--text-muted)]"
+                            >
+                              {formatContextBudgetReadout(readoutChars)}
+                              {activeContext?.pageRangeLabel
+                                ? ` · ${activeContext.pageRangeLabel}`
+                                : ''}
+                            </span>
+                          </div>
+
+                          <div className="flex shrink-0 items-center gap-1">
+                            {isOverridden && (
+                              <button
+                                type="button"
+                                id="excerpt-context-reset-btn"
+                                onClick={() => onChangeContextOverride(null)}
+                                title={`Reset to global default (${getContextExtentMeta(globalRadius).shortLabel})`}
+                                className="inline-flex h-6 items-center gap-0.5 rounded px-1.5 text-[10px] font-medium text-[var(--text-muted)] hover:bg-[var(--bg-subtle)] hover:text-[var(--accent)]"
+                              >
+                                <RotateCcw className="h-2.5 w-2.5" />
+                                <span>Reset</span>
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              id="excerpt-context-step-down"
+                              disabled={meta.index <= 0}
+                              onClick={() => handleStep(-1)}
+                              aria-label="Narrow context for this highlight"
+                              title="Narrow context for this highlight only"
+                              className="inline-flex h-6 w-6 items-center justify-center rounded border border-[var(--border-strong)] bg-[var(--bg-subtle)] text-[var(--text-primary)] transition-colors hover:border-[var(--accent)] hover:text-[var(--accent)] disabled:cursor-not-allowed disabled:opacity-35"
+                            >
+                              <Minus className="h-3 w-3" />
+                            </button>
+                            <span
+                              data-excerpt-context-label="true"
+                              className="min-w-[78px] text-center font-semibold text-[var(--text-primary)]"
+                            >
+                              {meta.shortLabel}
+                            </span>
+                            <button
+                              type="button"
+                              id="excerpt-context-step-up"
+                              disabled={meta.index >= CONTEXT_EXTENT_STOPS.length - 1}
+                              onClick={() => handleStep(1)}
+                              aria-label="Widen context for this highlight"
+                              title="Widen context for this highlight only"
+                              className="inline-flex h-6 w-6 items-center justify-center rounded border border-[var(--border-strong)] bg-[var(--bg-subtle)] text-[var(--text-primary)] transition-colors hover:border-[var(--accent)] hover:text-[var(--accent)] disabled:cursor-not-allowed disabled:opacity-35"
+                            >
+                              <Plus className="h-3 w-3" />
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })()}
                 </div>
               )}
             </div>
@@ -2169,6 +2330,7 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
                           sideQuestions={
                             msg.role === 'model' ? sideQuestionsByMessageId.get(msg.id) : undefined
                           }
+                          activeSideQuestionId={activeSideQuestionId}
                           displayPrefs={prefs}
                           onQuickSimpler={handleQuickSimpler}
                           onRetryDiagram={handleRetryDiagram}
@@ -2609,6 +2771,7 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
               layout="docked"
               isSplitMode={true}
               canSplitDesktop={canSplitDesktop}
+              focusPulseNonce={sideQuestionFocusNonce}
               requestState={sideQuestionRequestStates[activeSideQuestion.id] ?? null}
               settings={settings}
               modes={modes}
@@ -2630,9 +2793,12 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
               onJumpToParentQuote={() =>
                 handleJumpToQuote({
                   messageId: activeSideQuestion.parentMessageId,
-                  quotedText: activeSideQuestion.quotedText,
-                  prefix: activeSideQuestion.quotedPrefix,
-                  suffix: activeSideQuestion.quotedSuffix,
+                  quotedText: activeSideQuestion.anchor?.exact ?? activeSideQuestion.quotedText,
+                  prefix: activeSideQuestion.anchor?.prefix ?? activeSideQuestion.quotedPrefix,
+                  suffix: activeSideQuestion.anchor?.suffix ?? activeSideQuestion.quotedSuffix,
+                  sideHighlightId: activeSideQuestion.id,
+                  startOffset: activeSideQuestion.anchor?.startOffset,
+                  endOffset: activeSideQuestion.anchor?.endOffset,
                 })
               }
               onSendMessage={onSendSideQuestionMessage}
@@ -2668,6 +2834,7 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
           sideQuestion={activeSideQuestion}
           parentThread={thread}
           layout="floating"
+          focusPulseNonce={sideQuestionFocusNonce}
           requestState={sideQuestionRequestStates[activeSideQuestion.id] ?? null}
           settings={settings}
           modes={modes}
@@ -2682,9 +2849,12 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
           onJumpToParentQuote={() =>
             handleJumpToQuote({
               messageId: activeSideQuestion.parentMessageId,
-              quotedText: activeSideQuestion.quotedText,
-              prefix: activeSideQuestion.quotedPrefix,
-              suffix: activeSideQuestion.quotedSuffix,
+              quotedText: activeSideQuestion.anchor?.exact ?? activeSideQuestion.quotedText,
+              prefix: activeSideQuestion.anchor?.prefix ?? activeSideQuestion.quotedPrefix,
+              suffix: activeSideQuestion.anchor?.suffix ?? activeSideQuestion.quotedSuffix,
+              sideHighlightId: activeSideQuestion.id,
+              startOffset: activeSideQuestion.anchor?.startOffset,
+              endOffset: activeSideQuestion.anchor?.endOffset,
             })
           }
           onSendMessage={onSendSideQuestionMessage}

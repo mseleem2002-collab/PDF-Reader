@@ -393,14 +393,16 @@ export function buildDynamicContextBlock(
   }
   sections.push(targetLines.join('\n'));
 
-  if (studyContext.surroundingContext.trim()) {
-    sections.push(
-      `### 2. IMMEDIATE SURROUNDING CONTEXT\n"""\n${studyContext.surroundingContext.trim()}\n"""`
-    );
-  } else {
-    sections.push(
-      '### 2. IMMEDIATE SURROUNDING CONTEXT\n(Sparse or image-only page — rely on attached image(s) and broader lesson context.)'
-    );
+  if (studyContext.contextRadius !== 'highlight_only') {
+    if (studyContext.surroundingContext.trim()) {
+      sections.push(
+        `### 2. IMMEDIATE SURROUNDING CONTEXT\n"""\n${studyContext.surroundingContext.trim()}\n"""`
+      );
+    } else if (studyContext.usedFullPageFallback) {
+      sections.push(
+        '### 2. IMMEDIATE SURROUNDING CONTEXT\n(Sparse or image-only page — rely on attached image(s) and broader lesson context.)'
+      );
+    }
   }
 
   const lessonLines: string[] = [

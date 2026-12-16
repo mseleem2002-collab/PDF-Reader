@@ -40,6 +40,7 @@ interface SideQuestionPanelProps {
   layout: SideQuestionLayoutPref;
   isSplitMode?: boolean;
   canSplitDesktop?: boolean;
+  focusPulseNonce?: number;
   requestState: ThreadRequestState | null;
   settings: AppSettings;
   modes: StudyMode[];
@@ -78,6 +79,7 @@ export const SideQuestionPanel: React.FC<SideQuestionPanelProps> = ({
   layout,
   isSplitMode = false,
   canSplitDesktop = false,
+  focusPulseNonce = 0,
   requestState,
   settings,
   modes,
@@ -113,6 +115,7 @@ export const SideQuestionPanel: React.FC<SideQuestionPanelProps> = ({
     height: typeof window !== 'undefined' ? Math.min(580, window.innerHeight - 110) : 540,
   }));
 
+  const panelRef = useRef<HTMLDivElement | null>(null);
   const composerRef = useRef<ChatComposerHandle | null>(null);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const dragRef = useRef<{ startX: number; startY: number; origX: number; origY: number } | null>(
@@ -137,7 +140,22 @@ export const SideQuestionPanel: React.FC<SideQuestionPanelProps> = ({
 
   useEffect(() => {
     composerRef.current?.focus();
-  }, [sideQuestion.id]);
+    const el = panelRef.current;
+    el?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    if (el && focusPulseNonce > 0) {
+      el.setAttribute('data-side-question-focused', 'true');
+      el.classList.add('ring-2', 'ring-[var(--accent)]', 'ring-inset');
+      const timer = window.setTimeout(() => {
+        el.removeAttribute('data-side-question-focused');
+        el.classList.remove('ring-2', 'ring-[var(--accent)]', 'ring-inset');
+      }, 1100);
+      return () => {
+        window.clearTimeout(timer);
+        el.removeAttribute('data-side-question-focused');
+        el.classList.remove('ring-2', 'ring-[var(--accent)]', 'ring-inset');
+      };
+    }
+  }, [sideQuestion.id, focusPulseNonce]);
 
   const handleDragStart = (e: React.PointerEvent<HTMLDivElement>) => {
     if (layout !== 'floating' || isTouchDevice) return;
@@ -242,9 +260,10 @@ export const SideQuestionPanel: React.FC<SideQuestionPanelProps> = ({
 
   const content = (
     <div
+      ref={panelRef}
       data-side-question-panel={sideQuestion.id}
       data-side-question-layout={layout}
-      className={`flex h-full flex-col overflow-hidden bg-[var(--bg-surface)] ${densityClass}`}
+      className={`flex h-full flex-col overflow-hidden bg-[var(--bg-surface)] transition-shadow ${densityClass}`}
     >
       {/* Header */}
       <div

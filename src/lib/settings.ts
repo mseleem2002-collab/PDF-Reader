@@ -15,6 +15,7 @@ import type {
   SmartRouterSettings,
   UnifiedAgentOption,
 } from '../types';
+import { clampContextMaxChars } from './context';
 import { getDefaultSmartRouterSettings } from './smartRouter';
 import { BRIEF_MODE_DIRECTIVE, BUILT_IN_MODES, DEFAULT_MODE_ID } from './modes';
 
@@ -228,6 +229,7 @@ export function getDefaultPipelineSettings(): PipelineSettings {
     streamingEnabled: true,
     reasoningPreference: 'low_on_brief',
     contextRadius: 'standard',
+    contextMaxChars: 1800,
     briefInstruction: BRIEF_MODE_DIRECTIVE,
     globalSystemAddendum: '',
     temperatureMode: 'default',
@@ -287,7 +289,7 @@ export function getDefaultHighlightPalette(): HighlightPaletteSettings {
       { name: 'Emerald', semanticLabel: 'Exam Trap', hex: '#059669' },
     ],
     defaultColorIndex: 0,
-    nestedOpacity: 0.32,
+    nestedOpacity: 0.27,
     borderContrast: 1,
   };
 }
@@ -593,9 +595,12 @@ export function mergePreferencesWithDefaults(
     );
   }
 
+  const mergedRadius = raw.pipeline?.contextRadius ?? def.pipeline.contextRadius;
   const pipeline: PipelineSettings = {
     ...def.pipeline,
     ...(raw.pipeline ?? {}),
+    contextRadius: mergedRadius,
+    contextMaxChars: clampContextMaxChars(mergedRadius, raw.pipeline?.contextMaxChars),
   };
 
   const fallback: FallbackSettings = {

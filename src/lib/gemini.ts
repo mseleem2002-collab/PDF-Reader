@@ -204,14 +204,16 @@ function buildContextParts(
   sections.push(targetLines.join('\n'));
 
   // Layer 2: Immediate Surrounding Context
-  if (studyContext.surroundingContext.trim()) {
-    sections.push(
-      `### 2. IMMEDIATE SURROUNDING CONTEXT\n"""\n${studyContext.surroundingContext.trim()}\n"""`
-    );
-  } else {
-    sections.push(
-      '### 2. IMMEDIATE SURROUNDING CONTEXT\n(Sparse or image-only page — rely on the attached page/region image(s) and broader lesson context below.)'
-    );
+  if (studyContext.contextRadius !== 'highlight_only') {
+    if (studyContext.surroundingContext.trim()) {
+      sections.push(
+        `### 2. IMMEDIATE SURROUNDING CONTEXT\n"""\n${studyContext.surroundingContext.trim()}\n"""`
+      );
+    } else if (studyContext.usedFullPageFallback) {
+      sections.push(
+        '### 2. IMMEDIATE SURROUNDING CONTEXT\n(Sparse or image-only page — rely on the attached page/region image(s) and broader lesson context below.)'
+      );
+    }
   }
 
   // Layer 3: Broader Lesson Context (Topic + Rolling 3-Page Window)

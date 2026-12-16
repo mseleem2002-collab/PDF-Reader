@@ -11,6 +11,7 @@ import {
   Layers,
   MessageSquare,
   MessageSquarePlus,
+  Minus,
   Plus,
   Radio,
   RotateCcw,
@@ -21,6 +22,13 @@ import {
   Trash2,
   Upload,
 } from 'lucide-react';
+import {
+  CONTEXT_EXTENT_STOPS,
+  clampContextMaxChars,
+  formatContextBudgetReadout,
+  getContextExtentMeta,
+  stepContextExtent,
+} from '../lib/context';
 import { broadcastRelayPartitionConfig, generatePairingToken } from '../lib/pcRelay';
 import type { QuestionPreset } from '../lib/presets';
 import {
@@ -612,28 +620,188 @@ export const PreferencesHub: React.FC<PreferencesHubProps> = ({
                   </label>
                 </div>
 
-                <label className="block space-y-1 text-xs">
-                  <span className="block font-medium text-[var(--text-secondary)]">
-                    Surrounding PDF Context Radius
-                  </span>
-                  <select
-                    value={prefs.pipeline.contextRadius}
-                    onChange={(e) =>
-                      updatePrefs({
-                        pipeline: {
-                          ...prefs.pipeline,
-                          contextRadius: e.target.value as ContextRadiusOption,
-                        },
-                      })
-                    }
-                    className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-subtle)] px-2.5 py-1.5 text-xs text-[var(--text-primary)]"
-                  >
-                    <option value="highlight_only">Highlight only (minimum tokens)</option>
-                    <option value="tight">Tight (±400 chars)</option>
-                    <option value="standard">Standard (±1,500 chars · default)</option>
-                    <option value="wide">Wide (±3,500 chars)</option>
-                  </select>
-                </label>
+                {/* PDF Context Window Section */}
+                {(() => {
+                  const curRadius = prefs.pipeline.contextRadius;
+                  const stopMeta = getContextExtentMeta(curRadius);
+                  const curMaxChars = clampContextMaxChars(curRadius, prefs.pipeline.contextMaxChars);
+                  const isHighlightOnly = curRadius === 'highlight_only';
+                  const applyStop = (nextRadius: ContextRadiusOption) => {
+                    const nextMeta = getContextExtentMeta(nextRadius);
+                    updatePrefs({
+                      pipeline: {
+                        ...prefs.pipeline,
+                        contextRadius: nextRadius,
+                        contextMaxChars: nextMeta.defaultMaxChars,
+                      },
+                    });
+                  };
+                  const applyMaxChars = (rawVal: number) => {
+                    if (isHighlightOnly) return;
+                    updatePrefs({
+                      pipeline: {
+                        ...prefs.pipeline,
+                        contextMaxChars: clampContextMaxChars(curRadius, rawVal),
+                      },
+                    });
+                  };
+                  return (
+                    <div
+                      id="pdf-context-window-section"
+                      className="space-y-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)] p-3.5"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <p className="text-xs font-semibold text-[var(--text-primary)]">
+                            PDF Context Window
+                          </p>
+                          <p className="text-[11px] text-[var(--text-muted)]">
+                            Controls how much surrounding PDF text is sent with each question
+                            (cleanly snapped to sentence/paragraph boundaries).
+                          </p>
+                        </div>
+                        <span
+                          data-context-token-readout="true"
+                          className="inline-flex shrink-0 items-center rounded-full border border-[var(--accent)]/35 bg-[var(--accent-soft)] px-2.5 py-0.5 font-mono-code text-[10.5px] font-semibold text-[var(--accent)]"
+                        >
+                          {formatContextBudgetReadout(curMaxChars)}
+                        </span>
+                      </div>
+
+                      {/* Stepwise - / + Extent Control + Named Stop Display */}
+                      <div className="space-y-2">
+                        <div className="flex items-center justify-between gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-2">
+                          <button
+                            type="button"
+                            id="settings-context-step-down"
+                            disabled={stopMeta.index <= 0}
+                            onClick={() => applyStop(stepContextExtent(curRadius, -1))}
+                            aria-label="Narrow PDF context extent"
+                            title="Narrow context window"
+                            className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-[var(--border-strong)] bg-[var(--bg-subtle)] text-[var(--text-primary)] transition-colors hover:border-[var(--accent)] hover:text-[var(--accent)] disabled:cursor-not-allowed disabled:opacity-35"
+                          >
+                            <Minus className="h-3.5 w-3.5" />
+                          </button>
+
+                          <div className="min-w-0 flex-1 text-center">
+                            <p
+                              data-context-extent-label="true"
+                              className="text-xs font-semibold text-[var(--text-primary)]"
+                            >
+                              {stopMeta.label}
+                            </p>
+                            <p className="text-[10.5px] leading-snug text-[var(--text-muted)]">
+                              {stopMeta.description}
+                            </p>
+                          </div>
+
+                          <button
+                            type="button"
+                            id="settings-context-step-up"
+                            disabled={stopMeta.index >= CONTEXT_EXTENT_STOPS.length - 1}
+                            onClick={() => applyStop(stepContextExtent(curRadius, 1))}
+                            aria-label="Widen PDF context extent"
+                            title="Widen context window"
+                            className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-[var(--border-strong)] bg-[var(--bg-subtle)] text-[var(--text-primary)] transition-colors hover:border-[var(--accent)] hover:text-[var(--accent)] disabled:cursor-not-allowed disabled:opacity-35"
+                          >
+                            <Plus className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+
+                        {/* Discrete 4-Stop Selector Bar */}
+                        <div
+                          role="radiogroup"
+                          aria-label="PDF Context Window extent"
+                          className="grid grid-cols-2 gap-1.5 sm:grid-cols-4"
+                        >
+                          {CONTEXT_EXTENT_STOPS.map((stop) => {
+                            const active = stop.id === curRadius;
+                            return (
+                              <button
+                                key={stop.id}
+                                type="button"
+                                role="radio"
+                                aria-checked={active}
+                                data-context-stop={stop.id}
+                                onClick={() => applyStop(stop.id)}
+                                className={`rounded-lg border px-2 py-1.5 text-left transition-colors ${
+                                  active
+                                    ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
+                                    : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]'
+                                }`}
+                              >
+                                <span className="block truncate text-[11px] font-semibold">
+                                  {stop.shortLabel}
+                                </span>
+                                <span className="block font-mono-code text-[9.5px] opacity-80">
+                                  {stop.defaultMaxChars === 0
+                                    ? '0 chars'
+                                    : `~${stop.defaultMaxChars.toLocaleString()} ch`}
+                                </span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+
+                      {/* Editable Max Character Cap Slider + Input */}
+                      <div className="space-y-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2">
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                          <label
+                            htmlFor="settings-context-max-chars-input"
+                            className="font-medium text-[var(--text-secondary)]"
+                          >
+                            Max Character Cap
+                          </label>
+                          <div className="flex items-center gap-2">
+                            <input
+                              id="settings-context-max-chars-input"
+                              type="number"
+                              disabled={isHighlightOnly}
+                              min={stopMeta.minChars}
+                              max={stopMeta.maxChars}
+                              step={stopMeta.stepChars}
+                              value={curMaxChars}
+                              onChange={(e) => {
+                                const parsed = Number(e.target.value);
+                                if (Number.isFinite(parsed)) applyMaxChars(parsed);
+                              }}
+                              className="w-24 rounded-md border border-[var(--border-strong)] bg-[var(--bg-subtle)] px-2 py-0.5 text-right font-mono-code text-xs text-[var(--text-primary)] disabled:opacity-50"
+                            />
+                            <span className="font-mono-code text-[10.5px] text-[var(--text-muted)]">
+                              chars
+                            </span>
+                          </div>
+                        </div>
+
+                        <input
+                          id="settings-context-max-chars-slider"
+                          type="range"
+                          disabled={isHighlightOnly}
+                          min={stopMeta.minChars}
+                          max={Math.max(stopMeta.minChars, stopMeta.maxChars)}
+                          step={stopMeta.stepChars}
+                          value={curMaxChars}
+                          onChange={(e) => applyMaxChars(Number(e.target.value))}
+                          className="w-full accent-[#0f766e] disabled:opacity-40"
+                        />
+
+                        <div className="flex items-center justify-between font-mono-code text-[10px] text-[var(--text-muted)]">
+                          <span>
+                            {isHighlightOnly
+                              ? 'Disabled in Highlight only mode'
+                              : `${stopMeta.minChars.toLocaleString()} chars`}
+                          </span>
+                          <span>
+                            {isHighlightOnly
+                              ? '0 extra tokens'
+                              : `${stopMeta.maxChars.toLocaleString()} chars max`}
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })()}
 
                 <label className="block space-y-1 text-xs">
                   <span className="block font-medium text-[var(--text-secondary)]">

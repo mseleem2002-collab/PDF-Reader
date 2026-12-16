@@ -1074,13 +1074,19 @@ export async function mergeIncomingSideQuestion(incoming: SideQuestionThread): P
       effectiveDeleted
     );
     const newerUpdatedAt = Math.max(existing.updatedAt, incoming.updatedAt || 0);
+    const mergedAnchor = incomingIsNewer
+      ? (incoming.anchor ?? existing.anchor)
+      : (existing.anchor ?? incoming.anchor);
+    const anchorAddedLocally = Boolean(!existing.anchor && mergedAnchor);
+    const remoteMissingAnchor = Boolean(existing.anchor && !incoming.anchor);
     const mergedSq: SideQuestionThread = {
       ...existing,
+      ...(mergedAnchor ? { anchor: mergedAnchor } : {}),
       messages: merged,
       updatedAt: newerUpdatedAt,
       deletedMessageIds: effectiveDeleted.size > 0 ? Array.from(effectiveDeleted) : undefined,
     };
-    const localChanged = changed || newerUpdatedAt > existing.updatedAt;
+    const localChanged = changed || anchorAddedLocally || newerUpdatedAt > existing.updatedAt;
     if (localChanged) {
       const tx = db.transaction('side_questions', 'readwrite');
       await tx.store.put(mergedSq);
@@ -1088,7 +1094,9 @@ export async function mergeIncomingSideQuestion(incoming: SideQuestionThread): P
     }
     const incomingIds = new Set((incoming.messages ?? []).map((m) => m.id));
     const remoteMissingData =
-      merged.some((m) => !incomingIds.has(m.id)) || existing.updatedAt > (incoming.updatedAt || 0);
+      remoteMissingAnchor ||
+      merged.some((m) => !incomingIds.has(m.id)) ||
+      existing.updatedAt > (incoming.updatedAt || 0);
     return { sq: mergedSq, localChanged, remoteMissingData };
   });
   if (res.localChanged) {

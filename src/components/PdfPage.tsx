@@ -5,8 +5,11 @@ import { detectTouchDevice } from '../lib/device';
 import {
   computeHighlightHierarchy,
   getDepthColorToken,
+  mergeSameLineRects,
   pointHitsThread,
+  rectsIntersect,
   sortOverlappingThreadsForSwitcher,
+  subtractUnderlineIntervals,
   threadsOverlap,
   type HighlightHierarchyNode,
 } from '../lib/hierarchy';
@@ -174,6 +177,7 @@ function renderSwipePreviewIntoElement(
 }
 
 interface HighlightOverlaysLayerProps {
+  pageNumber: number;
   sortedForRender: HighlightThread[];
   pageHierarchy: Map<string, HighlightHierarchyNode>;
   overlappingIds: Set<string>;
@@ -184,18 +188,35 @@ interface HighlightOverlaysLayerProps {
   displayWidth: number;
   displayHeight: number;
   viewportWidth: number;
+  pdfReadingFilter: PdfReadingFilter;
   badgePrefs: PageBadgePreferences;
   onBadgeClick: (e: React.MouseEvent, thread: HighlightThread) => void;
 }
 
+interface PreparedSvgHighlight {
+  thread: HighlightThread;
+  depth: number;
+  color: ReturnType<typeof getDepthColorToken>;
+  mergedRects: NormalizedRect[];
+  punchOutRects: NormalizedRect[];
+  maskId: string | null;
+}
+
 /**
- * Memoized highlight & right-margin docked badge overlay layer.
- * - Strict `pointer-events: none` on highlight shapes so existing highlights never intercept new text selections.
- * - Deterministic per-page vertical anti-collision pass docks all badges cleanly in the right margin gutter.
- * - Subtle SVG connector line + highlight pulse on hover/tap (configurable).
+ * Memoized non-stacking SVG highlight & right-margin docked badge overlay layer.
+ * - Renders each PDF text highlight inside a single `<g>` with group-level opacity (~0.24–0.30)
+ *   and `mix-blend-mode: multiply` (or `screen` on smart-dark inverted pages) so overlapping
+ *   multi-line rects never produce darker horizontal seams.
+ * - Merges overlapping/adjacent same-line rects before rendering.
+ * - Computes SVG `<mask>` punch-outs on parent/lower highlights for any overlapping child/higher
+ *   highlights so nested colors never blend into mud.
+ * - Adds crisp subtle 1.5px bottom underlines per highlight line with parent/child interval subtraction.
+ * - Strict `pointer-events: none` on highlight shapes so native selection & innermost-child tap hit-testing
+ *   work accurately without interference.
  */
 const HighlightOverlaysLayer: React.FC<HighlightOverlaysLayerProps> = React.memo(
   ({
+    pageNumber,
     sortedForRender,
     pageHierarchy,
     overlappingIds,
@@ -206,6 +227,7 @@ const HighlightOverlaysLayer: React.FC<HighlightOverlaysLayerProps> = React.memo
     displayWidth,
     displayHeight,
     viewportWidth,
+    pdfReadingFilter,
     badgePrefs,
     onBadgeClick,
   }) => {
@@ -219,7 +241,54 @@ const HighlightOverlaysLayer: React.FC<HighlightOverlaysLayerProps> = React.memo
         pageHeightPx: displayHeight,
         badgeSize: badgePrefs.badgeSize,
       });
-    }, [badgePrefs.showThreadBadges, badgePrefs.badgeSize, sortedForRender, displayWidth, displayHeight]);
+    }, [
+      badgePrefs.showThreadBadges,
+      badgePrefs.badgeSize,
+      sortedForRender,
+      displayWidth,
+      displayHeight,
+    ]);
+
+    // Precompute merged same-line rects and nested/overlapping punch-out masks in render order
+    const preparedTextHighlights = useMemo<PreparedSvgHighlight[]>(() => {
+      if (sortedForRender.length === 0) return [];
+
+      const textItems = sortedForRender
+        .filter((t) => t.type === 'text' && t.rects.length > 0)
+        .map((thread) => {
+          const node = pageHierarchy.get(thread.id);
+          const depth = node?.depth ?? 0;
+          const color = node?.color ?? getDepthColorToken(depth);
+          const mergedRects = mergeSameLineRects(thread.rects);
+          return { thread, depth, color, mergedRects };
+        });
+
+      return textItems.map((item, idx) => {
+        const punchOutRects: NormalizedRect[] = [];
+        // Any text highlight rendered ABOVE this item (higher depth or smaller overlapping) punches out of this item's mask
+        for (let j = idx + 1; j < textItems.length; j++) {
+          const higher = textItems[j];
+          for (const hr of higher.mergedRects) {
+            if (item.mergedRects.some((r) => rectsIntersect(r, hr))) {
+              punchOutRects.push(hr);
+            }
+          }
+        }
+        const safeId = item.thread.id.replace(/[^a-zA-Z0-9_-]/g, '_');
+        const maskId =
+          punchOutRects.length > 0 ? `hl-mask-p${pageNumber}-${safeId}` : null;
+        return {
+          ...item,
+          punchOutRects,
+          maskId,
+        };
+      });
+    }, [sortedForRender, pageHierarchy, pageNumber]);
+
+    const boxThreads = useMemo(
+      () => sortedForRender.filter((t) => t.type === 'box' && Boolean(t.box)),
+      [sortedForRender]
+    );
 
     if (sortedForRender.length === 0) return null;
 
@@ -228,201 +297,314 @@ const HighlightOverlaysLayer: React.FC<HighlightOverlaysLayerProps> = React.memo
     const isEdgePin = badgePrefs.badgePlacement === 'edge_pin' || isZoomedBeyondViewport;
     const badgeHeightPx = badgePrefs.badgeSize === 'standard' ? 24 : 20;
     const badgeAnchorX = isEdgePin ? displayWidth - 6 : displayWidth + 6;
-    const borderPx = Math.max(1, Math.round(2 * (badgePrefs.borderContrast || 1)));
+    const contrast = badgePrefs.borderContrast || 1;
+    const underlineStrokeWidth = Number((1.5 * Math.min(1.4, Math.max(0.75, contrast))).toFixed(2));
+    const activeUnderlineStrokeWidth = Number(Math.max(2, underlineStrokeWidth + 0.5).toFixed(2));
+    const isSmartDark = pdfReadingFilter === 'smart_dark';
+    const blendMode: React.CSSProperties['mixBlendMode'] = isSmartDark ? 'screen' : 'multiply';
 
     return (
-      <div className="pointer-events-none absolute inset-0 z-[28]">
-        {/* Subtle SVG Connector Lines linking margin-docked badges to highlights */}
-        {badgePrefs.showThreadBadges &&
-          badgePrefs.badgeConnector !== 'off' &&
-          badgeLayout.length > 0 && (
-            <svg
-              aria-hidden="true"
-              width={displayWidth + 44}
-              height={displayHeight}
-              className="pointer-events-none absolute top-0 left-0 overflow-visible"
-            >
-              {badgeLayout.map((item) => {
-                const isActive = item.thread.id === activeThreadId;
-                const isHovered = item.thread.id === hoveredThreadId;
-                const showLine =
-                  badgePrefs.badgeConnector === 'always' || isActive || isHovered;
-                if (!showLine) return null;
-                const node = pageHierarchy.get(item.thread.id);
-                const color = node?.color ?? getDepthColorToken(node?.depth ?? 0);
-                const endX = isEdgePin ? displayWidth - 22 : displayWidth + 4;
-                const endY = item.badgeTopPx + badgeHeightPx / 2;
+      <>
+        {/* Clean, Non-Stacking SVG PDF Highlight Layer (z-index: auto so mix-blend-mode blends directly with <canvas>) */}
+        {preparedTextHighlights.length > 0 && (
+          <svg
+            aria-hidden="true"
+            data-pdf-highlight-svg={pageNumber}
+            width={displayWidth}
+            height={displayHeight}
+            viewBox={`0 0 ${displayWidth} ${displayHeight}`}
+            className="pointer-events-none absolute top-0 left-0 overflow-visible"
+          >
+            <defs>
+              {preparedTextHighlights.map((item) => {
+                if (!item.maskId || item.punchOutRects.length === 0) return null;
                 return (
-                  <path
-                    key={`conn-${item.thread.id}`}
-                    d={`M ${item.highlightRightPx} ${item.highlightAnchorYPx} C ${
-                      item.highlightRightPx + 18
-                    } ${item.highlightAnchorYPx}, ${endX - 18} ${endY}, ${endX} ${endY}`}
-                    fill="none"
-                    stroke={color.accent}
-                    strokeWidth={isHovered || isActive ? 1.6 : 1.1}
-                    strokeDasharray={isHovered || isActive ? undefined : '3 2'}
-                    opacity={isHovered || isActive ? 0.85 : 0.45}
-                  />
+                  <mask
+                    key={item.maskId}
+                    id={item.maskId}
+                    maskUnits="userSpaceOnUse"
+                    x={0}
+                    y={0}
+                    width={displayWidth}
+                    height={displayHeight}
+                  >
+                    <rect x={0} y={0} width={displayWidth} height={displayHeight} fill="white" />
+                    {item.punchOutRects.map((pr, k) => (
+                      <rect
+                        key={k}
+                        x={pr.x * displayWidth}
+                        y={pr.y * displayHeight}
+                        width={pr.width * displayWidth}
+                        height={pr.height * displayHeight}
+                        rx={2.5}
+                        ry={2.5}
+                        fill="black"
+                      />
+                    ))}
+                  </mask>
                 );
               })}
-            </svg>
-          )}
+            </defs>
 
-        {/* Highlight & Box Rects (strictly pointer-events-none) */}
-        {sortedForRender.map((thread) => {
-          const isActive = thread.id === activeThreadId;
-          const isHovered = thread.id === hoveredThreadId;
-          const isPulsing = thread.id === pulsingThreadId;
-          const isOverlapping = overlappingIds.has(thread.id);
-          const isPending = pendingThreadIds.has(thread.id);
-          const node = pageHierarchy.get(thread.id);
-          const depth = node?.depth ?? 0;
-          const color = node?.color ?? getDepthColorToken(depth);
+            {/* 1. Group-composited highlight fill layers (zero seam stacking, zero muddy nested overlap) */}
+            {preparedTextHighlights.map((item) => {
+              const { thread, depth, color, mergedRects, maskId } = item;
+              const isActive = thread.id === activeThreadId;
+              const isHovered = thread.id === hoveredThreadId;
+              const isOverlapping = overlappingIds.has(thread.id);
+              const isPending = pendingThreadIds.has(thread.id);
+              const groupOpacity =
+                isActive || isHovered ? color.activeGroupOpacity : color.groupOpacity;
+              const cornerRadius = depth >= 1 ? 2.5 : 2;
 
-          return (
-            <React.Fragment key={thread.id}>
-              {thread.type === 'text' &&
-                thread.rects.map((r, idx) => (
-                  <div
-                    key={`${thread.id}-r-${idx}`}
-                    data-thread-id={thread.id}
-                    data-highlight-depth={depth}
-                    data-highlight-color={color.name}
-                    data-overlapping={isOverlapping ? 'true' : undefined}
-                    data-pending={isPending ? 'true' : undefined}
-                    className={`pointer-events-none absolute transition-colors duration-150 ${
-                      depth >= 1 ? 'rounded-[3px]' : 'rounded-[2px]'
-                    } ${isPending ? 'animate-highlight-pulse' : ''} ${
-                      isPulsing ? 'animate-pdf-jump-pulse' : ''
-                    }`}
-                    style={{
-                      left: `${r.x * 100}%`,
-                      top: `${r.y * 100}%`,
-                      width: `${r.width * 100}%`,
-                      height: `${r.height * 100}%`,
-                      backgroundColor: isActive || isHovered ? color.activeFill : color.fill,
-                      borderBottom:
-                        depth >= 1 || isActive || isHovered
-                          ? `${borderPx}px solid ${color.accent}`
-                          : 'none',
-                      boxShadow:
-                        isActive || isHovered ? `0 0 0 2px ${color.accent}` : 'none',
-                    }}
-                  />
-                ))}
-
-              {thread.type === 'box' && thread.box && (
-                <div
+              return (
+                <g
+                  key={`fill-${thread.id}`}
                   data-thread-id={thread.id}
                   data-highlight-depth={depth}
                   data-highlight-color={color.name}
                   data-overlapping={isOverlapping ? 'true' : undefined}
+                  data-masked={maskId ? 'true' : undefined}
                   data-pending={isPending ? 'true' : undefined}
-                  className={`pointer-events-none absolute rounded-[4px] border-2 transition-all duration-150 ${
-                    isPending ? 'animate-highlight-pulse' : ''
-                  } ${isPulsing ? 'animate-pdf-jump-pulse' : ''}`}
-                  style={{
-                    left: `${thread.box.x * 100}%`,
-                    top: `${thread.box.y * 100}%`,
-                    width: `${thread.box.width * 100}%`,
-                    height: `${thread.box.height * 100}%`,
-                    backgroundColor:
-                      isActive || isHovered ? color.boxActiveFill : color.boxFill,
-                    borderColor: color.accent,
-                    borderStyle: isActive || isHovered || depth >= 1 ? 'solid' : 'dashed',
-                    boxShadow: isActive || isHovered ? `0 0 0 2px ${color.accent}` : 'none',
-                  }}
-                />
-              )}
-            </React.Fragment>
-          );
-        })}
+                  opacity={groupOpacity}
+                  mask={maskId ? `url(#${maskId})` : undefined}
+                  className={isPending ? 'animate-highlight-pulse' : undefined}
+                  style={{ mixBlendMode: blendMode }}
+                >
+                  {mergedRects.map((r, idx) => (
+                    <rect
+                      key={`${thread.id}-r-${idx}`}
+                      x={r.x * displayWidth}
+                      y={r.y * displayHeight}
+                      width={Math.max(1, r.width * displayWidth)}
+                      height={Math.max(1, r.height * displayHeight)}
+                      rx={cornerRadius}
+                      ry={cornerRadius}
+                      fill={color.solidFill}
+                    />
+                  ))}
+                </g>
+              );
+            })}
 
-        {/* Right-Margin Gutter Docked Comment / Thread Badges (Zero overlap with body text) */}
-        {badgePrefs.showThreadBadges &&
-          badgeLayout.map((item) => {
-            const { thread } = item;
+            {/* 2. Crisp subtle bottom underlines per highlight line (non-overlapping parent/child boundaries) */}
+            {preparedTextHighlights.map((item) => {
+              const { thread, depth, color, mergedRects, punchOutRects } = item;
+              const isActive = thread.id === activeThreadId;
+              const isHovered = thread.id === hoveredThreadId;
+              const isPulsing = thread.id === pulsingThreadId;
+              const strokeW =
+                isActive || isHovered ? activeUnderlineStrokeWidth : underlineStrokeWidth;
+              const strokeOp = isActive || isHovered ? 0.95 : depth >= 1 ? 0.85 : 0.65;
+
+              return (
+                <g
+                  key={`ul-${thread.id}`}
+                  data-thread-underline={thread.id}
+                  data-highlight-depth={depth}
+                >
+                  {mergedRects.map((r, idx) => {
+                    const y = (r.y + r.height) * displayHeight + 1.25;
+                    const segments = subtractUnderlineIntervals(r, punchOutRects);
+                    return segments.map((seg, sIdx) => (
+                      <line
+                        key={`${thread.id}-ul-${idx}-${sIdx}`}
+                        x1={seg.x1 * displayWidth}
+                        y1={y}
+                        x2={seg.x2 * displayWidth}
+                        y2={y}
+                        stroke={color.accent}
+                        strokeWidth={strokeW}
+                        strokeOpacity={strokeOp}
+                        strokeLinecap="round"
+                      />
+                    ));
+                  })}
+                  {(isActive || isHovered || isPulsing) &&
+                    mergedRects.map((r, idx) => (
+                      <rect
+                        key={`${thread.id}-ring-${idx}`}
+                        x={r.x * displayWidth}
+                        y={r.y * displayHeight}
+                        width={Math.max(1, r.width * displayWidth)}
+                        height={Math.max(1, r.height * displayHeight)}
+                        rx={depth >= 1 ? 2.5 : 2}
+                        ry={depth >= 1 ? 2.5 : 2}
+                        fill="none"
+                        stroke={color.accent}
+                        strokeWidth={isPulsing ? 2.5 : 1.5}
+                        strokeOpacity={isPulsing ? 1 : 0.85}
+                        mask={item.maskId ? `url(#${item.maskId})` : undefined}
+                        className={isPulsing ? 'animate-pdf-svg-pulse' : undefined}
+                      />
+                    ))}
+                </g>
+              );
+            })}
+          </svg>
+        )}
+
+        {/* Box Regions, Margin Connector Lines & Docked Thread Badges (z-28, above capture layers) */}
+        <div className="pointer-events-none absolute inset-0 z-[28]">
+          {/* Subtle SVG Connector Lines linking margin-docked badges to highlights */}
+          {badgePrefs.showThreadBadges &&
+            badgePrefs.badgeConnector !== 'off' &&
+            badgeLayout.length > 0 && (
+              <svg
+                aria-hidden="true"
+                width={displayWidth + 44}
+                height={displayHeight}
+                className="pointer-events-none absolute top-0 left-0 overflow-visible"
+              >
+                {badgeLayout.map((item) => {
+                  const isActive = item.thread.id === activeThreadId;
+                  const isHovered = item.thread.id === hoveredThreadId;
+                  const showLine =
+                    badgePrefs.badgeConnector === 'always' || isActive || isHovered;
+                  if (!showLine) return null;
+                  const node = pageHierarchy.get(item.thread.id);
+                  const color = node?.color ?? getDepthColorToken(node?.depth ?? 0);
+                  const endX = isEdgePin ? displayWidth - 22 : displayWidth + 4;
+                  const endY = item.badgeTopPx + badgeHeightPx / 2;
+                  return (
+                    <path
+                      key={`conn-${item.thread.id}`}
+                      d={`M ${item.highlightRightPx} ${item.highlightAnchorYPx} C ${
+                        item.highlightRightPx + 18
+                      } ${item.highlightAnchorYPx}, ${endX - 18} ${endY}, ${endX} ${endY}`}
+                      fill="none"
+                      stroke={color.accent}
+                      strokeWidth={isHovered || isActive ? 1.6 : 1.1}
+                      strokeDasharray={isHovered || isActive ? undefined : '3 2'}
+                      opacity={isHovered || isActive ? 0.85 : 0.45}
+                    />
+                  );
+                })}
+              </svg>
+            )}
+
+          {/* Box Region Highlights (strictly pointer-events-none) */}
+          {boxThreads.map((thread) => {
+            if (!thread.box) return null;
             const isActive = thread.id === activeThreadId;
+            const isHovered = thread.id === hoveredThreadId;
+            const isPulsing = thread.id === pulsingThreadId;
+            const isOverlapping = overlappingIds.has(thread.id);
             const isPending = pendingThreadIds.has(thread.id);
-            const isUnread = unreadThreadIds.has(thread.id);
             const node = pageHierarchy.get(thread.id);
             const depth = node?.depth ?? 0;
             const color = node?.color ?? getDepthColorToken(depth);
-            const msgCount = thread.messages.length;
-            const isMinimalDot = badgePrefs.badgeStyle === 'dot';
-            const isStandardSize = badgePrefs.badgeSize === 'standard';
 
             return (
-              <button
-                key={`badge-${thread.id}`}
-                type="button"
-                data-thread-badge={thread.id}
+              <div
+                key={thread.id}
+                data-thread-id={thread.id}
                 data-highlight-depth={depth}
-                data-badge-docked={isEdgePin ? 'edge_pin' : 'margin_gutter'}
-                onMouseEnter={() => setHoveredThreadId(thread.id)}
-                onMouseLeave={() =>
-                  setHoveredThreadId((cur) => (cur === thread.id ? null : cur))
-                }
-                title={
-                  isPending
-                    ? 'AI is generating a reply…'
-                    : isUnread
-                      ? `New reply ready (${msgCount} message${msgCount === 1 ? '' : 's'})`
-                      : msgCount > 0
-                        ? `Open conversation (${msgCount} message${msgCount === 1 ? '' : 's'})`
-                        : 'Open study note'
-                }
-                onClick={(e) => onBadgeClick(e, thread)}
-                className={`pointer-events-auto absolute z-30 flex items-center justify-center gap-1 rounded-full font-semibold leading-none text-white shadow-sm transition-transform hover:scale-110 ${
-                  isMinimalDot
-                    ? isStandardSize
-                      ? 'h-4 w-4 p-0'
-                      : 'h-3 w-3 p-0'
-                    : isStandardSize
-                      ? 'h-6 min-w-[28px] px-2 text-[11px]'
-                      : 'h-5 min-w-[22px] px-1.5 text-[10px]'
-                } ${isActive ? 'ring-2 ring-white dark:ring-neutral-900' : ''}`}
+                data-highlight-color={color.name}
+                data-overlapping={isOverlapping ? 'true' : undefined}
+                data-pending={isPending ? 'true' : undefined}
+                className={`pointer-events-none absolute rounded-[4px] border-2 transition-all duration-150 ${
+                  isPending ? 'animate-highlight-pulse' : ''
+                } ${isPulsing ? 'animate-pdf-jump-pulse' : ''}`}
                 style={{
-                  left: `${badgeAnchorX}px`,
-                  top: `${item.badgeTopPx}px`,
-                  transform: isEdgePin ? 'translateX(-100%)' : 'translateX(0)',
-                  backgroundColor: isMinimalDot
-                    ? color.accent
-                    : isActive
-                      ? color.accent
-                      : 'rgba(23, 27, 32, 0.88)',
+                  left: `${thread.box.x * 100}%`,
+                  top: `${thread.box.y * 100}%`,
+                  width: `${thread.box.width * 100}%`,
+                  height: `${thread.box.height * 100}%`,
+                  backgroundColor: isActive || isHovered ? color.boxActiveFill : color.boxFill,
+                  borderColor: color.accent,
+                  borderStyle: isActive || isHovered || depth >= 1 ? 'solid' : 'dashed',
+                  boxShadow: isActive || isHovered ? `0 0 0 2px ${color.accent}` : 'none',
                 }}
-              >
-                {!isMinimalDot && (
-                  <>
-                    <span
-                      className="h-1.5 w-1.5 shrink-0 rounded-full"
-                      style={{ backgroundColor: isActive ? '#ffffff' : color.accent }}
-                    />
-                    {isPending ? (
-                      <Loader2 className="h-2.5 w-2.5 animate-spin" />
-                    ) : msgCount > 0 ? (
-                      <>
-                        <MessageSquare className="h-2.5 w-2.5" />
-                        <span>{msgCount}</span>
-                      </>
-                    ) : (
-                      <Sparkles className="h-2.5 w-2.5" />
-                    )}
-                  </>
-                )}
-                {isUnread && !isPending && (
-                  <span
-                    data-unread-dot={thread.id}
-                    className="absolute -top-1 -right-1 h-2.5 w-2.5 rounded-full bg-teal-400 ring-2 ring-white dark:ring-neutral-900"
-                    aria-label="Unread reply"
-                  />
-                )}
-              </button>
+              />
             );
           })}
-      </div>
+
+          {/* Right-Margin Gutter Docked Comment / Thread Badges (Zero overlap with body text) */}
+          {badgePrefs.showThreadBadges &&
+            badgeLayout.map((item) => {
+              const { thread } = item;
+              const isActive = thread.id === activeThreadId;
+              const isPending = pendingThreadIds.has(thread.id);
+              const isUnread = unreadThreadIds.has(thread.id);
+              const node = pageHierarchy.get(thread.id);
+              const depth = node?.depth ?? 0;
+              const color = node?.color ?? getDepthColorToken(depth);
+              const msgCount = thread.messages.length;
+              const isMinimalDot = badgePrefs.badgeStyle === 'dot';
+              const isStandardSize = badgePrefs.badgeSize === 'standard';
+
+              return (
+                <button
+                  key={`badge-${thread.id}`}
+                  type="button"
+                  data-thread-badge={thread.id}
+                  data-highlight-depth={depth}
+                  data-badge-docked={isEdgePin ? 'edge_pin' : 'margin_gutter'}
+                  onMouseEnter={() => setHoveredThreadId(thread.id)}
+                  onMouseLeave={() =>
+                    setHoveredThreadId((cur) => (cur === thread.id ? null : cur))
+                  }
+                  title={
+                    isPending
+                      ? 'AI is generating a reply…'
+                      : isUnread
+                        ? `New reply ready (${msgCount} message${msgCount === 1 ? '' : 's'})`
+                        : msgCount > 0
+                          ? `Open conversation (${msgCount} message${msgCount === 1 ? '' : 's'})`
+                          : 'Open study note'
+                  }
+                  onClick={(e) => onBadgeClick(e, thread)}
+                  className={`pointer-events-auto absolute z-30 flex items-center justify-center gap-1 rounded-full font-semibold leading-none text-white shadow-sm transition-transform hover:scale-110 ${
+                    isMinimalDot
+                      ? isStandardSize
+                        ? 'h-4 w-4 p-0'
+                        : 'h-3 w-3 p-0'
+                      : isStandardSize
+                        ? 'h-6 min-w-[28px] px-2 text-[11px]'
+                        : 'h-5 min-w-[22px] px-1.5 text-[10px]'
+                  } ${isActive ? 'ring-2 ring-white dark:ring-neutral-900' : ''}`}
+                  style={{
+                    left: `${badgeAnchorX}px`,
+                    top: `${item.badgeTopPx}px`,
+                    transform: isEdgePin ? 'translateX(-100%)' : 'translateX(0)',
+                    backgroundColor: isMinimalDot
+                      ? color.accent
+                      : isActive
+                        ? color.accent
+                        : 'rgba(23, 27, 32, 0.88)',
+                  }}
+                >
+                  {!isMinimalDot && (
+                    <>
+                      <span
+                        className="h-1.5 w-1.5 shrink-0 rounded-full"
+                        style={{ backgroundColor: isActive ? '#ffffff' : color.accent }}
+                      />
+                      {isPending ? (
+                        <Loader2 className="h-2.5 w-2.5 animate-spin" />
+                      ) : msgCount > 0 ? (
+                        <>
+                          <MessageSquare className="h-2.5 w-2.5" />
+                          <span>{msgCount}</span>
+                        </>
+                      ) : (
+                        <Sparkles className="h-2.5 w-2.5" />
+                      )}
+                    </>
+                  )}
+                  {isUnread && !isPending && (
+                    <span
+                      data-unread-dot={thread.id}
+                      className="absolute -top-1 -right-1 h-2.5 w-2.5 rounded-full bg-teal-400 ring-2 ring-white dark:ring-neutral-900"
+                      aria-label="Unread reply"
+                    />
+                  )}
+                </button>
+              );
+            })}
+        </div>
+      </>
     );
   }
 );
@@ -1267,6 +1449,24 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
           style={{ width: `${displayWidth}px`, height: `${displayHeight}px` }}
         />
 
+        {/* Saved Highlights (non-stacking SVG blended directly onto canvas), Boxes & Right-Margin Docked Badges */}
+        <HighlightOverlaysLayer
+          pageNumber={pageNumber}
+          sortedForRender={sortedForRender}
+          pageHierarchy={pageHierarchy}
+          overlappingIds={overlappingIds}
+          activeThreadId={activeThreadId}
+          pulsingThreadId={pulsingThreadId}
+          pendingThreadIds={pendingThreadIds}
+          unreadThreadIds={unreadThreadIds}
+          displayWidth={displayWidth}
+          displayHeight={displayHeight}
+          viewportWidth={viewportWidth}
+          pdfReadingFilter={pdfReadingFilter}
+          badgePrefs={badgePrefs}
+          onBadgeClick={handleBadgeClick}
+        />
+
         {/* PDF.js Native Text Layer (hidden when active OCR overlay takes over) */}
         <div
           ref={textLayerRef}
@@ -1302,22 +1502,6 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
             ))}
           </div>
         ) : null}
-
-        {/* Saved Highlights, Boxes & Right-Margin Docked Badges */}
-        <HighlightOverlaysLayer
-          sortedForRender={sortedForRender}
-          pageHierarchy={pageHierarchy}
-          overlappingIds={overlappingIds}
-          activeThreadId={activeThreadId}
-          pulsingThreadId={pulsingThreadId}
-          pendingThreadIds={pendingThreadIds}
-          unreadThreadIds={unreadThreadIds}
-          displayWidth={displayWidth}
-          displayHeight={displayHeight}
-          viewportWidth={viewportWidth}
-          badgePrefs={badgePrefs}
-          onBadgeClick={handleBadgeClick}
-        />
 
         {/* Real-time 60fps Swipe Preview Layer */}
         <div

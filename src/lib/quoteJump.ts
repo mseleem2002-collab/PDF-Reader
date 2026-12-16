@@ -1,8 +1,15 @@
+import {
+  captureSideQuestionAnchor,
+  flashInlineHighlightMarks,
+  resolveAnchorInElement,
+  resolvedSpanToDomRange,
+} from './inlineHighlights';
+
 /**
  * Click-to-Jump Quote Anchoring & CSS Custom Highlight API flash utility.
  * - Captures short prefix/suffix context around selected text inside AI replies.
- * - Re-anchors quoted text inside any rendered assistant bubble and briefly flashes
- *   the exact text span using `CSS.highlights` (`::highlight(marginmd-quote-jump)`),
+ * - Re-anchors quoted text inside any rendered assistant bubble (including across bold/italic/lists/tables)
+ *   and briefly flashes the exact text span using `<mark>` pulse or `CSS.highlights` (`::highlight(marginmd-quote-jump)`),
  *   returning `true` when anchored or `false` so callers can trigger a clean card-pulse fallback.
  */
 
@@ -40,14 +47,23 @@ export function captureQuoteAnchorContext(
   selectedText: string,
   range: Range
 ): { quotedPrefix?: string; quotedSuffix?: string } {
+  const markdownRoot = (bubbleEl.querySelector('.chat-markdown') as HTMLElement | null) ?? bubbleEl;
+  const messageId = bubbleEl.getAttribute('data-assistant-bubble') ?? '';
+  const anchor = captureSideQuestionAnchor(markdownRoot, range, messageId);
+  if (anchor) {
+    return {
+      quotedPrefix: anchor.prefix,
+      quotedSuffix: anchor.suffix,
+    };
+  }
+
   try {
-    const fullText = (bubbleEl.textContent || '').replace(/\s+/g, ' ');
+    const fullText = (markdownRoot.textContent || '').replace(/\s+/g, ' ');
     const cleanSel = selectedText.replace(/\s+/g, ' ').trim();
     if (!fullText || !cleanSel) return {};
 
-    // Measure text length from bubble start to range start
     const preRange = document.createRange();
-    preRange.selectNodeContents(bubbleEl);
+    preRange.selectNodeContents(markdownRoot);
     preRange.setEnd(range.startContainer, range.startOffset);
     const beforeText = preRange.toString().replace(/\s+/g, ' ');
     const startIdx = beforeText.length;
@@ -62,136 +78,42 @@ export function captureQuoteAnchorContext(
 }
 
 /**
- * Builds a normalized (whitespace-collapsed lowercase) text map over all text nodes inside `root`
- * so we can locate an exact DOM Range even across bold/italic/code element boundaries.
- */
-function findTextRangeInElement(
-  root: HTMLElement,
-  needle: string,
-  prefix?: string,
-  suffix?: string
-): Range | null {
-  const cleanNeedle = needle.replace(/\s+/g, ' ').trim().toLowerCase();
-  if (cleanNeedle.length < 2) return null;
-
-  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
-  const segments: Array<{ node: Text; raw: string }> = [];
-  let node: Node | null;
-  while ((node = walker.nextNode())) {
-    const t = node as Text;
-    if (t.parentElement?.closest('[data-addressing-header],[data-assistant-footer]')) {
-      continue;
-    }
-    const val = t.nodeValue ?? '';
-    if (val.length > 0) {
-      segments.push({ node: t, raw: val });
-    }
-  }
-  if (segments.length === 0) return null;
-
-  const normChars: string[] = [];
-  const nodeRefs: Text[] = [];
-  const offsets: number[] = [];
-  let prevSpace = false;
-
-  for (const seg of segments) {
-    for (let i = 0; i < seg.raw.length; i++) {
-      const ch = seg.raw[i];
-      if (/\s/.test(ch)) {
-        if (!prevSpace && normChars.length > 0) {
-          normChars.push(' ');
-          nodeRefs.push(seg.node);
-          offsets.push(i);
-          prevSpace = true;
-        }
-      } else {
-        normChars.push(ch.toLowerCase());
-        nodeRefs.push(seg.node);
-        offsets.push(i);
-        prevSpace = false;
-      }
-    }
-  }
-
-  const normText = normChars.join('');
-  const cleanPrefix = prefix?.replace(/\s+/g, ' ').trim().toLowerCase() ?? '';
-  const cleanSuffix = suffix?.replace(/\s+/g, ' ').trim().toLowerCase() ?? '';
-
-  // Find all candidate occurrences and pick best match using prefix/suffix context
-  const candidates: number[] = [];
-  let searchFrom = 0;
-  while (searchFrom < normText.length) {
-    const idx = normText.indexOf(cleanNeedle, searchFrom);
-    if (idx === -1) break;
-    candidates.push(idx);
-    searchFrom = idx + 1;
-    if (candidates.length >= 20) break;
-  }
-
-  // Fallback to first 48 chars if quote was truncated with ellipsis
-  let matchLen = cleanNeedle.length;
-  if (candidates.length === 0 && cleanNeedle.length > 36) {
-    const shortNeedle = cleanNeedle.replace(/…$/, '').slice(0, 48).trim();
-    const idx = normText.indexOf(shortNeedle);
-    if (idx !== -1) {
-      candidates.push(idx);
-      matchLen = shortNeedle.length;
-    }
-  }
-
-  if (candidates.length === 0) return null;
-
-  let bestIdx = candidates[0];
-  if (candidates.length > 1 && (cleanPrefix || cleanSuffix)) {
-    let bestScore = -1;
-    for (const idx of candidates) {
-      let score = 0;
-      if (cleanPrefix) {
-        const before = normText.slice(Math.max(0, idx - cleanPrefix.length - 4), idx);
-        if (before.includes(cleanPrefix.slice(-14))) score += 2;
-      }
-      if (cleanSuffix) {
-        const after = normText.slice(idx + matchLen, idx + matchLen + cleanSuffix.length + 4);
-        if (after.includes(cleanSuffix.slice(0, 14))) score += 2;
-      }
-      if (score > bestScore) {
-        bestScore = score;
-        bestIdx = idx;
-      }
-    }
-  }
-
-  const endCharIdx = Math.min(normText.length - 1, bestIdx + matchLen - 1);
-  const startNode = nodeRefs[bestIdx];
-  const startOffset = offsets[bestIdx];
-  const endNode = nodeRefs[endCharIdx];
-  const endOffset = Math.min(endNode.length, offsets[endCharIdx] + 1);
-
-  try {
-    const range = document.createRange();
-    range.setStart(startNode, startOffset);
-    range.setEnd(endNode, endOffset);
-    return range;
-  } catch {
-    return null;
-  }
-}
-
-/**
- * Scrolls to the exact quoted span inside `messageEl` (if found) and flashes it using the
- * CSS Custom Highlight API. Returns `true` if exact span highlight succeeded, `false` otherwise.
+ * Scrolls to the exact quoted span inside `messageEl` (if found) and flashes it using either
+ * its persisted `<mark data-side-highlight-id>` spans or the CSS Custom Highlight API.
+ * Returns `true` if exact span highlight succeeded, `false` otherwise.
  */
 export function flashQuotedSpanInMessage(
   messageEl: HTMLElement,
   quotedText: string,
-  options?: { prefix?: string; suffix?: string; durationMs?: number }
+  options?: {
+    prefix?: string;
+    suffix?: string;
+    durationMs?: number;
+    sideHighlightId?: string;
+    startOffset?: number;
+    endOffset?: number;
+  }
 ): boolean {
-  const range = findTextRangeInElement(
-    messageEl,
-    quotedText,
-    options?.prefix,
-    options?.suffix
-  );
+  // Prefer pulsing the persisted inline <mark> spans directly when jumping back from a side-question
+  if (
+    options?.sideHighlightId &&
+    flashInlineHighlightMarks(messageEl, options.sideHighlightId, options.durationMs ?? 1900)
+  ) {
+    return true;
+  }
+
+  const markdownRoot =
+    (messageEl.querySelector('.chat-markdown') as HTMLElement | null) ?? messageEl;
+  const resolved = resolveAnchorInElement(markdownRoot, {
+    exact: quotedText,
+    prefix: options?.prefix,
+    suffix: options?.suffix,
+    startOffset: options?.startOffset,
+    endOffset: options?.endOffset,
+  });
+  if (!resolved) return false;
+
+  const range = resolvedSpanToDomRange(resolved);
   if (!range) return false;
 
   // Scroll the exact span gently into view if off-screen

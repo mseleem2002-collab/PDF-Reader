@@ -75,7 +75,25 @@ export function compileWrappedPrompt(params: {
     ? `### Active Study Lens (${modeName})\n${modePrompt.trim()}`
     : '';
   const formattingBlock = wrapper.includeFormattingRules ? CORE_FORMATTING_RULES : '';
-  const surroundingText = studyContext?.surroundingContext?.trim() || '';
+  const surroundingParts: string[] = [];
+  if (studyContext && studyContext.contextRadius !== 'highlight_only') {
+    if (studyContext.previousPageExcerpt.trim()) {
+      surroundingParts.push(
+        `[Previous Page — p. ${studyContext.pageNumber - 1}]\n${studyContext.previousPageExcerpt.trim()}`
+      );
+    }
+    if (studyContext.surroundingContext.trim()) {
+      surroundingParts.push(studyContext.surroundingContext.trim());
+    } else if (studyContext.currentPageText.trim()) {
+      surroundingParts.push(studyContext.currentPageText.trim());
+    }
+    if (studyContext.nextPageExcerpt.trim()) {
+      surroundingParts.push(
+        `[Next Page — p. ${studyContext.pageNumber + 1}]\n${studyContext.nextPageExcerpt.trim()}`
+      );
+    }
+  }
+  const surroundingText = surroundingParts.join('\n\n');
   const surroundingBlock =
     wrapper.includeSurroundingContext && surroundingText
       ? `### Surrounding Context (${studyContext?.pageRangeLabel || `p. ${thread.pageNumber}`})\n"""\n${surroundingText}\n"""`

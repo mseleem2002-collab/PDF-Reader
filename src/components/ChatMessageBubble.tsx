@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import 'katex/dist/katex.min.css';
 import ReactMarkdown, { type Components } from 'react-markdown';
 import rehypeKatex from 'rehype-katex';
@@ -14,6 +14,10 @@ import {
   Sparkles,
   Trash2,
 } from 'lucide-react';
+import {
+  applySideQuestionHighlights,
+  unwrapInlineHighlights,
+} from '../lib/inlineHighlights';
 import { sanitizeMedicalMarkdown } from '../lib/markdownSanitizer';
 import {
   getPresetById,
@@ -31,6 +35,9 @@ export interface QuoteJumpPayload {
   quotedText: string;
   prefix?: string;
   suffix?: string;
+  sideHighlightId?: string;
+  startOffset?: number;
+  endOffset?: number;
 }
 
 interface ChatMessageBubbleProps {
@@ -43,6 +50,7 @@ interface ChatMessageBubbleProps {
   isJumpHighlighted?: boolean;
   presets?: readonly QuestionPreset[];
   sideQuestions?: SideQuestionThread[];
+  activeSideQuestionId?: string | null;
   displayPrefs?: Pick<
     PreferencesConfig,
     | 'showStickyAddressingHeaders'
@@ -79,11 +87,123 @@ function hasUnclosedFence(text: string): boolean {
   return Boolean(fences && fences.length % 2 === 1);
 }
 
+interface MemoizedMarkdownBodyProps {
+  sanitizedText: string;
+  theme: ThemeMode;
+  deferDiagrams: boolean;
+  onRetryDiagram: () => void;
+}
+
+/**
+ * Strictly memoized Markdown body so updating side-question state, hover state, or jump-highlight
+ * rings never causes ReactMarkdown to re-reconcile text nodes underneath active `<mark>` spans.
+ */
+const MemoizedMarkdownBody: React.FC<MemoizedMarkdownBodyProps> = React.memo(
+  ({ sanitizedText, theme, deferDiagrams, onRetryDiagram }) => {
+    const hasMermaid = useMemo(
+      () => /```mermaid\b/i.test(sanitizedText),
+      [sanitizedText]
+    );
+    const effectiveDiagramTheme = hasMermaid ? theme : 'light';
+
+    const markdownComponents = useMemo<Components>(
+      () => ({
+        table({ children, ...rest }) {
+          return (
+            <div className="chat-table-scroll" role="region" aria-label="Comparison table">
+              <table {...rest}>{children}</table>
+            </div>
+          );
+        },
+        pre({ children }) {
+          const onlyChild = React.Children.only(children) as React.ReactElement<{
+            className?: string;
+            children?: React.ReactNode;
+          }> | null;
+          if (onlyChild && React.isValidElement(onlyChild)) {
+            const cls = onlyChild.props?.className || '';
+            if (/\blanguage-mermaid\b/i.test(cls)) {
+              const codeText = String(onlyChild.props?.children ?? '').replace(/\n$/, '');
+              if (deferDiagrams) {
+                return (
+                  <pre className="text-[11px] opacity-75">
+                    <code>{codeText}</code>
+                  </pre>
+                );
+              }
+              return (
+                <MermaidDiagram
+                  code={codeText}
+                  theme={effectiveDiagramTheme}
+                  onRetryDiagram={onRetryDiagram}
+                />
+              );
+            }
+            if (/\blanguage-svg\b/i.test(cls)) {
+              const svgText = String(onlyChild.props?.children ?? '').replace(/\n$/, '');
+              if (deferDiagrams) {
+                return (
+                  <pre className="text-[11px] opacity-75">
+                    <code>{svgText}</code>
+                  </pre>
+                );
+              }
+              return <SvgDiagram code={svgText} onRetryDiagram={onRetryDiagram} />;
+            }
+          }
+          return <pre>{children}</pre>;
+        },
+        code({ className, children, ...rest }) {
+          if (/\blanguage-mermaid\b/i.test(className || '')) {
+            const codeText = String(children ?? '').replace(/\n$/, '');
+            if (deferDiagrams) {
+              return <code className={className}>{codeText}</code>;
+            }
+            return (
+              <MermaidDiagram
+                code={codeText}
+                theme={effectiveDiagramTheme}
+                onRetryDiagram={onRetryDiagram}
+              />
+            );
+          }
+          if (/\blanguage-svg\b/i.test(className || '')) {
+            const svgText = String(children ?? '').replace(/\n$/, '');
+            if (deferDiagrams) {
+              return <code className={className}>{svgText}</code>;
+            }
+            return <SvgDiagram code={svgText} onRetryDiagram={onRetryDiagram} />;
+          }
+          return (
+            <code className={className} {...rest}>
+              {children}
+            </code>
+          );
+        },
+      }),
+      [effectiveDiagramTheme, onRetryDiagram, deferDiagrams]
+    );
+
+    return (
+      <ReactMarkdown
+        remarkPlugins={REMARK_PLUGINS}
+        rehypePlugins={REHYPE_PLUGINS}
+        components={markdownComponents}
+      >
+        {sanitizedText}
+      </ReactMarkdown>
+    );
+  }
+);
+
+MemoizedMarkdownBody.displayName = 'MemoizedMarkdownBody';
+
 /**
  * Memoized single chat message bubble.
  * - Uses `contain: layout style` so streaming updates never trigger layout recalculation in earlier messages.
- * - Supports clickable quote jumps, side-question pills, fallback badges with 1-tap retry-original,
- *   configurable sticky headers & footer metadata, and deferred Mermaid/SVG compilation during streaming.
+ * - Supports clickable quote jumps, inline side-question `<mark>` anchors across Markdown/table/list boundaries,
+ *   side-question pills, fallback badges with 1-tap retry-original, configurable sticky headers & footer metadata,
+ *   and deferred Mermaid/SVG compilation during streaming.
  */
 export const ChatMessageBubble: React.FC<ChatMessageBubbleProps> = React.memo(
   ({
@@ -96,6 +216,7 @@ export const ChatMessageBubble: React.FC<ChatMessageBubbleProps> = React.memo(
     isJumpHighlighted = false,
     presets,
     sideQuestions,
+    activeSideQuestionId = null,
     displayPrefs,
     onQuickSimpler,
     onRetryDiagram,
@@ -105,6 +226,8 @@ export const ChatMessageBubble: React.FC<ChatMessageBubbleProps> = React.memo(
     onRetryOriginalAgent,
   }) => {
     const [isAddressExpanded, setIsAddressExpanded] = useState(false);
+    const markdownRef = useRef<HTMLDivElement | null>(null);
+    const hoveredMarkIdRef = useRef<string | null>(null);
 
     const showSticky = displayPrefs?.showStickyAddressingHeaders ?? true;
     const showMode = displayPrefs?.footerShowMode ?? true;
@@ -118,6 +241,112 @@ export const ChatMessageBubble: React.FC<ChatMessageBubbleProps> = React.memo(
     );
 
     const deferDiagrams = isStreaming && hasUnclosedFence(sanitizedText);
+
+    const sideQuestionsById = useMemo(() => {
+      const map = new Map<string, SideQuestionThread>();
+      if (sideQuestions) {
+        for (const sq of sideQuestions) {
+          map.set(sq.id, sq);
+        }
+      }
+      return map;
+    }, [sideQuestions]);
+
+    // Apply & re-hydrate inline <mark data-side-highlight-id="..."> anchors cleanly over rendered Markdown
+    useLayoutEffect(() => {
+      if (msg.role !== 'model' || isStreaming) return;
+      const root = markdownRef.current;
+      if (!root) return;
+
+      if (!sideQuestions || sideQuestions.length === 0) {
+        unwrapInlineHighlights(root);
+        return;
+      }
+
+      applySideQuestionHighlights(root, sideQuestions, {
+        messageId: msg.id,
+        versionId: msg.versionId,
+        activeSideQuestionId,
+      });
+
+      return () => {
+        unwrapInlineHighlights(root);
+      };
+    }, [msg.role, msg.id, msg.versionId, sanitizedText, isStreaming, sideQuestions, activeSideQuestionId]);
+
+    const setHoverGroupState = useCallback((markId: string | null) => {
+      const root = markdownRef.current;
+      if (!root) return;
+      const prevId = hoveredMarkIdRef.current;
+      if (prevId === markId) return;
+      if (prevId) {
+        root
+          .querySelectorAll(`mark[data-side-highlight-id="${CSS.escape(prevId)}"]`)
+          .forEach((el) => el.removeAttribute('data-side-highlight-hover'));
+      }
+      hoveredMarkIdRef.current = markId;
+      if (markId) {
+        root
+          .querySelectorAll(`mark[data-side-highlight-id="${CSS.escape(markId)}"]`)
+          .forEach((el) => el.setAttribute('data-side-highlight-hover', 'true'));
+      }
+    }, []);
+
+    const handleMarkdownClick = useCallback(
+      (e: React.MouseEvent<HTMLDivElement>) => {
+        if (!onOpenSideQuestion) return;
+        const target = e.target as HTMLElement | null;
+        const markEl = target?.closest('mark[data-side-highlight-id]') as HTMLElement | null;
+        if (!markEl) return;
+
+        // Ignore clicks that were actually drag-selections across existing inline highlights
+        const sel = window.getSelection();
+        if (sel && !sel.isCollapsed && sel.toString().trim().length > 0) {
+          return;
+        }
+
+        const sqId = markEl.getAttribute('data-side-highlight-id');
+        if (!sqId) return;
+        const sq = sideQuestionsById.get(sqId);
+        if (!sq) return;
+
+        e.stopPropagation();
+        onOpenSideQuestion(sq);
+      },
+      [onOpenSideQuestion, sideQuestionsById]
+    );
+
+    const handleMarkdownKeyDown = useCallback(
+      (e: React.KeyboardEvent<HTMLDivElement>) => {
+        if (!onOpenSideQuestion) return;
+        if (e.key !== 'Enter' && e.key !== ' ') return;
+        const target = e.target as HTMLElement | null;
+        const markEl = target?.closest('mark[data-side-highlight-id]') as HTMLElement | null;
+        if (!markEl) return;
+        const sqId = markEl.getAttribute('data-side-highlight-id');
+        if (!sqId) return;
+        const sq = sideQuestionsById.get(sqId);
+        if (!sq) return;
+
+        e.preventDefault();
+        e.stopPropagation();
+        onOpenSideQuestion(sq);
+      },
+      [onOpenSideQuestion, sideQuestionsById]
+    );
+
+    const handleMarkdownMouseOver = useCallback(
+      (e: React.MouseEvent<HTMLDivElement>) => {
+        const target = e.target as HTMLElement | null;
+        const markEl = target?.closest('mark[data-side-highlight-id]') as HTMLElement | null;
+        setHoverGroupState(markEl?.getAttribute('data-side-highlight-id') ?? null);
+      },
+      [setHoverGroupState]
+    );
+
+    const handleMarkdownMouseLeave = useCallback(() => {
+      setHoverGroupState(null);
+    }, [setHoverGroupState]);
 
     const addressingInfo = useMemo(() => {
       if (msg.role !== 'model' || !showSticky) return null;
@@ -174,84 +403,6 @@ export const ChatMessageBubble: React.FC<ChatMessageBubbleProps> = React.memo(
       previousUserMsg,
       presets,
     ]);
-
-    const markdownComponents = useMemo<Components>(
-      () => ({
-        table({ children, ...rest }) {
-          return (
-            <div className="chat-table-scroll" role="region" aria-label="Comparison table">
-              <table {...rest}>{children}</table>
-            </div>
-          );
-        },
-        pre({ children }) {
-          const onlyChild = React.Children.only(children) as React.ReactElement<{
-            className?: string;
-            children?: React.ReactNode;
-          }> | null;
-          if (onlyChild && React.isValidElement(onlyChild)) {
-            const cls = onlyChild.props?.className || '';
-            if (/\blanguage-mermaid\b/i.test(cls)) {
-              const codeText = String(onlyChild.props?.children ?? '').replace(/\n$/, '');
-              if (deferDiagrams) {
-                return (
-                  <pre className="text-[11px] opacity-75">
-                    <code>{codeText}</code>
-                  </pre>
-                );
-              }
-              return (
-                <MermaidDiagram
-                  code={codeText}
-                  theme={theme}
-                  onRetryDiagram={onRetryDiagram}
-                />
-              );
-            }
-            if (/\blanguage-svg\b/i.test(cls)) {
-              const svgText = String(onlyChild.props?.children ?? '').replace(/\n$/, '');
-              if (deferDiagrams) {
-                return (
-                  <pre className="text-[11px] opacity-75">
-                    <code>{svgText}</code>
-                  </pre>
-                );
-              }
-              return <SvgDiagram code={svgText} onRetryDiagram={onRetryDiagram} />;
-            }
-          }
-          return <pre>{children}</pre>;
-        },
-        code({ className, children, ...rest }) {
-          if (/\blanguage-mermaid\b/i.test(className || '')) {
-            const codeText = String(children ?? '').replace(/\n$/, '');
-            if (deferDiagrams) {
-              return <code className={className}>{codeText}</code>;
-            }
-            return (
-              <MermaidDiagram
-                code={codeText}
-                theme={theme}
-                onRetryDiagram={onRetryDiagram}
-              />
-            );
-          }
-          if (/\blanguage-svg\b/i.test(className || '')) {
-            const svgText = String(children ?? '').replace(/\n$/, '');
-            if (deferDiagrams) {
-              return <code className={className}>{svgText}</code>;
-            }
-            return <SvgDiagram code={svgText} onRetryDiagram={onRetryDiagram} />;
-          }
-          return (
-            <code className={className} {...rest}>
-              {children}
-            </code>
-          );
-        },
-      }),
-      [theme, onRetryDiagram, deferDiagrams]
-    );
 
     if (msg.role === 'user') {
       const orderedPresets = msg.presets ? sortPresetsChronologically(msg.presets, presets) : [];
@@ -421,14 +572,20 @@ export const ChatMessageBubble: React.FC<ChatMessageBubbleProps> = React.memo(
             </div>
           )}
 
-          <div className={`chat-markdown ${addressingInfo ? '' : 'pt-2.5'}`}>
-            <ReactMarkdown
-              remarkPlugins={REMARK_PLUGINS}
-              rehypePlugins={REHYPE_PLUGINS}
-              components={markdownComponents}
-            >
-              {sanitizedText}
-            </ReactMarkdown>
+          <div
+            ref={markdownRef}
+            onClick={handleMarkdownClick}
+            onKeyDown={handleMarkdownKeyDown}
+            onMouseOver={handleMarkdownMouseOver}
+            onMouseLeave={handleMarkdownMouseLeave}
+            className={`chat-markdown ${addressingInfo ? '' : 'pt-2.5'}`}
+          >
+            <MemoizedMarkdownBody
+              sanitizedText={sanitizedText}
+              theme={theme}
+              deferDiagrams={deferDiagrams}
+              onRetryDiagram={onRetryDiagram}
+            />
           </div>
 
           {/* Grounding Sources (when Web Search returned links) */}
@@ -457,28 +614,39 @@ export const ChatMessageBubble: React.FC<ChatMessageBubbleProps> = React.memo(
 
           {/* Linked Side-Question Pills (compact reopen handles isolated from main chat) */}
           {sideQuestions && sideQuestions.length > 0 && onOpenSideQuestion && (
-            <div className="mt-2 flex flex-wrap items-center gap-1.5 border-t border-[var(--border-subtle)]/60 pt-2 select-none">
+            <div
+              data-side-question-pills="true"
+              className="mt-2 flex flex-wrap items-center gap-1.5 border-t border-[var(--border-subtle)]/60 pt-2 select-none"
+            >
               <span className="text-[10px] font-semibold text-[var(--text-muted)]">
                 Side questions:
               </span>
-              {sideQuestions.map((sq) => (
-                <button
-                  key={sq.id}
-                  type="button"
-                  data-side-question-pill={sq.id}
-                  onClick={() => onOpenSideQuestion(sq)}
-                  title={`Open side-question: "${sq.quotedText}" (${sq.messages.length} msg)`}
-                  className="inline-flex max-w-[210px] items-center gap-1 rounded-full border border-[var(--accent)]/40 bg-[var(--accent-soft)] px-2 py-0.5 text-[10.5px] font-medium text-[var(--accent)] transition-colors hover:border-[var(--accent)]"
-                >
-                  <MessageSquarePlus className="h-2.5 w-2.5 shrink-0" />
-                  <span className="truncate">“{sq.quotedText}”</span>
-                  {sq.messages.length > 0 && (
-                    <span className="shrink-0 font-mono-code text-[9.5px] opacity-80">
-                      ·{sq.messages.length}
-                    </span>
-                  )}
-                </button>
-              ))}
+              {sideQuestions.map((sq) => {
+                const isSqActive = activeSideQuestionId === sq.id;
+                return (
+                  <button
+                    key={sq.id}
+                    type="button"
+                    data-side-question-pill={sq.id}
+                    data-side-question-active={isSqActive ? 'true' : undefined}
+                    onClick={() => onOpenSideQuestion(sq)}
+                    title={`Open side-question: "${sq.quotedText}" (${sq.messages.length} msg)`}
+                    className={`inline-flex max-w-[210px] items-center gap-1 rounded-full border px-2 py-0.5 text-[10.5px] font-medium transition-colors ${
+                      isSqActive
+                        ? 'border-[var(--accent)] bg-[var(--accent)] text-white shadow-xs'
+                        : 'border-[var(--accent)]/40 bg-[var(--accent-soft)] text-[var(--accent)] hover:border-[var(--accent)]'
+                    }`}
+                  >
+                    <MessageSquarePlus className="h-2.5 w-2.5 shrink-0" />
+                    <span className="truncate">“{sq.quotedText}”</span>
+                    {sq.messages.length > 0 && (
+                      <span className="shrink-0 font-mono-code text-[9.5px] opacity-80">
+                        ·{sq.messages.length}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
             </div>
           )}
 

@@ -394,6 +394,62 @@ header,
   color: inherit;
 }
 
+/* Persistent inline side-question anchor highlights inside AI answers */
+mark.ai-inline-highlight {
+  background-color: rgba(15, 118, 110, 0.16);
+  color: inherit;
+  border-bottom: 1.5px solid rgba(15, 118, 110, 0.58);
+  border-radius: 2px;
+  padding: 0.03em 0.06em;
+  cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease, box-shadow 140ms ease;
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+}
+
+mark.ai-inline-highlight:hover,
+mark.ai-inline-highlight[data-side-highlight-hover='true'] {
+  background-color: rgba(15, 118, 110, 0.28);
+  border-bottom-color: var(--accent);
+}
+
+mark.ai-inline-highlight[data-side-highlight-active='true'] {
+  background-color: rgba(15, 118, 110, 0.3);
+  border-bottom: 2px solid var(--accent);
+}
+
+.dark mark.ai-inline-highlight {
+  background-color: rgba(45, 212, 191, 0.18);
+  border-bottom-color: rgba(45, 212, 191, 0.62);
+}
+
+.dark mark.ai-inline-highlight:hover,
+.dark mark.ai-inline-highlight[data-side-highlight-hover='true'] {
+  background-color: rgba(45, 212, 191, 0.3);
+  border-bottom-color: #5eead4;
+}
+
+.dark mark.ai-inline-highlight[data-side-highlight-active='true'] {
+  background-color: rgba(45, 212, 191, 0.34);
+  border-bottom: 2px solid #2dd4bf;
+}
+
+@keyframes aiInlineHighlightPulse {
+  0%,
+  100% {
+    background-color: rgba(250, 204, 21, 0.52);
+    box-shadow: 0 0 0 2px rgba(217, 119, 6, 0.38);
+  }
+  50% {
+    background-color: rgba(250, 204, 21, 0.78);
+    box-shadow: 0 0 0 4px rgba(217, 119, 6, 0.25);
+  }
+}
+
+mark.ai-inline-highlight.ai-inline-highlight-pulse {
+  animation: aiInlineHighlightPulse 0.75s ease-in-out 2;
+}
+
 /* PDF highlight pulse when jumping from a chat PDF quote */
 @keyframes pdfJumpPulse {
   0%, 100% {
@@ -406,6 +462,21 @@ header,
 
 .animate-pdf-jump-pulse {
   animation: pdfJumpPulse 0.7s ease-in-out 2;
+}
+
+@keyframes pdfSvgJumpPulse {
+  0%, 100% {
+    stroke-opacity: 0.95;
+    stroke-width: 2px;
+  }
+  50% {
+    stroke-opacity: 0.35;
+    stroke-width: 4.5px;
+  }
+}
+
+.animate-pdf-svg-pulse {
+  animation: pdfSvgJumpPulse 0.7s ease-in-out 2;
 }
 
 /* Zero dead-zone PDF.js textLayer spans without altering visual alignment */

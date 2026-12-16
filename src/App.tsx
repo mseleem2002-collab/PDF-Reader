@@ -76,9 +76,11 @@ import {
 } from './lib/cloudSync';
 import {
   buildStudyContext,
+  clampContextMaxChars,
   createPdfContextCache,
   detectLessonHeading,
   extractPdfOutline,
+  getContextExtentMeta,
   toThreadContextSnapshot,
   type PdfContextCache,
 } from './lib/context';
@@ -181,6 +183,7 @@ import type {
   AppSettings,
   AutoSendMode,
   ChatMessage,
+  ContextRadiusOption,
   HighlightThread,
   ImportSummary,
   NormalizedRect,
@@ -191,6 +194,7 @@ import type {
   SavedPdfSummary,
   SelectionMode,
   SendMessageOptions,
+  SideQuestionAnchor,
   SideQuestionThread,
   StoredOcrPage,
   StoredPresetConfig,
@@ -314,6 +318,15 @@ export function App() {
   // Side-questions linked to active thread (strictly isolated from main threads list)
   const [activeSideQuestions, setActiveSideQuestions] = useState<SideQuestionThread[]>([]);
   const [sqRequestStates, setSqRequestStates] = useState<Record<string, ThreadRequestState>>({});
+
+  // Temporary per-highlight PDF context-range overrides (never mutates global default in Settings)
+  const [threadContextOverrides, setThreadContextOverrides] = useState<
+    Record<string, ContextRadiusOption>
+  >({});
+  const threadContextOverridesRef = useRef<Record<string, ContextRadiusOption>>({});
+  useEffect(() => {
+    threadContextOverridesRef.current = threadContextOverrides;
+  }, [threadContextOverrides]);
 
   // PDF quote-jump return offset
   const [pdfReturnScrollTop, setPdfReturnScrollTop] = useState<number | null>(null);
@@ -2006,9 +2019,44 @@ export function App() {
     };
   }, [pdfState, currentPage]);
 
+  const resolveThreadContextBudget = useCallback(
+    (
+      threadId: string,
+      pipeline: AppSettings['preferences']['pipeline'],
+      options?: Pick<SendMessageOptions, 'contextRadiusOverride' | 'contextMaxCharsOverride'>
+    ): { contextRadius: ContextRadiusOption; contextMaxChars: number } => {
+      const overrideRadius =
+        options?.contextRadiusOverride ?? threadContextOverridesRef.current[threadId] ?? null;
+      if (overrideRadius) {
+        const defaultForStop = getContextExtentMeta(overrideRadius).defaultMaxChars;
+        const maxChars =
+          options?.contextMaxCharsOverride !== undefined
+            ? clampContextMaxChars(overrideRadius, options.contextMaxCharsOverride)
+            : overrideRadius === pipeline.contextRadius
+              ? clampContextMaxChars(overrideRadius, pipeline.contextMaxChars)
+              : defaultForStop;
+        return { contextRadius: overrideRadius, contextMaxChars: maxChars };
+      }
+      return {
+        contextRadius: pipeline.contextRadius,
+        contextMaxChars: clampContextMaxChars(pipeline.contextRadius, pipeline.contextMaxChars),
+      };
+    },
+    []
+  );
+
+  const activeThreadContextOverride = activeThread
+    ? (threadContextOverrides[activeThread.id] ?? null)
+    : null;
+
   useEffect(() => {
     if (!pdfState || !activeThread) return;
     let cancelled = false;
+    const { contextRadius, contextMaxChars } = resolveThreadContextBudget(
+      activeThread.id,
+      settings.preferences.pipeline,
+      activeThreadContextOverride ? { contextRadiusOverride: activeThreadContextOverride } : undefined
+    );
     void buildStudyContext({
       pdfDoc: pdfState.doc,
       pdfName: pdfState.name,
@@ -2017,7 +2065,8 @@ export function App() {
       thread: activeThread,
       cache: pdfContextCacheRef.current,
       includeFullPageImage: false,
-      contextRadius: settings.preferences.pipeline.contextRadius,
+      contextRadius,
+      contextMaxChars,
       ocrTextByPage,
     })
       .then((ctx) => {
@@ -2029,7 +2078,15 @@ export function App() {
     return () => {
       cancelled = true;
     };
-  }, [pdfState, activeThread, pinnedTopic, settings.preferences.pipeline.contextRadius, ocrTextByPage]);
+  }, [
+    pdfState,
+    activeThread,
+    pinnedTopic,
+    settings.preferences.pipeline,
+    activeThreadContextOverride,
+    resolveThreadContextBudget,
+    ocrTextByPage,
+  ]);
 
   /**
    * Unified background AI request manager supporting Direct Multi-API Streaming,
@@ -2119,6 +2176,9 @@ export function App() {
         setThreads((prev) => prev.map((t) => (t.id === threadId ? threadWithUserMsg : t)));
       }
 
+      const { contextRadius: effectiveContextRadius, contextMaxChars: effectiveContextMaxChars } =
+        resolveThreadContextBudget(threadId, curSettings.preferences.pipeline, options);
+
       // --- Path 1: External App Bridge (1-Tap Copy Prompt / Paste Reply) ---
       if (parsedAgent?.category === 'external') {
         const target = findExternalTargetById(curSettings.preferences, parsedAgent.targetId);
@@ -2136,7 +2196,8 @@ export function App() {
             thread: threadWithUserMsg,
             cache: cacheSnapshot,
             includeFullPageImage: false,
-            contextRadius: curSettings.preferences.pipeline.contextRadius,
+            contextRadius: effectiveContextRadius,
+            contextMaxChars: effectiveContextMaxChars,
             ocrTextByPage,
           });
           const compiledPrompt = compileWrappedPrompt({
@@ -2267,7 +2328,8 @@ export function App() {
             thread: threadWithUserMsg,
             cache: cacheSnapshot,
             includeFullPageImage: true,
-            contextRadius: curSettings.preferences.pipeline.contextRadius,
+            contextRadius: effectiveContextRadius,
+            contextMaxChars: effectiveContextMaxChars,
             ocrTextByPage,
           });
           const snapshot = toThreadContextSnapshot(studyContext);
@@ -2524,7 +2586,16 @@ export function App() {
         }
       })();
     },
-    [modes, activeMode, presets, pinnedTopic, ocrTextByPage, showToast, handleJumpToThreadById]
+    [
+      modes,
+      activeMode,
+      presets,
+      pinnedTopic,
+      ocrTextByPage,
+      showToast,
+      handleJumpToThreadById,
+      resolveThreadContextBudget,
+    ]
   );
 
   useEffect(() => {
@@ -2632,6 +2703,7 @@ export function App() {
       quotedText: string;
       quotedPrefix?: string;
       quotedSuffix?: string;
+      anchor?: SideQuestionAnchor;
       parentReplyExcerpt: string;
     }): Promise<SideQuestionThread> => {
       const now = Date.now();
@@ -2644,6 +2716,7 @@ export function App() {
         quotedText: params.quotedText,
         quotedPrefix: params.quotedPrefix,
         quotedSuffix: params.quotedSuffix,
+        ...(params.anchor ? { anchor: params.anchor } : {}),
         parentReplyExcerpt: params.parentReplyExcerpt,
         createdAt: now,
         updatedAt: now,
@@ -2741,6 +2814,8 @@ export function App() {
           await dbSaveSideQuestion(updatedSq);
           void pushSideQuestionToCloud(updatedSq);
 
+          const { contextRadius: sqCtxRadius, contextMaxChars: sqCtxMaxChars } =
+            resolveThreadContextBudget(parentThread.id, curSettings.preferences.pipeline, options);
           const studyContext = await buildStudyContext({
             pdfDoc: currentPdf.doc,
             pdfName: currentPdf.name,
@@ -2749,7 +2824,8 @@ export function App() {
             thread: parentThread,
             cache: pdfContextCacheRef.current,
             includeFullPageImage: false,
-            contextRadius: curSettings.preferences.pipeline.contextRadius,
+            contextRadius: sqCtxRadius,
+            contextMaxChars: sqCtxMaxChars,
             ocrTextByPage,
           });
 
@@ -2925,7 +3001,7 @@ export function App() {
         }
       })();
     },
-    [modes, activeMode, presets, pinnedTopic, ocrTextByPage]
+    [modes, activeMode, presets, pinnedTopic, ocrTextByPage, resolveThreadContextBudget]
   );
 
   const handleCancelSideQuestionRequest = useCallback((sqId: string) => {
@@ -3592,6 +3668,19 @@ export function App() {
       hierarchyMap={hierarchyMap}
       requestState={requestStates[activeThread.id] ?? null}
       contextPreview={activeContextPreview}
+      contextOverride={activeThreadContextOverride}
+      onChangeContextOverride={(next) => {
+        const tid = activeThread.id;
+        setThreadContextOverrides((prev) => {
+          if (next === null) {
+            if (!(tid in prev)) return prev;
+            const copy = { ...prev };
+            delete copy[tid];
+            return copy;
+          }
+          return { ...prev, [tid]: next };
+        });
+      }}
       anchor={popupAnchor}
       settings={settings}
       modes={modes}
