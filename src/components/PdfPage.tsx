@@ -1351,7 +1351,7 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
         }
       }
 
-      const cropDataUrl = cropCanvasRegion(canvas, normalizedBox, 1024, 0.8);
+      const cropDataUrl = cropCanvasRegion(canvas, normalizedBox, 1024, 0.78);
       if (!cropDataUrl) return;
 
       onCreateBoxThread(

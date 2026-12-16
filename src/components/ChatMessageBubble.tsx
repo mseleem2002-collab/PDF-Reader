@@ -32,7 +32,16 @@ import {
   type QuestionPreset,
 } from '../lib/presets';
 import { rehypeSafeLineBreaks, remarkSafeLineBreaks } from '../lib/rehypeSafeBreaks';
-import type { ChatMessage, PreferencesConfig, SideQuestionThread, ThemeMode } from '../types';
+import { getActiveMessageVersion, getActiveVersionIndex } from '../lib/smartRouter';
+import type {
+  ChatMessage,
+  PreferencesConfig,
+  SideQuestionThread,
+  ThemeMode,
+  UnifiedAgentOption,
+  UpgradeLadderRung,
+} from '../types';
+import { MessageVersionControls, type ManualJumpChoice } from './MessageVersionControls';
 import { MermaidDiagram } from './MermaidDiagram';
 import { SvgDiagram } from './SvgDiagram';
 
@@ -71,6 +80,18 @@ interface ChatMessageBubbleProps {
   onJumpToQuote?: (payload: QuoteJumpPayload) => void;
   onOpenSideQuestion?: (sq: SideQuestionThread) => void;
   onRetryOriginalAgent?: (msg: ChatMessage, previousUserMsg?: ChatMessage) => void;
+  upgradeLadder?: readonly UpgradeLadderRung[];
+  upgradeLadderEnabled?: boolean;
+  relayEnabled?: boolean;
+  agentOptions?: readonly UnifiedAgentOption[];
+  onSwitchVersion?: (messageId: string, index: number) => void;
+  onKeepOnlyVersion?: (messageId: string) => void;
+  onUpgrade?: (msg: ChatMessage, previousUserMsg: ChatMessage | undefined, rung: UpgradeLadderRung) => void;
+  onManualJump?: (
+    msg: ChatMessage,
+    previousUserMsg: ChatMessage | undefined,
+    jump: ManualJumpChoice
+  ) => void;
 }
 
 const REMARK_PLUGINS = [remarkGfm, remarkMath, remarkSafeLineBreaks];
@@ -395,7 +416,7 @@ export const ChatMessageBubble: React.FC<ChatMessageBubbleProps> = React.memo(
     isStreaming = false,
     isJumpHighlighted = false,
     presets,
-    sideQuestions,
+    sideQuestions: allSideQuestions,
     activeSideQuestionId = null,
     displayPrefs,
     onQuickSimpler,
@@ -404,7 +425,25 @@ export const ChatMessageBubble: React.FC<ChatMessageBubbleProps> = React.memo(
     onJumpToQuote,
     onOpenSideQuestion,
     onRetryOriginalAgent,
+    upgradeLadder,
+    upgradeLadderEnabled,
+    relayEnabled,
+    agentOptions,
+    onSwitchVersion,
+    onKeepOnlyVersion,
+    onUpgrade,
+    onManualJump,
   }) => {
+    const activeVersionId = msg.role === 'model' ? getActiveMessageVersion(msg).id : undefined;
+    const activeVersionIdx = msg.role === 'model' ? getActiveVersionIndex(msg) : 0;
+    const sideQuestions = useMemo(
+      () =>
+        allSideQuestions?.filter((sq) => {
+          const vid = sq.anchor?.versionId;
+          return !vid || vid === activeVersionId || (activeVersionIdx === 0 && !vid);
+        }),
+      [allSideQuestions, activeVersionId, activeVersionIdx]
+    );
     const [isAddressExpanded, setIsAddressExpanded] = useState(false);
     const markdownRef = useRef<HTMLDivElement | null>(null);
     const hoveredMarkIdRef = useRef<string | null>(null);
@@ -445,14 +484,14 @@ export const ChatMessageBubble: React.FC<ChatMessageBubbleProps> = React.memo(
 
       applySideQuestionHighlights(root, sideQuestions, {
         messageId: msg.id,
-        versionId: msg.versionId,
+        versionId: activeVersionId ?? msg.versionId,
         activeSideQuestionId,
       });
 
       return () => {
         unwrapInlineHighlights(root);
       };
-    }, [msg.role, msg.id, msg.versionId, sanitizedText, isStreaming, sideQuestions, activeSideQuestionId]);
+    }, [msg.role, msg.id, activeVersionId, msg.versionId, sanitizedText, isStreaming, sideQuestions, activeSideQuestionId]);
 
     const setHoverGroupState = useCallback((markId: string | null) => {
       const root = markdownRef.current;
@@ -828,6 +867,21 @@ export const ChatMessageBubble: React.FC<ChatMessageBubbleProps> = React.memo(
                 );
               })}
             </div>
+          )}
+
+          {!isStreaming && msg.role === 'model' && (
+            <MessageVersionControls
+              msg={msg}
+              isSending={isSending}
+              upgradeLadder={upgradeLadder}
+              upgradeLadderEnabled={upgradeLadderEnabled}
+              relayEnabled={relayEnabled}
+              agentOptions={agentOptions}
+              onSwitchVersion={onSwitchVersion}
+              onKeepOnlyVersion={onKeepOnlyVersion}
+              onUpgrade={onUpgrade ? (m, rung) => onUpgrade(m, previousUserMsg, rung) : undefined}
+              onManualJump={onManualJump ? (m, jump) => onManualJump(m, previousUserMsg, jump) : undefined}
+            />
           )}
 
           {/* Assistant Footer: Mode · Provider/Model · Timestamp (+ Brief / Fallback pills) */}

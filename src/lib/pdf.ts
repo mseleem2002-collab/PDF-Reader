@@ -86,21 +86,23 @@ export async function extractPagePlainText(
 }
 
 /**
- * Crops a normalized (0..1) region from a rendered PDF canvas, resizes to max 1024px wide,
- * and encodes as JPEG (~0.8 quality) for compact IndexedDB + Gemini multimodal payloads.
+ * Crops a normalized (0..1) region from a rendered PDF canvas, downscales so the
+ * longest edge is capped at 1024px, and compresses as WebP (quality ~0.78) with
+ * automatic JPEG (~0.78) fallback if WebP encoding is unsupported.
  */
 export function cropCanvasRegion(
   sourceCanvas: HTMLCanvasElement,
   box: NormalizedRect,
-  maxWidth = 1024,
-  quality = 0.8
+  maxLongestEdge = 1024,
+  quality = 0.78
 ): string {
   const sx = Math.max(0, Math.round(box.x * sourceCanvas.width));
   const sy = Math.max(0, Math.round(box.y * sourceCanvas.height));
   const sw = Math.max(1, Math.min(sourceCanvas.width - sx, Math.round(box.width * sourceCanvas.width)));
   const sh = Math.max(1, Math.min(sourceCanvas.height - sy, Math.round(box.height * sourceCanvas.height)));
 
-  const scale = sw > maxWidth ? maxWidth / sw : 1;
+  const longest = Math.max(sw, sh);
+  const scale = longest > maxLongestEdge ? maxLongestEdge / longest : 1;
   const dw = Math.max(1, Math.round(sw * scale));
   const dh = Math.max(1, Math.round(sh * scale));
 
@@ -111,14 +113,54 @@ export function cropCanvasRegion(
   const ctx = offscreen.getContext('2d');
   if (!ctx) return '';
 
-  // Fill white behind transparent PDF backgrounds before JPEG encoding
+  // Fill white behind transparent PDF backgrounds before lossy encoding
   ctx.fillStyle = '#ffffff';
   ctx.fillRect(0, 0, dw, dh);
   ctx.imageSmoothingEnabled = true;
   ctx.imageSmoothingQuality = 'high';
   ctx.drawImage(sourceCanvas, sx, sy, sw, sh, 0, 0, dw, dh);
 
+  const webp = offscreen.toDataURL('image/webp', quality);
+  if (webp.startsWith('data:image/webp')) {
+    return webp;
+  }
   return offscreen.toDataURL('image/jpeg', quality);
+}
+
+/**
+ * Converts a base64 `data:` image URL into a compact binary `Blob` for IndexedDB / Supabase Storage.
+ */
+export function dataUrlToBlob(dataUrl: string): { blob: Blob; mimeType: string } | null {
+  const match = /^data:([^;]+);base64,(.+)$/.exec(dataUrl);
+  if (!match) return null;
+  const mimeType = match[1] || 'image/webp';
+  const base64 = match[2];
+  try {
+    const binStr = atob(base64);
+    const len = binStr.length;
+    const bytes = new Uint8Array(len);
+    for (let i = 0; i < len; i++) {
+      bytes[i] = binStr.charCodeAt(i);
+    }
+    return { blob: new Blob([bytes], { type: mimeType }), mimeType };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Encodes a binary image `Blob` into a transient `data:` URL for multimodal Direct API inference.
+ */
+export function blobToDataUrl(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onloadend = () => {
+      if (typeof reader.result === 'string') resolve(reader.result);
+      else reject(new Error('Failed converting image blob to data URL.'));
+    };
+    reader.onerror = () => reject(reader.error ?? new Error('FileReader error'));
+    reader.readAsDataURL(blob);
+  });
 }
 
 /**

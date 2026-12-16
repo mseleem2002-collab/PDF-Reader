@@ -1,11 +1,13 @@
 import { openDB, type DBSchema, type IDBPDatabase } from 'idb';
 import type {
   ChatMessage,
+  ChatMessageVersion,
   HighlightThread,
   ImportSummary,
   LocalUsageRecord,
   SavedPdfSummary,
   SideQuestionThread,
+  StoredImageRecord,
   StoredOcrPage,
   StoredPdfRecord,
   StoredPresetConfig,
@@ -13,7 +15,7 @@ import type {
 } from '../types';
 
 const DB_NAME = 'pdf-study-reader-db';
-const DB_VERSION = 4;
+const DB_VERSION = 5;
 const LAST_OPENED_PDF_KEY = 'marginmd_last_opened_pdf_fingerprint_v1';
 const STORAGE_SYNC_CHANNEL_NAME = 'marginmd-storage-sync';
 const TAB_INSTANCE_ID = `tab_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
@@ -24,7 +26,8 @@ export type StorageSyncDomain =
   | 'modes'
   | 'presets'
   | 'side_questions'
-  | 'ocr_pages';
+  | 'ocr_pages'
+  | 'images';
 
 export interface StorageSyncEvent {
   domain: StorageSyncDomain;
@@ -89,6 +92,14 @@ interface StudyReaderDB extends DBSchema {
     value: LocalUsageRecord;
     indexes: {
       'by-provider': string;
+    };
+  };
+  images: {
+    key: string;
+    value: StoredImageRecord;
+    indexes: {
+      'by-pdf': string;
+      'by-thread': string;
     };
   };
 }
@@ -230,6 +241,11 @@ function getDb(): Promise<IDBPDatabase<StudyReaderDB>> {
         if (!db.objectStoreNames.contains('api_usage')) {
           const usageStore = db.createObjectStore('api_usage', { keyPath: 'key' });
           usageStore.createIndex('by-provider', 'providerId');
+        }
+        if (!db.objectStoreNames.contains('images')) {
+          const imgStore = db.createObjectStore('images', { keyPath: 'id' });
+          imgStore.createIndex('by-pdf', 'pdfFingerprint');
+          imgStore.createIndex('by-thread', 'threadId');
         }
       },
       blocking() {
@@ -549,12 +565,30 @@ export async function saveThread(thread: HighlightThread): Promise<void> {
 
 export async function deleteThread(id: string): Promise<void> {
   const validId = assertValidKey(id, 'threads', 'deleteThread');
-  await withDbRetry('delete', 'threads', async (db) => {
-    const tx = db.transaction('threads', 'readwrite');
-    await tx.store.delete(validId);
+  await withDbRetry('delete', 'threads+images', async (db) => {
+    const tx = db.transaction(['threads', 'images'], 'readwrite');
+    await tx.objectStore('threads').delete(validId);
+    const imgIdx = tx.objectStore('images').index('by-thread');
+    let cursor = await imgIdx.openCursor(validId);
+    while (cursor) {
+      await cursor.delete();
+      cursor = await cursor.continue();
+    }
     await tx.done;
   });
   broadcastStorageChange('threads', 'delete', { key: validId });
+}
+
+export async function saveAllThreads(threads: HighlightThread[]): Promise<void> {
+  if (threads.length === 0) return;
+  await withDbRetry('putAll', 'threads', async (db) => {
+    const tx = db.transaction('threads', 'readwrite');
+    for (const t of threads) {
+      if (t.id) await tx.store.put(t);
+    }
+    await tx.done;
+  });
+  broadcastStorageChange('threads', 'bulk');
 }
 
 export interface BackupPayload {
@@ -594,6 +628,53 @@ function isValidThread(candidate: unknown): candidate is HighlightThread {
   );
 }
 
+function mergeMessageVersions(
+  prev: ChatMessage,
+  incoming: ChatMessage
+): { message: ChatMessage; changed: boolean } {
+  const prevUpdated = prev.versionUpdatedAt ?? prev.timestamp;
+  const incUpdated = incoming.versionUpdatedAt ?? incoming.timestamp;
+
+  // If one side explicitly updated/pruned versions more recently, honor its version list and active index
+  const prevHasVersions = Array.isArray(prev.versions) && prev.versions.length > 0;
+  const incHasVersions = Array.isArray(incoming.versions) && incoming.versions.length > 0;
+
+  if (!prevHasVersions && !incHasVersions) {
+    if (incoming.timestamp > prev.timestamp && incoming.text !== prev.text) {
+      return { message: incoming, changed: true };
+    }
+    return { message: prev, changed: false };
+  }
+
+  if (incUpdated > prevUpdated) {
+    return { message: incoming, changed: true };
+  }
+  if (prevUpdated > incUpdated) {
+    return { message: prev, changed: false };
+  }
+
+  // Same timestamp: union versions cleanly by version id
+  const byVerId = new Map<string, ChatMessageVersion>();
+  for (const v of prev.versions ?? []) byVerId.set(v.id, v);
+  let added = false;
+  for (const v of incoming.versions ?? []) {
+    if (!byVerId.has(v.id)) {
+      byVerId.set(v.id, v);
+      added = true;
+    }
+  }
+  if (!added) return { message: prev, changed: false };
+  const mergedVersions = Array.from(byVerId.values()).sort((a, b) => a.createdAt - b.createdAt);
+  return {
+    message: {
+      ...prev,
+      versions: mergedVersions,
+      activeVersionIndex: Math.min(prev.activeVersionIndex ?? 0, mergedVersions.length - 1),
+    },
+    changed: true,
+  };
+}
+
 export function mergeThreadMessages(
   existing: ChatMessage[],
   incoming: ChatMessage[],
@@ -616,9 +697,12 @@ export function mergeThreadMessages(
     if (!prev) {
       byId.set(m.id, m);
       changed = true;
-    } else if (m.timestamp > prev.timestamp && m.text !== prev.text) {
-      byId.set(m.id, m);
-      changed = true;
+    } else {
+      const res = mergeMessageVersions(prev, m);
+      if (res.changed) {
+        byId.set(m.id, res.message);
+        changed = true;
+      }
     }
   }
   const merged = Array.from(byId.values()).sort((a, b) => a.timestamp - b.timestamp);
@@ -651,6 +735,8 @@ export async function mergeIncomingThread(incoming: HighlightThread): Promise<{
         box: incoming.box ?? null,
         selectedText: typeof incoming.selectedText === 'string' ? incoming.selectedText : '',
         cropDataUrl: typeof incoming.cropDataUrl === 'string' ? incoming.cropDataUrl : null,
+        cropImageId: incoming.cropImageId ?? null,
+        cropImageUrl: incoming.cropImageUrl ?? null,
         createdAt: typeof incoming.createdAt === 'number' ? incoming.createdAt : Date.now(),
         updatedAt: typeof incoming.updatedAt === 'number' ? incoming.updatedAt : Date.now(),
         messages: filteredMessages,
@@ -700,10 +786,13 @@ export async function mergeIncomingThread(incoming: HighlightThread): Promise<{
     const hiddenChangedLocally = resolvedHidden !== localHidden;
     const hiddenChangedRemotely = resolvedHidden !== incomingHidden;
 
+    const mergedCropUrl = existing.cropImageUrl || incoming.cropImageUrl || null;
     const mergedThread: HighlightThread = {
       ...existing,
       selectedText: existing.selectedText || incoming.selectedText || '',
       cropDataUrl: existing.cropDataUrl || incoming.cropDataUrl || null,
+      cropImageId: existing.cropImageId || incoming.cropImageId || null,
+      cropImageUrl: mergedCropUrl,
       contextSnapshot: existing.contextSnapshot ?? incoming.contextSnapshot,
       updatedAt: newerUpdatedAt,
       messages: mergedMessages,
@@ -719,6 +808,7 @@ export async function mergeIncomingThread(incoming: HighlightThread): Promise<{
       hiddenChangedLocally ||
       newerUpdatedAt > existing.updatedAt ||
       (!existing.cropDataUrl && Boolean(incoming.cropDataUrl)) ||
+      (!existing.cropImageUrl && Boolean(incoming.cropImageUrl)) ||
       (!existing.selectedText && Boolean(incoming.selectedText)) ||
       (!existing.contextSnapshot && Boolean(incoming.contextSnapshot));
 
@@ -733,7 +823,8 @@ export async function mergeIncomingThread(incoming: HighlightThread): Promise<{
       localHasExtraDeletes ||
       hiddenChangedRemotely ||
       existing.updatedAt > (incoming.updatedAt || 0) ||
-      (!incoming.cropDataUrl && Boolean(existing.cropDataUrl));
+      (!incoming.cropImageUrl && Boolean(existing.cropImageUrl)) ||
+      (!incoming.cropDataUrl && !incoming.cropImageUrl && Boolean(existing.cropDataUrl));
 
     return { thread: mergedThread, localChanged, remoteMissingData };
   });
@@ -1223,6 +1314,65 @@ export async function clearAllUsageRecords(): Promise<void> {
       await tx.store.clear();
       await tx.done;
     });
+  } catch {
+    // Ignore
+  }
+}
+
+// --- Compressed Binary Image Blob Store (IndexedDB `images` store) ---
+
+export async function saveStoredImage(record: StoredImageRecord): Promise<void> {
+  assertValidKey(record.id, 'images', 'saveStoredImage');
+  await withDbRetry('put', 'images', async (db) => {
+    const tx = db.transaction('images', 'readwrite');
+    await tx.store.put(record);
+    await tx.done;
+  });
+  broadcastStorageChange('images', 'upsert', {
+    key: record.id,
+    pdfFingerprint: record.pdfFingerprint,
+  });
+}
+
+export async function getStoredImage(id: string): Promise<StoredImageRecord | undefined> {
+  if (!id) return undefined;
+  try {
+    return await withDbRetry('get', 'images', (db) => db.get('images', id));
+  } catch {
+    return undefined;
+  }
+}
+
+export async function getAllStoredImages(): Promise<StoredImageRecord[]> {
+  try {
+    return await withDbRetry('getAll', 'images', (db) => db.getAll('images'));
+  } catch {
+    return [];
+  }
+}
+
+export async function deleteStoredImage(id: string): Promise<void> {
+  if (!id) return;
+  try {
+    await withDbRetry('delete', 'images', async (db) => {
+      const tx = db.transaction('images', 'readwrite');
+      await tx.store.delete(id);
+      await tx.done;
+    });
+    broadcastStorageChange('images', 'delete', { key: id });
+  } catch {
+    // Ignore
+  }
+}
+
+export async function clearAllStoredImages(): Promise<void> {
+  try {
+    await withDbRetry('clear', 'images', async (db) => {
+      const tx = db.transaction('images', 'readwrite');
+      await tx.store.clear();
+      await tx.done;
+    });
+    broadcastStorageChange('images', 'bulk');
   } catch {
     // Ignore
   }

@@ -1,4 +1,6 @@
 import React, { useMemo, useState } from 'react';
+import { threadHasBoxCropImage } from '../lib/storageManager';
+import { useThreadCropUrl } from '../lib/useThreadCropUrl';
 import {
   AlertTriangle,
   Eye,
@@ -312,10 +314,10 @@ export const ThreadsSidebar: React.FC<ThreadsSidebarProps> = ({
                         </span>
                       </div>
 
-                      {thread.type === 'box' && thread.cropDataUrl ? (
+                      {thread.type === 'box' && threadHasBoxCropImage(thread) ? (
                         <div className="mb-1.5 overflow-hidden rounded-md border border-[var(--border-subtle)] bg-white">
-                          <img
-                            src={thread.cropDataUrl}
+                          <SidebarCropImg
+                            thread={thread}
                             alt={`Cropped region on page ${thread.pageNumber}`}
                             className="h-16 w-full object-contain"
                           />
@@ -409,4 +411,13 @@ export const ThreadsSidebar: React.FC<ThreadsSidebarProps> = ({
       </aside>
     </>
   );
+};
+
+const SidebarCropImg: React.FC<{ thread: HighlightThread; alt: string; className?: string }> = ({
+  thread,
+  alt,
+  className,
+}) => {
+  const url = useThreadCropUrl(thread);
+  return url ? <img src={url} alt={alt} className={className} /> : null;
 };

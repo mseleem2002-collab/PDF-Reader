@@ -16,6 +16,7 @@ import {
   getAllStoredModes,
   getAllStoredPresets,
   getAllThreads,
+  getStoredImage,
   getStoredPdf,
   listSavedPdfs,
   mergeIncomingPreset,
@@ -23,8 +24,11 @@ import {
   mergeIncomingStudyMode,
   mergeIncomingThread,
   savePdfRecord,
+  saveStoredImage,
+  saveThread,
   updatePdfReadingState,
 } from './db';
+import { dataUrlToBlob } from './pdf';
 import { stripSecretsFromPreferences } from './settings';
 import { getSupabaseClient } from './supabase';
 
@@ -184,7 +188,57 @@ export async function updateCloudPassword(
   return { error: error ? error.message : null };
 }
 
+const IMAGES_BUCKET = 'relay-images';
+
+/**
+ * Uploads a compressed Box crop binary Blob to Supabase Storage (`relay-images` bucket)
+ * under `<userId>/box-crops/<threadId>.<ext>` so database JSON columns never hold large base64 strings.
+ */
+export async function uploadBoxCropToCloud(params: {
+  threadId: string;
+  blob: Blob;
+  mimeType?: string;
+}): Promise<{ publicUrl: string; storagePath: string } | null> {
+  const supabase = getSupabaseClient();
+  const auth = await getSignedInUser();
+  if (!supabase || !auth) return null;
+
+  const mime = params.mimeType || params.blob.type || 'image/webp';
+  const ext = mime.includes('webp') ? 'webp' : mime.includes('png') ? 'png' : 'jpg';
+  const safeId = params.threadId.replace(/[^a-zA-Z0-9._-]/g, '_');
+  const storagePath = `${auth.userId}/box-crops/${safeId}.${ext}`;
+
+  try {
+    const { error } = await supabase.storage.from(IMAGES_BUCKET).upload(storagePath, params.blob, {
+      contentType: mime,
+      upsert: true,
+    });
+    if (error) return null;
+    const { data } = supabase.storage.from(IMAGES_BUCKET).getPublicUrl(storagePath);
+    if (!data?.publicUrl) return null;
+    return { publicUrl: data.publicUrl, storagePath };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Strips multi-page raw `surroundingContext` and offloaded base64 `cropDataUrl` before persisting
+ * a `HighlightThread` JSON row into Supabase `highlight_threads`.
+ */
+function sanitizeThreadForCloudPayload(thread: HighlightThread): HighlightThread {
+  const cleanContext = thread.contextSnapshot
+    ? { ...thread.contextSnapshot, surroundingContext: '' }
+    : undefined;
+  return {
+    ...thread,
+    cropDataUrl: thread.cropImageUrl ? null : thread.cropDataUrl,
+    ...(cleanContext ? { contextSnapshot: cleanContext } : {}),
+  };
+}
+
 function toRemoteThreadRow(userId: string, thread: HighlightThread): RemoteThreadRow {
+  const safePayload = sanitizeThreadForCloudPayload(thread);
   return {
     user_id: userId,
     id: thread.id,
@@ -192,7 +246,7 @@ function toRemoteThreadRow(userId: string, thread: HighlightThread): RemoteThrea
     pdf_name: thread.pdfName,
     page_number: thread.pageNumber,
     type: thread.type,
-    payload: thread,
+    payload: safePayload,
     created_at: thread.createdAt,
     updated_at: thread.updatedAt,
     deleted_at: null,
@@ -201,6 +255,8 @@ function toRemoteThreadRow(userId: string, thread: HighlightThread): RemoteThrea
 
 /**
  * Best-effort background upsert of a single highlight thread to Supabase.
+ * Automatically offloads local Box crop binary blobs (or legacy inline data URLs) to Supabase Storage
+ * so large base64 strings are never saved inside `highlight_threads.payload`.
  */
 export async function pushThreadToCloud(thread: HighlightThread): Promise<void> {
   const supabase = getSupabaseClient();
@@ -208,12 +264,120 @@ export async function pushThreadToCloud(thread: HighlightThread): Promise<void> 
   if (!supabase || !auth) return;
 
   try {
+    let threadToPush = thread;
+    if (thread.type === 'box' && !thread.cropImageUrl) {
+      let blobToUpload: Blob | null = null;
+      let mimeType = 'image/webp';
+      if (thread.cropImageId) {
+        const localImg = await getStoredImage(thread.cropImageId);
+        if (localImg?.blob) {
+          blobToUpload = localImg.blob;
+          mimeType = localImg.mimeType;
+        }
+      } else if (thread.cropDataUrl && thread.cropDataUrl.startsWith('data:')) {
+        const converted = dataUrlToBlob(thread.cropDataUrl);
+        if (converted) {
+          blobToUpload = converted.blob;
+          mimeType = converted.mimeType;
+        }
+      }
+
+      if (blobToUpload) {
+        const uploaded = await uploadBoxCropToCloud({
+          threadId: thread.id,
+          blob: blobToUpload,
+          mimeType,
+        });
+        if (uploaded) {
+          threadToPush = {
+            ...thread,
+            cropImageId: thread.cropImageId || thread.id,
+            cropImageUrl: uploaded.publicUrl,
+            cropDataUrl: null,
+          };
+          await saveStoredImage({
+            id: threadToPush.cropImageId!,
+            pdfFingerprint: thread.pdfFingerprint,
+            threadId: thread.id,
+            mimeType,
+            sizeBytes: blobToUpload.size,
+            blob: blobToUpload,
+            remoteUrl: uploaded.publicUrl,
+            storagePath: uploaded.storagePath,
+            createdAt: thread.createdAt,
+            updatedAt: Date.now(),
+          });
+          await saveThread(threadToPush);
+        }
+      }
+    }
+
     await supabase
       .from('highlight_threads')
-      .upsert(toRemoteThreadRow(auth.userId, thread), { onConflict: 'user_id,id' });
+      .upsert(toRemoteThreadRow(auth.userId, threadToPush), { onConflict: 'user_id,id' });
   } catch {
     // Offline or transient network error; local IndexedDB copy remains authoritative until next Sync Now
   }
+}
+
+/**
+ * Best-effort Supabase cloud row/storage estimate for the Settings → Storage Dashboard.
+ */
+export async function getCloudStorageEstimate(): Promise<{
+  signedIn: boolean;
+  threadRows: number;
+  pdfRows: number;
+  pdfBytes: number;
+  cropImageCount: number;
+}> {
+  const supabase = getSupabaseClient();
+  const auth = await getSignedInUser();
+  if (!supabase || !auth) {
+    return { signedIn: false, threadRows: 0, pdfRows: 0, pdfBytes: 0, cropImageCount: 0 };
+  }
+
+  let threadRows = 0;
+  let pdfRows = 0;
+  let pdfBytes = 0;
+  let cropImageCount = 0;
+
+  try {
+    const { count: tCount } = await supabase
+      .from('highlight_threads')
+      .select('id', { count: 'exact', head: true })
+      .eq('user_id', auth.userId)
+      .is('deleted_at', null);
+    threadRows = tCount ?? 0;
+  } catch {
+    // ignore
+  }
+
+  try {
+    const { data: pdfs } = await supabase
+      .from('pdf_documents')
+      .select('size')
+      .eq('user_id', auth.userId)
+      .is('deleted_at', null);
+    if (Array.isArray(pdfs)) {
+      pdfRows = pdfs.length;
+      pdfBytes = pdfs.reduce((sum, r) => sum + (Number((r as { size?: number }).size) || 0), 0);
+    }
+  } catch {
+    // ignore
+  }
+
+  try {
+    const { data: files } = await supabase.storage
+      .from(IMAGES_BUCKET)
+      .list(`${auth.userId}/box-crops`, { limit: 200 });
+    if (Array.isArray(files)) {
+      cropImageCount = files.length;
+    }
+  } catch {
+    // ignore
+  }
+
+  return { signedIn: true, threadRows, pdfRows, pdfBytes, cropImageCount };
 }
 
 /**

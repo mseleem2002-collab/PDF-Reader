@@ -1,6 +1,8 @@
 import type {
   AppSettings,
+  BridgeJobRetentionHours,
   ExternalBridgeTarget,
+  FailoverChainEntry,
   FallbackSettings,
   GeminiModelInfo,
   HighlightPaletteSettings,
@@ -17,6 +19,11 @@ import type {
 } from '../types';
 import { clampContextMaxChars } from './context';
 import {
+  getDefaultFailoverChainEntries,
+  getDefaultUpgradeLadder,
+  getModelCapabilities,
+} from './modelCapabilities';
+import {
   getDefaultSmartRouterSettings,
   normalizeNativeRelayModel,
   normalizeNativeRelayThinking,
@@ -30,25 +37,53 @@ export const DEFAULT_SYSTEM_PROMPT = BUILT_IN_MODES[0].prompt;
 
 export const DEFAULT_MODELS: GeminiModelInfo[] = [
   {
+    id: 'gemini-4-hydrogen',
+    displayName: 'Gemini 4 Hydrogen',
+    description: 'Value-First default: fast, high-accuracy reasoning with Low / Medium / High / xHigh thinking.',
+    supportsVision: true,
+    supportsWebSearch: true,
+  },
+  {
+    id: 'gemini-3.8-flash',
+    displayName: 'Gemini 3.8 Flash',
+    description: 'Fast multimodal free-tier Flash model with strong medical clarity.',
+    supportsVision: true,
+    supportsWebSearch: true,
+  },
+  {
+    id: 'gemini-3.6-flash-lite',
+    displayName: 'Gemini 3.6 Flash-Lite',
+    description: 'Ultra-lightweight model with generous free-tier throughput.',
+    supportsVision: true,
+    supportsWebSearch: false,
+  },
+  {
+    id: 'gemini-4-neon',
+    displayName: 'Gemini 4 Neon',
+    description: 'Deep clinical reasoning model for complex differentials and vignettes.',
+    supportsVision: true,
+    supportsWebSearch: true,
+  },
+  {
+    id: 'gemini-4-carbon',
+    displayName: 'Gemini 4 Carbon',
+    description: 'Flagship deep-synthesis Gemini 4 model.',
+    supportsVision: true,
+    supportsWebSearch: true,
+  },
+  {
     id: 'gemini-2.5-flash',
     displayName: 'Gemini 2.5 Flash',
-    description: 'Fast, balanced model suited for study explanations and diagram reading.',
+    description: 'Balanced multimodal model suited for study explanations and diagram reading.',
     supportsVision: true,
     supportsWebSearch: true,
   },
   {
     id: 'gemini-2.5-flash-lite',
     displayName: 'Gemini 2.5 Flash-Lite',
-    description: 'Ultra-lightweight model with generous free-tier throughput.',
+    description: 'Lightweight Gemini 2.5 model with high throughput.',
     supportsVision: true,
-    supportsWebSearch: true,
-  },
-  {
-    id: 'gemini-2.0-flash',
-    displayName: 'Gemini 2.0 Flash',
-    description: 'Reliable fast multimodal Flash model.',
-    supportsVision: true,
-    supportsWebSearch: true,
+    supportsWebSearch: false,
   },
 ];
 
@@ -243,9 +278,12 @@ export function getDefaultPipelineSettings(): PipelineSettings {
 }
 
 export function getDefaultFallbackSettings(): FallbackSettings {
+  const entries = getDefaultFailoverChainEntries();
   return {
-    enabled: false,
-    chain: [],
+    enabled: true,
+    chain: entries.filter((e) => e.enabled && e.agentId).map((e) => e.agentId),
+    entries,
+    skipFreeGeminiOnWebSearch: false,
     triggers: {
       http_503: true,
       http_429: true,
@@ -253,6 +291,7 @@ export function getDefaultFallbackSettings(): FallbackSettings {
       http_529: true,
       timeout: true,
       relay_offline: true,
+      relay_error: true,
     },
     primaryRetries: 1,
     timeoutSeconds: 30,
@@ -280,7 +319,7 @@ export function getDefaultPcRelaySettings(): PcRelaySettings {
     boundRotateEvery: 10,
     timeoutSeconds: 120,
     queueMode: 'sequential',
-    pruneRetentionHours: 48,
+    pruneRetentionHours: 168,
     wrapper: getDefaultPromptWrapper(),
   };
 }
@@ -321,6 +360,7 @@ export function createDefaultGeminiProvider(
     models: models.length > 0 ? models : DEFAULT_MODELS,
     customModelIds: [],
     useProxy: false,
+    billingTier: 'free',
     updatedAt: Date.now(),
   };
 }
@@ -361,10 +401,10 @@ export function parseAgentId(agentId: string):
 
 export function getDefaultPreferences(
   legacyApiKey = '',
-  legacyModel = 'gemini-2.5-flash',
+  legacyModel = 'gemini-4-hydrogen',
   legacyModels: GeminiModelInfo[] = DEFAULT_MODELS
 ): PreferencesConfig {
-  const cleanModel = legacyModel.trim().replace(/^models\//, '') || 'gemini-2.5-flash';
+  const cleanModel = legacyModel.trim().replace(/^models\//, '') || 'gemini-4-hydrogen';
   const defaultAgentId = makeApiAgentId('gemini-default', cleanModel);
   return {
     providers: [createDefaultGeminiProvider(legacyApiKey, legacyModels)],
@@ -433,7 +473,7 @@ export function getDefaultSettings(): AppSettings {
 
   return {
     apiKey: '',
-    selectedModel: 'gemini-2.5-flash',
+    selectedModel: 'gemini-4-hydrogen',
     manualModelOverride: '',
     availableModels: DEFAULT_MODELS,
     systemPrompt: DEFAULT_SYSTEM_PROMPT,
@@ -458,23 +498,11 @@ export function inferModelCapabilities(
   kind: ProviderKind,
   modelId: string
 ): { supportsVision: boolean; supportsWebSearch: boolean } {
-  const lower = modelId.toLowerCase();
-  if (kind === 'gemini') {
-    return {
-      supportsVision: true,
-      supportsWebSearch: true,
-    };
-  }
-  const supportsVision =
-    /vision|4o|4\.1|o4|o3|claude-3|claude-4|claude-sonnet|claude-opus|claude-haiku|gemini|pixtral|llava|llama-4|qwen.*vl|mistral-medium|mistral-small/i.test(
-      lower
-    );
-  const supportsWebSearch =
-    kind === 'openrouter' ||
-    (kind === 'xai' && lower.includes('grok')) ||
-    lower.includes(':online') ||
-    lower.includes('search');
-  return { supportsVision, supportsWebSearch };
+  const spec = getModelCapabilities(kind, modelId);
+  return {
+    supportsVision: spec.supportsVision,
+    supportsWebSearch: spec.supportsWebSearch,
+  };
 }
 
 /**
@@ -488,6 +516,13 @@ export function buildUnifiedAgentOptions(settings: AppSettings): UnifiedAgentOpt
     if (!prov.enabled) continue;
     const seen = new Set<string>();
     const allModels: GeminiModelInfo[] = [...prov.models];
+    if (prov.kind === 'gemini' && prov.id === 'gemini-default') {
+      for (const dm of DEFAULT_MODELS) {
+        if (!allModels.some((m) => m.id === dm.id)) {
+          allModels.push(dm);
+        }
+      }
+    }
     for (const cid of prov.customModelIds ?? []) {
       const clean = cid.trim();
       if (clean && !allModels.some((m) => m.id === clean)) {
@@ -569,6 +604,13 @@ export function getAllExternalTargets(prefs: PreferencesConfig): ExternalBridgeT
   return [...BUILT_IN_EXTERNAL_TARGETS, ...(prefs.externalBridge.customTargets ?? [])];
 }
 
+function normalizeBridgeRetentionHours(raw: unknown): BridgeJobRetentionHours {
+  if (raw === 24 || raw === 48 || raw === 168 || raw === 336 || raw === 720) {
+    return raw;
+  }
+  return 168;
+}
+
 export function mergePreferencesWithDefaults(
   raw: Partial<PreferencesConfig> | undefined,
   legacyApiKey: string,
@@ -588,6 +630,11 @@ export function mergePreferencesWithDefaults(
             : PROVIDER_CATALOG[p.kind]?.defaultModels ?? [],
           customModelIds: Array.isArray(p.customModelIds) ? p.customModelIds : [],
           enabled: p.enabled !== false,
+          billingTier:
+            p.billingTier ??
+            (p.id === 'gemini-default' || p.kind === 'groq' || p.kind === 'custom_openai'
+              ? 'free'
+              : undefined),
           updatedAt: typeof p.updatedAt === 'number' ? p.updatedAt : Date.now(),
         }))
       : def.providers;
@@ -608,14 +655,48 @@ export function mergePreferencesWithDefaults(
     contextMaxChars: clampContextMaxChars(mergedRadius, raw.pipeline?.contextMaxChars),
   };
 
+  // Migrate legacy fallback chain to structured FailoverChainEntry[] while preserving user intent
+  const hasStructuredEntries =
+    Array.isArray(raw.fallback?.entries) && raw.fallback.entries.length > 0;
+  let mergedEntries: FailoverChainEntry[];
+  let mergedFallbackEnabled: boolean;
+
+  if (hasStructuredEntries) {
+    mergedEntries = raw.fallback!.entries;
+    mergedFallbackEnabled =
+      typeof raw.fallback?.enabled === 'boolean' ? raw.fallback.enabled : def.fallback.enabled;
+  } else if (Array.isArray(raw.fallback?.chain) && raw.fallback.chain.length > 0) {
+    const customEntries: FailoverChainEntry[] = raw.fallback.chain.map((agentId, idx) => ({
+      id: `fo_legacy_${idx}_${agentId.replace(/[^a-z0-9]/gi, '_')}`,
+      label: agentId === PC_RELAY_AGENT_ID ? 'PC Relay (Gemini Web)' : agentId,
+      enabled: true,
+      slotKind: agentId === PC_RELAY_AGENT_ID ? 'pc_relay' : 'custom',
+      agentId,
+      isFreeTier: agentId.startsWith('api:gemini-default:') || agentId === PC_RELAY_AGENT_ID,
+    }));
+    const existingIds = new Set(customEntries.map((e) => e.agentId));
+    mergedEntries = [
+      ...customEntries,
+      ...def.fallback.entries.filter((e) => !e.agentId || !existingIds.has(e.agentId)),
+    ];
+    mergedFallbackEnabled =
+      typeof raw.fallback?.enabled === 'boolean' ? raw.fallback.enabled : true;
+  } else {
+    mergedEntries = def.fallback.entries;
+    // Out-of-the-box default ON when upgrading from unconfigured legacy fallback
+    mergedFallbackEnabled = def.fallback.enabled;
+  }
+
   const fallback: FallbackSettings = {
     ...def.fallback,
     ...(raw.fallback ?? {}),
+    enabled: mergedFallbackEnabled,
+    entries: mergedEntries,
+    chain: mergedEntries.filter((e) => e.enabled && e.agentId).map((e) => e.agentId),
     triggers: {
       ...def.fallback.triggers,
       ...(raw.fallback?.triggers ?? {}),
     },
-    chain: Array.isArray(raw.fallback?.chain) ? raw.fallback.chain : def.fallback.chain,
   };
 
   const limits: LimitsSettings = {
@@ -644,6 +725,10 @@ export function mergePreferencesWithDefaults(
     overrideMode: inferredOverrideMode,
     defaultModelChoice: normalizedRelayModel,
     defaultThinkingChoice: normalizedRelayThinking,
+    pruneRetentionHours:
+      raw.pcRelay?.pruneRetentionHours !== undefined
+        ? normalizeBridgeRetentionHours(raw.pcRelay.pruneRetentionHours)
+        : def.pcRelay.pruneRetentionHours,
     wrapper: {
       ...def.pcRelay.wrapper,
       ...(raw.pcRelay?.wrapper ?? {}),
@@ -687,6 +772,31 @@ export function mergePreferencesWithDefaults(
   };
 
   const smartRouter: SmartRouterSettings = {
+    routerEnabled:
+      typeof raw.smartRouter?.routerEnabled === 'boolean'
+        ? raw.smartRouter.routerEnabled
+        : def.smartRouter.routerEnabled,
+    upgradeLadderEnabled:
+      typeof raw.smartRouter?.upgradeLadderEnabled === 'boolean'
+        ? raw.smartRouter.upgradeLadderEnabled
+        : def.smartRouter.upgradeLadderEnabled,
+    aiQuestionTriageEnabled:
+      typeof raw.smartRouter?.aiQuestionTriageEnabled === 'boolean'
+        ? raw.smartRouter.aiQuestionTriageEnabled
+        : def.smartRouter.aiQuestionTriageEnabled,
+    baselineAgentId:
+      typeof raw.smartRouter?.baselineAgentId === 'string' && raw.smartRouter.baselineAgentId.trim()
+        ? raw.smartRouter.baselineAgentId.trim()
+        : def.smartRouter.baselineAgentId,
+    baselineThinking: raw.smartRouter?.baselineThinking ?? def.smartRouter.baselineThinking,
+    triageAgentId:
+      typeof raw.smartRouter?.triageAgentId === 'string'
+        ? raw.smartRouter.triageAgentId.trim()
+        : def.smartRouter.triageAgentId,
+    upgradeLadder:
+      Array.isArray(raw.smartRouter?.upgradeLadder) && raw.smartRouter.upgradeLadder.length > 0
+        ? raw.smartRouter.upgradeLadder
+        : getDefaultUpgradeLadder(),
     relayTiers: {
       quick: {
         model: normalizeTierModel(raw.smartRouter?.relayTiers?.quick?.model ?? def.smartRouter.relayTiers.quick.model),

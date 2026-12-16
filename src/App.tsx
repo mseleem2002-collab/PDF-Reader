@@ -50,7 +50,13 @@ import { PdfViewer, type PdfViewerHandle } from './components/PdfViewer';
 import type { PreferencesSectionId } from './components/PreferencesHub';
 import { SettingsModal } from './components/SettingsModal';
 import { ThreadsSidebar } from './components/ThreadsSidebar';
-import { AiPipelineError, dispatchAiPipeline, runVisionOcrRequest } from './lib/aiPipeline';
+import {
+  AiPipelineError,
+  dispatchAiPipeline,
+  findNextEligibleFailoverCandidate,
+  runAiQuestionTriage,
+  runVisionOcrRequest,
+} from './lib/aiPipeline';
 import {
   deletePdfInCloud,
   getCurrentCloudUser,
@@ -81,6 +87,7 @@ import {
   detectLessonHeading,
   extractPdfOutline,
   getContextExtentMeta,
+  toPersistedThreadContextSnapshot,
   toThreadContextSnapshot,
   type PdfContextCache,
 } from './lib/context';
@@ -141,6 +148,7 @@ import {
   SCANNED_PAGE_CHAR_THRESHOLD,
 } from './lib/ocr';
 import {
+  buildCompactBridgePromptSummary,
   executePcRelayJob,
   pruneOldBridgeJobs,
   subscribeRelayPresence,
@@ -175,16 +183,24 @@ import {
 } from './lib/settings';
 import {
   buildAutoFooterBadge,
-  classifyQuestionTier,
+  getActiveMessageVersion,
+  getMessageVersions,
+  materializeMessageActiveVersion,
   modelSupportsXhigh,
   normalizeNativeRelayThinking,
   resolveSmartRoutePlan,
 } from './lib/smartRouter';
+import {
+  offloadBoxCropImage,
+  resolveThreadCropDataUrlForApi,
+  threadHasBoxCropImage,
+} from './lib/storageManager';
 import { getSupabaseConfigStatus } from './lib/supabase';
 import type {
   AppSettings,
   AutoSendMode,
   ChatMessage,
+  ChatMessageVersion,
   ContextRadiusOption,
   HighlightThread,
   ImportSummary,
@@ -199,14 +215,17 @@ import type {
   SendMessageOptions,
   SideQuestionAnchor,
   SideQuestionThread,
+  SmartRouterTier,
   StoredOcrPage,
   StoredPresetConfig,
   StudyMode,
   SwipeInputMode,
+  ThinkingLevel,
   ThinkingSelection,
   ThreadContextSnapshot,
   ThreadRequestState,
   TopicSource,
+  UpgradeLadderRung,
 } from './types';
 
 const LazyPresetManagerModal = React.lazy(() =>
@@ -454,13 +473,13 @@ export function App() {
   const relayPruneRetentionHours = settings.preferences.pcRelay.pruneRetentionHours;
 
   useEffect(() => {
+    if (relayPairingToken.trim()) {
+      void pruneOldBridgeJobs(relayPairingToken, relayPruneRetentionHours);
+    }
     if (!relayEnabled) {
       relayPresenceRef.current = 'offline';
       setRelayPresence('offline');
       return;
-    }
-    if (relayPairingToken.trim()) {
-      void pruneOldBridgeJobs(relayPairingToken, relayPruneRetentionHours);
     }
     return subscribeRelayPresence({
       enabled: relayEnabled,
@@ -1632,12 +1651,17 @@ export function App() {
 
   const handleForceBoxVisionOcr = useCallback(
     async (thread: HighlightThread) => {
-      if (!thread.cropDataUrl || boxVisionBusyId) return;
+      if (!threadHasBoxCropImage(thread) || boxVisionBusyId) return;
       setBoxVisionBusyId(thread.id);
       try {
+        const imageDataUrl = await resolveThreadCropDataUrlForApi(thread);
+        if (!imageDataUrl) {
+          showToast('Box crop image is unavailable locally or offline.');
+          return;
+        }
         const res = await runVisionOcrRequest({
           settings: settingsRef.current,
-          imageDataUrl: thread.cropDataUrl,
+          imageDataUrl,
         });
         const updated: HighlightThread = {
           ...thread,
@@ -1743,9 +1767,18 @@ export function App() {
     ) => {
       if (!pdfState) return;
       const now = Date.now();
+      const threadId = generateId();
       const cleanNative = nativeBoxText?.trim() || '';
+
+      // Offload compressed Box crop binary Blob into IndexedDB `images` + Supabase Storage
+      const offloaded = await offloadBoxCropImage({
+        threadId,
+        pdfFingerprint: pdfState.fingerprint,
+        cropDataUrl,
+      });
+
       const newThread: HighlightThread = {
-        id: generateId(),
+        id: threadId,
         pdfFingerprint: pdfState.fingerprint,
         pdfName: pdfState.name,
         pageNumber,
@@ -1753,7 +1786,9 @@ export function App() {
         rects: [],
         box,
         selectedText: cleanNative,
-        cropDataUrl,
+        cropDataUrl: offloaded.fallbackInlineDataUrl,
+        cropImageId: offloaded.cropImageId,
+        cropImageUrl: offloaded.cropImageUrl,
         createdAt: now,
         updatedAt: now,
         messages: [],
@@ -2138,13 +2173,14 @@ export function App() {
       useWebSearch: boolean,
       options?: SendMessageOptions
     ) => {
+      const targetMessageId = options?.targetMessageId;
       const trimmed = userText.trim();
       const chosenPresets = sortPresetsChronologically(options?.presets ?? [], presets).slice(
         0,
         MAX_PRESETS_PER_MESSAGE
       );
       const quotedText = options?.quotedText?.trim() || undefined;
-      if (!trimmed && chosenPresets.length === 0) return;
+      if (!trimmed && chosenPresets.length === 0 && !targetMessageId) return;
       if (activeControllersRef.current.has(threadId)) return;
 
       const currentPdf = pdfStateRef.current;
@@ -2165,11 +2201,12 @@ export function App() {
       const modeIdSnapshot = resolvedMode.id;
       const modeNameSnapshot = resolvedMode.name;
 
-      // Avoid duplicating user message when retrying a failed turn
+      // Avoid duplicating user message when upgrading/re-running a reply or retrying a failed turn
       const lastMsg = targetThread.messages[targetThread.messages.length - 1];
       const samePresets = (a?: string[], b?: string[]) =>
         (a ?? []).join(',') === (b ?? []).join(',');
       const isRetryingLastUserTurn =
+        !targetMessageId &&
         Boolean(lastMsg) &&
         lastMsg.role === 'user' &&
         lastMsg.text.trim() === trimmed &&
@@ -2179,8 +2216,43 @@ export function App() {
       const now = Date.now();
       let threadWithUserMsg: HighlightThread;
       let historyForAi: ChatMessage[];
+      let effectivePromptText = trimmed;
+      let effectivePresets = chosenPresets;
+      let effectiveQuotedText = quotedText;
 
-      if (isRetryingLastUserTurn) {
+      if (targetMessageId) {
+        // Same-message Upgrade / Manual Jump: reuse the preceding user prompt & history cleanly
+        threadWithUserMsg = targetThread;
+        const targetIdx = targetThread.messages.findIndex((m) => m.id === targetMessageId);
+        let precedingUserIdx = -1;
+        if (targetIdx > 0) {
+          for (let j = targetIdx - 1; j >= 0; j--) {
+            if (targetThread.messages[j].role === 'user') {
+              precedingUserIdx = j;
+              break;
+            }
+          }
+        }
+        if (precedingUserIdx >= 0) {
+          const prevUser = targetThread.messages[precedingUserIdx];
+          if (!effectivePromptText && prevUser.text) effectivePromptText = prevUser.text.trim();
+          if (effectivePresets.length === 0 && prevUser.presets?.length) {
+            effectivePresets = sortPresetsChronologically(prevUser.presets, presets).slice(
+              0,
+              MAX_PRESETS_PER_MESSAGE
+            );
+          }
+          if (!effectiveQuotedText && prevUser.quotedText) {
+            effectiveQuotedText = prevUser.quotedText.trim();
+          }
+          historyForAi = targetThread.messages.slice(0, precedingUserIdx);
+        } else {
+          historyForAi = targetIdx > 0 ? targetThread.messages.slice(0, targetIdx) : [];
+        }
+        if (!effectivePromptText && effectivePresets.length === 0) {
+          effectivePromptText = 'Explain this highlighted passage clearly.';
+        }
+      } else if (isRetryingLastUserTurn) {
         threadWithUserMsg = targetThread;
         historyForAi = targetThread.messages.slice(0, -1);
       } else {
@@ -2208,7 +2280,7 @@ export function App() {
           ? `Region on p. ${threadWithUserMsg.pageNumber}`
           : threadWithUserMsg.selectedText || `Highlight on p. ${threadWithUserMsg.pageNumber}`;
 
-      if (!isRetryingLastUserTurn) {
+      if (!isRetryingLastUserTurn && !targetMessageId) {
         threadsRef.current = threadsRef.current.map((t) =>
           t.id === threadId ? threadWithUserMsg : t
         );
@@ -2223,7 +2295,7 @@ export function App() {
         const target = findExternalTargetById(curSettings.preferences, parsedAgent.targetId);
         const targetLabel = target?.label || curSettings.preferences.externalBridge.defaultSourceLabel;
         void (async () => {
-          if (!isRetryingLastUserTurn) {
+          if (!isRetryingLastUserTurn && !targetMessageId) {
             await dbSaveThread(threadWithUserMsg);
             void pushThreadToCloud(threadWithUserMsg);
           }
@@ -2245,9 +2317,9 @@ export function App() {
             modePrompt: systemPromptSnapshot,
             thread: threadWithUserMsg,
             studyContext,
-            userText: trimmed,
-            presets: chosenPresets,
-            quotedText,
+            userText: effectivePromptText,
+            presets: effectivePresets,
+            quotedText: effectiveQuotedText,
             briefMode: briefFlag,
             briefInstruction: curSettings.preferences.pipeline.briefInstruction,
           });
@@ -2273,13 +2345,14 @@ export function App() {
               modeId: modeIdSnapshot,
               modeName: modeNameSnapshot,
               briefMode: briefFlag || undefined,
-              promptText: trimmed,
-              presets: chosenPresets.length > 0 ? chosenPresets : undefined,
-              quotedText,
+              promptText: effectivePromptText,
+              presets: effectivePresets.length > 0 ? effectivePresets : undefined,
+              quotedText: effectiveQuotedText,
               quotedMessageId: options?.quotedMessageId,
               quotedPrefix: options?.quotedPrefix,
               quotedSuffix: options?.quotedSuffix,
               useWebSearch,
+              targetMessageId,
               externalTargetId: parsedAgent.targetId,
               externalTargetLabel: targetLabel,
               externalPromptHash: promptHash,
@@ -2291,7 +2364,7 @@ export function App() {
         return;
       }
 
-      // --- Path 2: Direct Multi-API Streaming / Fallback Chain / PC Remote Relay ---
+      // --- Path 2: Direct Multi-API Streaming / Capability-Aware Failover / PC Remote Relay ---
       const controller = new AbortController();
       activeControllersRef.current.set(threadId, controller);
       const displayModel =
@@ -2315,14 +2388,20 @@ export function App() {
           modeId: modeIdSnapshot,
           modeName: modeNameSnapshot,
           briefMode: briefFlag || undefined,
-          promptText: trimmed,
-          ...(chosenPresets.length > 0 ? { presets: chosenPresets } : {}),
-          ...(quotedText ? { quotedText } : {}),
+          promptText: effectivePromptText,
+          ...(effectivePresets.length > 0 ? { presets: effectivePresets } : {}),
+          ...(effectiveQuotedText ? { quotedText: effectiveQuotedText } : {}),
           quotedMessageId: options?.quotedMessageId,
           quotedPrefix: options?.quotedPrefix,
           quotedSuffix: options?.quotedSuffix,
           useWebSearch,
+          targetMessageId,
           streamingText: '',
+          statusNotice: targetMessageId
+            ? options?.routingTag === 'upgrade'
+              ? `Upgrading answer with ${displayModel}…`
+              : `Re-running answer with ${displayModel}…`
+            : undefined,
         },
       }));
 
@@ -2353,53 +2432,101 @@ export function App() {
       };
 
       void (async () => {
+        let resolvedEffectiveAgentId = requestedAgentId;
         try {
-          if (!isRetryingLastUserTurn) {
+          if (!isRetryingLastUserTurn && !targetMessageId) {
             await dbSaveThread(threadWithUserMsg);
             void pushThreadToCloud(threadWithUserMsg);
           }
 
-          const studyContext = await buildStudyContext({
-            pdfDoc: currentPdf.doc,
-            pdfName: currentPdf.name,
-            outline: outlineSnapshot,
-            pinnedTopic: pinnedTopicSnapshot,
-            thread: threadWithUserMsg,
-            cache: cacheSnapshot,
-            includeFullPageImage: true,
-            contextRadius: effectiveContextRadius,
-            contextMaxChars: effectiveContextMaxChars,
-            ocrTextByPage,
-          });
-          const snapshot = toThreadContextSnapshot(studyContext);
+          const [studyContext, resolvedCropDataUrl] = await Promise.all([
+            buildStudyContext({
+              pdfDoc: currentPdf.doc,
+              pdfName: currentPdf.name,
+              outline: outlineSnapshot,
+              pinnedTopic: pinnedTopicSnapshot,
+              thread: threadWithUserMsg,
+              cache: cacheSnapshot,
+              includeFullPageImage: true,
+              contextRadius: effectiveContextRadius,
+              contextMaxChars: effectiveContextMaxChars,
+              ocrTextByPage,
+            }),
+            threadHasBoxCropImage(threadWithUserMsg)
+              ? resolveThreadCropDataUrlForApi(threadWithUserMsg)
+              : Promise.resolve(null),
+          ]);
+
+          const liveSnapshot = toThreadContextSnapshot(studyContext);
+          const persistedSnapshot = toPersistedThreadContextSnapshot(studyContext);
           if (activeThreadIdRef.current === threadId) {
-            setActiveContextPreview(snapshot);
+            setActiveContextPreview(liveSnapshot);
           }
 
-          const classification = classifyQuestionTier({
-            briefMode: briefFlag,
-            selectedText: threadWithUserMsg.selectedText,
-            userText: trimmed,
-            presets: chosenPresets,
-            hasImage: Boolean(
-              threadWithUserMsg.cropDataUrl || studyContext.usedFullPageFallback
-            ),
-            threadDepth: historyForAi.length,
-          });
           const parsedReqAgent = parseAgentId(requestedAgentId);
+          const isRelayAgent = parsedReqAgent?.category === 'relay';
+          const chatBarThinkingVal = options?.thinkingLevel ?? curSettings.preferences.activeThinking;
+          const isManualDirectThinking =
+            !isRelayAgent &&
+            (chatBarThinkingVal === 'low' ||
+              chatBarThinkingVal === 'medium' ||
+              chatBarThinkingVal === 'high' ||
+              chatBarThinkingVal === 'xhigh');
+
+          // Check whether the configured Value-First baseline provider has credentials ready
+          const baselineParsed = parseAgentId(curSettings.preferences.smartRouter.baselineAgentId);
+          const baselineProv =
+            baselineParsed?.category === 'api'
+              ? curSettings.preferences.providers.find(
+                  (p) => p.id === baselineParsed.providerId && p.enabled
+                )
+              : undefined;
+          const baselineAvailable = Boolean(
+            baselineProv && (baselineProv.apiKey.trim() || baselineProv.kind === 'custom_openai')
+          );
+
+          // Optional Direct-API AI Question Triage (default OFF; never runs on manual overrides or presets)
+          let triageTier: SmartRouterTier | null = null;
+          if (
+            !options?.skipRouter &&
+            !isRelayAgent &&
+            !isManualDirectThinking &&
+            !options?.presetAgentOverride &&
+            (!options?.presetThinkingOverride || options.presetThinkingOverride === 'follow') &&
+            curSettings.preferences.smartRouter.routerEnabled &&
+            curSettings.preferences.smartRouter.aiQuestionTriageEnabled
+          ) {
+            setRequestStates((prev) => {
+              const cur = prev[threadId];
+              if (!cur || cur.status !== 'pending') return prev;
+              return { ...prev, [threadId]: { ...cur, statusNotice: 'Triaging question complexity…' } };
+            });
+            triageTier = await runAiQuestionTriage({
+              settings: curSettings,
+              selectedText: threadWithUserMsg.selectedText,
+              userText: effectivePromptText,
+              presets: effectivePresets,
+              signal: controller.signal,
+            });
+          }
+
           const routePlan = resolveSmartRoutePlan({
             primaryAgentId: requestedAgentId,
-            isRelayAgent: parsedReqAgent?.category === 'relay',
+            isRelayAgent,
             relayOverrideMode: curSettings.preferences.pcRelay.overrideMode,
             chatBarRelayModel: options?.relayModelChoice ?? curSettings.preferences.activeRelayModel,
             chatBarRelayThinking:
               options?.relayThinkingChoice ?? curSettings.preferences.pcRelay.defaultThinkingChoice,
-            chatBarThinking: options?.thinkingLevel ?? curSettings.preferences.activeThinking,
+            chatBarThinking: chatBarThinkingVal,
             presetAgentOverride: options?.presetAgentOverride,
             presetThinkingOverride: options?.presetThinkingOverride ?? 'follow',
             smartRouter: curSettings.preferences.smartRouter,
-            classification,
+            triageTier,
+            skipRouter: options?.skipRouter,
+            routingTag: options?.routingTag,
+            baselineAvailable,
           });
+          resolvedEffectiveAgentId = routePlan.effectiveAgentId;
 
           const result = await dispatchAiPipeline({
             settings: curSettings,
@@ -2408,19 +2535,20 @@ export function App() {
             thread: threadWithUserMsg,
             studyContext,
             history: historyForAi,
-            userText: trimmed,
-            presets: chosenPresets.length > 0 ? chosenPresets : undefined,
-            quotedText,
+            userText: effectivePromptText,
+            presets: effectivePresets.length > 0 ? effectivePresets : undefined,
+            quotedText: effectiveQuotedText,
             briefMode: briefFlag,
             explicitThinkingLevel: routePlan.directThinkingLevel,
             relayRequestedModel: routePlan.requestedRelayModel,
             relayRequestedThinking: routePlan.requestedRelayThinking,
             routingMode: routePlan.routingMode,
             useWebSearch,
-            requiresVision: Boolean(
-              threadWithUserMsg.cropDataUrl || studyContext.usedFullPageFallback
-            ),
+            requiresVision: Boolean(resolvedCropDataUrl || studyContext.usedFullPageFallback),
+            resolvedCropDataUrl,
             disableFallback: options?.disableFallback,
+            relayPresence: relayPresenceRef.current,
+            skipAgentIds: options?.skipAgentIds,
             signal: controller.signal,
             onTokenDelta,
             onStatusNotice: (notice) => {
@@ -2437,16 +2565,23 @@ export function App() {
                 modePrompt: systemPromptSnapshot,
                 thread: threadWithUserMsg,
                 studyContext,
-                userText: trimmed,
-                presets: chosenPresets,
-                quotedText,
+                userText: effectivePromptText,
+                presets: effectivePresets,
+                quotedText: effectiveQuotedText,
                 briefMode: briefFlag,
                 briefInstruction: curSettings.preferences.pipeline.briefInstruction,
+              });
+              const compactSummary = buildCompactBridgePromptSummary({
+                pageNumber: threadWithUserMsg.pageNumber,
+                selectedText: threadWithUserMsg.selectedText,
+                userText: effectivePromptText,
+                presets: effectivePresets,
               });
               const r = await executePcRelayJob({
                 relaySettings: curSettings.preferences.pcRelay,
                 presenceStatus: relayPresenceRef.current,
                 prompt: relayWrapped || compiledPrompt,
+                compactPromptSummary: compactSummary,
                 requestedModel: relayMeta?.requestedModel ?? routePlan.requestedRelayModel,
                 requestedThinking: relayMeta?.requestedThinking ?? routePlan.requestedRelayThinking,
                 routingMode: relayMeta?.routingMode ?? routePlan.routingMode,
@@ -2471,9 +2606,9 @@ export function App() {
 
           const latestFromDb = (await dbGetThread(threadId)) ?? threadWithUserMsg;
           const replyTs = Date.now();
-          const presetLabels = getPresetLabels(chosenPresets, presets);
+          const presetLabels = getPresetLabels(effectivePresets, presets);
           const addressedLabel =
-            trimmed || (presetLabels.length > 0 ? presetLabels.join(' · ') : undefined);
+            effectivePromptText || (presetLabels.length > 0 ? presetLabels.join(' · ') : undefined);
           const isRelayReply = result.providerId === 'pc_relay';
           const effectiveThinkingStamp =
             result.resolvedThinking ||
@@ -2488,45 +2623,89 @@ export function App() {
                 })
               : undefined;
 
-          const modelMsg: ChatMessage = {
+          const newVersion: ChatMessageVersion = {
             id: generateId(),
-            role: 'model',
-            text: result.text,
-            timestamp: replyTs,
-            model: result.model,
-            modelUsed: result.model,
+            provider: result.providerLabel || (isRelayReply ? 'PC Relay' : 'AI'),
             providerId: result.providerId,
-            providerLabel: result.providerLabel,
             agentId: result.agentId,
-            ...(stampedSourceLabel ? { sourceLabel: stampedSourceLabel } : {}),
-            ...(effectiveThinkingStamp ? { resolvedThinking: effectiveThinkingStamp } : {}),
-            ...(routePlan.routingMode ? { routingMode: routePlan.routingMode } : {}),
-            ...(result.fallbackTriggered
-              ? {
-                  fallbackTriggered: true,
-                  fallbackReason: result.fallbackReason,
-                  originalAgentId: result.originalAgentId,
-                  originalAgentLabel: result.originalAgentLabel,
-                }
-              : {}),
-            modeId: modeIdSnapshot,
-            modeName: modeNameSnapshot,
-            ...(briefFlag ? { briefMode: true } : {}),
+            model: result.model,
+            thinking: effectiveThinkingStamp,
+            markdown: result.text,
+            tokens: result.tokens,
+            estimatedCostUsd: result.estimatedCostUsd ?? (isRelayReply ? 0 : null),
+            costTier: result.costTier ?? (isRelayReply ? 'relay' : 'free'),
+            failoverTrail:
+              result.failoverTrail && result.failoverTrail.length > 0
+                ? result.failoverTrail
+                : undefined,
             groundingSources:
               result.groundingSources.length > 0 ? result.groundingSources : undefined,
-            ...(addressedLabel ? { addressedLabel } : {}),
-            ...(chosenPresets.length > 0 ? { presetsUsed: chosenPresets } : {}),
-            ...(quotedText ? { quotedExcerpt: quotedText } : {}),
-            ...(options?.quotedMessageId ? { quotedMessageId: options.quotedMessageId } : {}),
-            ...(options?.quotedPrefix ? { quotedPrefix: options.quotedPrefix } : {}),
-            ...(options?.quotedSuffix ? { quotedSuffix: options.quotedSuffix } : {}),
+            routingMode: routePlan.routingMode,
+            sourceLabel: stampedSourceLabel,
+            createdAt: replyTs,
           };
+
+          let updatedMessages: ChatMessage[];
+          if (targetMessageId && latestFromDb.messages.some((m) => m.id === targetMessageId)) {
+            updatedMessages = latestFromDb.messages.map((m) => {
+              if (m.id !== targetMessageId) return m;
+              const existingVersions = getMessageVersions(m);
+              const nextVersions = [...existingVersions, newVersion];
+              return materializeMessageActiveVersion(m, nextVersions, nextVersions.length - 1);
+            });
+          } else {
+            const modelMsg: ChatMessage = {
+              id: generateId(),
+              role: 'model',
+              text: result.text,
+              timestamp: replyTs,
+              versionId: newVersion.id,
+              versions: [newVersion],
+              activeVersionIndex: 0,
+              versionUpdatedAt: replyTs,
+              model: result.model,
+              modelUsed: result.model,
+              providerId: result.providerId,
+              providerLabel: result.providerLabel,
+              agentId: result.agentId,
+              ...(stampedSourceLabel ? { sourceLabel: stampedSourceLabel } : {}),
+              ...(effectiveThinkingStamp ? { resolvedThinking: effectiveThinkingStamp } : {}),
+              ...(routePlan.routingMode ? { routingMode: routePlan.routingMode } : {}),
+              ...(result.tokens ? { tokens: result.tokens } : {}),
+              estimatedCostUsd: newVersion.estimatedCostUsd,
+              costTier: newVersion.costTier,
+              ...(result.failoverTrail && result.failoverTrail.length > 0
+                ? { failoverTrail: result.failoverTrail }
+                : {}),
+              ...(result.fallbackTriggered
+                ? {
+                    fallbackTriggered: true,
+                    fallbackReason: result.fallbackReason,
+                    originalAgentId: result.originalAgentId,
+                    originalAgentLabel: result.originalAgentLabel,
+                  }
+                : {}),
+              modeId: modeIdSnapshot,
+              modeName: modeNameSnapshot,
+              ...(briefFlag ? { briefMode: true } : {}),
+              groundingSources:
+                result.groundingSources.length > 0 ? result.groundingSources : undefined,
+              ...(addressedLabel ? { addressedLabel } : {}),
+              ...(effectivePresets.length > 0 ? { presetsUsed: effectivePresets } : {}),
+              ...(effectiveQuotedText ? { quotedExcerpt: effectiveQuotedText } : {}),
+              ...(options?.quotedMessageId ? { quotedMessageId: options.quotedMessageId } : {}),
+              ...(options?.quotedPrefix ? { quotedPrefix: options.quotedPrefix } : {}),
+              ...(options?.quotedSuffix ? { quotedSuffix: options.quotedSuffix } : {}),
+            };
+            updatedMessages = [...latestFromDb.messages, modelMsg];
+          }
 
           const updatedThread: HighlightThread = {
             ...latestFromDb,
             updatedAt: replyTs,
-            messages: [...latestFromDb.messages, modelMsg],
-            contextSnapshot: snapshot,
+            messages: updatedMessages,
+            // Persist ONLY lightweight metadata (no multi-page raw surrounding context!)
+            contextSnapshot: persistedSnapshot,
           };
 
           await dbSaveThread(updatedThread);
@@ -2539,7 +2718,7 @@ export function App() {
             setThreads((prev) => prev.map((t) => (t.id === threadId ? updatedThread : t)));
           }
           if (activeThreadIdRef.current === threadId) {
-            setActiveContextPreview(snapshot);
+            setActiveContextPreview(liveSnapshot);
           }
 
           setRequestStates((prev) => {
@@ -2583,6 +2762,8 @@ export function App() {
             err instanceof Error ? err.message : 'Unexpected error calling AI provider.';
           const errorCode = err instanceof AiPipelineError ? err.code : 'api_error';
           const errorStatus = err instanceof AiPipelineError ? err.status : undefined;
+          const prevAttempted = options?.skipAgentIds ?? [];
+          const nextAttempted = Array.from(new Set([...prevAttempted, resolvedEffectiveAgentId]));
 
           setRequestStates((prev) => ({
             ...prev,
@@ -2594,14 +2775,16 @@ export function App() {
               status: 'error',
               startedAt: now,
               model: displayModel,
-              agentId: requestedAgentId,
+              agentId: resolvedEffectiveAgentId,
               modeId: modeIdSnapshot,
               modeName: modeNameSnapshot,
               briefMode: briefFlag || undefined,
-              promptText: trimmed,
-              ...(chosenPresets.length > 0 ? { presets: chosenPresets } : {}),
-              ...(quotedText ? { quotedText } : {}),
+              promptText: effectivePromptText,
+              ...(effectivePresets.length > 0 ? { presets: effectivePresets } : {}),
+              ...(effectiveQuotedText ? { quotedText: effectiveQuotedText } : {}),
               useWebSearch,
+              targetMessageId,
+              attemptedAgentIds: nextAttempted,
               errorMessage,
               errorCode,
               errorStatus,
@@ -2637,6 +2820,171 @@ export function App() {
   useEffect(() => {
     sendMessageRef.current = handleSendMessage;
   }, [handleSendMessage]);
+
+  const handleSwitchMessageVersion = useCallback(
+    async (threadId: string, messageId: string, nextIndex: number) => {
+      const target = threadsRef.current.find((t) => t.id === threadId) ?? (await dbGetThread(threadId));
+      if (!target) return;
+      const now = Date.now();
+      const updatedMessages = target.messages.map((m) => {
+        if (m.id !== messageId || m.role !== 'model') return m;
+        const versions = getMessageVersions(m);
+        return materializeMessageActiveVersion(m, versions, nextIndex);
+      });
+      const updated: HighlightThread = { ...target, updatedAt: now, messages: updatedMessages };
+      threadsRef.current = threadsRef.current.map((t) => (t.id === threadId ? updated : t));
+      setThreads((prev) => prev.map((t) => (t.id === threadId ? updated : t)));
+      await dbSaveThread(updated);
+      void pushThreadToCloud(updated);
+    },
+    []
+  );
+
+  const handleKeepOnlyActiveVersion = useCallback(
+    async (threadId: string, messageId: string) => {
+      const target = threadsRef.current.find((t) => t.id === threadId) ?? (await dbGetThread(threadId));
+      if (!target) return;
+      const now = Date.now();
+      let prunedCount = 0;
+      const updatedMessages = target.messages.map((m) => {
+        if (m.id !== messageId || m.role !== 'model') return m;
+        const versions = getMessageVersions(m);
+        if (versions.length <= 1) return m;
+        prunedCount = versions.length - 1;
+        const active = getActiveMessageVersion(m);
+        return materializeMessageActiveVersion(m, [active], 0);
+      });
+      if (prunedCount === 0) return;
+      const updated: HighlightThread = { ...target, updatedAt: now, messages: updatedMessages };
+      threadsRef.current = threadsRef.current.map((t) => (t.id === threadId ? updated : t));
+      setThreads((prev) => prev.map((t) => (t.id === threadId ? updated : t)));
+      await dbSaveThread(updated);
+      void pushThreadToCloud(updated);
+      showToast(`Kept active version (pruned ${prunedCount} other version${prunedCount === 1 ? '' : 's'}).`);
+    },
+    [showToast]
+  );
+
+  const handleUpgradeMessage = useCallback(
+    (
+      threadId: string,
+      msg: ChatMessage,
+      previousUserMsg: ChatMessage | undefined,
+      rung: UpgradeLadderRung
+    ) => {
+      const isRelay = rung.targetType === 'relay';
+      handleSendMessage(
+        threadId,
+        previousUserMsg?.text || msg.addressedLabel || '',
+        false,
+        {
+          presets: previousUserMsg?.presets ?? msg.presetsUsed,
+          quotedText: previousUserMsg?.quotedText ?? msg.quotedExcerpt,
+          quotedMessageId: previousUserMsg?.quotedMessageId ?? msg.quotedMessageId,
+          quotedPrefix: previousUserMsg?.quotedPrefix ?? msg.quotedPrefix,
+          quotedSuffix: previousUserMsg?.quotedSuffix ?? msg.quotedSuffix,
+          briefMode: msg.briefMode,
+          modeId: msg.modeId,
+          agentId: isRelay ? 'relay:gemini_web' : rung.agentId,
+          thinkingLevel: rung.thinking,
+          relayModelChoice: isRelay ? (rung.relayModel ?? 'neon') : undefined,
+          relayThinkingChoice: isRelay ? normalizeNativeRelayThinking(rung.thinking) : undefined,
+          skipRouter: true,
+          targetMessageId: msg.id,
+          routingTag: 'upgrade',
+        }
+      );
+    },
+    [handleSendMessage]
+  );
+
+  const handleManualJumpMessage = useCallback(
+    (
+      threadId: string,
+      msg: ChatMessage,
+      previousUserMsg: ChatMessage | undefined,
+      jump: {
+        agentId: string;
+        thinkingLevel: ThinkingLevel;
+        relayModelChoice?: NativeRelayModel;
+      }
+    ) => {
+      const isRelay = jump.agentId === 'relay:gemini_web';
+      handleSendMessage(
+        threadId,
+        previousUserMsg?.text || msg.addressedLabel || '',
+        false,
+        {
+          presets: previousUserMsg?.presets ?? msg.presetsUsed,
+          quotedText: previousUserMsg?.quotedText ?? msg.quotedExcerpt,
+          quotedMessageId: previousUserMsg?.quotedMessageId ?? msg.quotedMessageId,
+          quotedPrefix: previousUserMsg?.quotedPrefix ?? msg.quotedPrefix,
+          quotedSuffix: previousUserMsg?.quotedSuffix ?? msg.quotedSuffix,
+          briefMode: msg.briefMode,
+          modeId: msg.modeId,
+          agentId: jump.agentId,
+          thinkingLevel: jump.thinkingLevel,
+          relayModelChoice: isRelay ? (jump.relayModelChoice ?? 'gemini_auto') : undefined,
+          relayThinkingChoice: isRelay
+            ? normalizeNativeRelayThinking(jump.thinkingLevel)
+            : undefined,
+          skipRouter: true,
+          targetMessageId: msg.id,
+          routingTag: 'manual_jump',
+        }
+      );
+    },
+    [handleSendMessage]
+  );
+
+  const handleTryNextInChain = useCallback(
+    (threadId: string) => {
+      const req = requestStates[threadId];
+      const thread = threadsRef.current.find((t) => t.id === threadId);
+      if (!req || !thread) return;
+      const curSettings = settingsRef.current;
+      const attempted = req.attemptedAgentIds ?? (req.agentId ? [req.agentId] : []);
+      const nextTarget = findNextEligibleFailoverCandidate({
+        settings: curSettings,
+        attemptedAgentIds: attempted,
+        requiresVision: threadHasBoxCropImage(thread),
+        useWebSearch: req.useWebSearch,
+        relayPresence: relayPresenceRef.current,
+      });
+      if (!nextTarget) {
+        showToast('No other eligible model available in the Auto-Failover chain.');
+        return;
+      }
+      handleSendMessage(threadId, req.promptText, req.useWebSearch, {
+        presets: req.presets,
+        quotedText: req.quotedText,
+        quotedMessageId: req.quotedMessageId,
+        quotedPrefix: req.quotedPrefix,
+        quotedSuffix: req.quotedSuffix,
+        briefMode: req.briefMode,
+        modeId: req.modeId,
+        agentId: nextTarget.agentId,
+        thinkingLevel: nextTarget.thinkingOverride ?? 'auto',
+        relayModelChoice: nextTarget.isRelay ? (nextTarget.relayModel ?? 'gemini_auto') : undefined,
+        relayThinkingChoice: nextTarget.isRelay
+          ? normalizeNativeRelayThinking(nextTarget.thinkingOverride ?? 'low')
+          : undefined,
+        skipRouter: true,
+        targetMessageId: req.targetMessageId,
+        routingTag: 'try_next_chain',
+        skipAgentIds: attempted,
+      });
+    },
+    [requestStates, handleSendMessage, showToast]
+  );
+
+  const handleRefreshThreadsAfterCleanup = useCallback(async () => {
+    const fp = pdfStateRef.current?.fingerprint;
+    if (!fp) return;
+    const fresh = await getThreadsForPdf(fp);
+    threadsRef.current = fresh;
+    setThreads(fresh);
+  }, []);
 
   const handleCompleteExternalPaste = useCallback(
     async (threadId: string, pastedReply: string) => {
@@ -2865,14 +3213,6 @@ export function App() {
             ocrTextByPage,
           });
 
-          const sqClassification = classifyQuestionTier({
-            briefMode: briefFlag,
-            selectedText: sq.quotedText,
-            userText: trimmed,
-            presets: chosenPresets,
-            hasImage: false,
-            threadDepth: sq.messages.length,
-          });
           const parsedSqAgent = parseAgentId(requestedAgentId);
           const sqRoutePlan = resolveSmartRoutePlan({
             primaryAgentId: requestedAgentId,
@@ -2885,7 +3225,6 @@ export function App() {
             presetAgentOverride: options?.presetAgentOverride,
             presetThinkingOverride: options?.presetThinkingOverride ?? 'follow',
             smartRouter: curSettings.preferences.smartRouter,
-            classification: sqClassification,
           });
 
           const res = await dispatchAiPipeline({
@@ -3741,6 +4080,11 @@ export function App() {
       onDeleteThread={(id) => void handleDeleteThread(id)}
       onToggleHideThread={handleToggleHideThread}
       onDeleteMessage={handleDeleteMessage}
+      onSwitchMessageVersion={handleSwitchMessageVersion}
+      onKeepOnlyActiveVersion={handleKeepOnlyActiveVersion}
+      onUpgradeMessage={handleUpgradeMessage}
+      onManualJumpMessage={handleManualJumpMessage}
+      onTryNextInChain={handleTryNextInChain}
       onSendMessage={handleSendMessage}
       onCancelRequest={handleCancelRequest}
       onDismissError={handleDismissRequestError}
@@ -4583,6 +4927,7 @@ export function App() {
 
       <SettingsModal
         isOpen={isSettingsOpen}
+        onStorageCleanupComplete={handleRefreshThreadsAfterCleanup}
         initialSection={settingsInitialSection}
         settings={settings}
         cloudSync={cloudSyncPanelProps}

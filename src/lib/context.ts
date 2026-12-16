@@ -1069,3 +1069,24 @@ export function toThreadContextSnapshot(ctx: ResolvedStudyContext): ThreadContex
     estimatedTokens: ctx.estimatedTokens,
   };
 }
+
+/**
+ * Storage-protected context snapshot persisted on `HighlightThread` rows in IndexedDB & Supabase:
+ * retains ONLY topic/page/budget metadata and omits multi-page raw `surroundingContext` text.
+ */
+export function toPersistedThreadContextSnapshot(
+  ctx: ResolvedStudyContext | ThreadContextSnapshot
+): ThreadContextSnapshot {
+  return {
+    topic: ctx.topic,
+    topicSource: ctx.topicSource,
+    surroundingContext: '',
+    pageRangeLabel: ctx.pageRangeLabel,
+    usedFullPageFallback: ctx.usedFullPageFallback,
+    summaryBadge: ctx.summaryBadge,
+    contextRadius: ctx.contextRadius,
+    contextMaxChars: ctx.contextMaxChars,
+    contextChars: ctx.contextChars,
+    estimatedTokens: ctx.estimatedTokens,
+  };
+}

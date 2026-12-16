@@ -62,6 +62,9 @@ import {
   type QuestionPreset,
 } from '../lib/presets';
 import { captureQuoteAnchorContext, flashQuotedSpanInMessage } from '../lib/quoteJump';
+import { getActiveMessageVersion } from '../lib/smartRouter';
+import { threadHasBoxCropImage } from '../lib/storageManager';
+import { useThreadCropUrl } from '../lib/useThreadCropUrl';
 import { getActiveAgentId, getActiveModelId } from '../lib/settings';
 import type {
   AppSettings,
@@ -81,9 +84,11 @@ import type {
   ThreadContextSnapshot,
   ThreadRequestState,
   UnifiedAgentOption,
+  UpgradeLadderRung,
 } from '../types';
 import { ChatComposer, type ChatComposerHandle } from './ChatComposer';
 import { ChatMessageBubble, type QuoteJumpPayload } from './ChatMessageBubble';
+import type { ManualJumpChoice } from './MessageVersionControls';
 import type { AnchorBox } from './PdfPage';
 import { SideQuestionPanel } from './SideQuestionPanel';
 
@@ -210,6 +215,21 @@ interface ChatPopupProps {
   onDeleteThread: (threadId: string) => void;
   onToggleHideThread: (threadId: string) => void;
   onDeleteMessage: (threadId: string, messageId: string) => void;
+  onSwitchMessageVersion?: (threadId: string, messageId: string, index: number) => void;
+  onKeepOnlyActiveVersion?: (threadId: string, messageId: string) => void;
+  onUpgradeMessage?: (
+    threadId: string,
+    msg: ChatMessage,
+    previousUserMsg: ChatMessage | undefined,
+    rung: UpgradeLadderRung
+  ) => void;
+  onManualJumpMessage?: (
+    threadId: string,
+    msg: ChatMessage,
+    previousUserMsg: ChatMessage | undefined,
+    jump: ManualJumpChoice
+  ) => void;
+  onTryNextInChain?: (threadId: string) => void;
   onSendMessage: (
     threadId: string,
     text: string,
@@ -336,6 +356,11 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
   onDeleteThread,
   onToggleHideThread,
   onDeleteMessage,
+  onSwitchMessageVersion,
+  onKeepOnlyActiveVersion,
+  onUpgradeMessage,
+  onManualJumpMessage,
+  onTryNextInChain,
   onSendMessage,
   onCancelRequest,
   onDismissError,
@@ -362,6 +387,8 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
   onOpenSettings,
 }) => {
   const prefs = settings.preferences;
+  const resolvedCropUrl = useThreadCropUrl(thread);
+  const hasBoxCrop = threadHasBoxCropImage(thread);
   const sidebarOnLeft = prefs.sidebarPosition === 'left';
 
   const [isSlideOverDrawer, setIsSlideOverDrawer] = useState(() => isNarrowOrPortraitViewport());
@@ -814,7 +841,7 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
       (startBubble.querySelector('.chat-markdown') as HTMLElement | null) ?? startBubble;
     const targetMsg = thread.messages.find((m) => m.id === messageId);
     const capturedAnchor =
-      captureSideQuestionAnchor(markdownRoot, range, messageId, targetMsg?.versionId) ?? undefined;
+      captureSideQuestionAnchor(markdownRoot, range, messageId, targetMsg ? getActiveMessageVersion(targetMsg).id : undefined) ?? undefined;
     const fallbackCtx = capturedAnchor
       ? { quotedPrefix: capturedAnchor.prefix, quotedSuffix: capturedAnchor.suffix }
       : captureQuoteAnchorContext(startBubble, cappedText, range);
@@ -1880,7 +1907,7 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
                 </button>
 
                 {/* Manual Force Vision OCR action on Box highlights */}
-                {thread.type === 'box' && thread.cropDataUrl && onForceBoxVisionOcr && (
+                {thread.type === 'box' && hasBoxCrop && onForceBoxVisionOcr && (
                   <button
                     type="button"
                     disabled={isRunningBoxVisionOcr}
@@ -1912,10 +1939,10 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
 
               {isPreviewExpanded && (
                 <div className="space-y-2 px-3 pb-2.5">
-                  {thread.cropDataUrl && (
+                  {resolvedCropUrl && (
                     <div className="group relative overflow-hidden rounded-lg border border-[var(--border-subtle)] bg-white">
                       <img
-                        src={thread.cropDataUrl}
+                        src={resolvedCropUrl ?? undefined}
                         alt="Cropped PDF region"
                         className="max-h-36 w-full cursor-zoom-in object-contain"
                         onClick={() => setLightboxOpen(true)}
@@ -2283,10 +2310,10 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
                 <div className="space-y-3 px-3.5 py-3">
                   {thread.messages.length === 0 && !streamingPreviewMsg ? (
                     <div className="flex flex-col items-start gap-2 py-2">
-                      {thread.cropDataUrl && !isPreviewExpanded && (
+                      {resolvedCropUrl && !isPreviewExpanded && (
                         <div className="mb-1 w-full overflow-hidden rounded-lg border border-[var(--border-subtle)] bg-white">
                           <img
-                            src={thread.cropDataUrl}
+                            src={resolvedCropUrl ?? undefined}
                             alt="Cropped PDF region"
                             className="max-h-36 w-full cursor-zoom-in object-contain"
                             onClick={() => setLightboxOpen(true)}
@@ -2345,6 +2372,30 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
                           onJumpToQuote={handleJumpToQuote}
                           onOpenSideQuestion={handleOpenExistingSideQuestion}
                           onRetryOriginalAgent={handleRetryOriginalAgent}
+                          upgradeLadder={prefs.smartRouter?.upgradeLadder}
+                          upgradeLadderEnabled={prefs.smartRouter?.upgradeLadderEnabled}
+                          relayEnabled={prefs.pcRelay?.enabled}
+                          agentOptions={agentOptions}
+                          onSwitchVersion={
+                            onSwitchMessageVersion
+                              ? (mid, idx) => onSwitchMessageVersion(thread.id, mid, idx)
+                              : undefined
+                          }
+                          onKeepOnlyVersion={
+                            onKeepOnlyActiveVersion
+                              ? (mid) => onKeepOnlyActiveVersion(thread.id, mid)
+                              : undefined
+                          }
+                          onUpgrade={
+                            onUpgradeMessage
+                              ? (m, prev, rung) => onUpgradeMessage(thread.id, m, prev, rung)
+                              : undefined
+                          }
+                          onManualJump={
+                            onManualJumpMessage
+                              ? (m, prev, jump) => onManualJumpMessage(thread.id, m, prev, jump)
+                              : undefined
+                          }
                         />
                       );
                     })
@@ -2671,6 +2722,16 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
                 </div>
 
                 <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                  {onTryNextInChain && errorState.errorCode !== 'missing_key' && (
+                    <button
+                      type="button"
+                      data-try-next-chain="true"
+                      onClick={() => onTryNextInChain(thread.id)}
+                      className="inline-flex items-center gap-1 rounded-md border border-amber-600 px-2.5 py-1 text-[11px] font-semibold text-amber-900 hover:bg-amber-100 dark:text-amber-100 dark:hover:bg-amber-900/40"
+                    >
+                      Try Next in Chain
+                    </button>
+                  )}
                   {errorState.errorCode === 'missing_key' || errorState.errorCode === 'auth' ? (
                     <button
                       type="button"
@@ -2891,7 +2952,7 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
       )}
 
       {/* Optional Lightbox for Cropped Region Image */}
-      {lightboxOpen && thread.cropDataUrl && (
+      {lightboxOpen && resolvedCropUrl && (
         <div
           className="fixed inset-0 z-[70] flex items-center justify-center bg-black/75 p-4"
           onClick={() => setLightboxOpen(false)}
@@ -2909,7 +2970,7 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
               <X className="h-4 w-4" />
             </button>
             <img
-              src={thread.cropDataUrl}
+              src={resolvedCropUrl ?? undefined}
               alt="Expanded cropped PDF region"
               className="max-h-[85vh] max-w-[85vw] object-contain"
             />

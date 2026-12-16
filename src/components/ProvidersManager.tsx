@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { FailoverEntriesEditor } from './FailoverEntriesEditor';
 import {
   ArrowDown,
   ArrowUp,
@@ -422,10 +423,11 @@ export const FallbackChainEditor: React.FC<FallbackChainEditorProps> = ({
       <label className="flex items-center justify-between rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-3 py-2">
         <div>
           <span className="block text-xs font-semibold text-[var(--text-primary)]">
-            Enable Automatic Fallback Chain
+            Auto-Failover (ON / OFF)
           </span>
           <span className="text-[11px] text-[var(--text-muted)]">
-            Automatically fails over on transient errors (never on 400/401/402/403 auth/billing).
+            ON: walks the chain below on 429, timeout, 5xx or relay failure. OFF: only the selected model
+            runs; on failure you see the exact error plus a 1-tap Try Next in Chain button.
           </span>
         </div>
         <input
@@ -435,6 +437,8 @@ export const FallbackChainEditor: React.FC<FallbackChainEditorProps> = ({
           className="h-4 w-4 accent-[#0f766e]"
         />
       </label>
+
+      <FailoverEntriesEditor fallback={fallback} agentOptions={agentOptions} onChange={onChange} />
 
       {/* Ordered Chain */}
       <div className="space-y-1.5">

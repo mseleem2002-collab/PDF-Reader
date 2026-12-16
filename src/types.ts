@@ -29,6 +29,36 @@ export interface QuoteAnchorMetadata {
   quotedPdfPage?: number;
 }
 
+export interface MessageTokenUsage {
+  input: number;
+  cached: number;
+  thinking: number;
+  output: number;
+}
+
+export interface FailoverTrailStep {
+  label: string;
+  reason: string;
+}
+
+export interface ChatMessageVersion {
+  id: string;
+  provider: string;
+  providerId?: string;
+  agentId?: string;
+  model: string;
+  thinking?: string;
+  markdown: string;
+  tokens?: MessageTokenUsage;
+  estimatedCostUsd?: number | null;
+  costTier?: 'free' | 'paid' | 'relay' | 'external';
+  failoverTrail?: FailoverTrailStep[];
+  groundingSources?: GroundingSource[];
+  routingMode?: string;
+  sourceLabel?: string;
+  createdAt: number;
+}
+
 export interface ChatMessage {
   id: string;
   role: 'user' | 'model';
@@ -45,6 +75,8 @@ export interface ChatMessage {
   originalAgentLabel?: string;
   fallbackTriggered?: boolean;
   fallbackReason?: string;
+  /** Concise failover hop trail (e.g. Hydrogen Free (429) -> 3.8 Flash Free) */
+  failoverTrail?: FailoverTrailStep[];
   /** External bridge or PC relay source badge label */
   sourceLabel?: string;
   resolvedThinking?: string;
@@ -61,8 +93,20 @@ export interface ChatMessage {
   addressedLabel?: string;
   presetsUsed?: string[];
   quotedExcerpt?: string;
-  /** Optional version identifier prepared for future reply regeneration/versioning */
+  /** Active version identifier (scoped for inline side-question highlights) */
   versionId?: string;
+  /** Same-message version log (backward-compatible with legacy single-body messages) */
+  versions?: ChatMessageVersion[];
+  /** Active version index inside `versions[]` */
+  activeVersionIndex?: number;
+  /** Timestamp of last version append/switch/prune for sync conflict resolution */
+  versionUpdatedAt?: number;
+  /** Direct API token usage summary for the active version */
+  tokens?: MessageTokenUsage;
+  /** Estimated USD cost for the active version (0 for Free Tier / PC Relay) */
+  estimatedCostUsd?: number | null;
+  /** Billing category label for cost pill */
+  costTier?: 'free' | 'paid' | 'relay' | 'external';
 }
 
 export type HighlightType = 'text' | 'box';
@@ -110,6 +154,19 @@ export interface ResolvedStudyContext {
   estimatedTokens: number;
 }
 
+export interface StoredImageRecord {
+  id: string;
+  pdfFingerprint: string;
+  threadId: string;
+  mimeType: string;
+  sizeBytes: number;
+  blob: Blob;
+  remoteUrl?: string | null;
+  storagePath?: string | null;
+  createdAt: number;
+  updatedAt: number;
+}
+
 export interface HighlightThread {
   id: string;
   pdfFingerprint: string;
@@ -119,7 +176,12 @@ export interface HighlightThread {
   rects: NormalizedRect[];
   box: NormalizedRect | null;
   selectedText: string;
+  /** Legacy inline data URL (new Box crops offload binary Blobs to IndexedDB `images` + Supabase Storage) */
   cropDataUrl: string | null;
+  /** Key into local IndexedDB `images` binary Blob store */
+  cropImageId?: string | null;
+  /** Offloaded Supabase Storage URL for compressed Box crop */
+  cropImageUrl?: string | null;
   /** Optional custom highlight color index/override */
   colorIndex?: number;
   createdAt: number;
@@ -199,6 +261,8 @@ export interface ProviderConfig {
   customModelIds: string[];
   /** Force routing through stateless /api/ai-proxy for CORS-restricted endpoints */
   useProxy?: boolean;
+  /** Optional explicit billing tier classification (`free` vs `paid`) */
+  billingTier?: 'free' | 'paid';
   updatedAt: number;
 }
 
@@ -240,12 +304,37 @@ export type FallbackTrigger =
   | 'http_5xx'
   | 'http_529'
   | 'timeout'
-  | 'relay_offline';
+  | 'relay_offline'
+  | 'relay_error';
+
+export type FailoverSlotKind =
+  | 'gemini_free'
+  | 'secondary_free'
+  | 'pc_relay'
+  | 'paid_api'
+  | 'custom';
+
+export interface FailoverChainEntry {
+  id: string;
+  label: string;
+  enabled: boolean;
+  slotKind: FailoverSlotKind;
+  /** Canonical agentId (e.g. `api:gemini-default:gemini-4-hydrogen`, `relay:gemini_web`), or empty for auto-resolved slots */
+  agentId: string;
+  modelId?: string;
+  relayModel?: NativeRelayModel;
+  thinking?: ThinkingLevel;
+  isFreeTier?: boolean;
+}
 
 export interface FallbackSettings {
   enabled: boolean;
-  /** Ordered list of agentIds to try when primary fails */
+  /** Legacy flat agentId list (kept synced for backward compatibility) */
   chain: string[];
+  /** Independently editable capability-aware free-first Auto-Failover chain */
+  entries: FailoverChainEntry[];
+  /** Skip Gemini Free API entries when Web Search grounding is ON */
+  skipFreeGeminiOnWebSearch?: boolean;
   triggers: Record<FallbackTrigger, boolean>;
   primaryRetries: 0 | 1 | 2;
   timeoutSeconds: number;
@@ -270,6 +359,8 @@ export interface ProviderRateLimitSnapshot {
   limitSource?: string | null;
 }
 
+export type CooldownKind = 'rpm_tpm' | 'rpd_daily' | 'auth' | 'overload';
+
 export interface LocalUsageRecord {
   /** Key: `${providerId}::${modelId}` */
   key: string;
@@ -278,10 +369,17 @@ export interface LocalUsageRecord {
   dayKey: string;
   dailyRequests: number;
   dailyInputTokens: number;
+  dailyCachedTokens?: number;
+  dailyThinkingTokens?: number;
   dailyOutputTokens: number;
   /** Epoch timestamps (ms) of requests in the last 60s */
   minuteTimestamps: number[];
   cooldownUntil: number;
+  cooldownKind?: CooldownKind | null;
+  /** Hash/fingerprint of the API key that triggered 401/403 so changing the key clears the auth lock */
+  authErrorKeyHash?: string | null;
+  /** Set true if Gemini Free API rejected google_search grounding */
+  freeTierGroundingRejected?: boolean;
   lastErrorStatus?: number;
   lastErrorMessage?: string;
   liveLimits?: ProviderRateLimitSnapshot;
@@ -357,10 +455,37 @@ export interface ApiTierRoute {
   thinking: ThinkingLevel;
 }
 
+export interface UpgradeLadderRung {
+  id: string;
+  label: string;
+  enabled: boolean;
+  targetType: 'api' | 'relay';
+  agentId: string;
+  relayModel?: NativeRelayModel;
+  thinking: ThinkingLevel;
+  tierTag?: 'free_api' | 'pc_relay' | 'paid_api';
+}
+
 export interface SmartRouterSettings {
+  /** Master toggle #1: MarginMD Router (default ON; OFF = pure Gemini Native chat bar) */
+  routerEnabled: boolean;
+  /** Master toggle #2: Quality-First Upgrade Answer Ladder (default ON; OFF hides 1-tap Upgrade) */
+  upgradeLadderEnabled: boolean;
+  /** Master toggle #3: Optional tiny Direct-API AI Question Triage classifier (default OFF) */
+  aiQuestionTriageEnabled: boolean;
+  /** Default Value-First baseline agent when MarginMD Router is ON */
+  baselineAgentId: string;
+  /** Default Value-First baseline thinking level (default 'low') */
+  baselineThinking: ThinkingLevel;
+  /** Optional model used for tiny AI Question Triage classifier call */
+  triageAgentId?: string;
+  /** Pre-populated, independently editable Quality-First Upgrade Ladder */
+  upgradeLadder: UpgradeLadderRung[];
   relayTiers: Record<SmartRouterTier, RelayTierRoute>;
   apiTiers: Record<SmartRouterTier, ApiTierRoute>;
 }
+
+export type BridgeJobRetentionHours = 24 | 48 | 168 | 336 | 720;
 
 export interface PcRelaySettings {
   enabled: boolean;
@@ -375,7 +500,7 @@ export interface PcRelaySettings {
   boundRotateEvery: number;
   timeoutSeconds: number;
   queueMode: 'sequential' | 'single';
-  pruneRetentionHours: 24 | 48 | 168;
+  pruneRetentionHours: BridgeJobRetentionHours;
   wrapper: PromptWrapperConfig;
 }
 
@@ -628,6 +753,14 @@ export interface SendMessageOptions {
   presetThinkingOverride?: PresetThinkingOverride;
   /** Skip fallback chain (e.g. when user clicks "Retry with original agent") */
   disableFallback?: boolean;
+  /** Bypass MarginMD Router (used by explicit Manual Jump / Upgrade / Try Next in Chain) */
+  skipRouter?: boolean;
+  /** Append resulting answer as a new version on an existing assistant message ID */
+  targetMessageId?: string;
+  /** Semantic routing tag for version history */
+  routingTag?: 'upgrade' | 'manual_jump' | 'try_next_chain';
+  /** Skip these agent IDs when running Try Next in Chain */
+  skipAgentIds?: string[];
   /** Temporary per-highlight context override */
   contextRadiusOverride?: ContextRadiusOption;
   contextMaxCharsOverride?: number;
@@ -653,6 +786,10 @@ export interface ThreadRequestState {
   quotedPrefix?: string;
   quotedSuffix?: string;
   useWebSearch: boolean;
+  /** Assistant message ID being upgraded or manually re-run (same-message version log) */
+  targetMessageId?: string;
+  /** Agents already attempted during this failed turn (used by 1-tap Try Next in Chain) */
+  attemptedAgentIds?: string[];
   /** Live streaming markdown buffer (isolated from completed thread.messages) */
   streamingText?: string;
   /** Live failover status notice e.g. "Primary busy (503) → Failing over to …" */

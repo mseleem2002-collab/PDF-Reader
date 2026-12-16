@@ -1,4 +1,6 @@
 import type {
+  ChatMessage,
+  ChatMessageVersion,
   NativeRelayModel,
   NativeRelayThinking,
   PresetThinkingOverride,
@@ -9,7 +11,13 @@ import type {
   ThinkingLevel,
   ThinkingSelection,
   UnifiedAgentOption,
+  UpgradeLadderRung,
 } from '../types';
+import {
+  clampThinkingForCapability,
+  formatCompactModelName,
+  getDefaultUpgradeLadder,
+} from './modelCapabilities';
 
 export interface SmartClassificationInput {
   briefMode?: boolean;
@@ -26,127 +34,38 @@ export interface SmartClassificationResult {
   reasons: string[];
 }
 
-const DEEP_CLINICAL_CUE_PATTERNS: Array<{ label: string; regex: RegExp }> = [
-  { label: 'differentiate', regex: /\b(differentiate|differential|ddx|distinguish)\b/i },
-  { label: 'compare', regex: /\b(compare|comparison|contrast|versus|vs\.?)\b/i },
-  { label: 'mechanism', regex: /\b(mechanism|pathophysiology|pathogenesis|pathway|cascade)\b/i },
-  { label: 'vignette', regex: /\b(vignette|case|patient presents|year-old|\byo\b)\b/i },
-  { label: 'management', regex: /\b(management|treat|treatment|therapy|first-line|regimen|algorithm)\b/i },
-  { label: 'guidelines', regex: /\b(guideline|guidelines|nice|aha|esc|criteria|staging|score)\b/i },
-  { label: 'reconcile', regex: /\b(reconcile|contradict|discrepancy|conflict|exception)\b/i },
-  { label: 'calculate', regex: /\b(calculate|calculation|formula|sensitivity|specificity|nnt|anion gap|osmolar)\b/i },
-  { label: 'why', regex: /\b(why|explain why|rationale|cause-and-effect)\b/i },
-  { label: 'diagram', regex: /\b(diagram|flowchart|mermaid|svg|table|matrix)\b/i },
-];
-
-const QUICK_LOOKUP_REGEX =
-  /\b(define|definition|what is|mnemonic|abbreviation|acronym|normal range|units|translate|tldr|tl;dr|key takeaway)\b/i;
-
-const DEEP_PRESET_IDS = new Set([
-  'differentials',
-  'mechanism',
-  'management',
-  'why',
-  'red_flags',
-  'exam_pearls',
-  'diagram',
-  'flowchart',
-  'mermaid',
-  'compare',
-  'vignette',
-]);
-
-const QUICK_PRESET_IDS = new Set(['define', 'key_takeaways', 'memory_hook', 'tldr', 'brief']);
-
 /**
- * Zero-API-call client-side classifier that routes each outgoing prompt into
- * `quick`, `standard`, or `deep` based on Brief toggle, highlight + prompt length,
- * image attachment, clinical complexity cues, presets, and thread depth.
+ * Value-First non-escalating default tier stub.
+ * Routine medical keywords (`mechanism`, `management`, `compare`) and standard `Box` crops
+ * NEVER auto-escalate; only explicit chat-bar choices, per-preset overrides, or opt-in
+ * Direct-API AI Question Triage escalate above the baseline.
  */
-export function classifyQuestionTier(input: SmartClassificationInput): SmartClassificationResult {
-  let score = 0;
-  const reasons: string[] = [];
-
-  const combinedText = `${input.selectedText ?? ''}\n${input.userText ?? ''}`.trim();
-  const totalLen = combinedText.length;
-
-  if (input.briefMode) {
-    score -= 2;
-    reasons.push('brief_mode');
-  }
-
-  if (totalLen > 900) {
-    score += 2;
-    reasons.push('long_passage');
-  } else if (totalLen > 350) {
-    score += 1;
-    reasons.push('medium_passage');
-  } else if (totalLen < 110 && !input.hasImage && (!input.presets || input.presets.length === 0)) {
-    score -= 1;
-    reasons.push('short_prompt');
-  }
-
-  if (input.hasImage) {
-    score += 2;
-    reasons.push('image_attached');
-  }
-
-  let cueHits = 0;
-  for (const cue of DEEP_CLINICAL_CUE_PATTERNS) {
-    if (cue.regex.test(combinedText)) {
-      cueHits += 1;
-      reasons.push(`cue:${cue.label}`);
-      if (cueHits >= 4) break;
-    }
-  }
-  score += cueHits;
-
-  if (cueHits === 0 && QUICK_LOOKUP_REGEX.test(combinedText) && totalLen < 450) {
-    score -= 1;
-    reasons.push('quick_lookup');
-  }
-
-  const presetIds = input.presets ?? [];
-  if (presetIds.length >= 2) {
-    score += 1;
-    reasons.push('multi_preset');
-  }
-  if (presetIds.some((id) => DEEP_PRESET_IDS.has(id.toLowerCase()))) {
-    score += 1;
-    reasons.push('deep_preset');
-  } else if (
-    presetIds.length === 1 &&
-    QUICK_PRESET_IDS.has(presetIds[0].toLowerCase()) &&
-    cueHits === 0
-  ) {
-    score -= 1;
-    reasons.push('quick_preset');
-  }
-
-  const depth = input.threadDepth ?? 0;
-  if (depth >= 6) {
-    score += 2;
-    reasons.push('deep_thread');
-  } else if (depth >= 2) {
-    score += 1;
-    reasons.push('followup_thread');
-  }
-
-  const tier: SmartRouterTier = score <= -1 ? 'quick' : score <= 2 ? 'standard' : 'deep';
-  return { tier, score, reasons };
+export function classifyQuestionTier(_input: SmartClassificationInput): SmartClassificationResult {
+  return {
+    tier: 'quick',
+    score: 0,
+    reasons: ['value_first_baseline'],
+  };
 }
 
 export function getDefaultSmartRouterSettings(): SmartRouterSettings {
   return {
+    routerEnabled: true,
+    upgradeLadderEnabled: true,
+    aiQuestionTriageEnabled: false,
+    baselineAgentId: 'api:gemini-default:gemini-4-hydrogen',
+    baselineThinking: 'low',
+    triageAgentId: '',
+    upgradeLadder: getDefaultUpgradeLadder(),
     relayTiers: {
       quick: { model: 'hydrogen', thinking: 'low' },
       standard: { model: 'hydrogen', thinking: 'medium' },
       deep: { model: 'hydrogen', thinking: 'high' },
     },
     apiTiers: {
-      quick: { agentId: '', thinking: 'low' },
-      standard: { agentId: '', thinking: 'medium' },
-      deep: { agentId: '', thinking: 'high' },
+      quick: { agentId: 'api:gemini-default:gemini-4-hydrogen', thinking: 'low' },
+      standard: { agentId: 'api:gemini-default:gemini-4-hydrogen', thinking: 'medium' },
+      deep: { agentId: 'api:gemini-default:gemini-4-hydrogen', thinking: 'high' },
     },
   };
 }
@@ -207,7 +126,7 @@ export function formatThinkingLabel(level: string | undefined | null): string {
   switch (level.toLowerCase()) {
     case 'auto':
     case 'auto_smart':
-      return 'Auto (Smart)';
+      return 'Auto (Router)';
     case 'managed_by_gemini':
     case 'managed by gemini':
       return 'Managed by Gemini';
@@ -236,9 +155,9 @@ export function formatThinkingLabel(level: string | undefined | null): string {
 export function modelSupportsXhigh(modelId: string | undefined | null): boolean {
   if (!modelId) return false;
   const lower = modelId.toLowerCase();
-  return /hydrogen|neon|carbon|gemini-?4|o[34]|gpt-5|claude-4|claude-opus-4|claude-sonnet-4/i.test(
-    lower
-  );
+  return /hydrogen|neon|gemini-?4|claude-4|claude-opus-4|claude-sonnet-4/i.test(lower) &&
+    !lower.includes('carbon') &&
+    !lower.includes('flash-lite');
 }
 
 export function agentSupportsXhigh(agent: UnifiedAgentOption | undefined | null): boolean {
@@ -255,14 +174,9 @@ export function clampThinkingLevelForDirectModel(
   modelId: string,
   requested: ThinkingLevel | 'minimal'
 ): ThinkingLevel {
-  const lower = modelId.toLowerCase();
+  const clamped = clampThinkingForCapability('gemini', modelId, requested);
+  if (clamped) return clamped;
   const normalized: ThinkingLevel = requested === 'minimal' ? 'low' : requested;
-
-  // Gemini 4 Hydrogen explicitly supports low / medium / high / xhigh (never minimal)
-  if (lower.includes('hydrogen')) {
-    return normalized;
-  }
-
   if (normalized === 'xhigh' && !modelSupportsXhigh(modelId)) {
     return 'high';
   }
@@ -280,19 +194,23 @@ export interface ResolvedRoutePlan {
   directThinkingLevel: 'auto' | ThinkingLevel;
   /** Clean `routing_mode` stamp for `bridge_jobs` and footer */
   routingMode: string;
-  /** Whether Smart Auto Router actively chose the tier */
+  /** Whether MarginMD Router actively selected the pair */
   autoRouted: boolean;
-  /** Classified tier if auto-routed */
+  /** Classified tier if AI Question Triage ran */
   tier?: SmartRouterTier;
 }
 
 /**
- * Enforces strict priority:
- * 1. Explicit manual model/thinking choice in the chat bar ALWAYS overrides preset defaults
- *    and automatic routing.
- * 2. Preset defaults only apply when the chat bar is in automatic mode (never overriding
- *    an explicit manual chat-bar selection or Gemini Web's locked `Auto` thinking state).
- * 3. Smart Auto Router applies only for Direct API `auto` mode.
+ * Enforces clean separation between Gemini Native and MarginMD Router with strict priority:
+ * 1. Explicit manual Jump / Upgrade / Try-Next (`skipRouter`) runs the exact requested target.
+ * 2. When `smartRouter.routerEnabled` is OFF -> pure Gemini Native mode (strictly honors chat bar picker).
+ * 3. When `isRelayAgent` is selected in the chat bar -> Gemini Native PC Relay behavior stays intact.
+ * 4. When `smartRouter.routerEnabled` is ON on Direct API:
+ *    - Priority 1 (Highest): Explicit manual chat-bar thinking (`low`/`medium`/`high`/`xhigh`)
+ *    - Priority 2: Per-preset thinking/model overrides (e.g. `Deep mechanism` -> `Medium`)
+ *    - Priority 3: Optional Direct-API AI Question Triage (ONLY if `aiQuestionTriageEnabled` is ON and `triageTier` was returned)
+ *    - Priority 4: Default `Value-First` baseline (`Gemini 4 Hydrogen · Low`, or user-configured baseline)
+ *    - Zero automatic escalation on medical keywords (`mechanism`, `management`, `compare`) or standard `Box` crops.
  */
 export function resolveSmartRoutePlan(params: {
   primaryAgentId: string;
@@ -304,7 +222,12 @@ export function resolveSmartRoutePlan(params: {
   presetAgentOverride?: string;
   presetThinkingOverride?: PresetThinkingOverride;
   smartRouter: SmartRouterSettings;
-  classification: SmartClassificationResult;
+  classification?: SmartClassificationResult;
+  triageTier?: SmartRouterTier | null;
+  skipRouter?: boolean;
+  routingTag?: 'upgrade' | 'manual_jump' | 'try_next_chain';
+  /** Optional check whether baseline agent has credentials/is usable; falls back to primaryAgentId if false */
+  baselineAvailable?: boolean;
 }): ResolvedRoutePlan {
   const {
     primaryAgentId,
@@ -316,15 +239,58 @@ export function resolveSmartRoutePlan(params: {
     presetAgentOverride,
     presetThinkingOverride,
     smartRouter,
-    classification,
+    triageTier = null,
+    skipRouter = false,
+    routingTag,
+    baselineAvailable = true,
   } = params;
 
-  const tier = classification.tier;
   const presetHasThinking =
     presetThinkingOverride && presetThinkingOverride !== 'follow' ? presetThinkingOverride : null;
 
+  // 1. Explicit Upgrade / Manual Jump / Try Next in Chain bypasses Router completely
+  if (skipRouter) {
+    if (isRelayAgent) {
+      const nativeModel = normalizeNativeRelayModel(chatBarRelayModel);
+      if (nativeModel === 'gemini_auto') {
+        return {
+          effectiveAgentId: primaryAgentId,
+          requestedRelayModel: 'gemini_auto',
+          requestedRelayThinking: null,
+          directThinkingLevel: 'auto',
+          routingMode: routingTag || 'manual',
+          autoRouted: false,
+        };
+      }
+      const nativeThinking = normalizeNativeRelayThinking(chatBarRelayThinking ?? chatBarThinking);
+      return {
+        effectiveAgentId: primaryAgentId,
+        requestedRelayModel: nativeModel,
+        requestedRelayThinking: nativeThinking,
+        directThinkingLevel: nativeThinking,
+        routingMode: routingTag || 'manual',
+        autoRouted: false,
+      };
+    }
+    const explicitDirect: 'auto' | ThinkingLevel =
+      chatBarThinking === 'low' ||
+      chatBarThinking === 'medium' ||
+      chatBarThinking === 'high' ||
+      chatBarThinking === 'xhigh'
+        ? chatBarThinking
+        : 'auto';
+    return {
+      effectiveAgentId: primaryAgentId,
+      requestedRelayModel: normalizeNativeRelayModel(chatBarRelayModel),
+      requestedRelayThinking: normalizeNativeRelayThinking(chatBarRelayThinking ?? chatBarThinking),
+      directThinkingLevel: explicitDirect,
+      routingMode: routingTag || 'manual',
+      autoRouted: false,
+    };
+  }
+
+  // 2. Gemini Native PC Relay mode (always honors Pass 2 native Gemini Web pickers cleanly)
   if (isRelayAgent) {
-    // Settings -> PC Relay explicit delegation to Extension Default or Tab Default
     if (relayOverrideMode === 'extension_default' || relayOverrideMode === 'tab_default') {
       return {
         effectiveAgentId: primaryAgentId,
@@ -337,8 +303,6 @@ export function resolveSmartRoutePlan(params: {
     }
 
     const nativeModel = normalizeNativeRelayModel(chatBarRelayModel);
-
-    // Native Gemini Auto: select Auto on gemini.google.com and NEVER touch thinking dropdown
     if (nativeModel === 'gemini_auto') {
       return {
         effectiveAgentId: primaryAgentId,
@@ -350,8 +314,6 @@ export function resolveSmartRoutePlan(params: {
       };
     }
 
-    // Explicit manual native Gemini model (Hydrogen / Neon / Carbon) + manual thinking (Low / Medium / High)
-    // Strictly overrides any preset defaults or automatic routing.
     const nativeThinking = normalizeNativeRelayThinking(chatBarRelayThinking ?? chatBarThinking);
     return {
       effectiveAgentId: primaryAgentId,
@@ -363,15 +325,13 @@ export function resolveSmartRoutePlan(params: {
     };
   }
 
-  // Direct API routing
-  const apiTierCfg = smartRouter.apiTiers[tier];
+  // 3. Direct API — Explicit manual chat-bar thinking ALWAYS has highest priority
   const isManualDirectThinking =
     chatBarThinking === 'low' ||
     chatBarThinking === 'medium' ||
     chatBarThinking === 'high' ||
     chatBarThinking === 'xhigh';
 
-  // Strict priority: explicit manual chat-bar thinking overrides preset defaults and Smart Auto Router
   if (isManualDirectThinking) {
     return {
       effectiveAgentId: primaryAgentId,
@@ -383,20 +343,57 @@ export function resolveSmartRoutePlan(params: {
     };
   }
 
-  // Chat bar is on Auto (Smart) for Direct API: allow preset defaults first, then Smart Auto Router
-  const effectiveAgentId =
-    presetAgentOverride || (apiTierCfg.agentId ? apiTierCfg.agentId : primaryAgentId);
-  const directThinkingLevel: 'auto' | ThinkingLevel = presetHasThinking ?? apiTierCfg.thinking;
-  const autoRouted = !presetHasThinking;
+  // 4. MarginMD Router OFF -> pure Gemini Native mode on Direct API (strictly honors chat bar picker)
+  if (!smartRouter.routerEnabled) {
+    return {
+      effectiveAgentId: presetAgentOverride || primaryAgentId,
+      requestedRelayModel: normalizeNativeRelayModel(chatBarRelayModel),
+      requestedRelayThinking: normalizeNativeRelayThinking(chatBarRelayThinking ?? chatBarThinking),
+      directThinkingLevel: presetHasThinking ?? 'auto',
+      routingMode: presetHasThinking || presetAgentOverride ? 'preset' : 'native',
+      autoRouted: false,
+    };
+  }
 
+  // 5. MarginMD Router ON -> Per-preset overrides take priority over Triage & Value-First baseline
+  const baselineAgent =
+    baselineAvailable && smartRouter.baselineAgentId
+      ? smartRouter.baselineAgentId
+      : primaryAgentId;
+
+  if (presetAgentOverride || presetHasThinking) {
+    return {
+      effectiveAgentId: presetAgentOverride || baselineAgent,
+      requestedRelayModel: normalizeNativeRelayModel(chatBarRelayModel),
+      requestedRelayThinking: normalizeNativeRelayThinking(chatBarRelayThinking ?? chatBarThinking),
+      directThinkingLevel: presetHasThinking ?? smartRouter.baselineThinking ?? 'low',
+      routingMode: 'preset',
+      autoRouted: false,
+    };
+  }
+
+  // 6. Optional AI Question Triage (only when enabled AND classifier produced a tier)
+  if (smartRouter.aiQuestionTriageEnabled && triageTier) {
+    const tierCfg = smartRouter.apiTiers[triageTier];
+    return {
+      effectiveAgentId: tierCfg.agentId || baselineAgent,
+      requestedRelayModel: normalizeNativeRelayModel(chatBarRelayModel),
+      requestedRelayThinking: normalizeNativeRelayThinking(chatBarRelayThinking ?? chatBarThinking),
+      directThinkingLevel: tierCfg.thinking || smartRouter.baselineThinking || 'low',
+      routingMode: `triage:${triageTier}`,
+      autoRouted: true,
+      tier: triageTier,
+    };
+  }
+
+  // 7. Default Value-First baseline (Gemini 4 Hydrogen · Low) — zero keyword/Box auto-escalation
   return {
-    effectiveAgentId,
+    effectiveAgentId: baselineAgent,
     requestedRelayModel: normalizeNativeRelayModel(chatBarRelayModel),
     requestedRelayThinking: normalizeNativeRelayThinking(chatBarRelayThinking ?? chatBarThinking),
-    directThinkingLevel,
-    routingMode: autoRouted ? `auto:${tier}` : 'preset',
-    autoRouted,
-    tier: autoRouted ? tier : undefined,
+    directThinkingLevel: smartRouter.baselineThinking || 'low',
+    routingMode: 'router:baseline',
+    autoRouted: true,
   };
 }
 
@@ -413,8 +410,200 @@ export function buildAutoFooterBadge(params: {
   const modelWithThink = thinkLbl ? `${cleanModel} (${thinkLbl})` : cleanModel;
   if (params.isRelay) {
     return params.autoRouted
-      ? `Auto → PC Relay · ${modelWithThink}`
+      ? `Router → PC Relay · ${modelWithThink}`
       : `PC Relay · ${modelWithThink}`;
   }
-  return params.autoRouted ? `Auto → ${modelWithThink}` : modelWithThink;
+  return params.autoRouted ? `Router → ${modelWithThink}` : modelWithThink;
+}
+
+// --- Same-Message Version Log Helpers ---
+
+/**
+ * Returns the normalized version array for any assistant message, remaining 100%
+ * backward-compatible with legacy single-body messages.
+ */
+export function getMessageVersions(msg: ChatMessage): ChatMessageVersion[] {
+  if (Array.isArray(msg.versions) && msg.versions.length > 0) {
+    return msg.versions;
+  }
+  return [
+    {
+      id: msg.versionId || `${msg.id}_v0`,
+      provider: msg.providerLabel || msg.sourceLabel || 'AI',
+      providerId: msg.providerId,
+      agentId: msg.agentId,
+      model: msg.modelUsed || msg.model || 'Model',
+      thinking: msg.resolvedThinking,
+      markdown: msg.text,
+      tokens: msg.tokens,
+      estimatedCostUsd: msg.estimatedCostUsd,
+      costTier: msg.costTier,
+      failoverTrail: msg.failoverTrail,
+      groundingSources: msg.groundingSources,
+      routingMode: msg.routingMode,
+      sourceLabel: msg.sourceLabel,
+      createdAt: msg.timestamp,
+    },
+  ];
+}
+
+export function getActiveVersionIndex(msg: ChatMessage): number {
+  const versions = getMessageVersions(msg);
+  if (typeof msg.activeVersionIndex === 'number') {
+    return Math.max(0, Math.min(versions.length - 1, Math.floor(msg.activeVersionIndex)));
+  }
+  return versions.length - 1;
+}
+
+export function getActiveMessageVersion(msg: ChatMessage): ChatMessageVersion {
+  const versions = getMessageVersions(msg);
+  return versions[getActiveVersionIndex(msg)] ?? versions[0];
+}
+
+/**
+ * Synchronizes top-level `ChatMessage` display fields with `versions[activeIndex]`
+ * so legacy consumers (exports, search, quote jump, filters) always see the active version.
+ */
+export function materializeMessageActiveVersion(
+  msg: ChatMessage,
+  versions: ChatMessageVersion[],
+  activeIndex: number
+): ChatMessage {
+  const clampedIdx = Math.max(0, Math.min(versions.length - 1, activeIndex));
+  const active = versions[clampedIdx];
+  if (!active) return msg;
+  return {
+    ...msg,
+    text: active.markdown,
+    versionId: active.id,
+    versions,
+    activeVersionIndex: clampedIdx,
+    versionUpdatedAt: Date.now(),
+    model: active.model,
+    modelUsed: active.model,
+    providerId: active.providerId ?? msg.providerId,
+    providerLabel: active.provider || msg.providerLabel,
+    agentId: active.agentId ?? msg.agentId,
+    resolvedThinking: active.thinking,
+    routingMode: active.routingMode,
+    sourceLabel: active.sourceLabel,
+    groundingSources:
+      active.groundingSources && active.groundingSources.length > 0
+        ? active.groundingSources
+        : undefined,
+    tokens: active.tokens,
+    estimatedCostUsd: active.estimatedCostUsd,
+    costTier: active.costTier,
+    failoverTrail:
+      active.failoverTrail && active.failoverTrail.length > 0 ? active.failoverTrail : undefined,
+  };
+}
+
+/**
+ * Formats a concise label for a version switcher pill, e.g. `Hydrogen (High)` or `Neon (High) · Relay`.
+ */
+export function formatVersionPillLabel(version: ChatMessageVersion): string {
+  const isRelay = version.providerId === 'pc_relay' || version.costTier === 'relay';
+  const shortModel = formatCompactModelName(
+    version.model,
+    isRelay ? normalizeNativeRelayModel(version.model) : undefined
+  );
+  const thinkLbl =
+    version.thinking && !/^managed by gemini$/i.test(version.thinking)
+      ? formatThinkingLabel(version.thinking)
+      : '';
+  const base = thinkLbl ? `${shortModel} (${thinkLbl})` : shortModel;
+  return isRelay ? `${base} · Relay` : base;
+}
+
+/**
+ * Finds the next enabled higher rung in the Quality-First Upgrade Ladder above the current
+ * active version of an assistant reply.
+ */
+export function findNextUpgradeLadderRung(
+  ladder: readonly UpgradeLadderRung[],
+  activeVersion: ChatMessageVersion,
+  options?: { relayEnabled?: boolean }
+): UpgradeLadderRung | null {
+  const enabledRungs = ladder.filter((r) => {
+    if (!r.enabled) return false;
+    if (r.targetType === 'relay' && options?.relayEnabled === false) return false;
+    return true;
+  });
+  if (enabledRungs.length === 0) return null;
+
+  const curIsRelay =
+    activeVersion.providerId === 'pc_relay' ||
+    activeVersion.agentId === 'relay:gemini_web' ||
+    activeVersion.costTier === 'relay';
+  const curModelLower = (activeVersion.model || '').toLowerCase();
+  const curThinkLower = (activeVersion.thinking || '').toLowerCase();
+  const curAgentId = activeVersion.agentId || '';
+
+  const matchesRung = (rung: UpgradeLadderRung): boolean => {
+    const rungThink = rung.thinking.toLowerCase();
+    if (rung.targetType === 'relay') {
+      if (!curIsRelay) return false;
+      const rungRelayModel = (rung.relayModel || 'neon').toLowerCase();
+      const modelMatch =
+        curModelLower.includes(rungRelayModel) ||
+        (rungRelayModel === 'gemini_auto' && curModelLower.includes('auto'));
+      return modelMatch && (!curThinkLower || curThinkLower === rungThink);
+    }
+    if (curIsRelay) return false;
+    const rungModelId = rung.agentId.split(':').slice(2).join(':').toLowerCase();
+    const modelMatch =
+      (curAgentId && curAgentId === rung.agentId) ||
+      (rungModelId && curModelLower === rungModelId) ||
+      (rungModelId && curModelLower.includes(rungModelId));
+    if (!modelMatch) return false;
+    if (!curThinkLower) return rungThink === 'low';
+    return curThinkLower === rungThink;
+  };
+
+  let matchedIdx = -1;
+  for (let i = 0; i < enabledRungs.length; i++) {
+    if (matchesRung(enabledRungs[i])) {
+      matchedIdx = i;
+    }
+  }
+
+  if (matchedIdx !== -1) {
+    return enabledRungs[matchedIdx + 1] ?? null;
+  }
+
+  // If the current reply came from a non-ladder model (e.g., 3.8 Flash / 2.5 Flash / external),
+  // step to rung #2 (e.g. Hydrogen · Medium) if rung #1 is baseline Low, or rung #1 if only 1 rung exists.
+  if (curModelLower.includes('carbon')) {
+    return null;
+  }
+  if (curModelLower.includes('neon') && curThinkLower === 'high') {
+    const carbonRung = enabledRungs.find(
+      (r) => r.relayModel === 'carbon' || r.agentId.toLowerCase().includes('carbon')
+    );
+    return carbonRung ?? null;
+  }
+  if (curModelLower.includes('hydrogen')) {
+    const order: ThinkingLevel[] = ['low', 'medium', 'high', 'xhigh'];
+    const curRank = order.indexOf((curThinkLower as ThinkingLevel) || 'low');
+    for (const rung of enabledRungs) {
+      if (rung.targetType === 'relay') return rung;
+      const rungRank = order.indexOf(rung.thinking);
+      if (rungRank > curRank) return rung;
+    }
+    return null;
+  }
+
+  return enabledRungs[Math.min(1, enabledRungs.length - 1)] ?? enabledRungs[0] ?? null;
+}
+
+export function formatUpgradeRungShortLabel(rung: UpgradeLadderRung): string {
+  const thinkLbl = formatThinkingLabel(rung.thinking);
+  if (rung.targetType === 'relay') {
+    const m = formatCompactModelName('', rung.relayModel || 'neon');
+    return `${m} (${thinkLbl})`;
+  }
+  const modelId = rung.agentId.split(':').slice(2).join(':');
+  const m = formatCompactModelName(modelId);
+  return `${m} (${thinkLbl})`;
 }

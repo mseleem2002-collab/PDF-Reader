@@ -1,6 +1,8 @@
 import type {
+  CooldownKind,
   LimitsSettings,
   LocalUsageRecord,
+  MessageTokenUsage,
   ProviderRateLimitSnapshot,
 } from '../types';
 import {
@@ -11,12 +13,96 @@ import {
 
 type UsageListener = (records: Record<string, LocalUsageRecord>) => void;
 
+export interface SessionUsageSummary {
+  totalCalls: number;
+  freeCalls: number;
+  relayCalls: number;
+  paidCalls: number;
+  inputTokens: number;
+  cachedTokens: number;
+  thinkingTokens: number;
+  outputTokens: number;
+  estimatedCostUsd: number;
+  startedAt: number;
+}
+
+type SessionListener = (summary: SessionUsageSummary) => void;
+
 const listeners = new Set<UsageListener>();
+const sessionListeners = new Set<SessionListener>();
 let memoryCache: Record<string, LocalUsageRecord> = {};
 let hydrated = false;
 
+let sessionSummary: SessionUsageSummary = {
+  totalCalls: 0,
+  freeCalls: 0,
+  relayCalls: 0,
+  paidCalls: 0,
+  inputTokens: 0,
+  cachedTokens: 0,
+  thinkingTokens: 0,
+  outputTokens: 0,
+  estimatedCostUsd: 0,
+  startedAt: Date.now(),
+};
+
 export function makeUsageKey(providerId: string, modelId: string): string {
   return `${providerId}::${modelId.trim().replace(/^models\//, '')}`;
+}
+
+/**
+ * Computes a tiny deterministic non-reversible fingerprint of an API key so we can
+ * automatically lift a 401/403 auth-error cooldown as soon as the user updates their key.
+ */
+export function fingerprintApiKey(apiKey: string | undefined | null): string {
+  const clean = (apiKey || '').trim();
+  if (!clean) return '';
+  let h = 2166136261;
+  for (let i = 0; i < clean.length; i++) {
+    h ^= clean.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return `${clean.length}_${(h >>> 0).toString(16)}`;
+}
+
+/**
+ * Computes epoch ms for the next midnight in `America/Los_Angeles` (Gemini API daily quota reset),
+ * UTC, or local time.
+ */
+export function getNextDailyResetTimestamp(
+  tz: LimitsSettings['dailyResetTimezone'] = 'America/Los_Angeles',
+  now = Date.now()
+): number {
+  try {
+    if (tz === 'UTC') {
+      const d = new Date(now);
+      return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() + 1, 0, 1, 0);
+    }
+    if (tz === 'local') {
+      const d = new Date(now);
+      return new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1, 0, 1, 0).getTime();
+    }
+    // America/Los_Angeles: find current PT wall-clock time and step to next PT midnight (+1 min buffer)
+    const fmt = new Intl.DateTimeFormat('en-US', {
+      timeZone: 'America/Los_Angeles',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hour12: false,
+    });
+    const parts = fmt.formatToParts(new Date(now));
+    const h = Number(parts.find((p) => p.type === 'hour')?.value ?? '0') % 24;
+    const m = Number(parts.find((p) => p.type === 'minute')?.value ?? '0');
+    const s = Number(parts.find((p) => p.type === 'second')?.value ?? '0');
+    const secsSinceMidnightPt = h * 3600 + m * 60 + s;
+    const secsUntilMidnightPt = Math.max(60, 86400 - secsSinceMidnightPt + 60);
+    return now + secsUntilMidnightPt * 1000;
+  } catch {
+    return now + 12 * 3_600_000;
+  }
 }
 
 export function getDayKeyForTimezone(
@@ -53,6 +139,64 @@ function notifyListeners(): void {
   for (const fn of listeners) {
     fn(snapshot);
   }
+}
+
+function notifySessionListeners(): void {
+  const snapshot = { ...sessionSummary };
+  for (const fn of sessionListeners) {
+    fn(snapshot);
+  }
+}
+
+export function recordSessionCall(params: {
+  costTier: 'free' | 'paid' | 'relay' | 'external';
+  tokens?: MessageTokenUsage;
+  estimatedCostUsd?: number | null;
+}): void {
+  sessionSummary = {
+    ...sessionSummary,
+    totalCalls: sessionSummary.totalCalls + 1,
+    freeCalls: sessionSummary.freeCalls + (params.costTier === 'free' ? 1 : 0),
+    relayCalls: sessionSummary.relayCalls + (params.costTier === 'relay' ? 1 : 0),
+    paidCalls: sessionSummary.paidCalls + (params.costTier === 'paid' ? 1 : 0),
+    inputTokens: sessionSummary.inputTokens + Math.max(0, Math.round(params.tokens?.input ?? 0)),
+    cachedTokens: sessionSummary.cachedTokens + Math.max(0, Math.round(params.tokens?.cached ?? 0)),
+    thinkingTokens:
+      sessionSummary.thinkingTokens + Math.max(0, Math.round(params.tokens?.thinking ?? 0)),
+    outputTokens: sessionSummary.outputTokens + Math.max(0, Math.round(params.tokens?.output ?? 0)),
+    estimatedCostUsd: Number(
+      (sessionSummary.estimatedCostUsd + Math.max(0, params.estimatedCostUsd ?? 0)).toFixed(6)
+    ),
+  };
+  notifySessionListeners();
+}
+
+export function getSessionUsageSummary(): SessionUsageSummary {
+  return { ...sessionSummary };
+}
+
+export function resetSessionUsageSummary(): void {
+  sessionSummary = {
+    totalCalls: 0,
+    freeCalls: 0,
+    relayCalls: 0,
+    paidCalls: 0,
+    inputTokens: 0,
+    cachedTokens: 0,
+    thinkingTokens: 0,
+    outputTokens: 0,
+    estimatedCostUsd: 0,
+    startedAt: Date.now(),
+  };
+  notifySessionListeners();
+}
+
+export function subscribeSessionUsage(listener: SessionListener): () => void {
+  sessionListeners.add(listener);
+  listener({ ...sessionSummary });
+  return () => {
+    sessionListeners.delete(listener);
+  };
 }
 
 export function subscribeUsageRecords(listener: UsageListener): () => void {
@@ -99,12 +243,10 @@ function parseResetHeaderMs(headers: Headers, names: string[], now: number): num
     const val = headers.get(name);
     if (!val || !val.trim()) continue;
     const raw = val.trim();
-    // ISO timestamp
     if (raw.includes('T') || raw.includes('-')) {
       const ms = Date.parse(raw);
       if (Number.isFinite(ms)) return ms;
     }
-    // Duration strings like "12s", "1m30s", "450ms"
     if (/[a-z]/i.test(raw)) {
       let totalMs = 0;
       const msMatch = /(\d+(?:\.\d+)?)ms/i.exec(raw);
@@ -119,7 +261,6 @@ function parseResetHeaderMs(headers: Headers, names: string[], now: number): num
     }
     const num = Number(raw);
     if (Number.isFinite(num)) {
-      // Epoch seconds vs relative seconds
       return num > 1_000_000_000 ? num * 1000 : now + num * 1000;
     }
   }
@@ -191,16 +332,55 @@ export function extractRateLimitHeaders(
   };
 }
 
+/**
+ * Detects whether a 429 error represents daily quota exhaustion (RPD) rather than
+ * short-term RPM/TPM throttling.
+ */
+export function isDailyQuotaExhaustionError(
+  errorMessage?: string,
+  limitSource?: string | null,
+  retryAfterSec?: number
+): boolean {
+  if (retryAfterSec && retryAfterSec > 300) return true;
+  const combined = `${errorMessage || ''} ${limitSource || ''}`.toLowerCase();
+  if (!combined.trim()) return false;
+  return (
+    /per[_\s-]?day|daily|requestsperday|rpd|day[_\s-]?limit|quota.*day|daily.*quota|free_tier_requests|limit:\s*0/i.test(
+      combined
+    ) && !/per[_\s-]?minute|rpm|tpm/i.test(combined)
+  );
+}
+
+/**
+ * Detects whether a Gemini Free API error specifically rejected Google Search grounding.
+ */
+export function isFreeTierGroundingError(errorMessage?: string): boolean {
+  const lower = (errorMessage || '').toLowerCase();
+  return (
+    (lower.includes('google_search') || lower.includes('grounding') || lower.includes('search')) &&
+    (lower.includes('free') ||
+      lower.includes('billing') ||
+      lower.includes('not supported') ||
+      lower.includes('permission') ||
+      lower.includes('quota') ||
+      lower.includes('tool'))
+  );
+}
+
 export async function recordApiCallOutcome(params: {
   providerId: string;
   modelId: string;
+  apiKey?: string;
   timezone: LimitsSettings['dailyResetTimezone'];
   headers?: Headers;
   inputTokens?: number;
+  cachedTokens?: number;
+  thinkingTokens?: number;
   outputTokens?: number;
   errorStatus?: number;
   errorMessage?: string;
   limitSource?: string | null;
+  freeTierGroundingRejected?: boolean;
 }): Promise<LocalUsageRecord> {
   const now = Date.now();
   const key = makeUsageKey(params.providerId, params.modelId);
@@ -228,12 +408,40 @@ export async function recordApiCallOutcome(params: {
       : prev?.liveLimits;
 
   let cooldownUntil = prev?.cooldownUntil ?? 0;
-  if (params.errorStatus === 429 || params.errorStatus === 503 || params.errorStatus === 529) {
+  let cooldownKind: CooldownKind | null = prev?.cooldownKind ?? null;
+  let authErrorKeyHash: string | null = prev?.authErrorKeyHash ?? null;
+  let freeTierGroundingRejected = Boolean(prev?.freeTierGroundingRejected);
+
+  if (params.freeTierGroundingRejected) {
+    freeTierGroundingRejected = true;
+  }
+
+  if (params.errorStatus === 401 || params.errorStatus === 403) {
+    cooldownKind = 'auth';
+    authErrorKeyHash = fingerprintApiKey(params.apiKey);
+    cooldownUntil = now + 365 * 24 * 3_600_000;
+  } else if (params.errorStatus === 429) {
     const retrySec = parsedHeaders?.retryAfterSec;
-    const defaultSec = params.errorStatus === 429 ? 30 : 20;
-    cooldownUntil = Math.max(cooldownUntil, now + (retrySec && retrySec > 0 ? retrySec : defaultSec) * 1000);
+    if (isDailyQuotaExhaustionError(params.errorMessage, params.limitSource, retrySec)) {
+      cooldownKind = 'rpd_daily';
+      cooldownUntil = Math.max(
+        cooldownUntil,
+        getNextDailyResetTimestamp(params.timezone === 'UTC' ? 'UTC' : 'America/Los_Angeles', now)
+      );
+    } else {
+      cooldownKind = 'rpm_tpm';
+      const waitSec = retrySec && retrySec > 0 ? Math.min(300, retrySec) : 60;
+      cooldownUntil = Math.max(cooldownUntil, now + waitSec * 1000);
+    }
+  } else if (params.errorStatus === 503 || params.errorStatus === 529) {
+    cooldownKind = 'overload';
+    const retrySec = parsedHeaders?.retryAfterSec;
+    const waitSec = retrySec && retrySec > 0 ? Math.min(180, retrySec) : 30;
+    cooldownUntil = Math.max(cooldownUntil, now + waitSec * 1000);
   } else if (!params.errorStatus) {
     cooldownUntil = 0;
+    cooldownKind = null;
+    authErrorKeyHash = null;
   }
 
   const next: LocalUsageRecord = {
@@ -242,10 +450,21 @@ export async function recordApiCallOutcome(params: {
     modelId: params.modelId.trim().replace(/^models\//, ''),
     dayKey,
     dailyRequests: (sameDay ? prev.dailyRequests : 0) + 1,
-    dailyInputTokens: (sameDay ? prev.dailyInputTokens : 0) + Math.max(0, Math.round(params.inputTokens ?? 0)),
-    dailyOutputTokens: (sameDay ? prev.dailyOutputTokens : 0) + Math.max(0, Math.round(params.outputTokens ?? 0)),
+    dailyInputTokens:
+      (sameDay ? prev.dailyInputTokens : 0) + Math.max(0, Math.round(params.inputTokens ?? 0)),
+    dailyCachedTokens:
+      (sameDay ? (prev.dailyCachedTokens ?? 0) : 0) +
+      Math.max(0, Math.round(params.cachedTokens ?? 0)),
+    dailyThinkingTokens:
+      (sameDay ? (prev.dailyThinkingTokens ?? 0) : 0) +
+      Math.max(0, Math.round(params.thinkingTokens ?? 0)),
+    dailyOutputTokens:
+      (sameDay ? prev.dailyOutputTokens : 0) + Math.max(0, Math.round(params.outputTokens ?? 0)),
     minuteTimestamps: recentMinute,
     cooldownUntil,
+    cooldownKind,
+    authErrorKeyHash,
+    freeTierGroundingRejected,
     lastErrorStatus: params.errorStatus,
     lastErrorMessage: params.errorMessage,
     liveLimits: mergedLive,
@@ -256,6 +475,107 @@ export async function recordApiCallOutcome(params: {
   notifyListeners();
   await saveUsageRecord(next);
   return next;
+}
+
+/**
+ * Checks whether a `(providerId, modelId)` is currently blocked by an active RPM/TPM,
+ * daily RPD, or 401/403 auth-error cooldown. Automatically clears auth cooldowns if the
+ * API key has changed.
+ */
+export function getActiveModelCooldown(
+  providerId: string,
+  modelId: string,
+  currentApiKey?: string,
+  now = Date.now()
+): { active: boolean; kind?: CooldownKind; remainingSec: number; reason: string } {
+  const rec = memoryCache[makeUsageKey(providerId, modelId)];
+  if (!rec) return { active: false, remainingSec: 0, reason: '' };
+
+  if (rec.cooldownKind === 'auth') {
+    const curHash = fingerprintApiKey(currentApiKey);
+    if (rec.authErrorKeyHash && curHash && rec.authErrorKeyHash !== curHash) {
+      return { active: false, remainingSec: 0, reason: '' };
+    }
+    return {
+      active: true,
+      kind: 'auth',
+      remainingSec: 86400,
+      reason: `auth ${rec.lastErrorStatus || 401}`,
+    };
+  }
+
+  const remainingMs = (rec.cooldownUntil || 0) - now;
+  if (remainingMs > 0) {
+    const remainingSec = Math.ceil(remainingMs / 1000);
+    if (rec.cooldownKind === 'rpd_daily') {
+      return {
+        active: true,
+        kind: 'rpd_daily',
+        remainingSec,
+        reason: 'daily quota cooldown',
+      };
+    }
+    return {
+      active: true,
+      kind: rec.cooldownKind ?? 'rpm_tpm',
+      remainingSec,
+      reason: `cooldown ${remainingSec}s`,
+    };
+  }
+
+  return { active: false, remainingSec: 0, reason: '' };
+}
+
+/**
+ * Returns true if any Gemini Free API model recorded a free-tier grounding rejection.
+ */
+export function isFreeTierGroundingRejected(providerId: string): boolean {
+  for (const rec of Object.values(memoryCache)) {
+    if (rec.providerId === providerId && rec.freeTierGroundingRejected) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Clears all active per-model cooldowns, auth-error locks, and free-tier grounding flags
+ * while preserving historical daily request & token counts.
+ */
+export async function resetAllCooldowns(): Promise<number> {
+  let cleared = 0;
+  const updated: Record<string, LocalUsageRecord> = {};
+  const toPersist: LocalUsageRecord[] = [];
+
+  for (const [key, rec] of Object.entries(memoryCache)) {
+    const hadCooldown =
+      (rec.cooldownUntil || 0) > Date.now() ||
+      Boolean(rec.cooldownKind) ||
+      Boolean(rec.authErrorKeyHash) ||
+      Boolean(rec.freeTierGroundingRejected);
+    if (hadCooldown) {
+      cleared++;
+      const clean: LocalUsageRecord = {
+        ...rec,
+        cooldownUntil: 0,
+        cooldownKind: null,
+        authErrorKeyHash: null,
+        freeTierGroundingRejected: false,
+        updatedAt: Date.now(),
+      };
+      updated[key] = clean;
+      toPersist.push(clean);
+    } else {
+      updated[key] = rec;
+    }
+  }
+
+  memoryCache = updated;
+  notifyListeners();
+  for (const rec of toPersist) {
+    await saveUsageRecord(rec);
+  }
+  return cleared;
 }
 
 /**
@@ -347,9 +667,27 @@ export function evaluateAgentHealth(
     return { status: 'green', cooldownSeconds: 0, source: 'local', summaryText: 'Ready' };
   }
 
+  if (rec.cooldownKind === 'auth') {
+    return {
+      status: 'red',
+      cooldownSeconds: 86400,
+      source: 'live',
+      summaryText: `Auth error (${rec.lastErrorStatus || 401})`,
+    };
+  }
+
   const cooldownMs = Math.max(0, (rec.cooldownUntil || 0) - now);
   if (cooldownMs > 0) {
     const secs = Math.ceil(cooldownMs / 1000);
+    if (rec.cooldownKind === 'rpd_daily') {
+      const hrs = Math.max(1, Math.ceil(secs / 3600));
+      return {
+        status: 'red',
+        cooldownSeconds: secs,
+        source: rec.liveLimits ? 'live' : 'local',
+        summaryText: `Daily quota (${hrs}h reset)`,
+      };
+    }
     return {
       status: 'red',
       cooldownSeconds: secs,
@@ -358,7 +696,6 @@ export function evaluateAgentHealth(
     };
   }
 
-  // Provider-reported live remaining requests
   if (
     rec.liveLimits &&
     typeof rec.liveLimits.limitRequests === 'number' &&
@@ -375,7 +712,6 @@ export function evaluateAgentHealth(
     };
   }
 
-  // Local est. against user-editable reference caps
   const dayKey = getDayKeyForTimezone(limits.dailyResetTimezone, now);
   const dailyReqs = rec.dayKey === dayKey ? rec.dailyRequests : 0;
   const rpm = rec.minuteTimestamps.filter((t) => now - t < 60_000).length;

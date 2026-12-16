@@ -7,6 +7,7 @@ import {
   Cloud,
   Cpu,
   Download,
+  HardDrive,
   ExternalLink,
   Layers,
   MessageSquare,
@@ -79,9 +80,12 @@ import type {
   TemperatureMode,
   ThinkingLevel,
   UnifiedAgentOption,
+  BridgeJobRetentionHours,
 } from '../types';
 import { CloudSyncPanel, type CloudSyncPanelProps } from './CloudSyncModal';
 import { LimitsDashboard } from './LimitsDashboard';
+import { RouterAndLadderEditor } from './RouterAndLadderEditor';
+import { StorageDashboard } from './StorageDashboard';
 import { ModesManagerPanel, type ModesManagerPanelProps } from './ModesManager';
 import { PresetManagerPanel, type PresetManagerPanelProps } from './PresetManager';
 import { FallbackChainEditor, ProvidersManager } from './ProvidersManager';
@@ -97,9 +101,11 @@ export type PreferencesSectionId =
   | 'chat_display'
   | 'pdf_layout'
   | 'ocr'
-  | 'account_backup';
+  | 'account_backup'
+  | 'storage';
 
 export interface PreferencesHubProps {
+  onStorageCleanupComplete?: () => Promise<void> | void;
   initialSection?: PreferencesSectionId;
   settings: AppSettings;
   cloudSync: Omit<CloudSyncPanelProps, 'idPrefix'>;
@@ -131,6 +137,12 @@ interface SectionMeta {
 }
 
 const SECTIONS: SectionMeta[] = [
+  {
+    id: 'storage',
+    label: 'Storage & Cleanup',
+    keywords: 'storage cleanup images versions relay jobs prune quota disk cache',
+    icon: <HardDrive className="h-3.5 w-3.5" />,
+  },
   {
     id: 'apis',
     label: 'APIs, Pipeline & Prompts',
@@ -201,6 +213,7 @@ const SECTIONS: SectionMeta[] = [
 
 export const PreferencesHub: React.FC<PreferencesHubProps> = ({
   initialSection = 'apis',
+  onStorageCleanupComplete,
   settings,
   cloudSync,
   modesManager,
@@ -923,12 +936,17 @@ export const PreferencesHub: React.FC<PreferencesHubProps> = ({
                     </div>
                   </div>
                 )}
+                <RouterAndLadderEditor
+                  router={prefs.smartRouter}
+                  agentOptions={agentOptions}
+                  onChange={(smartRouter) => updatePrefs({ smartRouter })}
+                />
                 {/* Smart Auto Router — Direct APIs Tier Mapping */}
                 <div className="space-y-2.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)] p-3">
                   <div className="flex items-center justify-between gap-2">
                     <div>
                       <p className="text-xs font-semibold text-[var(--text-primary)]">
-                        Smart Auto Router (Direct APIs)
+                        AI Triage Tier Mapping (Direct APIs)
                       </p>
                       <p className="text-[11px] text-[var(--text-muted)]">
                         When chat Thinking is set to <strong>Auto (Smart)</strong>, MarginMD classifies
@@ -1034,6 +1052,20 @@ export const PreferencesHub: React.FC<PreferencesHubProps> = ({
                   </div>
                 </div>
               </div>
+            </div>
+          )}
+
+          {effectiveSection === 'storage' && (
+            <div className="space-y-4">
+              {renderSectionHeader(
+                'Storage & Cleanup',
+                'Live storage estimate, breakdown, and one-click cleanup.'
+              )}
+              <StorageDashboard
+                pcRelay={prefs.pcRelay}
+                onChangeRetention={(h) => updatePrefs({ pcRelay: { ...prefs.pcRelay, pruneRetentionHours: h } })}
+                onStorageCleanupComplete={onStorageCleanupComplete}
+              />
             </div>
           )}
 
@@ -1501,15 +1533,17 @@ export const PreferencesHub: React.FC<PreferencesHubProps> = ({
                       updatePrefs({
                         pcRelay: {
                           ...prefs.pcRelay,
-                          pruneRetentionHours: Number(e.target.value) as 24 | 48 | 168,
+                          pruneRetentionHours: Number(e.target.value) as BridgeJobRetentionHours,
                         },
                       })
                     }
                     className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-subtle)] px-2.5 py-1.5 text-xs text-[var(--text-primary)]"
                   >
                     <option value={24}>After 24 hours</option>
-                    <option value={48}>After 48 hours (default)</option>
-                    <option value={168}>After 7 days</option>
+                    <option value={48}>After 48 hours</option>
+                    <option value={168}>After 7 days (default)</option>
+                    <option value={336}>After 14 days</option>
+                    <option value={720}>After 30 days</option>
                   </select>
                 </label>
               </div>

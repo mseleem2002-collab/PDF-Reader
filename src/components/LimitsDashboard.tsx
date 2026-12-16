@@ -4,6 +4,10 @@ import {
   evaluateAgentHealth,
   fetchOpenRouterKeyInfo,
   getDayKeyForTimezone,
+  getSessionUsageSummary,
+  resetAllCooldowns,
+  resetSessionUsageSummary,
+  subscribeSessionUsage,
   makeUsageKey,
   resetAllLocalUsageCounters,
   subscribeUsageRecords,
@@ -29,6 +33,9 @@ export const LimitsDashboard: React.FC<LimitsDashboardProps> = ({
   const [nowTick, setNowTick] = useState(() => Date.now());
   const [orRefreshing, setOrRefreshing] = useState<Record<string, boolean>>({});
   const [orError, setOrError] = useState<string | null>(null);
+  const [session, setSession] = useState(getSessionUsageSummary);
+
+  useEffect(() => subscribeSessionUsage(setSession), []);
 
   useEffect(() => {
     const unsub = subscribeUsageRecords(setUsageRecords);
@@ -112,7 +119,32 @@ export const LimitsDashboard: React.FC<LimitsDashboardProps> = ({
             <RotateCcw className="h-3 w-3" />
             Reset local counters
           </button>
+          <button
+            type="button"
+            onClick={() => void resetAllCooldowns()}
+            className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-subtle)] px-2.5 py-1 text-[11px] font-medium text-[var(--text-secondary)] hover:border-[var(--accent)]"
+          >
+            <RotateCcw className="h-3 w-3" />
+            Reset Cooldowns
+          </button>
         </div>
+      </div>
+
+      <div data-session-summary="true" className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)] p-3 text-[11px] text-[var(--text-secondary)]">
+        <div className="flex items-center justify-between">
+          <p className="text-xs font-semibold text-[var(--text-primary)]">Session summary</p>
+          <button type="button" onClick={resetSessionUsageSummary} className="text-[11px] text-[var(--accent)] hover:underline">
+            Reset session
+          </button>
+        </div>
+        <p>
+          {session.totalCalls} calls ({session.freeCalls} free · {session.relayCalls} relay · {session.paidCalls} paid)
+        </p>
+        <p className="font-mono-code">
+          {session.inputTokens.toLocaleString()} in · {session.cachedTokens.toLocaleString()} cached ·{' '}
+          {session.thinkingTokens.toLocaleString()} think · {session.outputTokens.toLocaleString()} out · est. $
+          {session.estimatedCostUsd.toFixed(4)}
+        </p>
       </div>
 
       {/* OpenRouter Live Credit Readouts */}

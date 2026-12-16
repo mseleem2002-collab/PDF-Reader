@@ -1,6 +1,7 @@
 import type { RealtimeChannel } from '@supabase/supabase-js';
 import type {
   BridgeJobRecord,
+  BridgeJobRetentionHours,
   PcRelaySettings,
   RelayModelChoice,
   RelayPartitionMode,
@@ -168,27 +169,116 @@ export async function broadcastRelayPartitionConfig(params: {
 }
 
 /**
- * Prunes completed/failed/cancelled `bridge_jobs` older than `retentionHours`
+ * Prunes completed/failed/cancelled `bridge_jobs` older than `retentionHours` (default 7 days / 168h)
  * so the table stays tiny on Supabase Free tier.
  */
 export async function pruneOldBridgeJobs(
   pairingToken: string,
-  retentionHours: 24 | 48 | 168
-): Promise<void> {
+  retentionHours: BridgeJobRetentionHours = 168
+): Promise<number> {
   const supabase = getSupabaseClient();
-  if (!supabase || !pairingToken.trim()) return;
+  if (!supabase || !pairingToken.trim()) return 0;
   try {
     const tokenHash = await hashPairingToken(pairingToken);
     const cutoffIso = new Date(Date.now() - retentionHours * 3_600_000).toISOString();
-    await supabase
+    const { data } = await supabase
       .from('bridge_jobs')
       .delete()
       .eq('pairing_token_hash', tokenHash)
       .in('status', ['completed', 'failed', 'cancelled'])
-      .lt('updated_at', cutoffIso);
+      .lt('updated_at', cutoffIso)
+      .select('id');
+    return Array.isArray(data) ? data.length : 0;
   } catch {
-    // Ignore silently if table not migrated or offline
+    return 0;
   }
+}
+
+/**
+ * Queries `bridge_jobs` row counts and estimated text size for the Settings → Storage Dashboard.
+ */
+export async function getBridgeJobsStorageStats(pairingToken: string): Promise<{
+  totalRows: number;
+  completedRows: number;
+  estimatedBytes: number;
+  available: boolean;
+}> {
+  const supabase = getSupabaseClient();
+  if (!supabase || !pairingToken.trim()) {
+    return { totalRows: 0, completedRows: 0, estimatedBytes: 0, available: false };
+  }
+  try {
+    const tokenHash = await hashPairingToken(pairingToken);
+    const { data, error } = await supabase
+      .from('bridge_jobs')
+      .select('id, status, prompt, response_markdown')
+      .eq('pairing_token_hash', tokenHash)
+      .limit(500);
+    if (error || !Array.isArray(data)) {
+      return { totalRows: 0, completedRows: 0, estimatedBytes: 0, available: false };
+    }
+    let completedRows = 0;
+    let estimatedBytes = 0;
+    for (const row of data as Array<{
+      status?: string;
+      prompt?: string | null;
+      response_markdown?: string | null;
+    }>) {
+      if (row.status === 'completed' || row.status === 'failed' || row.status === 'cancelled') {
+        completedRows++;
+      }
+      estimatedBytes += ((row.prompt?.length ?? 0) + (row.response_markdown?.length ?? 0)) * 2 + 256;
+    }
+    return {
+      totalRows: data.length,
+      completedRows,
+      estimatedBytes,
+      available: true,
+    };
+  } catch {
+    return { totalRows: 0, completedRows: 0, estimatedBytes: 0, available: false };
+  }
+}
+
+/**
+ * Deletes all completed/failed/cancelled `bridge_jobs` rows for the current pairing token.
+ */
+export async function clearCompletedBridgeJobs(pairingToken: string): Promise<number> {
+  const supabase = getSupabaseClient();
+  if (!supabase || !pairingToken.trim()) return 0;
+  try {
+    const tokenHash = await hashPairingToken(pairingToken);
+    const { data } = await supabase
+      .from('bridge_jobs')
+      .delete()
+      .eq('pairing_token_hash', tokenHash)
+      .in('status', ['completed', 'failed', 'cancelled'])
+      .select('id');
+    return Array.isArray(data) ? data.length : 0;
+  } catch {
+    return 0;
+  }
+}
+
+/**
+ * Builds a tiny archival summary stored back into completed/failed `bridge_jobs.prompt`
+ * so multi-page surrounding PDF context is never left sitting in Supabase permanently.
+ */
+export function buildCompactBridgePromptSummary(params: {
+  pageNumber: number;
+  selectedText?: string;
+  userText?: string;
+  presets?: readonly string[];
+}): string {
+  const parts: string[] = [`[p.${params.pageNumber}]`];
+  const highlight = (params.selectedText || '').replace(/\s+/g, ' ').trim();
+  if (highlight) parts.push(`Excerpt: "${highlight.slice(0, 220)}"`);
+  if (params.presets && params.presets.length > 0) {
+    parts.push(`Presets: ${params.presets.join(', ')}`);
+  }
+  const prompt = (params.userText || '').replace(/\s+/g, ' ').trim();
+  if (prompt) parts.push(`Prompt: ${prompt.slice(0, 220)}`);
+  return parts.join(' | ').slice(0, 560);
 }
 
 let relaySequentialChain: Promise<unknown> = Promise.resolve();
@@ -204,6 +294,8 @@ export async function executePcRelayJob(params: {
   relaySettings: PcRelaySettings;
   presenceStatus: RelayPresenceStatus;
   prompt: string;
+  /** Compact highlight+page+prompt summary written back to `bridge_jobs.prompt` after completion to prevent context bloat */
+  compactPromptSummary?: string;
   requestedModel?: RelayModelChoice;
   requestedThinking?: ThinkingSelection | null;
   routingMode?: string;
@@ -215,6 +307,7 @@ export async function executePcRelayJob(params: {
     relaySettings,
     presenceStatus,
     prompt,
+    compactPromptSummary,
     requestedModel = relaySettings.defaultModelChoice,
     requestedThinking = relaySettings.defaultThinkingChoice,
     routingMode = 'manual',
@@ -223,8 +316,11 @@ export async function executePcRelayJob(params: {
     onJobId,
   } = params;
 
+  // Guard: never send `xhigh` to PC Relay (clamp xhigh -> high; null when Gemini Auto manages thinking)
+  const sanitizedRelayThinking =
+    requestedThinking === 'xhigh' ? 'high' : (requestedThinking ?? null);
   const effectiveRequestedThinking =
-    requestedModel === 'gemini_auto' ? null : (requestedThinking ?? null);
+    requestedModel === 'gemini_auto' ? null : sanitizedRelayThinking;
 
   if (!relaySettings.enabled) {
     throw new AiPipelineError('PC Remote Relay is turned OFF in Settings.', 'relay_offline');
@@ -358,6 +454,16 @@ export async function executePcRelayJob(params: {
           fn();
         };
 
+        const scrubCompletedJobPrompt = () => {
+          if (!jobId) return;
+          const compact = (compactPromptSummary || prompt.slice(0, 420)).trim();
+          if (!compact || prompt.length <= compact.length + 120) return;
+          void supabase
+            .from('bridge_jobs')
+            .update({ prompt: compact })
+            .eq('id', jobId);
+        };
+
         const handleRowUpdate = (updated: BridgeJobRecord) => {
           if (updated.status === 'queued') {
             onStatusNotice?.('PC Relay: Queued → Waiting for PC…');
@@ -368,6 +474,7 @@ export async function executePcRelayJob(params: {
             return;
           }
           if (updated.status === 'completed') {
+            scrubCompletedJobPrompt();
             const md = (updated.response_markdown || '').trim();
             if (!md) {
               finish(() =>
@@ -387,6 +494,7 @@ export async function executePcRelayJob(params: {
             return;
           }
           if (updated.status === 'failed') {
+            scrubCompletedJobPrompt();
             const rawCode = (updated.error_code || '').trim().toUpperCase();
             const detail =
               updated.error_detail?.trim() ||
@@ -416,6 +524,7 @@ export async function executePcRelayJob(params: {
             return;
           }
           if (updated.status === 'cancelled') {
+            scrubCompletedJobPrompt();
             finish(() => reject(new AiPipelineError('PC Relay job cancelled.', 'aborted')));
           }
         };

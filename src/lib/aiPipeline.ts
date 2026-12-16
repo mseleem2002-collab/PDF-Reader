@@ -1,28 +1,52 @@
 import type {
   AppSettings,
   ChatMessage,
+  FailoverChainEntry,
+  FailoverTrailStep,
   FallbackTrigger,
   GeminiModelInfo,
   GroundingSource,
   HighlightThread,
+  MessageTokenUsage,
+  NativeRelayModel,
   PipelineSettings,
   ProviderConfig,
   RelayModelChoice,
+  RelayPresenceStatus,
   ResolvedStudyContext,
+  SmartRouterTier,
   ThinkingLevel,
   ThinkingSelection,
 } from '../types';
 import { BRIEF_MODE_DIRECTIVE } from './modes';
-import { formatUserTurnForApi } from './presets';
+import {
+  clampThinkingForCapability,
+  estimateMessageCostUsd,
+  formatCompactModelName,
+  getModelCapabilities,
+  isFreeTierProvider,
+} from './modelCapabilities';
+import {
+  formatUserTurnForApi,
+  getPresetById,
+  MAX_PRESETS_PER_MESSAGE,
+  sortPresetsChronologically,
+} from './presets';
 import {
   inferModelCapabilities,
+  makeApiAgentId,
   parseAgentId,
   PC_RELAY_AGENT_ID,
   PROVIDER_CATALOG,
   sanitizeApiKey,
 } from './settings';
-import { clampThinkingLevelForDirectModel } from './smartRouter';
-import { recordApiCallOutcome } from './usageLimits';
+import {
+  getActiveModelCooldown,
+  isFreeTierGroundingError,
+  isFreeTierGroundingRejected,
+  recordApiCallOutcome,
+  recordSessionCall,
+} from './usageLimits';
 
 export const CORE_FORMATTING_RULES =
   'Formatting rules: Never wrap gene names, proteins, Greek letters, ions, or clinical arrows in $ LaTeX syntax (no $APC$, no $\\beta$, no $\\rightarrow$). Use plain Unicode symbols (α, β, γ, δ, ε, κ, λ, μ, Δ, →, ←, ↔, ↑, ↓, ≥, ≤, ±, ×, ≈, Na⁺, K⁺, Ca²⁺, H⁺, HCO₃⁻) and standard Markdown italics (*APC*, *KRAS*, *TP53*). Reserve $$...$$ strictly for genuine multi-term mathematical equations. When using Markdown tables, keep every cell concise and scannable with short column headers and avoid raw HTML tags such as <br> where clean Markdown punctuation or bulleted sections work.';
@@ -366,13 +390,45 @@ export async function testProviderConnection(
 }
 
 /**
- * Builds the static system instructions block FIRST (Mode rules + formatting rules + global addendum
- * + Brief directive if active) to maximize implicit prompt-prefix caching across turns.
+ * Builds deterministic static preset rules for placement at the TOP of the system prompt
+ * right beneath Study Lens + formatting rules (maximizing implicit prompt-prefix caching).
+ */
+export function buildStaticPresetRulesBlock(
+  presetIds?: readonly string[],
+  hasQuotedText = false
+): string {
+  if (!presetIds || presetIds.length === 0) return '';
+  const orderedIds = sortPresetsChronologically(presetIds).slice(0, MAX_PRESETS_PER_MESSAGE);
+  const presets = orderedIds
+    .map((id) => getPresetById(id))
+    .filter((p): p is NonNullable<ReturnType<typeof getPresetById>> => Boolean(p));
+  if (presets.length === 0) return '';
+
+  if (presets.length === 1) {
+    const p = presets[0];
+    const instr = hasQuotedText ? p.quoteInstruction : p.highlightInstruction;
+    return `### Active Preset Rule (${p.label})\n${instr}`;
+  }
+
+  const lines = presets.map((p, idx) => {
+    const instr = hasQuotedText ? p.quoteInstruction : p.highlightInstruction;
+    return `${idx + 1}. ### ${p.heading}\n   ${instr}`;
+  });
+  return `### Active Preset Rules (${presets.length} angles — answer in this EXACT order under matching ### Headings with full teaching depth and zero repetition)\n${lines.join('\n')}`;
+}
+
+/**
+ * Cache-friendly prompt ordering:
+ * Places static Study Lens + formatting rules + global addendum + Brief directive + preset rules
+ * byte-for-byte identically at the TOP of the system prompt, keeping all dynamic PDF context
+ * and highlights at the bottom in conversation turns.
  */
 export function buildStaticSystemInstruction(params: {
   modePrompt: string;
   pipeline: PipelineSettings;
   briefMode?: boolean;
+  presets?: readonly string[];
+  hasQuotedText?: boolean;
 }): string {
   const sections: string[] = [params.modePrompt.trim(), CORE_FORMATTING_RULES];
   if (params.pipeline.globalSystemAddendum.trim()) {
@@ -380,6 +436,10 @@ export function buildStaticSystemInstruction(params: {
   }
   if (params.briefMode) {
     sections.push(params.pipeline.briefInstruction.trim() || BRIEF_MODE_DIRECTIVE);
+  }
+  const presetRules = buildStaticPresetRulesBlock(params.presets, Boolean(params.hasQuotedText));
+  if (presetRules) {
+    sections.push(presetRules);
   }
   return sections.filter(Boolean).join('\n\n');
 }
@@ -391,7 +451,8 @@ export function buildStaticSystemInstruction(params: {
 export function buildDynamicContextBlock(
   thread: HighlightThread,
   studyContext: ResolvedStudyContext,
-  sideQuestionContext?: { quotedText: string; parentReplyExcerpt: string }
+  sideQuestionContext?: { quotedText: string; parentReplyExcerpt: string },
+  resolvedCropDataUrl?: string | null
 ): { text: string; images: Array<{ label: string; dataUrl: string }> } {
   const sections: string[] = [];
   const images: Array<{ label: string; dataUrl: string }> = [];
@@ -459,10 +520,11 @@ export function buildDynamicContextBlock(
       dataUrl: studyContext.fullPageFallbackDataUrl,
     });
   }
-  if (thread.cropDataUrl) {
+  const effectiveCropDataUrl = resolvedCropDataUrl ?? thread.cropDataUrl;
+  if (effectiveCropDataUrl && effectiveCropDataUrl.startsWith('data:')) {
     images.push({
       label: 'Image — Specific highlighted/boxed area the user is asking about:',
-      dataUrl: thread.cropDataUrl,
+      dataUrl: effectiveCropDataUrl,
     });
   }
 
@@ -497,24 +559,28 @@ function resolveReasoningLevel(
 function buildGeminiThinkingConfig(
   modelId: string,
   reasoningLevel: 'auto' | ThinkingLevel
-): Record<string, unknown> | undefined {
-  if (reasoningLevel === 'auto') return undefined;
-  const clamped = clampThinkingLevelForDirectModel(modelId, reasoningLevel);
-  const lower = modelId.toLowerCase();
-  // Gemini 3 and Gemini 4 (including Hydrogen/Neon/Carbon) use thinkingLevel — NEVER send thinkingBudget to Gemini 4, and NEVER send minimal to gemini-4-hydrogen!
-  if (/gemini-?[34]|hydrogen|neon|carbon/i.test(lower)) {
+): { config: Record<string, unknown> | undefined; clampedLevel: ThinkingLevel | undefined } {
+  if (reasoningLevel === 'auto') return { config: undefined, clampedLevel: undefined };
+  const spec = getModelCapabilities('gemini', modelId);
+  const clamped = clampThinkingForCapability('gemini', modelId, reasoningLevel);
+  if (!clamped || spec.thinkingParamType === 'none') {
+    return { config: undefined, clampedLevel: undefined };
+  }
+
+  if (spec.thinkingParamType === 'gemini_thinking_level') {
     const levelMap: Record<ThinkingLevel, string> = {
       low: 'LOW',
       medium: 'MEDIUM',
       high: 'HIGH',
-      xhigh: lower.includes('hydrogen') || lower.includes('neon') ? 'XHIGH' : 'HIGH',
+      xhigh: spec.supportedThinkingLevels.includes('xhigh') ? 'XHIGH' : 'HIGH',
     };
     return {
-      thinkingLevel: levelMap[clamped],
+      config: { thinkingLevel: levelMap[clamped] },
+      clampedLevel: clamped,
     };
   }
-  // Gemini 2.5 thinking models accept thinkingBudget
-  if (/gemini-?2\.5/i.test(lower)) {
+
+  if (spec.thinkingParamType === 'gemini_thinking_budget') {
     const budgetMap: Record<ThinkingLevel, number> = {
       low: 1024,
       medium: 4096,
@@ -522,10 +588,12 @@ function buildGeminiThinkingConfig(
       xhigh: 16384,
     };
     return {
-      thinkingBudget: budgetMap[clamped],
+      config: { thinkingBudget: budgetMap[clamped] },
+      clampedLevel: clamped,
     };
   }
-  return undefined;
+
+  return { config: undefined, clampedLevel: undefined };
 }
 
 interface UnifiedConversationTurn {
@@ -544,21 +612,43 @@ function assembleConversationTurns(params: {
   briefMode?: boolean;
   briefInstruction?: string;
   sideQuestionContext?: { quotedText: string; parentReplyExcerpt: string };
+  resolvedCropDataUrl?: string | null;
+  presetsInSystemPrompt?: boolean;
 }): UnifiedConversationTurn[] {
   const { text: contextText, images } = buildDynamicContextBlock(
     params.thread,
     params.studyContext,
-    params.sideQuestionContext
+    params.sideQuestionContext,
+    params.resolvedCropDataUrl
   );
-  const rawTurnText = formatUserTurnForApi({
-    text: params.userText,
-    presets: params.presets,
-    quotedText: params.quotedText,
-  });
-  const briefLine = params.briefMode
-    ? params.briefInstruction?.trim() || BRIEF_MODE_DIRECTIVE
-    : '';
-  const currentTurn = briefLine ? `${rawTurnText}\n\n${briefLine}` : rawTurnText;
+
+  // When presets are already placed cleanly in the static system instruction prefix for cache hits,
+  // send only the dynamic quote + reader prompt (with a tiny directive to follow Active Preset Rules).
+  let rawTurnText: string;
+  if (params.presetsInSystemPrompt && params.presets && params.presets.length > 0) {
+    const parts: string[] = [];
+    if (params.quotedText?.trim()) {
+      parts.push(
+        `Regarding this specific part of your previous answer:\n"${params.quotedText.trim()}"\nKeep this answer grounded in the original PDF highlight and our conversation so far.`
+      );
+    }
+    if (params.userText.trim()) {
+      parts.push(
+        `Apply the Active Preset Rules above and also answer the reader's specific question:\n${params.userText.trim()}`
+      );
+    } else {
+      parts.push('Apply the Active Preset Rules above to the dynamic PDF highlight and context.');
+    }
+    rawTurnText = parts.join('\n\n');
+  } else {
+    rawTurnText = formatUserTurnForApi({
+      text: params.userText,
+      presets: params.presets,
+      quotedText: params.quotedText,
+    });
+  }
+
+  const currentTurn = rawTurnText;
 
   const turns: UnifiedConversationTurn[] = [];
   if (params.history.length === 0) {
@@ -628,7 +718,12 @@ interface SingleCallResult {
   agentId: string;
   groundingSources: GroundingSource[];
   inputTokens?: number;
+  cachedTokens?: number;
+  thinkingTokens?: number;
   outputTokens?: number;
+  tokens?: MessageTokenUsage;
+  estimatedCostUsd?: number;
+  costTier?: 'free' | 'paid' | 'relay';
 }
 
 /**
@@ -643,6 +738,7 @@ async function executeDirectProviderCall(params: {
   briefMode?: boolean;
   explicitThinkingLevel?: 'auto' | ThinkingLevel;
   useWebSearch: boolean;
+  isFreeTierOverride?: boolean;
   signal?: AbortSignal;
   onTokenDelta?: (fullTextSoFar: string) => void;
   timezone: AppSettings['preferences']['limits']['dailyResetTimezone'];
@@ -656,6 +752,7 @@ async function executeDirectProviderCall(params: {
     briefMode,
     explicitThinkingLevel,
     useWebSearch,
+    isFreeTierOverride,
     signal,
     onTokenDelta,
     timezone,
@@ -675,14 +772,16 @@ async function executeDirectProviderCall(params: {
     ''
   );
   const temperature = resolveTemperature(pipeline);
+  const modelCaps = getModelCapabilities(provider.kind, cleanModel);
   const rawReasoning = resolveReasoningLevel(pipeline, briefMode, explicitThinkingLevel);
-  const reasoningLevel: 'auto' | ThinkingLevel =
-    rawReasoning === 'auto' ? 'auto' : clampThinkingLevelForDirectModel(cleanModel, rawReasoning);
-  const resolvedThinking = reasoningLevel === 'auto' ? undefined : reasoningLevel;
+  const clampedThinking = clampThinkingForCapability(provider.kind, cleanModel, rawReasoning);
+  const reasoningLevel: 'auto' | ThinkingLevel = clampedThinking ?? 'auto';
   const stream = Boolean(pipeline.streamingEnabled && onTokenDelta);
   const agentId = `api:${provider.id}:${cleanModel}`;
   const providerLabel = provider.label || PROVIDER_CATALOG[provider.kind].defaultLabel;
-  const includeImages = inferModelCapabilities(provider.kind, cleanModel).supportsVision;
+  const includeImages = modelCaps.supportsVision;
+  const effectiveIsFreeTier =
+    isFreeTierOverride !== undefined ? isFreeTierOverride : isFreeTierProvider(provider, cleanModel);
 
   // --- 1. GOOGLE GEMINI ---
   if (provider.kind === 'gemini') {
@@ -707,7 +806,10 @@ async function executeDirectProviderCall(params: {
     if (pipeline.maxOutputTokens && pipeline.maxOutputTokens > 0) {
       generationConfig.maxOutputTokens = pipeline.maxOutputTokens;
     }
-    const thinkingCfg = buildGeminiThinkingConfig(cleanModel, reasoningLevel);
+    const { config: thinkingCfg, clampedLevel: geminiThinkingLevel } = buildGeminiThinkingConfig(
+      cleanModel,
+      reasoningLevel
+    );
     if (thinkingCfg) {
       generationConfig.thinkingConfig = thinkingCfg;
     }
@@ -719,7 +821,7 @@ async function executeDirectProviderCall(params: {
     if (Object.keys(generationConfig).length > 0) {
       requestBody.generationConfig = generationConfig;
     }
-    if (useWebSearch) {
+    if (useWebSearch && modelCaps.supportsWebSearch) {
       requestBody.tools = [{ google_search: {} }];
     }
 
@@ -739,15 +841,26 @@ async function executeDirectProviderCall(params: {
     if (!response.ok) {
       const { message, limitSource } = await readProviderError(response, cleanKey);
       const retryAfter = Number(response.headers.get('retry-after') || '') || undefined;
+      const groundingRejected =
+        useWebSearch && effectiveIsFreeTier && isFreeTierGroundingError(message);
       await recordApiCallOutcome({
         providerId: provider.id,
         modelId: cleanModel,
+        apiKey: cleanKey,
         timezone,
         headers: response.headers,
         errorStatus: response.status,
         errorMessage: message,
         limitSource,
+        freeTierGroundingRejected: groundingRejected,
       });
+      if (groundingRejected) {
+        throw new AiPipelineError(
+          `HTTP ${response.status}: Gemini Free API rejected Web Search grounding (${message || 'unsupported on free tier'}).`,
+          'rate_limit',
+          { status: response.status, limitSource: 'free_tier_grounding' }
+        );
+      }
       throw classifyHttpError(response.status, message, cleanModel, retryAfter, limitSource);
     }
 
@@ -755,6 +868,8 @@ async function executeDirectProviderCall(params: {
     const seenUris = new Set<string>();
     const groundingSources: GroundingSource[] = [];
     let inputTokens = 0;
+    let cachedTokens = 0;
+    let thinkingTokens = 0;
     let outputTokens = 0;
 
     const extractGeminiChunk = (chunk: {
@@ -764,7 +879,12 @@ async function executeDirectProviderCall(params: {
           groundingChunks?: Array<{ web?: { uri?: string; title?: string } }>;
         };
       }>;
-      usageMetadata?: { promptTokenCount?: number; candidatesTokenCount?: number };
+      usageMetadata?: {
+        promptTokenCount?: number;
+        cachedContentTokenCount?: number;
+        thoughtsTokenCount?: number;
+        candidatesTokenCount?: number;
+      };
     }) => {
       const cand = chunk.candidates?.[0];
       if (cand?.content?.parts) {
@@ -787,6 +907,12 @@ async function executeDirectProviderCall(params: {
       }
       if (chunk.usageMetadata?.promptTokenCount) {
         inputTokens = chunk.usageMetadata.promptTokenCount;
+      }
+      if (chunk.usageMetadata?.cachedContentTokenCount) {
+        cachedTokens = chunk.usageMetadata.cachedContentTokenCount;
+      }
+      if (chunk.usageMetadata?.thoughtsTokenCount) {
+        thinkingTokens = chunk.usageMetadata.thoughtsTokenCount;
       }
       if (chunk.usageMetadata?.candidatesTokenCount) {
         outputTokens = chunk.usageMetadata.candidatesTokenCount;
@@ -813,25 +939,47 @@ async function executeDirectProviderCall(params: {
       throw new AiPipelineError('Gemini returned an empty response.', 'api_error');
     }
 
+    const tokens: MessageTokenUsage = {
+      input: inputTokens,
+      cached: cachedTokens,
+      thinking: thinkingTokens,
+      output: outputTokens,
+    };
+    const { costUsd, costTier } = estimateMessageCostUsd({
+      providerKind: provider.kind,
+      modelId: cleanModel,
+      tokens,
+      isFreeTier: effectiveIsFreeTier,
+    });
+
     await recordApiCallOutcome({
       providerId: provider.id,
       modelId: cleanModel,
+      apiKey: cleanKey,
       timezone,
       headers: response.headers,
       inputTokens,
+      cachedTokens,
+      thinkingTokens,
       outputTokens,
     });
+    recordSessionCall({ costTier, tokens, estimatedCostUsd: costUsd });
 
     return {
       text: trimmedText,
       model: cleanModel,
-      resolvedThinking,
+      resolvedThinking: geminiThinkingLevel,
       providerId: provider.id,
       providerLabel,
       agentId,
       groundingSources,
       inputTokens,
+      cachedTokens,
+      thinkingTokens,
       outputTokens,
+      tokens,
+      estimatedCostUsd: costUsd,
+      costTier,
     };
   }
 
@@ -855,7 +1003,7 @@ async function executeDirectProviderCall(params: {
       return { role: t.role, content: t.text };
     });
 
-    const supportsAnthropicThinking = /claude-(3-7|4|sonnet-4|opus-4)/i.test(cleanModel);
+    const supportsAnthropicThinking = modelCaps.thinkingParamType === 'anthropic_thinking';
     const thinkingBudget =
       supportsAnthropicThinking && reasoningLevel !== 'auto' && reasoningLevel !== 'low'
         ? reasoningLevel === 'medium'
@@ -905,6 +1053,7 @@ async function executeDirectProviderCall(params: {
       await recordApiCallOutcome({
         providerId: provider.id,
         modelId: cleanModel,
+        apiKey: cleanKey,
         timezone,
         headers: response.headers,
         errorStatus: response.status,
@@ -916,6 +1065,7 @@ async function executeDirectProviderCall(params: {
 
     let fullText = '';
     let inputTokens = 0;
+    let cachedTokens = 0;
     let outputTokens = 0;
 
     if (stream && response.body) {
@@ -924,14 +1074,19 @@ async function executeDirectProviderCall(params: {
           const evt = JSON.parse(dataStr) as {
             type?: string;
             delta?: { type?: string; text?: string };
-            message?: { usage?: { input_tokens?: number } };
+            message?: {
+              usage?: { input_tokens?: number; cache_read_input_tokens?: number };
+            };
             usage?: { output_tokens?: number };
           };
           if (evt.type === 'content_block_delta' && evt.delta?.type === 'text_delta' && evt.delta.text) {
             fullText += evt.delta.text;
             onTokenDelta?.(fullText);
-          } else if (evt.type === 'message_start' && evt.message?.usage?.input_tokens) {
-            inputTokens = evt.message.usage.input_tokens;
+          } else if (evt.type === 'message_start' && evt.message?.usage) {
+            if (evt.message.usage.input_tokens) inputTokens = evt.message.usage.input_tokens;
+            if (evt.message.usage.cache_read_input_tokens) {
+              cachedTokens = evt.message.usage.cache_read_input_tokens;
+            }
           } else if (evt.type === 'message_delta' && evt.usage?.output_tokens) {
             outputTokens = evt.usage.output_tokens;
           }
@@ -942,13 +1097,18 @@ async function executeDirectProviderCall(params: {
     } else {
       const payload = (await response.json()) as {
         content?: Array<{ type?: string; text?: string }>;
-        usage?: { input_tokens?: number; output_tokens?: number };
+        usage?: {
+          input_tokens?: number;
+          cache_read_input_tokens?: number;
+          output_tokens?: number;
+        };
       };
       fullText = (payload.content ?? [])
         .filter((b) => b.type === 'text' && typeof b.text === 'string')
         .map((b) => b.text)
         .join('');
       inputTokens = payload.usage?.input_tokens ?? 0;
+      cachedTokens = payload.usage?.cache_read_input_tokens ?? 0;
       outputTokens = payload.usage?.output_tokens ?? 0;
     }
 
@@ -957,14 +1117,30 @@ async function executeDirectProviderCall(params: {
       throw new AiPipelineError('Anthropic returned an empty response.', 'api_error');
     }
 
+    const tokens: MessageTokenUsage = {
+      input: inputTokens,
+      cached: cachedTokens,
+      thinking: 0,
+      output: outputTokens,
+    };
+    const { costUsd, costTier } = estimateMessageCostUsd({
+      providerKind: provider.kind,
+      modelId: cleanModel,
+      tokens,
+      isFreeTier: effectiveIsFreeTier,
+    });
+
     await recordApiCallOutcome({
       providerId: provider.id,
       modelId: cleanModel,
+      apiKey: cleanKey,
       timezone,
       headers: response.headers,
       inputTokens,
+      cachedTokens,
       outputTokens,
     });
+    recordSessionCall({ costTier, tokens, estimatedCostUsd: costUsd });
 
     return {
       text: trimmedText,
@@ -975,7 +1151,12 @@ async function executeDirectProviderCall(params: {
       agentId,
       groundingSources: [],
       inputTokens,
+      cachedTokens,
+      thinkingTokens: 0,
       outputTokens,
+      tokens,
+      estimatedCostUsd: costUsd,
+      costTier,
     };
   }
 
@@ -1010,20 +1191,17 @@ async function executeDirectProviderCall(params: {
   if (pipeline.maxOutputTokens && pipeline.maxOutputTokens > 0) {
     body.max_tokens = pipeline.maxOutputTokens;
   }
-  if (reasoningLevel !== 'auto') {
-    const lowerModel = cleanModel.toLowerCase();
-    // DeepSeek native thinking toggle (avoid toggling fixed deepseek-reasoner)
-    if (provider.kind === 'deepseek' || (lowerModel.includes('deepseek') && !lowerModel.includes('reasoner'))) {
-      if (!lowerModel.includes('reasoner')) {
-        body.thinking = { type: reasoningLevel === 'low' ? 'disabled' : 'enabled' };
-      }
-    } else if (/^(o[134]|gpt-5)/i.test(cleanModel) || (provider.kind === 'openrouter' && /o[134]|gpt-5|thinking|reason/i.test(lowerModel))) {
-      body.reasoning_effort =
-        reasoningLevel === 'low'
-          ? 'low'
-          : reasoningLevel === 'medium'
-            ? 'medium'
-            : 'high';
+
+  let appliedOpenAiThinking: ThinkingLevel | undefined;
+  if (reasoningLevel !== 'auto' && modelCaps.thinkingParamType !== 'none') {
+    if (modelCaps.thinkingParamType === 'deepseek_thinking') {
+      body.thinking = { type: reasoningLevel === 'low' ? 'disabled' : 'enabled' };
+      appliedOpenAiThinking = reasoningLevel;
+    } else if (modelCaps.thinkingParamType === 'openai_reasoning_effort') {
+      const clampedEffort =
+        reasoningLevel === 'low' ? 'low' : reasoningLevel === 'medium' ? 'medium' : 'high';
+      body.reasoning_effort = clampedEffort;
+      appliedOpenAiThinking = clampedEffort;
     }
   }
   if (stream) {
@@ -1054,6 +1232,7 @@ async function executeDirectProviderCall(params: {
     await recordApiCallOutcome({
       providerId: provider.id,
       modelId: cleanModel,
+      apiKey: cleanKey,
       timezone,
       headers: response.headers,
       errorStatus: response.status,
@@ -1065,9 +1244,18 @@ async function executeDirectProviderCall(params: {
 
   let fullText = '';
   let inputTokens = 0;
+  let cachedTokens = 0;
+  let thinkingTokens = 0;
   let outputTokens = 0;
   const groundingSources: GroundingSource[] = [];
   const seenUris = new Set<string>();
+
+  type OpenAiUsagePayload = {
+    prompt_tokens?: number;
+    completion_tokens?: number;
+    prompt_tokens_details?: { cached_tokens?: number };
+    completion_tokens_details?: { reasoning_tokens?: number };
+  };
 
   if (stream && response.body) {
     await readSseStream(response.body, (dataStr) => {
@@ -1078,7 +1266,7 @@ async function executeDirectProviderCall(params: {
             delta?: { content?: string };
             message?: { content?: string };
           }>;
-          usage?: { prompt_tokens?: number; completion_tokens?: number };
+          usage?: OpenAiUsagePayload;
           citations?: string[];
         };
         const delta = chunk.choices?.[0]?.delta?.content ?? chunk.choices?.[0]?.message?.content;
@@ -1087,6 +1275,12 @@ async function executeDirectProviderCall(params: {
           onTokenDelta?.(fullText);
         }
         if (chunk.usage?.prompt_tokens) inputTokens = chunk.usage.prompt_tokens;
+        if (chunk.usage?.prompt_tokens_details?.cached_tokens) {
+          cachedTokens = chunk.usage.prompt_tokens_details.cached_tokens;
+        }
+        if (chunk.usage?.completion_tokens_details?.reasoning_tokens) {
+          thinkingTokens = chunk.usage.completion_tokens_details.reasoning_tokens;
+        }
         if (chunk.usage?.completion_tokens) outputTokens = chunk.usage.completion_tokens;
         for (const uri of chunk.citations ?? []) {
           if (uri && !seenUris.has(uri)) {
@@ -1101,11 +1295,13 @@ async function executeDirectProviderCall(params: {
   } else {
     const payload = (await response.json()) as {
       choices?: Array<{ message?: { content?: string } }>;
-      usage?: { prompt_tokens?: number; completion_tokens?: number };
+      usage?: OpenAiUsagePayload;
       citations?: string[];
     };
     fullText = payload.choices?.[0]?.message?.content ?? '';
     inputTokens = payload.usage?.prompt_tokens ?? 0;
+    cachedTokens = payload.usage?.prompt_tokens_details?.cached_tokens ?? 0;
+    thinkingTokens = payload.usage?.completion_tokens_details?.reasoning_tokens ?? 0;
     outputTokens = payload.usage?.completion_tokens ?? 0;
     for (const uri of payload.citations ?? []) {
       if (uri && !seenUris.has(uri)) {
@@ -1120,25 +1316,47 @@ async function executeDirectProviderCall(params: {
     throw new AiPipelineError(`${providerLabel} returned an empty response.`, 'api_error');
   }
 
+  const tokens: MessageTokenUsage = {
+    input: inputTokens,
+    cached: cachedTokens,
+    thinking: thinkingTokens,
+    output: outputTokens,
+  };
+  const { costUsd, costTier } = estimateMessageCostUsd({
+    providerKind: provider.kind,
+    modelId: cleanModel,
+    tokens,
+    isFreeTier: effectiveIsFreeTier,
+  });
+
   await recordApiCallOutcome({
     providerId: provider.id,
     modelId: cleanModel,
+    apiKey: cleanKey,
     timezone,
     headers: response.headers,
     inputTokens,
+    cachedTokens,
+    thinkingTokens,
     outputTokens,
   });
+  recordSessionCall({ costTier, tokens, estimatedCostUsd: costUsd });
 
   return {
     text: trimmedText,
     model: cleanModel,
-    resolvedThinking,
+    resolvedThinking: appliedOpenAiThinking,
     providerId: provider.id,
     providerLabel,
     agentId,
     groundingSources,
     inputTokens,
+    cachedTokens,
+    thinkingTokens,
     outputTokens,
+    tokens,
+    estimatedCostUsd: costUsd,
+    costTier,
   };
 }
 
@@ -1178,37 +1396,373 @@ function shouldTriggerFailover(
   err: AiPipelineError,
   triggers: Record<FallbackTrigger, boolean>
 ): boolean {
-  // Never fail over on 400 / 401 / 402 / 403 client/auth/billing errors or user abort
-  if (
-    err.code === 'aborted' ||
-    err.code === 'auth' ||
-    err.code === 'billing' ||
-    err.code === 'missing_key' ||
-    err.status === 400 ||
-    err.status === 401 ||
-    err.status === 402 ||
-    err.status === 403
-  ) {
+  if (err.code === 'aborted') return false;
+  // Special case: Gemini Free API rejected Google Search grounding -> fail over cleanly to web-capable entry
+  if (err.limitSource === 'free_tier_grounding') return true;
+  // Never fail over on 400 client parameter errors or missing key when user didn't configure key
+  if (err.code === 'billing' || err.status === 400 || err.status === 402) {
     return false;
   }
+  // Structured PC Relay diagnostic failures (`bridge_jobs.error_code`)
+  if (
+    (err.code === 'model_unavailable' ||
+      err.code === 'dom_switch_failed' ||
+      Boolean(err.relayErrorCode)) &&
+    triggers.relay_error !== false
+  ) {
+    return true;
+  }
+  if (err.code === 'relay_offline' && triggers.relay_offline) return true;
   if (err.status === 503 && triggers.http_503) return true;
-  if (err.status === 429 && triggers.http_429) return true;
+  if ((err.status === 429 || err.code === 'rate_limit') && triggers.http_429) return true;
   if (err.status === 529 && triggers.http_529) return true;
   if (err.status && err.status >= 500 && triggers.http_5xx) return true;
   if (err.code === 'timeout' && triggers.timeout) return true;
-  if (err.code === 'relay_offline' && triggers.relay_offline) return true;
   if (err.code === 'network' && triggers.http_5xx) return true;
+  // If a primary key is missing or 401/403 and another failover slot has a valid key/relay, allow failover when enabled
+  if ((err.code === 'auth' || err.code === 'missing_key') && triggers.http_429) {
+    return true;
+  }
   return false;
 }
 
 function formatFailoverBadgeReason(err: AiPipelineError): string {
-  if (err.status === 503) return '503 High Demand';
-  if (err.status === 429) return '429 Rate Limit';
-  if (err.status === 529) return '529 Overload';
+  if (err.limitSource === 'free_tier_grounding') return 'No Free Search';
+  if (err.relayErrorCode) return err.relayErrorCode;
+  if (err.status === 503) return '503';
+  if (err.status === 429 || err.code === 'rate_limit') return '429';
+  if (err.status === 529) return '529';
+  if (err.status === 401 || err.status === 403 || err.code === 'auth') return `${err.status || 401}`;
   if (err.code === 'timeout') return 'Timeout';
-  if (err.code === 'relay_offline') return 'Relay Offline';
-  if (err.status) return `HTTP ${err.status}`;
-  return 'Primary Error';
+  if (err.code === 'relay_offline') return 'Offline';
+  if (err.code === 'network') return 'Network';
+  if (err.status) return `${err.status}`;
+  return 'Error';
+}
+
+function formatShortTargetLabel(params: {
+  isRelay: boolean;
+  modelId: string;
+  provider?: ProviderConfig;
+  isFreeTier?: boolean;
+  relayModel?: NativeRelayModel;
+}): string {
+  if (params.isRelay) {
+    const rm = params.relayModel && params.relayModel !== 'gemini_auto'
+      ? ` ${formatCompactModelName('', params.relayModel)}`
+      : '';
+    return `PC Relay${rm}`;
+  }
+  const shortModel = formatCompactModelName(params.modelId);
+  if (params.provider?.kind === 'gemini' && params.isFreeTier) {
+    return `${shortModel} Free`;
+  }
+  if (params.provider?.kind === 'groq') return `Groq · ${shortModel}`;
+  if (params.provider?.kind === 'openrouter') return `OR · ${shortModel}`;
+  return shortModel;
+}
+
+export interface ResolvedFailoverTarget {
+  entryId: string;
+  agentId: string;
+  provider?: ProviderConfig;
+  modelId: string;
+  label: string;
+  shortLabel: string;
+  isRelay: boolean;
+  relayModel?: NativeRelayModel;
+  thinkingOverride?: ThinkingLevel;
+  supportsVision: boolean;
+  supportsWebSearch: boolean;
+  supportsFreeTierWebSearch: boolean;
+  isFreeTier: boolean;
+}
+
+/**
+ * Resolves a single `FailoverChainEntry` (including auto-resolved slots like `secondary_free`
+ * and `paid_api`) into a concrete callable target, or `null` if no credentials/provider exist.
+ */
+function resolveFailoverEntryToTarget(
+  entry: FailoverChainEntry,
+  settings: AppSettings,
+  requiresVision: boolean
+): ResolvedFailoverTarget | null {
+  const prefs = settings.preferences;
+  if (!entry.enabled) return null;
+
+  if (entry.slotKind === 'pc_relay' || entry.agentId === PC_RELAY_AGENT_ID) {
+    if (!prefs.pcRelay.enabled || !prefs.pcRelay.pairingToken.trim()) return null;
+    const relayModel = entry.relayModel ?? prefs.pcRelay.defaultModelChoice;
+    return {
+      entryId: entry.id,
+      agentId: PC_RELAY_AGENT_ID,
+      modelId: relayModel,
+      label: entry.label || 'PC Relay (Gemini Web)',
+      shortLabel: formatShortTargetLabel({ isRelay: true, modelId: relayModel, relayModel }),
+      isRelay: true,
+      relayModel,
+      thinkingOverride: entry.thinking,
+      supportsVision: false,
+      supportsWebSearch: true,
+      supportsFreeTierWebSearch: true,
+      isFreeTier: true,
+    };
+  }
+
+  let provider: ProviderConfig | undefined;
+  let modelId = entry.modelId?.trim() || '';
+
+  if (entry.agentId) {
+    const parsed = parseAgentId(entry.agentId);
+    if (parsed?.category === 'api') {
+      provider = prefs.providers.find((p) => p.id === parsed.providerId && p.enabled);
+      modelId = modelId || parsed.modelId;
+    }
+  }
+
+  if (!provider && entry.slotKind === 'gemini_free') {
+    provider = prefs.providers.find(
+      (p) => p.kind === 'gemini' && p.enabled && Boolean(p.apiKey.trim())
+    );
+    modelId = modelId || 'gemini-4-hydrogen';
+  } else if (!provider && entry.slotKind === 'secondary_free') {
+    // Auto-active as soon as user adds a Groq or OpenRouter API key
+    provider = prefs.providers.find(
+      (p) => (p.kind === 'groq' || p.kind === 'openrouter') && p.enabled && Boolean(p.apiKey.trim())
+    );
+    if (provider) {
+      const candidateModels = [
+        ...provider.models.map((m) => m.id),
+        ...(provider.customModelIds ?? []),
+      ];
+      if (requiresVision) {
+        modelId =
+          candidateModels.find((id) => getModelCapabilities(provider!.kind, id).supportsVision) ||
+          candidateModels[0] ||
+          '';
+      } else {
+        modelId = candidateModels[0] || '';
+      }
+    }
+  } else if (!provider && entry.slotKind === 'paid_api') {
+    provider = prefs.providers.find(
+      (p) =>
+        p.enabled &&
+        Boolean(p.apiKey.trim()) &&
+        (p.billingTier === 'paid' ||
+          p.kind === 'openai' ||
+          p.kind === 'anthropic' ||
+          p.kind === 'deepseek' ||
+          p.kind === 'xai' ||
+          p.kind === 'mistral')
+    );
+    if (provider) {
+      const candidateModels = [
+        ...provider.models.map((m) => m.id),
+        ...(provider.customModelIds ?? []),
+      ];
+      modelId =
+        (requiresVision
+          ? candidateModels.find((id) => getModelCapabilities(provider!.kind, id).supportsVision)
+          : candidateModels[0]) ||
+        candidateModels[0] ||
+        '';
+    }
+  }
+
+  if (!provider || !modelId) return null;
+  if (provider.kind !== 'custom_openai' && !provider.apiKey.trim()) return null;
+
+  const caps = getModelCapabilities(provider.kind, modelId);
+  const isFree =
+    entry.slotKind === 'paid_api'
+      ? false
+      : entry.isFreeTier !== undefined
+        ? entry.isFreeTier
+        : isFreeTierProvider(provider, modelId);
+
+  return {
+    entryId: entry.id,
+    agentId: makeApiAgentId(provider.id, modelId),
+    provider,
+    modelId,
+    label: entry.label || `${provider.label} / ${modelId}`,
+    shortLabel: formatShortTargetLabel({
+      isRelay: false,
+      modelId,
+      provider,
+      isFreeTier: isFree,
+    }),
+    isRelay: false,
+    thinkingOverride: entry.thinking,
+    supportsVision: caps.supportsVision,
+    supportsWebSearch: caps.supportsWebSearch,
+    supportsFreeTierWebSearch: caps.supportsFreeTierWebSearch,
+    isFreeTier: isFree,
+  };
+}
+
+/**
+ * Checks whether a candidate target passes pre-flight capability & cooldown guards.
+ */
+function checkCandidatePreFlight(
+  target: ResolvedFailoverTarget,
+  opts: {
+    requiresVision: boolean;
+    useWebSearch: boolean;
+    skipFreeGeminiOnWebSearch?: boolean;
+    relayPresence?: RelayPresenceStatus;
+    ignoreCooldown?: boolean;
+  }
+): { eligible: boolean; skipReason?: string } {
+  if (opts.requiresVision && !target.supportsVision) {
+    return { eligible: false, skipReason: 'no-vision' };
+  }
+  if (opts.useWebSearch && !target.supportsWebSearch) {
+    return { eligible: false, skipReason: 'no-search' };
+  }
+  if (
+    opts.useWebSearch &&
+    !target.isRelay &&
+    target.provider?.kind === 'gemini' &&
+    target.isFreeTier &&
+    (!target.supportsFreeTierWebSearch ||
+      opts.skipFreeGeminiOnWebSearch ||
+      isFreeTierGroundingRejected(target.provider.id))
+  ) {
+    return { eligible: false, skipReason: 'free-no-search' };
+  }
+  if (target.isRelay && opts.relayPresence === 'offline') {
+    return { eligible: false, skipReason: 'relay-offline' };
+  }
+  if (!opts.ignoreCooldown && !target.isRelay && target.provider) {
+    const cd = getActiveModelCooldown(target.provider.id, target.modelId, target.provider.apiKey);
+    if (cd.active) {
+      return { eligible: false, skipReason: cd.reason };
+    }
+  }
+  return { eligible: true };
+}
+
+/**
+ * Finds the next eligible enabled entry in the Auto-Failover chain for 1-tap
+ * "Try Next in Chain" when Auto-Failover is OFF (or after a single-model failure).
+ */
+export function findNextEligibleFailoverCandidate(params: {
+  settings: AppSettings;
+  attemptedAgentIds: readonly string[];
+  requiresVision: boolean;
+  useWebSearch: boolean;
+  relayPresence?: RelayPresenceStatus;
+}): ResolvedFailoverTarget | null {
+  const { settings, attemptedAgentIds, requiresVision, useWebSearch, relayPresence } = params;
+  const fallback = settings.preferences.fallback;
+  const entries = fallback.entries ?? [];
+  const attempted = new Set(attemptedAgentIds);
+
+  for (const entry of entries) {
+    const target = resolveFailoverEntryToTarget(entry, settings, requiresVision);
+    if (!target || attempted.has(target.agentId)) continue;
+    const pre = checkCandidatePreFlight(target, {
+      requiresVision,
+      useWebSearch,
+      skipFreeGeminiOnWebSearch: fallback.skipFreeGeminiOnWebSearch,
+      relayPresence,
+    });
+    if (pre.eligible) return target;
+  }
+  return null;
+}
+
+/**
+ * Optional tiny Direct-API AI Question Triage classifier (default OFF).
+ * Sends a minimal non-streaming call (`maxOutputTokens: 16`, 6s timeout) to tag
+ * `Quick` / `Standard` / `Deep` so MarginMD Router can dispatch to user-mapped pairs.
+ */
+export async function runAiQuestionTriage(params: {
+  settings: AppSettings;
+  selectedText: string;
+  userText: string;
+  presets?: readonly string[];
+  signal?: AbortSignal;
+}): Promise<SmartRouterTier | null> {
+  const { settings, selectedText, userText, presets, signal } = params;
+  const prefs = settings.preferences;
+  if (!prefs.smartRouter.routerEnabled || !prefs.smartRouter.aiQuestionTriageEnabled) {
+    return null;
+  }
+
+  // Pick configured triage agent, or fastest available Gemini / Direct API agent with key
+  let provider: ProviderConfig | undefined;
+  let modelId = '';
+  const requested = prefs.smartRouter.triageAgentId?.trim();
+  if (requested) {
+    const parsed = parseAgentId(requested);
+    if (parsed?.category === 'api') {
+      provider = prefs.providers.find((p) => p.id === parsed.providerId && p.enabled);
+      modelId = parsed.modelId;
+    }
+  }
+  if (!provider) {
+    provider = prefs.providers.find(
+      (p) => p.kind === 'gemini' && p.enabled && Boolean(p.apiKey.trim())
+    );
+    modelId = 'gemini-3.6-flash-lite';
+  }
+  if (!provider) {
+    provider = prefs.providers.find(
+      (p) => p.enabled && (Boolean(p.apiKey.trim()) || p.kind === 'custom_openai')
+    );
+    modelId = provider?.models[0]?.id || '';
+  }
+  if (!provider || !modelId) return null;
+
+  const tCtrl = createTimeoutController(signal, 6000);
+  try {
+    const snippet = selectedText.trim().slice(0, 320);
+    const question = userText.trim().slice(0, 260);
+    const presetStr = presets && presets.length > 0 ? `Presets: ${presets.join(', ')}` : '';
+    const prompt = [
+      'Classify this study question complexity into exactly one word: Quick, Standard, or Deep.',
+      '- Quick: single fact, definition, mnemonic, brief clarification.',
+      '- Standard: explanation, mechanism, clinical correlation, table summary.',
+      '- Deep: multi-step diagnostic synthesis, complex differential reconciliation, tricky vignette.',
+      presetStr,
+      snippet ? `Highlight: "${snippet}"` : '',
+      question ? `Question: "${question}"` : '',
+      'Reply with ONLY one word: Quick, Standard, or Deep.',
+    ]
+      .filter(Boolean)
+      .join('\n');
+
+    const res = await executeDirectProviderCall({
+      provider,
+      modelId,
+      systemInstruction:
+        'You are a fast question-complexity classifier. Output strictly one word: Quick, Standard, or Deep.',
+      turns: [{ role: 'user', text: prompt }],
+      pipeline: {
+        ...prefs.pipeline,
+        streamingEnabled: false,
+        reasoningPreference: 'low',
+        maxOutputTokens: 16,
+      },
+      briefMode: false,
+      explicitThinkingLevel: 'auto',
+      useWebSearch: false,
+      signal: tCtrl.signal,
+      timezone: prefs.limits.dailyResetTimezone,
+    });
+    const out = res.text.trim().toLowerCase();
+    if (out.includes('deep')) return 'deep';
+    if (out.includes('standard')) return 'standard';
+    if (out.includes('quick')) return 'quick';
+    return null;
+  } catch {
+    return null;
+  } finally {
+    tCtrl.cleanup();
+  }
 }
 
 function sleepWithAbort(ms: number, signal?: AbortSignal): Promise<void> {
@@ -1272,7 +1826,10 @@ export interface DispatchPipelineParams {
   routingMode?: string;
   useWebSearch: boolean;
   requiresVision?: boolean;
+  resolvedCropDataUrl?: string | null;
   disableFallback?: boolean;
+  relayPresence?: RelayPresenceStatus;
+  skipAgentIds?: readonly string[];
   sideQuestionContext?: { quotedText: string; parentReplyExcerpt: string };
   signal?: AbortSignal;
   onTokenDelta?: (fullTextSoFar: string) => void;
@@ -1292,16 +1849,17 @@ export interface DispatchPipelineParams {
 export interface DispatchPipelineResult extends SingleCallResult {
   fallbackTriggered: boolean;
   fallbackReason?: string;
+  failoverTrail?: FailoverTrailStep[];
   originalAgentId?: string;
   originalAgentLabel?: string;
 }
 
 /**
  * Full MarginMD AI Pipeline orchestrator:
- * - Resolves primary agent + optional Fallback Agent Chain
- * - Runs jittered primary retries honoring Retry-After
- * - Enforces request timeout and Vision-capability filtering
- * - Streams tokens live with failover notices
+ * - Cache-friendly prompt ordering (static Study Lens + preset rules at TOP; dynamic PDF context at bottom)
+ * - Capability-aware Auto-Failover across pre-built free-first chain (Vision, Web Search, Free-Tier Grounding, Cooldowns)
+ * - Strictly honors Auto-Failover OFF (single selected model only, stops cleanly on error)
+ * - Stamps concise failover breadcrumb trail (e.g. `Hydrogen Free (429) → 3.8 Flash Free`)
  */
 export async function dispatchAiPipeline(
   params: DispatchPipelineParams
@@ -1323,7 +1881,10 @@ export async function dispatchAiPipeline(
     routingMode,
     useWebSearch,
     requiresVision = false,
+    resolvedCropDataUrl,
     disableFallback = false,
+    relayPresence,
+    skipAgentIds = [],
     sideQuestionContext,
     signal,
     onTokenDelta,
@@ -1334,11 +1895,18 @@ export async function dispatchAiPipeline(
   const prefs = settings.preferences;
   const pipeline = prefs.pipeline;
   const fallback = prefs.fallback;
+  const allowAutoFailover = !disableFallback && fallback.enabled;
+
+  // Cache-friendly static system prompt: Study Lens + formatting rules + global addendum + Brief + static preset rules at TOP
   const systemInstruction = buildStaticSystemInstruction({
     modePrompt,
     pipeline,
     briefMode,
+    presets,
+    hasQuotedText: Boolean(quotedText?.trim()),
   });
+
+  // Dynamic PDF context + highlight + question at bottom
   const turns = assembleConversationTurns({
     thread,
     studyContext,
@@ -1349,35 +1917,58 @@ export async function dispatchAiPipeline(
     briefMode,
     briefInstruction: pipeline.briefInstruction,
     sideQuestionContext,
+    resolvedCropDataUrl,
+    presetsInSystemPrompt: Boolean(presets && presets.length > 0),
   });
 
-  const resolveProviderAndLabel = (
-    agentId: string
-  ): { provider?: ProviderConfig; modelId: string; label: string; isRelay: boolean; supportsVision: boolean } | null => {
+  const resolveDirectAgent = (agentId: string): ResolvedFailoverTarget | null => {
     const parsed = parseAgentId(agentId);
     if (!parsed) return null;
     if (parsed.category === 'relay') {
+      const rm =
+        relayRequestedModel && relayRequestedModel !== 'extension_default' && relayRequestedModel !== 'tab_default'
+          ? relayRequestedModel
+          : prefs.pcRelay.defaultModelChoice;
       return {
+        entryId: 'primary_relay',
+        agentId: PC_RELAY_AGENT_ID,
         modelId: relayRequestedModel ?? prefs.pcRelay.defaultModelChoice,
         label: 'PC Relay · Gemini Web',
+        shortLabel: formatShortTargetLabel({ isRelay: true, modelId: rm, relayModel: rm }),
         isRelay: true,
+        relayModel: rm,
         supportsVision: false,
+        supportsWebSearch: true,
+        supportsFreeTierWebSearch: true,
+        isFreeTier: true,
       };
     }
     if (parsed.category !== 'api') return null;
     const provider = prefs.providers.find((p) => p.id === parsed.providerId);
     if (!provider) return null;
-    const caps = inferModelCapabilities(provider.kind, parsed.modelId);
+    const caps = getModelCapabilities(provider.kind, parsed.modelId);
+    const isFree = isFreeTierProvider(provider, parsed.modelId);
     return {
+      entryId: 'primary_api',
+      agentId,
       provider,
       modelId: parsed.modelId,
       label: `${provider.label} / ${parsed.modelId}`,
+      shortLabel: formatShortTargetLabel({
+        isRelay: false,
+        modelId: parsed.modelId,
+        provider,
+        isFreeTier: isFree,
+      }),
       isRelay: false,
       supportsVision: caps.supportsVision,
+      supportsWebSearch: caps.supportsWebSearch,
+      supportsFreeTierWebSearch: caps.supportsFreeTierWebSearch,
+      isFreeTier: isFree,
     };
   };
 
-  const primaryResolved = resolveProviderAndLabel(primaryAgentId);
+  const primaryResolved = resolveDirectAgent(primaryAgentId);
   if (!primaryResolved) {
     throw new AiPipelineError(
       'Selected AI agent is not configured. Open Settings → APIs to choose a valid agent.',
@@ -1386,24 +1977,32 @@ export async function dispatchAiPipeline(
   }
 
   const runSingleAttempt = async (
-    resolved: NonNullable<ReturnType<typeof resolveProviderAndLabel>>,
-    timeoutSec: number
+    target: ResolvedFailoverTarget,
+    timeoutSec: number,
+    isFallbackHop = false
   ): Promise<SingleCallResult> => {
-    const effectiveTimeoutSec = resolved.isRelay
+    const effectiveTimeoutSec = target.isRelay
       ? Math.max(30, Math.min(300, prefs.pcRelay.timeoutSeconds || 120))
       : Math.max(5, timeoutSec);
     const tCtrl = createTimeoutController(signal, effectiveTimeoutSec * 1000);
     try {
-      if (resolved.isRelay) {
+      if (target.isRelay) {
         if (!executePcRelay) {
           throw new AiPipelineError('PC Remote Relay is unavailable.', 'relay_offline');
         }
         const compiledPrompt = `${systemInstruction}\n\n${turns.map((t) => t.text).join('\n\n')}`;
         const relayRes = await executePcRelay(compiledPrompt, tCtrl.signal, {
-          requestedModel: relayRequestedModel,
-          requestedThinking: relayRequestedThinking,
-          routingMode,
+          requestedModel: isFallbackHop
+            ? (target.relayModel ?? 'gemini_auto')
+            : relayRequestedModel,
+          requestedThinking: isFallbackHop
+            ? (target.relayModel && target.relayModel !== 'gemini_auto'
+                ? (target.thinkingOverride ?? 'low')
+                : null)
+            : relayRequestedThinking,
+          routingMode: isFallbackHop ? 'failover:relay' : routingMode,
         });
+        recordSessionCall({ costTier: 'relay', estimatedCostUsd: 0 });
         return {
           text: relayRes.text,
           model: relayRes.resolvedModel,
@@ -1412,17 +2011,24 @@ export async function dispatchAiPipeline(
           providerLabel: 'PC Relay',
           agentId: PC_RELAY_AGENT_ID,
           groundingSources: [],
+          estimatedCostUsd: 0,
+          costTier: 'relay',
         };
       }
+      const hopThinking =
+        isFallbackHop && target.thinkingOverride
+          ? target.thinkingOverride
+          : explicitThinkingLevel;
       return await executeDirectProviderCall({
-        provider: resolved.provider!,
-        modelId: resolved.modelId,
+        provider: target.provider!,
+        modelId: target.modelId,
         systemInstruction,
         turns,
         pipeline,
         briefMode,
-        explicitThinkingLevel,
+        explicitThinkingLevel: hopThinking,
         useWebSearch,
+        isFreeTierOverride: target.isFreeTier,
         signal: tCtrl.signal,
         onTokenDelta,
         timezone: prefs.limits.dailyResetTimezone,
@@ -1433,7 +2039,7 @@ export async function dispatchAiPipeline(
       }
       if (tCtrl.didTimeout()) {
         throw new AiPipelineError(
-          `Request timed out after ${effectiveTimeoutSec}s (${resolved.label}).`,
+          `Request timed out after ${effectiveTimeoutSec}s (${target.label}).`,
           'timeout'
         );
       }
@@ -1450,74 +2056,132 @@ export async function dispatchAiPipeline(
     }
   };
 
-  // Primary attempt + configurable short jittered retries (never auto-retry PC Relay to prevent duplicate Gemini Web submissions)
+  const trail: FailoverTrailStep[] = [];
   let lastError: AiPipelineError | null = null;
-  const maxRetries = disableFallback || primaryResolved.isRelay ? 0 : fallback.primaryRetries;
+  let skippedPrimaryPreFlight = false;
 
-  for (let attempt = 0; attempt <= maxRetries; attempt++) {
-    try {
-      if (attempt > 0) {
-        const retryWaitMs =
-          lastError?.retryAfterSec && lastError.retryAfterSec <= 10
-            ? lastError.retryAfterSec * 1000
-            : Math.min(4000, 650 * attempt + Math.round(Math.random() * 450));
-        onStatusNotice?.(`Primary busy — retrying (${attempt}/${maxRetries})…`);
-        await sleepWithAbort(retryWaitMs, signal);
-      }
-      const res = await runSingleAttempt(primaryResolved, fallback.timeoutSeconds);
-      onStatusNotice?.(null);
-      return { ...res, fallbackTriggered: false };
-    } catch (err) {
-      const apiErr =
-        err instanceof AiPipelineError
-          ? err
-          : new AiPipelineError(err instanceof Error ? err.message : 'Unexpected error', 'api_error');
-      lastError = apiErr;
-      if (apiErr.code === 'aborted') throw apiErr;
-      // Don't retry auth/billing/400/404 errors
-      if (
-        apiErr.code === 'auth' ||
-        apiErr.code === 'billing' ||
-        apiErr.code === 'missing_key' ||
-        apiErr.code === 'not_found' ||
-        apiErr.status === 400
-      ) {
-        throw apiErr;
-      }
+  // Pre-flight check on primary ONLY when Auto-Failover is ON (when OFF, strictly call the single selected model)
+  if (allowAutoFailover) {
+    const primaryPre = checkCandidatePreFlight(primaryResolved, {
+      requiresVision,
+      useWebSearch,
+      skipFreeGeminiOnWebSearch: fallback.skipFreeGeminiOnWebSearch,
+      relayPresence,
+    });
+    if (!primaryPre.eligible && primaryPre.skipReason) {
+      skippedPrimaryPreFlight = true;
+      trail.push({ label: primaryResolved.shortLabel, reason: primaryPre.skipReason });
+      lastError = new AiPipelineError(
+        `${primaryResolved.label} skipped (${primaryPre.skipReason}).`,
+        primaryPre.skipReason === 'relay-offline' ? 'relay_offline' : 'rate_limit',
+        {
+          limitSource:
+            primaryPre.skipReason === 'free-no-search' ? 'free_tier_grounding' : undefined,
+        }
+      );
     }
   }
 
-  // Fallback Agent Chain execution
+  // Primary attempt + short jittered retries (never auto-retry PC Relay)
+  if (!skippedPrimaryPreFlight) {
+    const maxRetries = !allowAutoFailover || primaryResolved.isRelay ? 0 : fallback.primaryRetries;
+    for (let attempt = 0; attempt <= maxRetries; attempt++) {
+      try {
+        if (attempt > 0) {
+          const retryWaitMs =
+            lastError?.retryAfterSec && lastError.retryAfterSec <= 10
+              ? lastError.retryAfterSec * 1000
+              : Math.min(4000, 650 * attempt + Math.round(Math.random() * 450));
+          onStatusNotice?.(`Primary busy — retrying (${attempt}/${maxRetries})…`);
+          await sleepWithAbort(retryWaitMs, signal);
+        }
+        const res = await runSingleAttempt(primaryResolved, fallback.timeoutSeconds, false);
+        onStatusNotice?.(null);
+        return { ...res, fallbackTriggered: false };
+      } catch (err) {
+        const apiErr =
+          err instanceof AiPipelineError
+            ? err
+            : new AiPipelineError(err instanceof Error ? err.message : 'Unexpected error', 'api_error');
+        lastError = apiErr;
+        if (apiErr.code === 'aborted') throw apiErr;
+        // Never retry avoidable 400 / billing / auth / missing_key / grounding rejection
+        if (
+          apiErr.code === 'auth' ||
+          apiErr.code === 'billing' ||
+          apiErr.code === 'missing_key' ||
+          apiErr.code === 'not_found' ||
+          apiErr.status === 400 ||
+          apiErr.limitSource === 'free_tier_grounding'
+        ) {
+          break;
+        }
+      }
+    }
+
+    if (lastError) {
+      trail.push({
+        label: primaryResolved.shortLabel,
+        reason: formatFailoverBadgeReason(lastError),
+      });
+    }
+  }
+
+  // Capability-Aware Auto-Failover Chain execution (ONLY when Auto-Failover master toggle is ON)
+  const chainEntries = fallback.entries ?? [];
   if (
     lastError &&
-    !disableFallback &&
-    fallback.enabled &&
-    fallback.chain.length > 0 &&
+    allowAutoFailover &&
+    chainEntries.length > 0 &&
     shouldTriggerFailover(lastError, fallback.triggers)
   ) {
-    const reasonTag = formatFailoverBadgeReason(lastError);
-    for (const candidateAgentId of fallback.chain) {
-      if (candidateAgentId === primaryAgentId) continue;
-      const candidate = resolveProviderAndLabel(candidateAgentId);
-      if (!candidate) continue;
-      if (candidate.provider && !candidate.provider.enabled) continue;
-      if (candidate.isRelay && !prefs.pcRelay.enabled) continue;
-      if (requiresVision && !candidate.supportsVision) continue;
+    const primaryReason = trail[0]?.reason || formatFailoverBadgeReason(lastError);
+    const triedAgents = new Set<string>([primaryAgentId, ...skipAgentIds]);
 
-      onStatusNotice?.(`Primary busy (${reasonTag}) → Failing over to ${candidate.label}…`);
+    for (const entry of chainEntries) {
+      const candidate = resolveFailoverEntryToTarget(entry, settings, requiresVision);
+      if (!candidate || triedAgents.has(candidate.agentId)) continue;
+
+      const pre = checkCandidatePreFlight(candidate, {
+        requiresVision,
+        useWebSearch,
+        skipFreeGeminiOnWebSearch: fallback.skipFreeGeminiOnWebSearch,
+        relayPresence,
+      });
+      if (!pre.eligible) {
+        continue;
+      }
+
+      triedAgents.add(candidate.agentId);
+      onStatusNotice?.(
+        `${primaryResolved.shortLabel} (${primaryReason}) → Trying ${candidate.shortLabel}…`
+      );
       try {
-        const res = await runSingleAttempt(candidate, fallback.timeoutSeconds);
+        const res = await runSingleAttempt(candidate, fallback.timeoutSeconds, true);
         onStatusNotice?.(null);
+        const completedTrail: FailoverTrailStep[] = [
+          ...trail,
+          { label: candidate.shortLabel, reason: 'ok' },
+        ];
         return {
           ...res,
           fallbackTriggered: true,
-          fallbackReason: reasonTag,
+          fallbackReason: primaryReason,
+          failoverTrail: completedTrail,
           originalAgentId: primaryAgentId,
           originalAgentLabel: primaryResolved.label,
         };
       } catch (fbErr) {
         if (fbErr instanceof AiPipelineError && fbErr.code === 'aborted') throw fbErr;
-        // Continue to next fallback in chain
+        const hopErr =
+          fbErr instanceof AiPipelineError
+            ? fbErr
+            : new AiPipelineError(fbErr instanceof Error ? fbErr.message : 'Failover error', 'api_error');
+        trail.push({
+          label: candidate.shortLabel,
+          reason: formatFailoverBadgeReason(hopErr),
+        });
+        lastError = hopErr;
       }
     }
   }
