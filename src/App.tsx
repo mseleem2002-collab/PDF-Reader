@@ -3652,11 +3652,19 @@ export function App() {
       swipeSnapSensitivity: settings.preferences.swipeSnapSensitivity,
       tableColumnContainment: settings.preferences.tableColumnContainment,
       normalizeSelectionSpaces: settings.preferences.normalizeSelectionSpaces,
+      smartWordPaintSwipe: settings.preferences.smartWordPaintSwipe,
+      tapRangeAndDoubleTapBlock: settings.preferences.tapRangeAndDoubleTapBlock,
+      ipadNativeTextStabilization: settings.preferences.ipadNativeTextStabilization,
+      boxNativeTextExtraction: settings.preferences.boxNativeTextExtraction,
     }),
     [
       settings.preferences.swipeSnapSensitivity,
       settings.preferences.tableColumnContainment,
       settings.preferences.normalizeSelectionSpaces,
+      settings.preferences.smartWordPaintSwipe,
+      settings.preferences.tapRangeAndDoubleTapBlock,
+      settings.preferences.ipadNativeTextStabilization,
+      settings.preferences.boxNativeTextExtraction,
     ]
   );
 

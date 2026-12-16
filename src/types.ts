@@ -673,6 +673,11 @@ export interface PreferencesConfig {
   tableColumnContainment: boolean;
   normalizeSelectionSpaces: boolean;
   autoOpenSidebarOnHighlight: boolean;
+  /** PDF Text Selection (iPad & Touch) improvements */
+  smartWordPaintSwipe: boolean;
+  tapRangeAndDoubleTapBlock: boolean;
+  ipadNativeTextStabilization: boolean;
+  boxNativeTextExtraction: boolean;
 
   /** Section 10: OCR */
   ocr: OcrSettings;

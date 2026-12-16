@@ -499,6 +499,32 @@ mark.ai-inline-highlight.ai-inline-highlight-pulse {
   margin: -2px -1px;
 }
 
+/* iPad Native Text Stabilization (T Text mode, gated by Settings toggle) */
+.text-layer-stabilized .textLayer {
+  pointer-events: none;
+}
+
+.text-layer-stabilized .textLayer span {
+  -webkit-text-size-adjust: none;
+  text-size-adjust: none;
+  pointer-events: all;
+  padding: 3px 1px;
+  margin: -3px -1px;
+  line-height: 1.15;
+}
+
+.text-layer-stabilized .textLayer .endOfContent {
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+/* Suppress iPadOS native Copy/Look Up callout popover on Swipe capture overlay */
+.swipe-capture-overlay {
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
 /* Invisible, zoom-accurate selectable OCR text overlay */
 .ocr-text-layer {
   position: absolute;

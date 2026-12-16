@@ -194,7 +194,7 @@ const SECTIONS: SectionMeta[] = [
   {
     id: 'pdf_layout',
     label: 'PDF, Highlights & Layout',
-    keywords: 'palette hex color semantic label reading filter warm dimmed dark split sidebar left right zoom toolbar badges gutter connector swipe pencil snap column containment spaces auto open',
+    keywords: 'palette hex color semantic label reading filter warm dimmed dark split sidebar left right zoom toolbar badges gutter connector swipe pencil snap column containment spaces auto open ipad touch word paint tap range double tap block text stabilization box native extraction ocr',
     icon: <BookOpen className="h-3.5 w-3.5" />,
   },
   {
@@ -331,6 +331,10 @@ export const PreferencesHub: React.FC<PreferencesHubProps> = ({
           tableColumnContainment: def.tableColumnContainment,
           normalizeSelectionSpaces: def.normalizeSelectionSpaces,
           autoOpenSidebarOnHighlight: def.autoOpenSidebarOnHighlight,
+          smartWordPaintSwipe: def.smartWordPaintSwipe,
+          tapRangeAndDoubleTapBlock: def.tapRangeAndDoubleTapBlock,
+          ipadNativeTextStabilization: def.ipadNativeTextStabilization,
+          boxNativeTextExtraction: def.boxNativeTextExtraction,
         });
         break;
       case 'ocr':
@@ -2440,6 +2444,92 @@ export const PreferencesHub: React.FC<PreferencesHubProps> = ({
                       <option value="off">Off</option>
                     </select>
                   </label>
+                </div>
+              </div>
+
+              {/* PDF Text Selection (iPad & Touch) */}
+              <div
+                id="pdf-text-selection-ipad-card"
+                className="space-y-2.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)] p-3 text-xs"
+              >
+                <div>
+                  <p className="font-semibold text-[var(--text-primary)]">
+                    PDF Text Selection (iPad &amp; Touch)
+                  </p>
+                  <p className="text-[11px] text-[var(--text-muted)]">
+                    Independently toggle each touch, Apple Pencil, and Box text selection upgrade.
+                  </p>
+                </div>
+
+                <div className="space-y-2">
+                  {(
+                    [
+                      {
+                        key: 'smartWordPaintSwipe',
+                        id: 'pref-toggle-smart-word-paint-swipe',
+                        title: 'Smart Word-Paint Swipe',
+                        description:
+                          'Upgrades Swipe mode to tolerant word-level painting in visual reading order.',
+                        checked: prefs.smartWordPaintSwipe,
+                      },
+                      {
+                        key: 'tapRangeAndDoubleTapBlock',
+                        id: 'pref-toggle-tap-range-double-tap-block',
+                        title: 'Tap-Start → Tap-End & Double-Tap Block',
+                        description:
+                          'Works in Swipe mode: tap first word then last word to select a range without dragging; double-tap a line, bullet, or cell to grab that block.',
+                        checked: prefs.tapRangeAndDoubleTapBlock,
+                      },
+                      {
+                        key: 'ipadNativeTextStabilization',
+                        id: 'pref-toggle-ipad-native-text-stabilization',
+                        title: 'iPad Native Text Stabilization (T Text)',
+                        description:
+                          'Stops Safari text-layer inflation, whitespace selection jumps, and toolbar-tap selection loss.',
+                        checked: prefs.ipadNativeTextStabilization,
+                      },
+                      {
+                        key: 'boxNativeTextExtraction',
+                        id: 'pref-toggle-box-native-text-extraction',
+                        title: 'Box Native Text Extraction (Fast, Skip OCR When Text Exists)',
+                        description:
+                          'Extracts embedded PDF text inside a Box crop in visual row-by-row order instead of waiting for Vision OCR when selectable text is present.',
+                        checked: prefs.boxNativeTextExtraction,
+                      },
+                    ] as const
+                  ).map((item) => (
+                    <div
+                      key={item.key}
+                      className="flex items-start justify-between gap-3 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2"
+                    >
+                      <div className="min-w-0 flex-1">
+                        <p className="font-medium text-[var(--text-primary)]">{item.title}</p>
+                        <p className="mt-0.5 text-[10.5px] leading-snug text-[var(--text-muted)]">
+                          {item.description}
+                        </p>
+                      </div>
+                      <button
+                        id={item.id}
+                        type="button"
+                        role="switch"
+                        aria-checked={item.checked}
+                        aria-label={item.title}
+                        onClick={() => updatePrefs({ [item.key]: !item.checked })}
+                        className={`relative mt-0.5 inline-flex h-5 w-11 shrink-0 items-center rounded-full border transition-colors ${
+                          item.checked
+                            ? 'border-[#0f766e] bg-[#0f766e]'
+                            : 'border-[var(--border-strong)] bg-[var(--bg-subtle)]'
+                        }`}
+                      >
+                        <span
+                          className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow-xs transition-transform ${
+                            item.checked ? 'translate-x-6' : 'translate-x-0.5'
+                          }`}
+                        />
+                        <span className="sr-only">{item.checked ? 'ON' : 'OFF'}</span>
+                      </button>
+                    </div>
+                  ))}
                 </div>
               </div>
 

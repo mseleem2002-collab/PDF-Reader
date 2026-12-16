@@ -23,6 +23,7 @@ interface StoredSelectionRange {
 interface SelectionActionBarProps {
   selectionMode: SelectionMode;
   normalizeSpaces?: boolean;
+  stabilizeTextSelection?: boolean;
   scrollContainerRef: React.RefObject<HTMLDivElement | null>;
   onCreateTextThread: (
     pageNumber: number,
@@ -40,7 +41,13 @@ interface SelectionActionBarProps {
  * - Prevents premature selection clearing on touch/lift in Text mode on iPad Safari.
  */
 export const SelectionActionBar: React.FC<SelectionActionBarProps> = React.memo(
-  ({ selectionMode, normalizeSpaces = true, scrollContainerRef, onCreateTextThread }) => {
+  ({
+    selectionMode,
+    normalizeSpaces = true,
+    stabilizeTextSelection = true,
+    scrollContainerRef,
+    onCreateTextThread,
+  }) => {
     const [preview, setPreview] = useState<LightSelectionPreview | null>(null);
     const [isTouchDevice, setIsTouchDevice] = useState<boolean>(() => detectTouchDevice());
     const [keyboardOffset, setKeyboardOffset] = useState<number>(() => {
@@ -323,6 +330,10 @@ export const SelectionActionBar: React.FC<SelectionActionBarProps> = React.memo(
         <button
           id="ask-gemini-floating-btn"
           type="button"
+          onPointerDown={(e) => {
+            if (stabilizeTextSelection) e.preventDefault();
+            interactingRef.current = true;
+          }}
           onMouseDown={(e) => {
             e.preventDefault();
             interactingRef.current = true;
@@ -355,6 +366,7 @@ export const SelectionActionBar: React.FC<SelectionActionBarProps> = React.memo(
         role="region"
         aria-label="Selection action bar"
         onPointerDown={(e) => {
+          if (stabilizeTextSelection) e.preventDefault();
           e.stopPropagation();
           interactingRef.current = true;
         }}

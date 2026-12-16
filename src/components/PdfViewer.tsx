@@ -508,6 +508,7 @@ export const PdfViewer = React.forwardRef<PdfViewerHandle, PdfViewerProps>(
         <SelectionActionBar
           selectionMode={selectionMode}
           normalizeSpaces={selectionPrefs.normalizeSelectionSpaces}
+          stabilizeTextSelection={selectionPrefs.ipadNativeTextStabilization}
           scrollContainerRef={scrollContainerRef}
           onCreateTextThread={onCreateTextThread}
         />

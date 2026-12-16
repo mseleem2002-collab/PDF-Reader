@@ -19,6 +19,19 @@ import {
   type PDFDocumentProxy,
 } from '../lib/pdf';
 import {
+  assembleWordGeometryText,
+  buildWordGeometryFromOcrWords,
+  buildWordGeometryFromTextLayer,
+  extractBoxNativeText,
+  getCachedPageWordGeometry,
+  getContiguousBlockWords,
+  getPageWordGeometry,
+  hitTestWordGeometry,
+  mergeWordGeometryRects,
+  sliceWordGeometryRange,
+  type WordGeometry,
+} from '../lib/pdfWordGeometry';
+import {
   assembleWordsText,
   buildWordBoxesFromOcrWords,
   detectColumnBoundsAroundWord,
@@ -66,6 +79,10 @@ export interface PageSelectionPreferences {
   swipeSnapSensitivity: SwipeSnapSensitivity;
   tableColumnContainment: boolean;
   normalizeSelectionSpaces: boolean;
+  smartWordPaintSwipe: boolean;
+  tapRangeAndDoubleTapBlock: boolean;
+  ipadNativeTextStabilization: boolean;
+  boxNativeTextExtraction: boolean;
 }
 
 interface PdfPageProps {
@@ -118,6 +135,12 @@ interface DraftBox {
   currY: number;
 }
 
+interface TapAnchorState {
+  wordIdx: number;
+  rect: NormalizedRect;
+  timestamp: number;
+}
+
 interface SwipeSession {
   pointerId: number;
   pointerType: string;
@@ -126,6 +149,7 @@ interface SwipeSession {
   startWordIdx: number;
   currentWordIdx: number;
   columnBounds: ColumnBounds | null;
+  useSmartGeometry: boolean;
   moved: boolean;
   captureEl: HTMLElement | null;
   rafId: number;
@@ -597,6 +621,8 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
     const swipePreviewRef = useRef<HTMLDivElement | null>(null);
 
     const wordBoxesRef = useRef<PageWordBox[]>([]);
+    const wordGeometryRef = useRef<WordGeometry[]>([]);
+    const activeTouchPointersRef = useRef<Set<number>>(new Set());
     const swipeSessionRef = useRef<SwipeSession | null>(null);
     const lastSwipeEndAtRef = useRef<number>(0);
     const boxDraggingRef = useRef<boolean>(false);
@@ -604,6 +630,13 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
 
     const [isRendered, setIsRendered] = useState(false);
     const [draftBox, setDraftBox] = useState<DraftBox | null>(null);
+    const [tapAnchor, setTapAnchor] = useState<TapAnchorState | null>(null);
+    const activeTapAnchor =
+      selectionMode === 'swipe' && selectionPrefs.tapRangeAndDoubleTapBlock ? tapAnchor : null;
+    const tapAnchorRef = useRef<TapAnchorState | null>(null);
+    useEffect(() => {
+      tapAnchorRef.current = activeTapAnchor;
+    }, [activeTapAnchor]);
 
     const displayWidth = Math.max(1, Math.round(baseWidth * scale));
     const displayHeight = Math.max(1, Math.round(baseHeight * scale));
@@ -773,7 +806,7 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
           await textLayerInstance.render();
           if (cancelled) return;
 
-          if (selectionModeRef.current === 'swipe' && !ocrPage) {
+          if ((selectionModeRef.current === 'swipe' || selectionModeRef.current === 'box') && !ocrPage) {
             const pageEl = containerRef.current;
             if (pageEl) {
               const extracted = extractWordBoxesFromTextLayer(div, pageEl);
@@ -791,6 +824,15 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
                   baseVp.width,
                   baseVp.height
                 );
+              }
+              const geo = buildWordGeometryFromTextLayer(div, pageEl);
+              if (geo.length > 0) {
+                wordGeometryRef.current = geo;
+              } else {
+                const cached = await getPageWordGeometry(pdfDoc, pageNumber);
+                if (!cancelled && cached.length > 0) {
+                  wordGeometryRef.current = cached;
+                }
               }
             }
           }
@@ -819,52 +861,109 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
       };
     }, [pdfDoc, pageNumber, scale, isVisible, mountTextLayer, onPageTextDensityDetected, ocrPage]);
 
-    // 2b. Sync OCR word boxes into Swipe engine when an OCR page is active
+    // 2b. Sync OCR word boxes & WordGeometry into Swipe engine when an OCR page is active
     useEffect(() => {
       if (ocrPage && ocrPage.words.length > 0) {
         wordBoxesRef.current = buildWordBoxesFromOcrWords(ocrPage.words);
+        wordGeometryRef.current = buildWordGeometryFromOcrWords(ocrPage.words);
       } else if (!ocrPage) {
         wordBoxesRef.current = [];
+        wordGeometryRef.current = [];
       }
     }, [ocrPage]);
 
-    // 2c. Lazily populate Swipe word-box cache if user toggles into Swipe mode
+    // 2c. Lazily populate Swipe / Box word-box & WordGeometry cache
     useEffect(() => {
-      if (selectionMode !== 'swipe' || !isVisible || !mountTextLayer) return;
-      if (wordBoxesRef.current.length > 0) return;
+      if ((selectionMode !== 'swipe' && selectionMode !== 'box') || !isVisible) return;
       if (ocrPage && ocrPage.words.length > 0) {
-        wordBoxesRef.current = buildWordBoxesFromOcrWords(ocrPage.words);
+        if (wordBoxesRef.current.length === 0) {
+          wordBoxesRef.current = buildWordBoxesFromOcrWords(ocrPage.words);
+        }
+        if (wordGeometryRef.current.length === 0) {
+          wordGeometryRef.current = buildWordGeometryFromOcrWords(ocrPage.words);
+        }
         return;
       }
       const div = textLayerRef.current;
       const pageEl = containerRef.current;
-      if (div && pageEl && div.childNodes.length > 0) {
-        const extracted = extractWordBoxesFromTextLayer(div, pageEl);
-        if (extracted.length > 0) {
-          wordBoxesRef.current = extracted;
+      if (mountTextLayer && div && pageEl && div.childNodes.length > 0) {
+        if (wordBoxesRef.current.length === 0) {
+          const extracted = extractWordBoxesFromTextLayer(div, pageEl);
+          if (extracted.length > 0) wordBoxesRef.current = extracted;
+        }
+        if (wordGeometryRef.current.length === 0) {
+          const geo = buildWordGeometryFromTextLayer(div, pageEl);
+          if (geo.length > 0) {
+            wordGeometryRef.current = geo;
+            return;
+          }
         }
       }
-    }, [selectionMode, isVisible, mountTextLayer, ocrPage]);
+      if (wordGeometryRef.current.length === 0) {
+        const cached = getCachedPageWordGeometry(pdfDoc, pageNumber);
+        if (cached && cached.length > 0) {
+          wordGeometryRef.current = cached;
+          return;
+        }
+        let cancelled = false;
+        void getPageWordGeometry(pdfDoc, pageNumber).then((geo) => {
+          if (!cancelled && geo.length > 0 && wordGeometryRef.current.length === 0) {
+            wordGeometryRef.current = geo;
+          }
+        });
+        return () => {
+          cancelled = true;
+        };
+      }
+    }, [pdfDoc, pageNumber, selectionMode, isVisible, mountTextLayer, ocrPage]);
 
-    // 3. iPadOS Safari non-passive touch listeners for Pencil-only Swipe and Box mode
+    // Clear pending Tap-Start anchor on Escape key
+    useEffect(() => {
+      if (!activeTapAnchor) return;
+      const onKeyDown = (e: KeyboardEvent) => {
+        if (e.key === 'Escape') setTapAnchor(null);
+      };
+      window.addEventListener('keydown', onKeyDown);
+      return () => window.removeEventListener('keydown', onKeyDown);
+    }, [activeTapAnchor]);
+
+    // 3. iPadOS Safari non-passive touch listeners for Pencil-only Swipe, Smart 1-finger Swipe, and Box mode
     useEffect(() => {
       const el = containerRef.current;
       if (!el) return;
 
       const isPenOnlySwipe = selectionMode === 'swipe' && swipeInputMode === 'pen-only';
+      const isSmartTouchSwipe =
+        selectionMode === 'swipe' &&
+        swipeInputMode === 'touch-and-pen' &&
+        selectionPrefs.smartWordPaintSwipe;
       const isBoxMode = selectionMode === 'box';
 
-      if (!isPenOnlySwipe && !isBoxMode) return;
+      if (!isPenOnlySwipe && !isSmartTouchSwipe && !isBoxMode) return;
 
       const onTouchStart = (e: TouchEvent) => {
         if (isPenOnlySwipe && (hasStylusTouch(e.touches) || hasStylusTouch(e.changedTouches))) {
           e.preventDefault();
+        } else if (isSmartTouchSwipe && e.touches.length >= 2) {
+          // Two-finger pan / pinch-to-zoom: immediately yield active single-finger swipe
+          const session = swipeSessionRef.current;
+          if (session) {
+            if (session.rafId) cancelAnimationFrame(session.rafId);
+            swipeSessionRef.current = null;
+            const previewEl = swipePreviewRef.current;
+            if (previewEl && previewEl.childNodes.length > 0) previewEl.innerHTML = '';
+          }
         }
       };
 
       const onTouchMove = (e: TouchEvent) => {
         if (isPenOnlySwipe) {
           if (hasStylusTouch(e.touches) || hasStylusTouch(e.changedTouches)) {
+            e.preventDefault();
+          }
+        } else if (isSmartTouchSwipe) {
+          if (e.touches.length === 1 && swipeSessionRef.current) {
+            // Lock 1-finger drag to painting while letting 2-finger pan/pinch pass through
             e.preventDefault();
           }
         } else if (isBoxMode && boxDraggingRef.current) {
@@ -878,7 +977,7 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
         el.removeEventListener('touchstart', onTouchStart);
         el.removeEventListener('touchmove', onTouchMove);
       };
-    }, [selectionMode, swipeInputMode]);
+    }, [selectionMode, swipeInputMode, selectionPrefs.smartWordPaintSwipe]);
 
     const computeAnchorFromNormalized = useCallback((rect: NormalizedRect): AnchorBox => {
       const pageEl = containerRef.current;
@@ -1009,6 +1108,29 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
       return wordBoxesRef.current;
     }, [ocrPage]);
 
+    const ensureWordGeometryReady = useCallback((): WordGeometry[] => {
+      if (wordGeometryRef.current.length > 0) return wordGeometryRef.current;
+      if (ocrPage && ocrPage.words.length > 0) {
+        wordGeometryRef.current = buildWordGeometryFromOcrWords(ocrPage.words);
+        return wordGeometryRef.current;
+      }
+      const textDiv = textLayerRef.current;
+      const pageEl = containerRef.current;
+      if (textDiv && pageEl && textDiv.childNodes.length > 0) {
+        const geo = buildWordGeometryFromTextLayer(textDiv, pageEl);
+        if (geo.length > 0) {
+          wordGeometryRef.current = geo;
+          return geo;
+        }
+      }
+      const cached = getCachedPageWordGeometry(pdfDoc, pageNumber);
+      if (cached && cached.length > 0) {
+        wordGeometryRef.current = cached;
+        return cached;
+      }
+      return wordGeometryRef.current;
+    }, [ocrPage, pdfDoc, pageNumber]);
+
     const shouldAcceptSwipePointer = useCallback(
       (pointerType: string): boolean => {
         if (selectionMode !== 'swipe') return false;
@@ -1029,6 +1151,29 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
 
       if (!session.hasPendingPoint) return;
       session.hasPendingPoint = false;
+
+      if (session.useSmartGeometry) {
+        const geo = wordGeometryRef.current;
+        const pageEl = containerRef.current;
+        if (geo.length === 0 || !pageEl) return;
+        const pr = pageEl.getBoundingClientRect();
+        if (pr.width <= 0 || pr.height <= 0) return;
+
+        const hitIdx = hitTestWordGeometry(geo, session.pendingNx, session.pendingNy, pr.width, pr.height, {
+          allowNearestFallback: true,
+          sensitivity: selectionPrefs.swipeSnapSensitivity,
+        });
+        if (hitIdx < 0) return;
+
+        if (session.startWordIdx < 0) {
+          session.startWordIdx = hitIdx;
+        }
+        session.currentWordIdx = hitIdx;
+
+        const sliced = sliceWordGeometryRange(geo, session.startWordIdx, session.currentWordIdx);
+        drawSwipePreview(mergeWordGeometryRects(sliced));
+        return;
+      }
 
       const words = wordBoxesRef.current;
       if (words.length === 0) return;
@@ -1088,7 +1233,18 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
         if (e.pointerType === 'mouse' && e.button !== 0) return;
 
         const target = e.target as HTMLElement | null;
-        if (target?.closest('[data-thread-badge]')) return;
+        if (target?.closest('[data-thread-badge]') || target?.closest('[data-tap-anchor-hint]')) {
+          return;
+        }
+
+        if (e.pointerType === 'touch') {
+          activeTouchPointersRef.current.add(e.pointerId);
+          if (activeTouchPointersRef.current.size >= 2) {
+            // Allow 2-finger pan / pinch-to-zoom to pass through cleanly
+            cancelActiveSwipeSession();
+            return;
+          }
+        }
 
         if (!shouldAcceptSwipePointer(e.pointerType)) return;
 
@@ -1104,9 +1260,41 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
           // ignore
         }
 
-        const words = ensureWordBoxesReady();
         const nx = Math.max(0, Math.min(1, (e.clientX - pr.left) / pr.width));
         const ny = Math.max(0, Math.min(1, (e.clientY - pr.top) / pr.height));
+        const useSmart = selectionPrefs.smartWordPaintSwipe;
+
+        if (useSmart) {
+          const geo = ensureWordGeometryReady();
+          const startWordIdx = hitTestWordGeometry(geo, nx, ny, pr.width, pr.height, {
+            allowNearestFallback: true,
+            sensitivity: selectionPrefs.swipeSnapSensitivity,
+          });
+
+          swipeSessionRef.current = {
+            pointerId: e.pointerId,
+            pointerType: e.pointerType,
+            startClientX: e.clientX,
+            startClientY: e.clientY,
+            startWordIdx,
+            currentWordIdx: startWordIdx,
+            columnBounds: null,
+            useSmartGeometry: true,
+            moved: false,
+            captureEl: e.currentTarget,
+            rafId: 0,
+            pendingNx: nx,
+            pendingNy: ny,
+            hasPendingPoint: false,
+          };
+
+          if (startWordIdx >= 0 && geo[startWordIdx] && !tapAnchorRef.current) {
+            drawSwipePreview(mergeWordGeometryRects([geo[startWordIdx]]));
+          }
+          return;
+        }
+
+        const words = ensureWordBoxesReady();
         const startWordIdx = findNearestWordIndex(words, nx, ny, {
           sensitivity: selectionPrefs.swipeSnapSensitivity,
         });
@@ -1123,6 +1311,7 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
           startWordIdx,
           currentWordIdx: startWordIdx,
           columnBounds,
+          useSmartGeometry: false,
           moved: false,
           captureEl: e.currentTarget,
           rafId: 0,
@@ -1131,15 +1320,18 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
           hasPendingPoint: false,
         };
 
-        if (startWordIdx >= 0 && words[startWordIdx]) {
+        if (startWordIdx >= 0 && words[startWordIdx] && !tapAnchorRef.current) {
           drawSwipePreview(mergeWordBoxesToLineRects([words[startWordIdx]]));
         }
       },
       [
         selectionMode,
         shouldAcceptSwipePointer,
+        cancelActiveSwipeSession,
+        ensureWordGeometryReady,
         ensureWordBoxesReady,
         drawSwipePreview,
+        selectionPrefs.smartWordPaintSwipe,
         selectionPrefs.swipeSnapSensitivity,
         selectionPrefs.tableColumnContainment,
       ]
@@ -1150,14 +1342,23 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
         const session = swipeSessionRef.current;
         if (!session || session.pointerId !== e.pointerId) return;
 
+        if (e.pointerType === 'touch' && activeTouchPointersRef.current.size >= 2) {
+          cancelActiveSwipeSession();
+          return;
+        }
+
         const pageEl = containerRef.current;
         if (!pageEl) return;
         const pr = pageEl.getBoundingClientRect();
         if (pr.width <= 0 || pr.height <= 0) return;
 
+        const moveThreshold = selectionPrefs.tapRangeAndDoubleTapBlock ? 8 : 6;
         const dist = Math.hypot(e.clientX - session.startClientX, e.clientY - session.startClientY);
-        if (dist >= 6) {
+        if (dist >= moveThreshold) {
           session.moved = true;
+          if (tapAnchorRef.current) {
+            setTapAnchor(null);
+          }
         }
 
         session.pendingNx = Math.max(0, Math.min(1, (e.clientX - pr.left) / pr.width));
@@ -1168,11 +1369,15 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
           session.rafId = requestAnimationFrame(flushSwipePreviewFrame);
         }
       },
-      [flushSwipePreviewFrame]
+      [flushSwipePreviewFrame, cancelActiveSwipeSession, selectionPrefs.tapRangeAndDoubleTapBlock]
     );
 
     const handleSwipePointerUp = useCallback(
       (e: React.PointerEvent<HTMLDivElement>) => {
+        if (e.pointerType === 'touch') {
+          activeTouchPointersRef.current.delete(e.pointerId);
+        }
+
         const session = swipeSessionRef.current;
         if (!session || session.pointerId !== e.pointerId) return;
 
@@ -1189,45 +1394,168 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
         }
 
         const pageEl = containerRef.current;
-        const words = wordBoxesRef.current;
+        const pr = pageEl?.getBoundingClientRect();
+        const hasValidRect = Boolean(pr && pr.width > 0 && pr.height > 0);
+        const moveThreshold = selectionPrefs.tapRangeAndDoubleTapBlock ? 8 : 6;
 
-        if (pageEl && words.length > 0) {
-          const pr = pageEl.getBoundingClientRect();
-          if (pr.width > 0 && pr.height > 0) {
-            const dist = Math.hypot(
-              e.clientX - session.startClientX,
-              e.clientY - session.startClientY
-            );
-            if (dist >= 6) {
-              session.moved = true;
+        if (hasValidRect && pr) {
+          const dist = Math.hypot(
+            e.clientX - session.startClientX,
+            e.clientY - session.startClientY
+          );
+          if (dist >= moveThreshold) {
+            session.moved = true;
+          }
+        }
+
+        const nx = hasValidRect && pr ? Math.max(0, Math.min(1, (e.clientX - pr.left) / pr.width)) : 0;
+        const ny = hasValidRect && pr ? Math.max(0, Math.min(1, (e.clientY - pr.top) / pr.height)) : 0;
+
+        const useSmart = session.useSmartGeometry;
+        const columnBounds = session.columnBounds;
+        let startWordIdx = session.startWordIdx;
+        let currentWordIdx = session.currentWordIdx;
+        const moved = session.moved;
+
+        if (hasValidRect && pr && moved) {
+          if (useSmart) {
+            const geo = wordGeometryRef.current;
+            if (geo.length > 0) {
+              const hitIdx = hitTestWordGeometry(geo, nx, ny, pr.width, pr.height, {
+                allowNearestFallback: true,
+                sensitivity: selectionPrefs.swipeSnapSensitivity,
+              });
+              if (hitIdx >= 0) {
+                if (startWordIdx < 0) startWordIdx = hitIdx;
+                currentWordIdx = hitIdx;
+              }
             }
-            const nx = Math.max(0, Math.min(1, (e.clientX - pr.left) / pr.width));
-            const ny = Math.max(0, Math.min(1, (e.clientY - pr.top) / pr.height));
-            const hitIdx = findNearestWordIndex(words, nx, ny, {
-              sensitivity: selectionPrefs.swipeSnapSensitivity,
-              columnBounds: session.columnBounds,
-            });
-            if (hitIdx >= 0) {
-              if (session.startWordIdx < 0) session.startWordIdx = hitIdx;
-              session.currentWordIdx = hitIdx;
+          } else {
+            const words = wordBoxesRef.current;
+            if (words.length > 0) {
+              const hitIdx = findNearestWordIndex(words, nx, ny, {
+                sensitivity: selectionPrefs.swipeSnapSensitivity,
+                columnBounds,
+              });
+              if (hitIdx >= 0) {
+                if (startWordIdx < 0) startWordIdx = hitIdx;
+                currentWordIdx = hitIdx;
+              }
             }
           }
         }
 
-        const columnBounds = session.columnBounds;
-        const startWordIdx = session.startWordIdx;
-        const currentWordIdx = session.currentWordIdx;
-        const moved = session.moved;
-
         swipeSessionRef.current = null;
         clearSwipePreview();
 
+        // Tap handling (minimal movement < 8px)
         if (!moved) {
           lastSwipeEndAtRef.current = performance.now();
+
+          if (selectionPrefs.tapRangeAndDoubleTapBlock && hasValidRect && pr) {
+            const geo = ensureWordGeometryReady();
+            const tapHitIdx = hitTestWordGeometry(geo, nx, ny, pr.width, pr.height, {
+              allowNearestFallback: false,
+            });
+            const existingAnchor = tapAnchorRef.current;
+            const now = performance.now();
+
+            if (existingAnchor) {
+              // Tapping empty whitespace cancels the pending anchor
+              if (tapHitIdx < 0) {
+                setTapAnchor(null);
+                return;
+              }
+
+              // Double-tap on the same word (< 320 ms): select contiguous visual block
+              if (
+                tapHitIdx === existingAnchor.wordIdx &&
+                now - existingAnchor.timestamp < 320
+              ) {
+                setTapAnchor(null);
+                const blockWords = getContiguousBlockWords(geo, tapHitIdx);
+                if (blockWords.length > 0) {
+                  const selectedText = assembleWordGeometryText(
+                    blockWords,
+                    selectionPrefs.normalizeSelectionSpaces
+                  );
+                  const rects = mergeWordGeometryRects(blockWords);
+                  const bbox = getThreadBoundingBox(rects, null);
+                  if (selectedText && rects.length > 0 && bbox) {
+                    onCreateTextThread(
+                      pageNumber,
+                      selectedText,
+                      rects,
+                      computeAnchorFromNormalized(bbox)
+                    );
+                  }
+                }
+                return;
+              }
+
+              // Second tap on another word (or > 320ms): Tap-Start -> Tap-End visual range
+              setTapAnchor(null);
+              const rangeWords = sliceWordGeometryRange(geo, existingAnchor.wordIdx, tapHitIdx);
+              if (rangeWords.length > 0) {
+                const selectedText = assembleWordGeometryText(
+                  rangeWords,
+                  selectionPrefs.normalizeSelectionSpaces
+                );
+                const rects = mergeWordGeometryRects(rangeWords);
+                const bbox = getThreadBoundingBox(rects, null);
+                if (selectedText && rects.length > 0 && bbox) {
+                  onCreateTextThread(
+                    pageNumber,
+                    selectedText,
+                    rects,
+                    computeAnchorFromNormalized(bbox)
+                  );
+                }
+              }
+              return;
+            }
+
+            // No pending anchor yet: open existing highlight if tapped, else set start anchor
+            if (openExistingHighlightAtClientPoint(e.clientX, e.clientY)) {
+              return;
+            }
+
+            if (tapHitIdx >= 0 && geo[tapHitIdx]) {
+              setTapAnchor({
+                wordIdx: tapHitIdx,
+                rect: geo[tapHitIdx].normRect,
+                timestamp: now,
+              });
+            }
+            return;
+          }
+
           openExistingHighlightAtClientPoint(e.clientX, e.clientY);
           return;
         }
 
+        // Drag completed: commit highlight
+        if (useSmart) {
+          const geo = wordGeometryRef.current;
+          if (geo.length === 0 || startWordIdx < 0 || currentWordIdx < 0) return;
+
+          const selectedWords = sliceWordGeometryRange(geo, startWordIdx, currentWordIdx);
+          if (selectedWords.length === 0) return;
+
+          const selectedText = assembleWordGeometryText(
+            selectedWords,
+            selectionPrefs.normalizeSelectionSpaces
+          );
+          const rects = mergeWordGeometryRects(selectedWords);
+          const bbox = getThreadBoundingBox(rects, null);
+          if (!selectedText || rects.length === 0 || !bbox) return;
+
+          lastSwipeEndAtRef.current = performance.now();
+          onCreateTextThread(pageNumber, selectedText, rects, computeAnchorFromNormalized(bbox));
+          return;
+        }
+
+        const words = wordBoxesRef.current;
         if (words.length === 0 || startWordIdx < 0 || currentWordIdx < 0) {
           return;
         }
@@ -1248,17 +1576,22 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
       },
       [
         clearSwipePreview,
+        ensureWordGeometryReady,
         openExistingHighlightAtClientPoint,
         onCreateTextThread,
         pageNumber,
         computeAnchorFromNormalized,
         selectionPrefs.swipeSnapSensitivity,
         selectionPrefs.normalizeSelectionSpaces,
+        selectionPrefs.tapRangeAndDoubleTapBlock,
       ]
     );
 
     const handleSwipePointerCancel = useCallback(
       (e: React.PointerEvent<HTMLDivElement>) => {
+        if (e.pointerType === 'touch') {
+          activeTouchPointersRef.current.delete(e.pointerId);
+        }
         const session = swipeSessionRef.current;
         if (!session || session.pointerId !== e.pointerId) return;
         cancelActiveSwipeSession();
@@ -1332,35 +1665,50 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
         height: Math.max(0.005, Math.min(1 - y1 / rect.height, h / rect.height)),
       };
 
-      // Check for clean native text inside the boxed region (keeps readable PDF boxes text-only unless sparse)
-      let nativeBoxText = '';
-      const words = ensureWordBoxesReady();
-      if (words.length > 0) {
-        const inside = words.filter((wb) => {
-          const cx = wb.x + wb.width * 0.5;
-          const cy = wb.y + wb.height * 0.5;
-          return (
-            cx >= normalizedBox.x &&
-            cx <= normalizedBox.x + normalizedBox.width &&
-            cy >= normalizedBox.y &&
-            cy <= normalizedBox.y + normalizedBox.height
-          );
-        });
-        if (inside.length > 0) {
-          nativeBoxText = assembleWordsText(inside, selectionPrefs.normalizeSelectionSpaces);
-        }
-      }
-
       const cropDataUrl = cropCanvasRegion(canvas, normalizedBox, 1024, 0.78);
       if (!cropDataUrl) return;
+      const anchor = computeAnchorFromNormalized(normalizedBox);
 
-      onCreateBoxThread(
-        pageNumber,
-        normalizedBox,
-        cropDataUrl,
-        computeAnchorFromNormalized(normalizedBox),
-        nativeBoxText || undefined
-      );
+      // Upgrade 4: Instant Native Text Extraction for Box crops when toggle is ON and OCR (Forced) is OFF
+      const allowFastNativeBox =
+        selectionPrefs.boxNativeTextExtraction && !ocrPage?.forced;
+
+      if (!allowFastNativeBox) {
+        onCreateBoxThread(pageNumber, normalizedBox, cropDataUrl, anchor, undefined);
+        return;
+      }
+
+      const finishBoxWithGeometry = (geo: WordGeometry[]) => {
+        if (geo.length > 0) {
+          const extracted = extractBoxNativeText(
+            geo,
+            normalizedBox,
+            selectionPrefs.normalizeSelectionSpaces
+          );
+          if (extracted.nonWhitespaceChars >= 12) {
+            onCreateBoxThread(pageNumber, normalizedBox, cropDataUrl, anchor, extracted.text);
+            return;
+          }
+        }
+        onCreateBoxThread(pageNumber, normalizedBox, cropDataUrl, anchor, undefined);
+      };
+
+      const readyGeo = ensureWordGeometryReady();
+      if (readyGeo.length > 0) {
+        finishBoxWithGeometry(readyGeo);
+        return;
+      }
+
+      void getPageWordGeometry(pdfDoc, pageNumber)
+        .then((geo) => {
+          if (geo.length > 0 && wordGeometryRef.current.length === 0) {
+            wordGeometryRef.current = geo;
+          }
+          finishBoxWithGeometry(geo);
+        })
+        .catch(() => {
+          onCreateBoxThread(pageNumber, normalizedBox, cropDataUrl, anchor, undefined);
+        });
     };
 
     const isPenOnlySwipe = selectionMode === 'swipe' && swipeInputMode === 'pen-only';
@@ -1379,7 +1727,9 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
         onPointerCancel={isPenOnlySwipe ? handleSwipePointerCancel : undefined}
         className={`pdf-page-container relative mx-auto mb-5 select-none overflow-visible rounded-[3px] border border-black/12 bg-white dark:border-white/12 ${readingFilterClass} ${
           selectionMode === 'box' ? 'box-mode-active' : ''
-        } ${selectionMode === 'swipe' ? 'swipe-mode-active' : ''}`}
+        } ${selectionMode === 'swipe' ? 'swipe-mode-active' : ''} ${
+          selectionPrefs.ipadNativeTextStabilization ? 'text-layer-stabilized' : ''
+        }`}
         style={{
           width: `${displayWidth}px`,
           height: `${displayHeight}px`,
@@ -1462,6 +1812,54 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
           className="pointer-events-none absolute inset-0 z-[24]"
         />
 
+        {/* Tap-Start -> Tap-End Anchor Indicator & Dismissible Hint Pill */}
+        {activeTapAnchor && (
+          <>
+            <div
+              data-tap-anchor-word="true"
+              className="pointer-events-none absolute z-[26] rounded-[3px] bg-amber-400/35 ring-2 ring-amber-500"
+              style={{
+                left: `${activeTapAnchor.rect.x * 100}%`,
+                top: `${activeTapAnchor.rect.y * 100}%`,
+                width: `${activeTapAnchor.rect.width * 100}%`,
+                height: `${activeTapAnchor.rect.height * 100}%`,
+              }}
+            />
+            <div
+              data-tap-anchor-hint="true"
+              className="animate-popup-in absolute z-[32] flex items-center gap-1.5 rounded-full bg-[#171b20]/92 px-2.5 py-1 text-[10.5px] font-medium text-white shadow-md backdrop-blur-xs"
+              style={{
+                left: `${Math.min(Math.max(activeTapAnchor.rect.x * 100, 4), 60)}%`,
+                top:
+                  activeTapAnchor.rect.y > 0.08
+                    ? `calc(${activeTapAnchor.rect.y * 100}% - 30px)`
+                    : `calc(${(activeTapAnchor.rect.y + activeTapAnchor.rect.height) * 100}% + 6px)`,
+              }}
+            >
+              <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-amber-400" />
+              <span className="whitespace-nowrap">
+                Tap end word to highlight · Tap outside to cancel
+              </span>
+              <button
+                type="button"
+                aria-label="Cancel tap anchor"
+                onPointerDown={(e) => {
+                  e.stopPropagation();
+                  e.preventDefault();
+                  setTapAnchor(null);
+                }}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setTapAnchor(null);
+                }}
+                className="ml-0.5 inline-flex h-4 w-4 items-center justify-center rounded-full text-white/75 hover:bg-white/15 hover:text-white"
+              >
+                ×
+              </button>
+            </div>
+          </>
+        )}
+
         {/* Swipe Capture Surface for `touch-and-pen` mode */}
         {isTouchAndPenSwipe && (
           <div
@@ -1470,7 +1868,13 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
             onPointerMove={handleSwipePointerMove}
             onPointerUp={handleSwipePointerUp}
             onPointerCancel={handleSwipePointerCancel}
-            className="absolute inset-0 z-[25] cursor-text touch-none select-none"
+            className="swipe-capture-overlay absolute inset-0 z-[25] cursor-text select-none"
+            style={{
+              touchAction: selectionPrefs.smartWordPaintSwipe ? 'pinch-zoom' : 'none',
+              WebkitTouchCallout: 'none',
+              WebkitUserSelect: 'none',
+              userSelect: 'none',
+            }}
           />
         )}
 

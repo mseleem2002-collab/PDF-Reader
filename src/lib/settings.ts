@@ -460,6 +460,10 @@ export function getDefaultPreferences(
     tableColumnContainment: true,
     normalizeSelectionSpaces: true,
     autoOpenSidebarOnHighlight: true,
+    smartWordPaintSwipe: true,
+    tapRangeAndDoubleTapBlock: true,
+    ipadNativeTextStabilization: true,
+    boxNativeTextExtraction: true,
     ocr: getDefaultOcrSettings(),
     updatedAt: 0,
   };
@@ -869,6 +873,22 @@ export function mergePreferencesWithDefaults(
     externalBridge,
     palette,
     toolbarVisibility,
+    smartWordPaintSwipe:
+      typeof raw.smartWordPaintSwipe === 'boolean'
+        ? raw.smartWordPaintSwipe
+        : def.smartWordPaintSwipe,
+    tapRangeAndDoubleTapBlock:
+      typeof raw.tapRangeAndDoubleTapBlock === 'boolean'
+        ? raw.tapRangeAndDoubleTapBlock
+        : def.tapRangeAndDoubleTapBlock,
+    ipadNativeTextStabilization:
+      typeof raw.ipadNativeTextStabilization === 'boolean'
+        ? raw.ipadNativeTextStabilization
+        : def.ipadNativeTextStabilization,
+    boxNativeTextExtraction:
+      typeof raw.boxNativeTextExtraction === 'boolean'
+        ? raw.boxNativeTextExtraction
+        : def.boxNativeTextExtraction,
     ocr,
     updatedAt: typeof raw.updatedAt === 'number' ? raw.updatedAt : def.updatedAt,
   };
