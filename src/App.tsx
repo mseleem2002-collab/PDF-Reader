@@ -4328,7 +4328,7 @@ export function App() {
                 </div>
               )}
 
-              {/* Selection Mode Toggle: Text vs Swipe vs Box */}
+              {/* Selection Mode Toggle: Text vs Swipe vs Text Box vs Box */}
               <div
                 role="group"
                 aria-label="Selection Mode"
@@ -4361,6 +4361,21 @@ export function App() {
                 >
                   <Highlighter className="h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
                   <span className="hidden lg:inline">Swipe</span>
+                </button>
+                <button
+                  type="button"
+                  id="mode-textbox-btn"
+                  aria-pressed={selectionMode === 'textbox'}
+                  onClick={() => setSelectionMode('textbox')}
+                  title="Text Box: drag a rectangle to highlight selectable text only (no image/OCR)"
+                  className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md px-2 py-1 text-xs font-medium ${
+                    selectionMode === 'textbox'
+                      ? 'bg-amber-500/20 text-amber-800 shadow-xs ring-1 ring-amber-500/40 dark:bg-amber-400/20 dark:text-amber-200'
+                      : 'text-[var(--text-secondary)]'
+                  }`}
+                >
+                  <ScanText className="h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
+                  <span className="hidden lg:inline">Text Box</span>
                 </button>
                 <button
                   type="button"
@@ -4685,6 +4700,7 @@ export function App() {
               onCreateTextThread={handleCreateTextThreadSync}
               onCreateBoxThread={handleCreateBoxThreadSync}
               onOpenThread={handleOpenThread}
+              onNotify={showToast}
             />
 
             {/* Temporary ← Return pill after jumping to a PDF quote */}

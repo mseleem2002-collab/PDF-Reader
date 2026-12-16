@@ -739,3 +739,144 @@ export function extractBoxNativeText(
     wordCount: matched.length,
   };
 }
+
+export interface TextBoxSelectionResult {
+  matchedWords: WordGeometry[];
+  rects: NormalizedRect[];
+  text: string;
+  nonWhitespaceChars: number;
+  wordCount: number;
+}
+
+/**
+ * Intersects a normalized `Text Box` drag rectangle against `WordGeometry[]`:
+ * - Matches words whose center lies inside the rectangle or whose area overlaps by >= `overlapThreshold` (default 30%).
+ * - Groups matched words by visual row (top-to-bottom, left-to-right) and splits across wide horizontal
+ *   column gaps so multi-column tables highlight tightly around each cell without bridging empty whitespace.
+ * - Produces both tight per-line/per-column highlight rects and clean reading-order text (` | ` across columns, `\n` across rows).
+ */
+export function extractTextBoxSelection(
+  words: readonly WordGeometry[],
+  box: NormalizedRect,
+  options?: {
+    normalizeSpaces?: boolean;
+    overlapThreshold?: number;
+  }
+): TextBoxSelectionResult {
+  if (words.length === 0) {
+    return { matchedWords: [], rects: [], text: '', nonWhitespaceChars: 0, wordCount: 0 };
+  }
+
+  const normalizeSpaces = options?.normalizeSpaces ?? true;
+  const overlapThreshold = options?.overlapThreshold ?? 0.3;
+  const boxRight = box.x + box.width;
+  const boxBottom = box.y + box.height;
+
+  const matched: WordGeometry[] = [];
+  for (const w of words) {
+    const r = w.normRect;
+    const cx = r.x + r.width * 0.5;
+    const cy = r.y + r.height * 0.5;
+    const centerInside = cx >= box.x && cx <= boxRight && cy >= box.y && cy <= boxBottom;
+
+    if (centerInside) {
+      matched.push(w);
+      continue;
+    }
+
+    const interX = Math.max(0, Math.min(boxRight, r.x + r.width) - Math.max(box.x, r.x));
+    const interY = Math.max(0, Math.min(boxBottom, r.y + r.height) - Math.max(box.y, r.y));
+    const wordArea = Math.max(1e-7, r.width * r.height);
+    if ((interX * interY) / wordArea >= overlapThreshold) {
+      matched.push(w);
+    }
+  }
+
+  if (matched.length === 0) {
+    return { matchedWords: [], rects: [], text: '', nonWhitespaceChars: 0, wordCount: 0 };
+  }
+
+  // Group matched words by visual row (lineIndex) top-to-bottom, left-to-right within each row
+  const rowsMap = new Map<number, WordGeometry[]>();
+  for (const w of matched) {
+    const list = rowsMap.get(w.lineIndex);
+    if (list) list.push(w);
+    else rowsMap.set(w.lineIndex, [w]);
+  }
+
+  const orderedRows = [...rowsMap.entries()]
+    .sort((a, b) => a[0] - b[0])
+    .map(([, rowWords]) => rowWords.sort((a, b) => a.normRect.x - b.normRect.x));
+
+  const rects: NormalizedRect[] = [];
+  const rowStrings: string[] = [];
+  const padX = 0.0012;
+  const padY = 0.0006;
+
+  const pushCellRun = (cellWords: WordGeometry[], cellsOut: string[]) => {
+    if (cellWords.length === 0) return;
+    let minX = cellWords[0].normRect.x;
+    let minY = cellWords[0].normRect.y;
+    let maxX = cellWords[0].normRect.x + cellWords[0].normRect.width;
+    let maxY = cellWords[0].normRect.y + cellWords[0].normRect.height;
+
+    for (let k = 1; k < cellWords.length; k++) {
+      const r = cellWords[k].normRect;
+      minX = Math.min(minX, r.x);
+      minY = Math.min(minY, r.y);
+      maxX = Math.max(maxX, r.x + r.width);
+      maxY = Math.max(maxY, r.y + r.height);
+    }
+
+    const rx = clamp01(minX - padX);
+    const ry = clamp01(minY - padY);
+    const rw = Math.max(0.002, Math.min(1 - rx, maxX - minX + padX * 2));
+    const rh = Math.max(0.004, Math.min(1 - ry, maxY - minY + padY * 2));
+    rects.push({ x: rx, y: ry, width: rw, height: rh });
+
+    const raw = cellWords.map((cw) => cw.text).join(' ');
+    const cleaned = normalizeSpaces
+      ? normalizeMedicalSelectionSpaces(raw)
+      : raw.replace(/\s+/g, ' ').trim();
+    if (cleaned) cellsOut.push(cleaned);
+  };
+
+  for (const row of orderedRows) {
+    if (row.length === 0) continue;
+    let avgHeight = 0;
+    for (const w of row) avgHeight += w.normRect.height;
+    avgHeight /= row.length;
+    const colGapThreshold = Math.max(0.032, avgHeight * 2.2);
+
+    const cells: string[] = [];
+    let currentCellWords: WordGeometry[] = [row[0]];
+
+    for (let i = 1; i < row.length; i++) {
+      const prev = row[i - 1];
+      const cur = row[i];
+      const gap = cur.normRect.x - (prev.normRect.x + prev.normRect.width);
+      if (gap >= colGapThreshold) {
+        pushCellRun(currentCellWords, cells);
+        currentCellWords = [cur];
+      } else {
+        currentCellWords.push(cur);
+      }
+    }
+
+    pushCellRun(currentCellWords, cells);
+
+    const lineText = cells.join(' | ');
+    if (lineText) rowStrings.push(lineText);
+  }
+
+  const text = rowStrings.join('\n').trim();
+  const nonWhitespaceChars = text.replace(/\s+/g, '').length;
+  return {
+    matchedWords: matched,
+    rects,
+    text,
+    nonWhitespaceChars,
+    wordCount: matched.length,
+  };
+}
+

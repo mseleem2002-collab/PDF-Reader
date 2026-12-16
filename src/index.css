@@ -165,9 +165,11 @@ header,
   display: none !important;
 }
 
-/* Disable native text selection in Box Crop and Swipe highlight modes */
+/* Disable native text selection in Box Crop, Text Box, and Swipe highlight modes */
 .box-mode-active .textLayer,
 .box-mode-active .textLayer :is(span, br),
+.textbox-mode-active .textLayer,
+.textbox-mode-active .textLayer :is(span, br),
 .swipe-mode-active .textLayer,
 .swipe-mode-active .textLayer :is(span, br) {
   pointer-events: none !important;

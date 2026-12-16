@@ -23,6 +23,7 @@ import {
   buildWordGeometryFromOcrWords,
   buildWordGeometryFromTextLayer,
   extractBoxNativeText,
+  extractTextBoxSelection,
   getCachedPageWordGeometry,
   getContiguousBlockWords,
   getPageWordGeometry,
@@ -125,6 +126,7 @@ interface PdfPageProps {
     anchor: AnchorBox,
     nativeBoxText?: string
   ) => void;
+  onNotify?: (message: string) => void;
   registerPageElement: (pageNumber: number, el: HTMLDivElement | null) => void;
 }
 
@@ -613,6 +615,7 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
     onOpenThread,
     onCreateTextThread,
     onCreateBoxThread,
+    onNotify,
     registerPageElement,
   }) => {
     const containerRef = useRef<HTMLDivElement | null>(null);
@@ -627,9 +630,14 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
     const lastSwipeEndAtRef = useRef<number>(0);
     const boxDraggingRef = useRef<boolean>(false);
     const draftBoxRef = useRef<DraftBox | null>(null);
+    const textBoxDraggingRef = useRef<boolean>(false);
+    const textBoxPointerIdRef = useRef<number | null>(null);
+    const textBoxDraftRef = useRef<DraftBox | null>(null);
+    const textBoxPreviewRafRef = useRef<number>(0);
 
     const [isRendered, setIsRendered] = useState(false);
     const [draftBox, setDraftBox] = useState<DraftBox | null>(null);
+    const [textBoxDraft, setTextBoxDraft] = useState<DraftBox | null>(null);
     const [tapAnchor, setTapAnchor] = useState<TapAnchorState | null>(null);
     const activeTapAnchor =
       selectionMode === 'swipe' && selectionPrefs.tapRangeAndDoubleTapBlock ? tapAnchor : null;
@@ -806,7 +814,12 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
           await textLayerInstance.render();
           if (cancelled) return;
 
-          if ((selectionModeRef.current === 'swipe' || selectionModeRef.current === 'box') && !ocrPage) {
+          if (
+            (selectionModeRef.current === 'swipe' ||
+              selectionModeRef.current === 'box' ||
+              selectionModeRef.current === 'textbox') &&
+            !ocrPage
+          ) {
             const pageEl = containerRef.current;
             if (pageEl) {
               const extracted = extractWordBoxesFromTextLayer(div, pageEl);
@@ -872,9 +885,14 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
       }
     }, [ocrPage]);
 
-    // 2c. Lazily populate Swipe / Box word-box & WordGeometry cache
+    // 2c. Lazily populate Swipe / Box / Text Box word-box & WordGeometry cache
     useEffect(() => {
-      if ((selectionMode !== 'swipe' && selectionMode !== 'box') || !isVisible) return;
+      if (
+        (selectionMode !== 'swipe' && selectionMode !== 'box' && selectionMode !== 'textbox') ||
+        !isVisible
+      ) {
+        return;
+      }
       if (ocrPage && ocrPage.words.length > 0) {
         if (wordBoxesRef.current.length === 0) {
           wordBoxesRef.current = buildWordBoxesFromOcrWords(ocrPage.words);
@@ -927,7 +945,7 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
       return () => window.removeEventListener('keydown', onKeyDown);
     }, [activeTapAnchor]);
 
-    // 3. iPadOS Safari non-passive touch listeners for Pencil-only Swipe, Smart 1-finger Swipe, and Box mode
+    // 3. iPadOS Safari non-passive touch listeners for Pencil-only Swipe, Smart 1-finger Swipe, Text Box, and Box mode
     useEffect(() => {
       const el = containerRef.current;
       if (!el) return;
@@ -938,8 +956,9 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
         swipeInputMode === 'touch-and-pen' &&
         selectionPrefs.smartWordPaintSwipe;
       const isBoxMode = selectionMode === 'box';
+      const isTextBoxMode = selectionMode === 'textbox';
 
-      if (!isPenOnlySwipe && !isSmartTouchSwipe && !isBoxMode) return;
+      if (!isPenOnlySwipe && !isSmartTouchSwipe && !isBoxMode && !isTextBoxMode) return;
 
       const onTouchStart = (e: TouchEvent) => {
         if (isPenOnlySwipe && (hasStylusTouch(e.touches) || hasStylusTouch(e.changedTouches))) {
@@ -950,6 +969,20 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
           if (session) {
             if (session.rafId) cancelAnimationFrame(session.rafId);
             swipeSessionRef.current = null;
+            const previewEl = swipePreviewRef.current;
+            if (previewEl && previewEl.childNodes.length > 0) previewEl.innerHTML = '';
+          }
+        } else if (isTextBoxMode && e.touches.length >= 2) {
+          // Two-finger pan / pinch-to-zoom: immediately yield active single-finger Text Box drag
+          if (textBoxDraggingRef.current || textBoxDraftRef.current) {
+            textBoxDraggingRef.current = false;
+            textBoxPointerIdRef.current = null;
+            textBoxDraftRef.current = null;
+            if (textBoxPreviewRafRef.current) {
+              cancelAnimationFrame(textBoxPreviewRafRef.current);
+              textBoxPreviewRafRef.current = 0;
+            }
+            setTextBoxDraft(null);
             const previewEl = swipePreviewRef.current;
             if (previewEl && previewEl.childNodes.length > 0) previewEl.innerHTML = '';
           }
@@ -964,6 +997,11 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
         } else if (isSmartTouchSwipe) {
           if (e.touches.length === 1 && swipeSessionRef.current) {
             // Lock 1-finger drag to painting while letting 2-finger pan/pinch pass through
+            e.preventDefault();
+          }
+        } else if (isTextBoxMode) {
+          if (e.touches.length === 1 && textBoxDraggingRef.current) {
+            // Lock 1-finger drag to Text Box marquee while letting 2-finger pan/pinch pass through
             e.preventDefault();
           }
         } else if (isBoxMode && boxDraggingRef.current) {
@@ -1038,7 +1076,7 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
 
     const handlePageClick = useCallback(
       (e: React.MouseEvent<HTMLDivElement>) => {
-        if (selectionMode === 'box') return;
+        if (selectionMode === 'box' || selectionMode === 'textbox') return;
         if (selectionMode === 'swipe' && swipeInputMode === 'touch-and-pen') return;
         if (performance.now() - lastSwipeEndAtRef.current < 260) return;
         if (threads.length === 0) return;
@@ -1711,6 +1749,224 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
         });
     };
 
+    // Text Box Selection Pointer Handlers (drag-rectangle ergonomics, tight text highlights, strictly zero image/OCR)
+    const cancelActiveTextBoxSession = useCallback(() => {
+      textBoxDraggingRef.current = false;
+      textBoxPointerIdRef.current = null;
+      textBoxDraftRef.current = null;
+      if (textBoxPreviewRafRef.current) {
+        cancelAnimationFrame(textBoxPreviewRafRef.current);
+        textBoxPreviewRafRef.current = 0;
+      }
+      setTextBoxDraft(null);
+      clearSwipePreview();
+    }, [clearSwipePreview]);
+
+    useEffect(() => {
+      if (selectionMode !== 'textbox') {
+        textBoxDraggingRef.current = false;
+        textBoxPointerIdRef.current = null;
+        textBoxDraftRef.current = null;
+        if (textBoxPreviewRafRef.current) {
+          cancelAnimationFrame(textBoxPreviewRafRef.current);
+          textBoxPreviewRafRef.current = 0;
+        }
+        clearSwipePreview();
+      }
+    }, [selectionMode, clearSwipePreview]);
+
+    const flushTextBoxLivePreview = useCallback(() => {
+      textBoxPreviewRafRef.current = 0;
+      const draft = textBoxDraftRef.current;
+      const el = containerRef.current;
+      if (!draft || !el) {
+        clearSwipePreview();
+        return;
+      }
+      const pr = el.getBoundingClientRect();
+      if (pr.width <= 0 || pr.height <= 0) return;
+
+      const x1 = Math.min(draft.startX, draft.currX);
+      const y1 = Math.min(draft.startY, draft.currY);
+      const w = Math.abs(draft.currX - draft.startX);
+      const h = Math.abs(draft.currY - draft.startY);
+      if (w < 4 && h < 4) {
+        clearSwipePreview();
+        return;
+      }
+
+      const normBox: NormalizedRect = {
+        x: Math.max(0, Math.min(1, x1 / pr.width)),
+        y: Math.max(0, Math.min(1, y1 / pr.height)),
+        width: Math.max(0.002, Math.min(1 - x1 / pr.width, w / pr.width)),
+        height: Math.max(0.002, Math.min(1 - y1 / pr.height, h / pr.height)),
+      };
+
+      const geo = ensureWordGeometryReady();
+      if (geo.length === 0) {
+        clearSwipePreview();
+        return;
+      }
+
+      const preview = extractTextBoxSelection(geo, normBox, {
+        normalizeSpaces: selectionPrefs.normalizeSelectionSpaces,
+        overlapThreshold: 0.3,
+      });
+      drawSwipePreview(preview.rects);
+    }, [
+      clearSwipePreview,
+      drawSwipePreview,
+      ensureWordGeometryReady,
+      selectionPrefs.normalizeSelectionSpaces,
+    ]);
+
+    const handleTextBoxPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+      if (selectionMode !== 'textbox') return;
+      if (e.pointerType === 'mouse' && e.button !== 0) return;
+      if (e.pointerType === 'touch') {
+        activeTouchPointersRef.current.add(e.pointerId);
+        if (activeTouchPointersRef.current.size >= 2) {
+          cancelActiveTextBoxSession();
+          return;
+        }
+      }
+      const el = containerRef.current;
+      if (!el) return;
+      e.preventDefault();
+      textBoxDraggingRef.current = true;
+      textBoxPointerIdRef.current = e.pointerId;
+      try {
+        e.currentTarget.setPointerCapture(e.pointerId);
+      } catch {
+        // ignore
+      }
+      const rect = el.getBoundingClientRect();
+      const x = Math.max(0, Math.min(rect.width, e.clientX - rect.left));
+      const y = Math.max(0, Math.min(rect.height, e.clientY - rect.top));
+      const initial: DraftBox = { startX: x, startY: y, currX: x, currY: y };
+      textBoxDraftRef.current = initial;
+      setTextBoxDraft(initial);
+
+      // Warm up word geometry so live preview snaps immediately on first move
+      const readyGeo = ensureWordGeometryReady();
+      if (readyGeo.length === 0) {
+        void getPageWordGeometry(pdfDoc, pageNumber).then((geo) => {
+          if (geo.length > 0 && wordGeometryRef.current.length === 0) {
+            wordGeometryRef.current = geo;
+            if (textBoxDraggingRef.current && textBoxDraftRef.current) {
+              flushTextBoxLivePreview();
+            }
+          }
+        });
+      }
+    };
+
+    const handleTextBoxPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+      if (!textBoxDraggingRef.current || textBoxPointerIdRef.current !== e.pointerId) return;
+      if (e.pointerType === 'touch' && activeTouchPointersRef.current.size >= 2) {
+        cancelActiveTextBoxSession();
+        return;
+      }
+      const current = textBoxDraftRef.current;
+      if (!current) return;
+      const el = containerRef.current;
+      if (!el) return;
+      const rect = el.getBoundingClientRect();
+      const x = Math.max(0, Math.min(rect.width, e.clientX - rect.left));
+      const y = Math.max(0, Math.min(rect.height, e.clientY - rect.top));
+      const updated: DraftBox = { ...current, currX: x, currY: y };
+      textBoxDraftRef.current = updated;
+      setTextBoxDraft(updated);
+
+      if (!textBoxPreviewRafRef.current) {
+        textBoxPreviewRafRef.current = requestAnimationFrame(flushTextBoxLivePreview);
+      }
+    };
+
+    const handleTextBoxPointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+      if (e.pointerType === 'touch') {
+        activeTouchPointersRef.current.delete(e.pointerId);
+      }
+      try {
+        if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+          e.currentTarget.releasePointerCapture(e.pointerId);
+        }
+      } catch {
+        // ignore
+      }
+
+      const activeId = textBoxPointerIdRef.current;
+      const finished = textBoxDraftRef.current;
+      cancelActiveTextBoxSession();
+
+      if (!finished || activeId !== e.pointerId) return;
+
+      const el = containerRef.current;
+      if (!el) return;
+      const rect = el.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return;
+
+      const x1 = Math.min(finished.startX, finished.currX);
+      const y1 = Math.min(finished.startY, finished.currY);
+      const w = Math.abs(finished.currX - finished.startX);
+      const h = Math.abs(finished.currY - finished.startY);
+
+      // Tap without drag: allow opening an existing highlight under the tap
+      if (w < 8 && h < 8) {
+        openExistingHighlightAtClientPoint(e.clientX, e.clientY);
+        return;
+      }
+      if (w < 10 || h < 10) return;
+
+      const normalizedBox: NormalizedRect = {
+        x: Math.max(0, Math.min(1, x1 / rect.width)),
+        y: Math.max(0, Math.min(1, y1 / rect.height)),
+        width: Math.max(0.005, Math.min(1 - x1 / rect.width, w / rect.width)),
+        height: Math.max(0.005, Math.min(1 - y1 / rect.height, h / rect.height)),
+      };
+
+      const commitTextBoxWithGeometry = (geo: WordGeometry[]) => {
+        const extracted = extractTextBoxSelection(geo, normalizedBox, {
+          normalizeSpaces: selectionPrefs.normalizeSelectionSpaces,
+          overlapThreshold: 0.3,
+        });
+        if (extracted.rects.length === 0 || extracted.nonWhitespaceChars === 0) {
+          onNotify?.('No selectable text in this area — use Box for image/OCR.');
+          return;
+        }
+        const bbox = getThreadBoundingBox(extracted.rects, null) ?? normalizedBox;
+        const anchor = computeAnchorFromNormalized(bbox);
+        // Strictly pure text highlight: never capture, store, or send any canvas image
+        onCreateTextThread(pageNumber, extracted.text, extracted.rects, anchor);
+      };
+
+      const readyGeo = ensureWordGeometryReady();
+      if (readyGeo.length > 0) {
+        commitTextBoxWithGeometry(readyGeo);
+        return;
+      }
+
+      void getPageWordGeometry(pdfDoc, pageNumber)
+        .then((geo) => {
+          if (geo.length > 0 && wordGeometryRef.current.length === 0) {
+            wordGeometryRef.current = geo;
+          }
+          commitTextBoxWithGeometry(geo);
+        })
+        .catch(() => {
+          onNotify?.('No selectable text in this area — use Box for image/OCR.');
+        });
+    };
+
+    const handleTextBoxPointerCancel = (e: React.PointerEvent<HTMLDivElement>) => {
+      if (e.pointerType === 'touch') {
+        activeTouchPointersRef.current.delete(e.pointerId);
+      }
+      if (textBoxPointerIdRef.current === e.pointerId) {
+        cancelActiveTextBoxSession();
+      }
+    };
+
     const isPenOnlySwipe = selectionMode === 'swipe' && swipeInputMode === 'pen-only';
     const isTouchAndPenSwipe = selectionMode === 'swipe' && swipeInputMode === 'touch-and-pen';
     const readingFilterClass =
@@ -1727,7 +1983,9 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
         onPointerCancel={isPenOnlySwipe ? handleSwipePointerCancel : undefined}
         className={`pdf-page-container relative mx-auto mb-5 select-none overflow-visible rounded-[3px] border border-black/12 bg-white dark:border-white/12 ${readingFilterClass} ${
           selectionMode === 'box' ? 'box-mode-active' : ''
-        } ${selectionMode === 'swipe' ? 'swipe-mode-active' : ''} ${
+        } ${selectionMode === 'textbox' ? 'textbox-mode-active' : ''} ${
+          selectionMode === 'swipe' ? 'swipe-mode-active' : ''
+        } ${
           selectionPrefs.ipadNativeTextStabilization ? 'text-layer-stabilized' : ''
         }`}
         style={{
@@ -1876,6 +2134,37 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
               userSelect: 'none',
             }}
           />
+        )}
+
+        {/* Text Box Capture Surface (pure text highlights, strictly zero image/OCR) */}
+        {selectionMode === 'textbox' && (
+          <div
+            data-textbox-capture-page={pageNumber}
+            onPointerDown={handleTextBoxPointerDown}
+            onPointerMove={handleTextBoxPointerMove}
+            onPointerUp={handleTextBoxPointerUp}
+            onPointerCancel={handleTextBoxPointerCancel}
+            className="absolute inset-0 z-[35] cursor-crosshair select-none"
+            style={{
+              touchAction: textBoxDraft ? 'none' : 'pinch-zoom',
+              WebkitTouchCallout: 'none',
+              WebkitUserSelect: 'none',
+              userSelect: 'none',
+            }}
+          >
+            {textBoxDraft && (
+              <div
+                data-textbox-marquee="true"
+                className="pointer-events-none absolute rounded-[3px] border border-dashed border-amber-600/80 bg-amber-400/10 dark:border-amber-400/80 dark:bg-amber-300/10"
+                style={{
+                  left: `${Math.min(textBoxDraft.startX, textBoxDraft.currX)}px`,
+                  top: `${Math.min(textBoxDraft.startY, textBoxDraft.currY)}px`,
+                  width: `${Math.abs(textBoxDraft.currX - textBoxDraft.startX)}px`,
+                  height: `${Math.abs(textBoxDraft.currY - textBoxDraft.startY)}px`,
+                }}
+              />
+            )}
+          </div>
         )}
 
         {/* Box / Region Capture Surface */}

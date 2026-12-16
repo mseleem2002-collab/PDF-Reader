@@ -71,6 +71,7 @@ interface PdfViewerProps {
     anchor: AnchorBox,
     overlappingThreads?: HighlightThread[]
   ) => void;
+  onNotify?: (message: string) => void;
 }
 
 const PAGE_MARGIN_BOTTOM = 20;
@@ -121,6 +122,7 @@ export const PdfViewer = React.forwardRef<PdfViewerHandle, PdfViewerProps>(
       onCreateTextThread,
       onCreateBoxThread,
       onOpenThread,
+      onNotify,
     },
     ref
   ) => {
@@ -491,6 +493,7 @@ export const PdfViewer = React.forwardRef<PdfViewerHandle, PdfViewerProps>(
                 onOpenThread={onOpenThread}
                 onCreateTextThread={onCreateTextThread}
                 onCreateBoxThread={onCreateBoxThread}
+                onNotify={onNotify}
                 registerPageElement={registerPageElement}
               />
             );

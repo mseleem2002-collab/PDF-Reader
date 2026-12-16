@@ -2550,6 +2550,7 @@ export const PreferencesHub: React.FC<PreferencesHubProps> = ({
                     >
                       <option value="text">Text</option>
                       <option value="swipe">Swipe</option>
+                      <option value="textbox">Text Box</option>
                       <option value="box">Box</option>
                     </select>
                   </label>

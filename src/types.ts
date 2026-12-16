@@ -707,7 +707,7 @@ export interface AppSettings {
   preferences: PreferencesConfig;
 }
 
-export type SelectionMode = 'text' | 'swipe' | 'box';
+export type SelectionMode = 'text' | 'swipe' | 'box' | 'textbox';
 
 export interface ImportSummary {
   added: number;
