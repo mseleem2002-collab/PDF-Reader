@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         MarginMD PC Relay
 // @namespace    marginmd-relay
-// @version      1.0.0
-// @description  Auto-updating PC Gemini Web Relay for MarginMD (Supabase Realtime Presence + REST polling + hardened model/thinking picker + DOM-to-Markdown + Storage image upload).
+// @version      1.0.1
+// @description  Auto-updating PC Gemini Web Relay for MarginMD (GM_xmlhttpRequest REST heartbeat + REST job polling + hardened model/thinking picker + DOM-to-Markdown + Storage image upload).
 // NOTE: Always bump @version on every edit to this file so Tampermonkey auto-updates trigger!
 // @match        https://gemini.google.com/*
 // @match        https://*.vercel.app/*
@@ -28,7 +28,7 @@
 (() => {
   'use strict';
 
-  const SCRIPT_VERSION = '1.0.0';
+  const SCRIPT_VERSION = '1.0.1';
   const CONFIG_STORAGE_KEY = 'marginmd_relay_config_v1';
   const JOB_LOG_STORAGE_KEY = 'marginmd_relay_job_log_v1';
   const PILL_POS_STORAGE_KEY = 'marginmd_relay_pill_pos_v1';
@@ -351,8 +351,8 @@
   const FALLBACK_DATA_URI_MAX_BYTES = 180 * 1024;
   const FALLBACK_TOTAL_MAX_BYTES = 450 * 1024;
   const MAX_JOB_LOG = 15;
-  const POLL_INTERVAL_MS = 2500;
-  const HEARTBEAT_INTERVAL_MS = 25_000;
+  const POLL_INTERVAL_MS = 1800;
+  const HEARTBEAT_INTERVAL_MS = 12_000;
   const MODEL_SELECTION_HARD_TIMEOUT_MS = 5000;
   const THINKING_STEP_MAX_WAIT_MS = 1500;
 
@@ -400,15 +400,13 @@
   let currentActiveModel = '';
   let currentActiveThinking = '';
   let lastError = '';
-  let ws = null;
-  let wsConnected = false;
-  let presenceJoined = false;
-  let wsBlockedByCsp = false;
-  let wsHeartbeatTimer = null;
-  let wsReconnectTimer = null;
+  let restConnected = false;
+  let lastHeartbeatSuccessAt = 0;
+  let consecutiveRestFailures = 0;
+  let heartbeatTimer = null;
   let pollTimer = null;
-  let phxRefCounter = 1;
-  let isTearingDown = false;
+  let pollInFlight = false;
+  let heartbeatInFlight = false;
   const instanceKey = `usr_${Math.random().toString(36).slice(2, 10)}`;
   const processingJobIds = new Set();
   const completedJobIds = new Set();
@@ -524,272 +522,138 @@
     return `${base}/storage/v1/object/public/${RELAY_IMAGES_BUCKET}/${objectPath}`;
   }
 
-  // ---- Lightweight Supabase Realtime Phoenix v1.0.0 WebSocket Client ----
+  // ---- Supabase Realtime REST Broadcast Heartbeat via GM_xmlhttpRequest (CSP-immune) ----
 
-  function nextRef() {
-    phxRefCounter += 1;
-    return String(phxRefCounter);
+  async function ensureTokenHash() {
+    if (tokenHash) return tokenHash;
+    if (!config.pairingToken) return '';
+    tokenHash = await sha256Hex(config.pairingToken);
+    return tokenHash;
   }
 
-  function toRealtimeWsUrl(supabaseUrl, anonKey) {
-    const base = normalizeBaseUrl(supabaseUrl);
-    const wsBase = base.replace(/^https:\/\//i, 'wss://').replace(/^http:\/\//i, 'ws://');
-    return `${wsBase}/realtime/v1/websocket?apikey=${encodeURIComponent(anonKey)}&vsn=1.0.0`;
-  }
-
-  function sendWsJson(payload) {
-    if (!ws || ws.readyState !== WebSocket.OPEN) return false;
-    try {
-      ws.send(JSON.stringify(payload));
-      return true;
-    } catch {
-      return false;
+  function markRestSuccess(isHeartbeat = false) {
+    restConnected = true;
+    consecutiveRestFailures = 0;
+    lastError = '';
+    if (isHeartbeat) {
+      lastHeartbeatSuccessAt = Date.now();
     }
-  }
-
-  function pushPresenceTrack() {
-    if (!presenceJoined || !tokenHash || !ws || ws.readyState !== WebSocket.OPEN) return;
-    sendWsJson({
-      topic: `realtime:marginmd-relay-presence:${tokenHash}`,
-      event: 'presence',
-      payload: {
-        type: 'presence',
-        event: 'track',
-        payload: {
-          role: 'extension',
-          client: 'userscript',
-          version: SCRIPT_VERSION,
-          deviceName: config.deviceName,
-          status: isBusy ? 'busy' : 'online',
-          activeModel: currentActiveModel || undefined,
-          activeThinking: currentActiveThinking || undefined,
-          partitionMode: config.partitionMode,
-          updatedAt: Date.now(),
-        },
-      },
-      ref: nextRef(),
-    });
-  }
-
-  function clearWsTimers() {
-    if (wsHeartbeatTimer) {
-      clearInterval(wsHeartbeatTimer);
-      wsHeartbeatTimer = null;
-    }
-    if (wsReconnectTimer) {
-      clearTimeout(wsReconnectTimer);
-      wsReconnectTimer = null;
-    }
-  }
-
-  function disconnectRealtime() {
-    clearWsTimers();
-    isTearingDown = true;
-    wsConnected = false;
-    presenceJoined = false;
-    if (ws) {
-      try {
-        ws.onopen = null;
-        ws.onmessage = null;
-        ws.onerror = null;
-        ws.onclose = null;
-        ws.close();
-      } catch {
-        // Ignore
-      }
-      ws = null;
-    }
-    isTearingDown = false;
     updateStatusPill();
   }
 
-  function scheduleWsReconnect(delayMs = 5000) {
-    if (!config.enabled || !isPairedConfig(config) || wsReconnectTimer || wsBlockedByCsp) return;
-    wsReconnectTimer = setTimeout(() => {
-      wsReconnectTimer = null;
-      void connectRealtime();
-    }, delayMs);
+  function markRestFailure(message) {
+    consecutiveRestFailures += 1;
+    lastError = message || 'GM_xmlhttpRequest failed';
+    if (!restConnected || consecutiveRestFailures >= 2) {
+      restConnected = false;
+    }
+    updateStatusPill();
   }
 
-  async function connectRealtime() {
+  async function sendRestHeartbeat(force = false) {
+    if (!config.enabled || !isPairedConfig(config)) return false;
+    if (heartbeatInFlight && !force) return false;
+    const base = normalizeBaseUrl(config.supabaseUrl);
+    const anonKey = String(config.supabaseAnonKey || '').trim();
+    if (!base || !anonKey) return false;
+
+    const hash = await ensureTokenHash();
+    if (!hash) return false;
+
+    heartbeatInFlight = true;
+    try {
+      currentActiveModel = readActiveModelLabel(config.selectors);
+      currentActiveThinking = readActiveThinkingLabel(config.selectors);
+
+      const res = await gmRequest({
+        method: 'POST',
+        url: `${base}/realtime/v1/api/broadcast`,
+        headers: {
+          'Content-Type': 'application/json',
+          apikey: anonKey,
+          Authorization: `Bearer ${anonKey}`,
+        },
+        data: JSON.stringify({
+          messages: [
+            {
+              topic: `marginmd-relay-presence:${hash}`,
+              event: 'relay_heartbeat',
+              private: false,
+              payload: {
+                role: 'extension',
+                client: 'userscript',
+                instanceKey,
+                version: SCRIPT_VERSION,
+                deviceName: config.deviceName,
+                status: isBusy ? 'busy' : 'online',
+                activeModel: currentActiveModel || undefined,
+                activeThinking: currentActiveThinking || undefined,
+                partitionMode: config.partitionMode,
+                updatedAt: Date.now(),
+              },
+            },
+          ],
+        }),
+        responseType: 'text',
+      });
+
+      if (res.status >= 200 && res.status < 300) {
+        markRestSuccess(true);
+        return true;
+      }
+      const detail = String(res.responseText || '').slice(0, 140);
+      markRestFailure(`Heartbeat HTTP ${res.status}${detail ? `: ${detail}` : ''}`);
+      return false;
+    } catch (err) {
+      markRestFailure(err instanceof Error ? err.message : 'REST heartbeat failed');
+      return false;
+    } finally {
+      heartbeatInFlight = false;
+    }
+  }
+
+  function stopRelayLoops() {
+    if (pollTimer) {
+      clearInterval(pollTimer);
+      pollTimer = null;
+    }
+    if (heartbeatTimer) {
+      clearInterval(heartbeatTimer);
+      heartbeatTimer = null;
+    }
+    restConnected = false;
+    consecutiveRestFailures = 0;
+    lastHeartbeatSuccessAt = 0;
+    updateStatusPill();
+  }
+
+  async function startRelayLoops() {
     config = loadConfig();
     tokenHash = await sha256Hex(config.pairingToken);
     if (!config.enabled || !isPairedConfig(config) || !tokenHash) {
-      disconnectRealtime();
-      return;
-    }
-    if (ws && ws.readyState === WebSocket.OPEN && presenceJoined) {
-      pushPresenceTrack();
-      updateStatusPill();
+      stopRelayLoops();
       return;
     }
 
-    disconnectRealtime();
-    lastError = '';
-    wsBlockedByCsp = false;
-
-    const wsUrl = toRealtimeWsUrl(config.supabaseUrl, config.supabaseAnonKey);
-    const presenceTopic = `realtime:marginmd-relay-presence:${tokenHash}`;
-    const jobsTopic = `realtime:marginmd-relay-jobs:${tokenHash}`;
-    const presenceJoinRef = nextRef();
-    const jobsJoinRef = nextRef();
-
-    try {
-      const socket = new WebSocket(wsUrl);
-      ws = socket;
-
-      socket.onopen = () => {
-        if (ws !== socket || isTearingDown) return;
-        wsConnected = true;
-        lastError = '';
-        currentActiveModel = readActiveModelLabel(config.selectors);
-        currentActiveThinking = readActiveThinkingLabel(config.selectors);
-
-        // Join Presence + Config Sync channel
-        sendWsJson({
-          topic: presenceTopic,
-          event: 'phx_join',
-          payload: {
-            config: {
-              broadcast: { ack: false, self: false },
-              presence: { enabled: true, key: instanceKey },
-              postgres_changes: [],
-            },
-            access_token: config.supabaseAnonKey,
-          },
-          ref: presenceJoinRef,
-          join_ref: presenceJoinRef,
-        });
-
-        // Join postgres_changes INSERT channel for instant job wakeup
-        sendWsJson({
-          topic: jobsTopic,
-          event: 'phx_join',
-          payload: {
-            config: {
-              broadcast: { ack: false, self: false },
-              presence: { enabled: false, key: '' },
-              postgres_changes: [
-                {
-                  event: 'INSERT',
-                  schema: 'public',
-                  table: 'bridge_jobs',
-                  filter: `pairing_token_hash=eq.${tokenHash}`,
-                },
-              ],
-            },
-            access_token: config.supabaseAnonKey,
-          },
-          ref: jobsJoinRef,
-          join_ref: jobsJoinRef,
-        });
-
-        clearWsTimers();
-        wsHeartbeatTimer = setInterval(() => {
-          if (ws !== socket || socket.readyState !== WebSocket.OPEN) return;
-          sendWsJson({ topic: 'phoenix', event: 'heartbeat', payload: {}, ref: nextRef() });
-          currentActiveModel = readActiveModelLabel(config.selectors);
-          currentActiveThinking = readActiveThinkingLabel(config.selectors);
-          pushPresenceTrack();
-        }, HEARTBEAT_INTERVAL_MS);
-
-        updateStatusPill();
-      };
-
-      socket.onmessage = (event) => {
-        if (ws !== socket || isTearingDown) return;
-        let msg;
-        try {
-          msg = JSON.parse(String(event.data || '{}'));
-        } catch {
-          return;
-        }
-        const topic = msg.topic || '';
-        const evName = msg.event || '';
-        const payload = msg.payload || {};
-
-        if (topic === presenceTopic && evName === 'phx_reply') {
-          if (payload.status === 'ok') {
-            presenceJoined = true;
-            lastError = '';
-            pushPresenceTrack();
-            updateStatusPill();
-            void pollQueuedJobs();
-          } else {
-            presenceJoined = false;
-            lastError = 'Presence join failed';
-            updateStatusPill();
-          }
-          return;
-        }
-
-        if (topic === presenceTopic && evName === 'broadcast' && payload.event === 'relay_config_sync') {
-          const cfgPayload = payload.payload;
-          if (cfgPayload && config.allowAppOverride) {
-            const patch = {};
-            if (
-              cfgPayload.partitionMode === 'temporary' ||
-              cfgPayload.partitionMode === 'notebook' ||
-              cfgPayload.partitionMode === 'bound_rotate'
-            ) {
-              patch.partitionMode = cfgPayload.partitionMode;
-            }
-            if (typeof cfgPayload.notebookUrl === 'string') {
-              patch.notebookUrl = cfgPayload.notebookUrl.trim();
-            }
-            if (typeof cfgPayload.notebookRotateEvery === 'number') {
-              patch.notebookRotateEvery = cfgPayload.notebookRotateEvery;
-            }
-            if (typeof cfgPayload.boundRotateEvery === 'number') {
-              patch.boundRotateEvery = cfgPayload.boundRotateEvery;
-            }
-            if (Object.keys(patch).length > 0) {
-              config = saveConfig(patch);
-              pushPresenceTrack();
-              updateStatusPill();
-            }
-          }
-          return;
-        }
-
-        if (topic === jobsTopic && evName === 'postgres_changes') {
-          const data = payload.data || {};
-          const record = data.record || payload.new || null;
-          if (record && record.id && record.status === 'queued') {
-            void handleBridgeJob(record);
-          } else {
-            void pollQueuedJobs();
-          }
-        }
-      };
-
-      socket.onerror = () => {
-        if (ws !== socket || isTearingDown) return;
-        wsConnected = false;
-        presenceJoined = false;
-        lastError = 'Realtime WebSocket error (retrying; REST polling active)';
-        updateStatusPill();
-      };
-
-      socket.onclose = () => {
-        if (ws !== socket || isTearingDown) return;
-        clearWsTimers();
-        wsConnected = false;
-        presenceJoined = false;
-        updateStatusPill();
-        scheduleWsReconnect(5000);
-      };
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      if (/security|csp|content security policy/i.test(msg)) {
-        wsBlockedByCsp = true;
+    if (pollTimer) clearInterval(pollTimer);
+    pollTimer = setInterval(() => {
+      if (!config.enabled || !isPairedConfig(config)) return;
+      // Background tabs may throttle timers; also trigger heartbeat if overdue
+      if (Date.now() - lastHeartbeatSuccessAt >= HEARTBEAT_INTERVAL_MS) {
+        void sendRestHeartbeat();
       }
-      wsConnected = false;
-      presenceJoined = false;
-      lastError = msg;
-      updateStatusPill();
-      scheduleWsReconnect(8000);
-    }
+      void pollQueuedJobs();
+    }, POLL_INTERVAL_MS);
+
+    if (heartbeatTimer) clearInterval(heartbeatTimer);
+    heartbeatTimer = setInterval(() => {
+      if (!config.enabled || !isPairedConfig(config)) return;
+      void sendRestHeartbeat();
+    }, HEARTBEAT_INTERVAL_MS);
+
+    updateStatusPill();
+    void sendRestHeartbeat(true);
+    void pollQueuedJobs();
   }
 
   // ---- Hardened Gemini Web DOM Selectors & Automation ----
@@ -3271,7 +3135,7 @@
     processingJobIds.add(job.id);
     isBusy = true;
     currentJobSummary = `Running job ${String(job.id).slice(0, 6)}…`;
-    pushPresenceTrack();
+    void sendRestHeartbeat(true);
     updateStatusPill();
 
     try {
@@ -3437,19 +3301,23 @@
       }
       isBusy = false;
       currentJobSummary = '';
-      pushPresenceTrack();
+      void sendRestHeartbeat(true);
       updateStatusPill();
       void pollQueuedJobs();
     }
   }
 
   async function pollQueuedJobs() {
-    if (!config.enabled || !isPairedConfig(config) || !tokenHash || isBusy) return;
+    if (!config.enabled || !isPairedConfig(config) || isBusy || pollInFlight) return;
+    const hash = await ensureTokenHash();
+    if (!hash) return;
+    pollInFlight = true;
     try {
       const rows = await supabaseRest(
-        `bridge_jobs?pairing_token_hash=eq.${encodeURIComponent(tokenHash)}&status=eq.queued&order=created_at.asc&limit=5`,
+        `bridge_jobs?pairing_token_hash=eq.${encodeURIComponent(hash)}&status=eq.queued&order=created_at.asc&limit=5`,
         { method: 'GET' }
       );
+      markRestSuccess(false);
       if (Array.isArray(rows) && rows.length > 0) {
         for (const job of rows) {
           if (!isBusy && config.enabled) {
@@ -3458,20 +3326,10 @@
         }
       }
     } catch (err) {
-      lastError = err instanceof Error ? err.message : 'REST poll failed';
-      updateStatusPill();
+      markRestFailure(err instanceof Error ? err.message : 'REST poll failed');
+    } finally {
+      pollInFlight = false;
     }
-  }
-
-  function startPollingLoop() {
-    if (pollTimer) clearInterval(pollTimer);
-    pollTimer = setInterval(() => {
-      if (!config.enabled || !isPairedConfig(config)) return;
-      if (!wsConnected && !wsBlockedByCsp && !wsReconnectTimer) {
-        void connectRealtime();
-      }
-      void pollQueuedJobs();
-    }, POLL_INTERVAL_MS);
   }
 
   // ---- Compact Draggable Floating Status Pill & Config Modal ----
@@ -3495,13 +3353,16 @@
         text: `MarginMD Relay v${SCRIPT_VERSION} · ${currentJobSummary || 'Running job…'}`,
       };
     }
-    if (wsConnected && presenceJoined) {
+    if (restConnected && !lastError) {
       return { color: '#10b981', text: `MarginMD Relay v${SCRIPT_VERSION} · Connected` };
     }
-    if (wsBlockedByCsp) {
-      return { color: '#0ea5e9', text: `MarginMD Relay v${SCRIPT_VERSION} · REST Polling` };
+    if (restConnected && lastError) {
+      return { color: '#f59e0b', text: `MarginMD Relay v${SCRIPT_VERSION} · Retrying…` };
     }
-    return { color: '#ef4444', text: `MarginMD Relay v${SCRIPT_VERSION} · Reconnecting…` };
+    if (lastError) {
+      return { color: '#ef4444', text: `MarginMD Relay v${SCRIPT_VERSION} · Connection Error` };
+    }
+    return { color: '#f59e0b', text: `MarginMD Relay v${SCRIPT_VERSION} · Connecting…` };
   }
 
   function updateStatusPill() {
@@ -3662,7 +3523,9 @@
     card.querySelector('#mmd-clear-btn').addEventListener('click', () => {
       GM_deleteValue(CONFIG_STORAGE_KEY);
       config = loadConfig();
-      disconnectRealtime();
+      tokenHash = '';
+      lastError = '';
+      stopRelayLoops();
       updateStatusPill();
       closeModal();
     });
@@ -3676,10 +3539,12 @@
         deviceName: deviceInput.value.trim() || 'PC Browser',
         timeoutSeconds: Number(timeoutInput.value) || 120,
       });
-      wsBlockedByCsp = false;
+      tokenHash = '';
+      lastError = '';
+      restConnected = false;
+      consecutiveRestFailures = 0;
       closeModal();
-      void connectRealtime();
-      void pollQueuedJobs();
+      void startRelayLoops();
     });
   }
 
@@ -3749,10 +3614,9 @@
       e.stopPropagation();
       config = saveConfig({ enabled: !config.enabled });
       if (config.enabled) {
-        void connectRealtime();
-        void pollQueuedJobs();
+        void startRelayLoops();
       } else {
-        disconnectRealtime();
+        stopRelayLoops();
       }
       updateStatusPill();
     });
@@ -3833,16 +3697,14 @@
     GM_registerMenuCommand('Pause / Resume MarginMD Relay', () => {
       config = saveConfig({ enabled: !config.enabled });
       if (config.enabled) {
-        void connectRealtime();
-        void pollQueuedJobs();
+        void startRelayLoops();
       } else {
-        disconnectRealtime();
+        stopRelayLoops();
       }
       updateStatusPill();
     });
-    GM_registerMenuCommand('Reconnect Realtime & Poll Now', () => {
-      wsBlockedByCsp = false;
-      void connectRealtime();
+    GM_registerMenuCommand('Send Heartbeat & Poll Now', () => {
+      void sendRestHeartbeat(true);
       void pollQueuedJobs();
     });
   } catch {
@@ -3853,34 +3715,27 @@
 
   document.addEventListener('visibilitychange', () => {
     if (!document.hidden && config.enabled && isPairedConfig(config)) {
-      if (!wsConnected && !wsBlockedByCsp) {
-        void connectRealtime();
-      } else {
-        pushPresenceTrack();
-      }
+      void sendRestHeartbeat(true);
       void pollQueuedJobs();
     }
   });
 
   window.addEventListener('focus', () => {
     if (config.enabled && isPairedConfig(config)) {
+      void sendRestHeartbeat();
       void pollQueuedJobs();
     }
   });
 
   window.addEventListener('online', () => {
     if (config.enabled && isPairedConfig(config)) {
-      wsBlockedByCsp = false;
-      void connectRealtime();
-      void pollQueuedJobs();
+      void startRelayLoops();
     }
   });
 
   // ---- Bootstrap ----
   mountStatusPill();
-  startPollingLoop();
   if (config.enabled && isPairedConfig(config)) {
-    void connectRealtime();
-    void pollQueuedJobs();
+    void startRelayLoops();
   }
 })();

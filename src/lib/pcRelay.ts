@@ -48,9 +48,20 @@ export function generatePairingToken(): string {
 let activePresenceChannel: RealtimeChannel | null = null;
 let activePresenceTokenHash = '';
 
+const RELAY_HEARTBEAT_TTL_MS = 35_000;
+
+interface RelayHeartbeatPayload {
+  role?: string;
+  status?: RelayPresenceStatus;
+  activeModel?: string;
+  instanceKey?: string;
+}
+
 /**
- * Subscribes to Supabase Realtime Presence for the PC Relay extension (`Online / Busy / Offline`)
- * with ZERO database heartbeat writes.
+ * Subscribes to Supabase Realtime Presence and `relay_heartbeat` REST broadcasts for the PC Relay
+ * (`Online / Busy / Offline`) with ZERO database heartbeat writes.
+ * Marks PC Relay Online/Busy whenever either Legacy Realtime Presence detects a relay client
+ * OR a `relay_heartbeat` broadcast was received within the last 35 seconds.
  * Strictly returns a no-op unsubscribe when `enabled` is false.
  */
 export function subscribeRelayPresence(params: {
@@ -72,6 +83,18 @@ export function subscribeRelayPresence(params: {
 
   let disposed = false;
   let channel: RealtimeChannel | null = null;
+  let heartbeatExpiryTimer: number | null = null;
+  const heartbeatPeers = new Map<
+    string,
+    { status: RelayPresenceStatus; activeModel?: string; receivedAt: number }
+  >();
+
+  const clearHeartbeatTimer = () => {
+    if (heartbeatExpiryTimer !== null) {
+      window.clearTimeout(heartbeatExpiryTimer);
+      heartbeatExpiryTimer = null;
+    }
+  };
 
   void hashPairingToken(pairingToken).then((tokenHash) => {
     if (disposed || !tokenHash) return;
@@ -86,14 +109,17 @@ export function subscribeRelayPresence(params: {
     activePresenceTokenHash = tokenHash;
 
     const evaluateState = () => {
-      if (!channel) return;
+      if (disposed || !channel) return;
+      const now = Date.now();
+      let resolved: RelayPresenceStatus = 'offline';
+      let activeModel: string | undefined;
+
+      // 1. Legacy Realtime Presence (Chrome extension / WebSocket clients)
       const state = channel.presenceState<{
         role?: string;
         status?: RelayPresenceStatus;
         activeModel?: string;
       }>();
-      let resolved: RelayPresenceStatus = 'offline';
-      let activeModel: string | undefined;
 
       for (const presences of Object.values(state)) {
         for (const p of presences) {
@@ -107,6 +133,35 @@ export function subscribeRelayPresence(params: {
           }
         }
       }
+
+      // 2. REST Broadcast Heartbeats (CSP-safe Tampermonkey userscript)
+      let earliestExpiryAt = Infinity;
+      for (const [peerKey, peer] of heartbeatPeers.entries()) {
+        const expiresAt = peer.receivedAt + RELAY_HEARTBEAT_TTL_MS;
+        if (expiresAt <= now) {
+          heartbeatPeers.delete(peerKey);
+          continue;
+        }
+        if (expiresAt < earliestExpiryAt) {
+          earliestExpiryAt = expiresAt;
+        }
+        if (peer.status === 'busy') {
+          resolved = 'busy';
+        } else if (resolved !== 'busy') {
+          resolved = 'online';
+        }
+        if (peer.activeModel) activeModel = peer.activeModel;
+      }
+
+      clearHeartbeatTimer();
+      if (Number.isFinite(earliestExpiryAt)) {
+        const delayMs = Math.max(100, earliestExpiryAt - now + 50);
+        heartbeatExpiryTimer = window.setTimeout(() => {
+          heartbeatExpiryTimer = null;
+          evaluateState();
+        }, delayMs);
+      }
+
       onStatusChange(resolved, activeModel);
     };
 
@@ -114,11 +169,33 @@ export function subscribeRelayPresence(params: {
       .on('presence', { event: 'sync' }, evaluateState)
       .on('presence', { event: 'join' }, evaluateState)
       .on('presence', { event: 'leave' }, evaluateState)
+      .on('broadcast', { event: 'relay_heartbeat' }, (msg) => {
+        if (disposed) return;
+        const raw = (msg && typeof msg === 'object' && 'payload' in msg ? msg.payload : msg) as
+          | RelayHeartbeatPayload
+          | undefined;
+        if (!raw || (raw.role && raw.role !== 'extension')) return;
+        const peerKey =
+          typeof raw.instanceKey === 'string' && raw.instanceKey.trim()
+            ? raw.instanceKey.trim()
+            : 'userscript';
+        heartbeatPeers.set(peerKey, {
+          status: raw.status === 'busy' ? 'busy' : 'online',
+          activeModel:
+            typeof raw.activeModel === 'string' && raw.activeModel.trim()
+              ? raw.activeModel.trim()
+              : undefined,
+          receivedAt: Date.now(),
+        });
+        evaluateState();
+      })
       .subscribe((status) => {
         if (disposed) return;
         if (status === 'SUBSCRIBED') {
           evaluateState();
         } else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT' || status === 'CLOSED') {
+          clearHeartbeatTimer();
+          heartbeatPeers.clear();
           onStatusChange('offline');
         }
       });
@@ -126,6 +203,8 @@ export function subscribeRelayPresence(params: {
 
   return () => {
     disposed = true;
+    clearHeartbeatTimer();
+    heartbeatPeers.clear();
     if (channel) {
       if (activePresenceChannel === channel) {
         activePresenceChannel = null;
