@@ -10,15 +10,15 @@ const DEFAULT_SELECTORS = {
   tempChatButton:
     'button[aria-label*="Temporary chat"], button[data-test-id*="temporary-chat"], button[aria-label*="temporary"]',
   modelPickerButton:
-    'button[data-test-id="bard-mode-menu-button"], button[aria-label*="Switch model"], button[aria-label*="Choose your model"], bard-mode-switcher button',
+    'button[data-test-id="bard-mode-menu-button"], bard-mode-switcher button, input-area-v2 bard-mode-switcher button, button[aria-label*="Switch model"], button[aria-label*="Choose your model"], button[aria-label*="Select model"]',
   modelOptionItem:
-    'button[role="menuitem"], button[role="menuitemradio"], [role="option"], .mat-mdc-menu-item',
+    '[role="menuitem"], [role="option"], [role="menuitemradio"], .mat-mdc-menu-item, .mat-mdc-option',
   activeModelLabel:
     'button[data-test-id="bard-mode-menu-button"], bard-mode-switcher button, .logo-pill-label-container, [data-test-id="model-selector-label"]',
   thinkingPickerButton:
     'button[aria-label*="Thinking"], button[data-test-id*="thinking"], button[aria-label*="Reasoning"]',
   thinkingOptionItem:
-    'button[role="menuitem"], button[role="menuitemradio"], [role="option"], .mat-mdc-menu-item',
+    '[role="menuitem"], [role="option"], [role="menuitemradio"], [role="radio"], .mat-mdc-menu-item, .mat-mdc-option',
   activeThinkingLabel:
     'button[aria-label*="Thinking"], button[data-test-id*="thinking"], [data-test-id="thinking-level-label"]',
   responseContainer:

@@ -24,15 +24,15 @@ const DEFAULT_SELECTORS = {
   tempChatButton:
     'button[aria-label*="Temporary chat"], button[data-test-id*="temporary-chat"], button[aria-label*="temporary"]',
   modelPickerButton:
-    'button[data-test-id="bard-mode-menu-button"], button[aria-label*="Switch model"], button[aria-label*="Choose your model"], bard-mode-switcher button',
+    'button[data-test-id="bard-mode-menu-button"], bard-mode-switcher button, input-area-v2 bard-mode-switcher button, button[aria-label*="Switch model"], button[aria-label*="Choose your model"], button[aria-label*="Select model"]',
   modelOptionItem:
-    'button[role="menuitem"], button[role="menuitemradio"], [role="option"], .mat-mdc-menu-item',
+    '[role="menuitem"], [role="option"], [role="menuitemradio"], .mat-mdc-menu-item, .mat-mdc-option',
   activeModelLabel:
     'button[data-test-id="bard-mode-menu-button"], bard-mode-switcher button, .logo-pill-label-container, [data-test-id="model-selector-label"]',
   thinkingPickerButton:
     'button[aria-label*="Thinking"], button[data-test-id*="thinking"], button[aria-label*="Reasoning"]',
   thinkingOptionItem:
-    'button[role="menuitem"], button[role="menuitemradio"], [role="option"], .mat-mdc-menu-item',
+    '[role="menuitem"], [role="option"], [role="menuitemradio"], [role="radio"], .mat-mdc-menu-item, .mat-mdc-option',
   activeThinkingLabel:
     'button[aria-label*="Thinking"], button[data-test-id*="thinking"], [data-test-id="thinking-level-label"]',
   responseContainer:
@@ -696,7 +696,7 @@ function normalizeStoredModelChoice(raw) {
   if (!clean || clean === 'tab_default') return 'tab_default';
   if (clean === 'extension_default') return 'extension_default';
   if (clean === 'gemini_auto' || clean === 'auto' || clean === 'auto_smart') return 'gemini_auto';
-  if (clean === 'hydrogen' || clean === 'fast') return 'hydrogen';
+  if (clean === 'hydrogen' || clean === 'fast' || clean === 'flash') return 'hydrogen';
   if (clean === 'neon' || clean === 'thinking') return 'neon';
   if (clean === 'carbon' || clean === 'pro') return 'carbon';
   return 'tab_default';
@@ -704,7 +704,9 @@ function normalizeStoredModelChoice(raw) {
 
 function normalizeStoredThinkingChoice(raw) {
   const clean = String(raw || '').trim().toLowerCase();
-  if (!clean || clean === 'tab_default') return 'tab_default';
+  if (!clean || clean === 'tab_default' || clean === 'auto' || clean === 'managed_by_gemini') {
+    return 'tab_default';
+  }
   if (clean === 'extension_default') return 'extension_default';
   if (clean === 'low' || clean === 'minimal') return 'low';
   if (clean === 'medium') return 'medium';
@@ -746,9 +748,7 @@ function resolveEffectiveJobModelAndThinking(claimed) {
       ? extDefaultThinking
       : rawJobThinking
         ? normalizeStoredThinkingChoice(rawJobThinking)
-        : requestedModel === 'tab_default'
-          ? 'tab_default'
-          : 'low';
+        : 'tab_default';
 
   return { requestedModel, requestedThinking };
 }
