@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         MarginMD PC Relay
 // @namespace    marginmd-relay
-// @version      1.0.5
+// @version      1.0.6
 // @description  Auto-updating PC Gemini Web Relay for MarginMD (GM_xmlhttpRequest REST heartbeat + REST job polling + hardened model/thinking picker + DOM-to-Markdown + Storage image upload).
 // NOTE: Always bump @version on every edit to this file so Tampermonkey auto-updates trigger!
 // @match        https://gemini.google.com/*
@@ -28,7 +28,7 @@
 (() => {
   'use strict';
 
-  const SCRIPT_VERSION = '1.0.5';
+  const SCRIPT_VERSION = '1.0.6';
   const CONFIG_STORAGE_KEY = 'marginmd_relay_config_v1';
   const JOB_LOG_STORAGE_KEY = 'marginmd_relay_job_log_v1';
   const PILL_POS_STORAGE_KEY = 'marginmd_relay_pill_pos_v1';
@@ -394,6 +394,43 @@
     });
   }
 
+  const TAB_ACTIVE_SESSION_KEY = 'marginmd_relay_tab_active';
+
+  function hasRelayUrlHash() {
+    try {
+      return String(window.location.hash || '').toLowerCase().includes('marginmd-relay');
+    } catch {
+      return false;
+    }
+  }
+
+  function readTabActiveFlag() {
+    try {
+      if (hasRelayUrlHash()) {
+        window.sessionStorage.setItem(TAB_ACTIVE_SESSION_KEY, '1');
+        return true;
+      }
+      return window.sessionStorage.getItem(TAB_ACTIVE_SESSION_KEY) === '1';
+    } catch {
+      return hasRelayUrlHash();
+    }
+  }
+
+  let tabRelayActive = readTabActiveFlag();
+
+  function setTabRelayActive(active) {
+    tabRelayActive = Boolean(active);
+    try {
+      if (tabRelayActive) {
+        window.sessionStorage.setItem(TAB_ACTIVE_SESSION_KEY, '1');
+      } else {
+        window.sessionStorage.removeItem(TAB_ACTIVE_SESSION_KEY);
+      }
+    } catch {
+      // Ignore sessionStorage errors
+    }
+  }
+
   let config = loadConfig();
   let tokenHash = '';
   let isBusy = false;
@@ -590,7 +627,7 @@
   }
 
   async function sendRestHeartbeat(force = false) {
-    if (!config.enabled || !isPairedConfig(config)) return false;
+    if (!tabRelayActive || !config.enabled || !isPairedConfig(config)) return false;
     if (heartbeatInFlight && !force) return false;
     const base = normalizeBaseUrl(config.supabaseUrl);
     const anonKey = String(config.supabaseAnonKey || '').trim();
@@ -685,6 +722,10 @@
 
   async function startRelayLoops() {
     config = loadConfig();
+    if (!tabRelayActive) {
+      stopRelayLoops();
+      return;
+    }
     tokenHash = await sha256Hex(config.pairingToken);
     if (!config.enabled || !isPairedConfig(config) || !tokenHash) {
       stopRelayLoops();
@@ -693,7 +734,7 @@
 
     if (pollTimer) clearInterval(pollTimer);
     pollTimer = setInterval(() => {
-      if (!config.enabled || !isPairedConfig(config)) return;
+      if (!tabRelayActive || !config.enabled || !isPairedConfig(config)) return;
       // Background tabs may throttle timers; also trigger heartbeat if overdue
       if (Date.now() - lastHeartbeatSuccessAt >= HEARTBEAT_INTERVAL_MS) {
         void sendRestHeartbeat();
@@ -703,7 +744,7 @@
 
     if (heartbeatTimer) clearInterval(heartbeatTimer);
     heartbeatTimer = setInterval(() => {
-      if (!config.enabled || !isPairedConfig(config)) return;
+      if (!tabRelayActive || !config.enabled || !isPairedConfig(config)) return;
       void sendRestHeartbeat();
     }, HEARTBEAT_INTERVAL_MS);
 
@@ -939,17 +980,55 @@
     return true;
   }
 
+  const MARGINMD_OVERLAY_SELECTOR = '#marginmd-relay-status-pill, #marginmd-relay-modal-backdrop';
+  const MAIN_WORKSPACE_SELECTOR = 'bard-sidenav-content, chat-window, input-area-v2, rich-textarea';
+  const FOREIGN_AREA_SELECTOR =
+    '#marginmd-relay-status-pill, #marginmd-relay-modal-backdrop, side-navigation-v2, mat-sidenav, nav, [role="search"], [role="navigation"]';
+
+  function deepIsMarginMdOverlay(el) {
+    let node = el;
+    while (node) {
+      if (node.nodeType === 1 && node.closest && node.closest(MARGINMD_OVERLAY_SELECTOR)) {
+        return true;
+      }
+      node = node.parentNode || node.host || null;
+    }
+    return false;
+  }
+
+  function isInRichTextarea(el) {
+    let node = el;
+    while (node) {
+      if (node.nodeType === 1) {
+        if (node.tagName === 'RICH-TEXTAREA' || (node.closest && node.closest('rich-textarea'))) {
+          return true;
+        }
+      }
+      node = node.parentNode || node.host || null;
+    }
+    return false;
+  }
+
   function isForeignComposerArea(el) {
-    return !!el.closest(
-      '#marginmd-relay-status-pill, #marginmd-relay-modal-backdrop, nav, mat-sidenav, bard-sidenav, side-navigation-v2, [role="search"], [role="navigation"]'
-    );
+    if (!el || !el.closest) return false;
+    if (el.closest(MARGINMD_OVERLAY_SELECTOR)) return true;
+    if (el.closest(MAIN_WORKSPACE_SELECTOR)) return false;
+    return !!el.closest(FOREIGN_AREA_SELECTOR);
   }
 
   function deepClosestForeign(el) {
     // closest() does not cross shadow boundaries; walk host chain manually.
     let node = el;
+    let inMainWorkspace = false;
     while (node) {
-      if (node.nodeType === 1 && isForeignComposerArea(node)) return true;
+      if (node.nodeType === 1 && node.closest) {
+        if (node.closest(MARGINMD_OVERLAY_SELECTOR)) return true;
+        if (node.closest(MAIN_WORKSPACE_SELECTOR)) {
+          inMainWorkspace = true;
+        } else if (!inMainWorkspace && isForeignComposerArea(node)) {
+          return true;
+        }
+      }
       node = node.parentNode || node.host || null;
     }
     return false;
@@ -1053,7 +1132,51 @@
       }
     }
     if (best) return best;
-    return resolveEditableFromElement(deepActiveElement()) || resolveEditableFromElement(document.activeElement);
+
+    const activeHit =
+      resolveEditableFromElement(deepActiveElement()) ||
+      resolveEditableFromElement(document.activeElement);
+    if (activeHit) return activeHit;
+
+    // Last-resort guarantee: never return null when rich-textarea / .ql-editor / [contenteditable]
+    // exists outside MarginMD's own pill/modal, even if an ancestor or zero-rect quirk filtered it out.
+    const lastResortPool = queryAllDeep(
+      document,
+      'rich-textarea [contenteditable]:not([contenteditable="false"]), rich-textarea textarea, .ql-editor, [contenteditable]:not([contenteditable="false"])'
+    ).filter((el) => el && el.isConnected && isEditableEl(el) && !deepIsMarginMdOverlay(el));
+
+    if (lastResortPool.length > 0) {
+      let bestFallback = null;
+      let bestScore = -Infinity;
+      for (const el of lastResortPool) {
+        let score = 0;
+        if (isUsableElement(el)) score += 1000;
+        if (isInRichTextarea(el)) score += 500;
+        if (!deepClosestForeign(el)) score += 250;
+        if (el.classList && el.classList.contains('ql-editor')) score += 150;
+        const hint = [
+          el.getAttribute && el.getAttribute('aria-label'),
+          el.getAttribute && el.getAttribute('placeholder'),
+          el.getAttribute && el.getAttribute('data-placeholder'),
+        ]
+          .filter(Boolean)
+          .join(' ');
+        if (COMPOSER_HINT_REGEX.test(hint)) score += 100;
+        try {
+          const r = el.getBoundingClientRect();
+          score += Math.min(99, Math.max(0, (r.width * r.height) / 1000));
+        } catch {
+          // Ignore
+        }
+        if (score > bestScore) {
+          bestScore = score;
+          bestFallback = el;
+        }
+      }
+      if (bestFallback) return bestFallback;
+    }
+
+    return null;
   }
 
   async function waitForComposer(selectors, timeoutMs = 6000, intervalMs = 200) {
@@ -1095,16 +1218,57 @@
     let ceCount = 0;
     let taCount = 0;
     let richCount = 0;
+    let details = '';
     try {
-      ceCount = queryAllDeep(document, COMPOSER_CANDIDATE_SELECTOR).filter(
+      const allCandidates = queryAllDeep(
+        document,
+        'rich-textarea, .ql-editor, [contenteditable]:not([contenteditable="false"]), textarea, [role="textbox"]'
+      );
+      ceCount = allCandidates.filter(
         (el) => el.isContentEditable === true || el.getAttribute('role') === 'textbox'
       ).length;
       taCount = queryAllDeep(document, 'textarea').length;
       richCount = queryAllDeep(document, 'rich-textarea').length;
+      const diagEntries = allCandidates.slice(0, 8).map((el) => {
+        const tag = (el.tagName || '').toLowerCase();
+        const cls =
+          typeof el.className === 'string'
+            ? el.className.trim().split(/\s+/).filter(Boolean).slice(0, 2).join('.')
+            : '';
+        const idPart = cls ? `${tag}.${cls}` : tag;
+        const reasons = [];
+        if (!el.isConnected) reasons.push('disconnected');
+        if (!isEditableEl(el)) reasons.push('not-editable');
+        if (deepIsMarginMdOverlay(el)) reasons.push('marginmd-overlay');
+        else if (deepClosestForeign(el)) reasons.push('foreign');
+        let style = null;
+        try {
+          style = window.getComputedStyle(el);
+        } catch {
+          reasons.push('no-style');
+        }
+        if (style && (style.display === 'none' || style.visibility === 'hidden')) {
+          reasons.push(`css:${style.display === 'none' ? 'none' : 'hidden'}`);
+        }
+        if (!document.hidden) {
+          try {
+            const r = el.getBoundingClientRect();
+            if (r.width <= 0 && r.height <= 0 && el.getClientRects().length === 0) {
+              reasons.push('zero-rect');
+            }
+          } catch {
+            reasons.push('no-rect');
+          }
+        }
+        return `${idPart}(${reasons.length > 0 ? reasons.join(',') : 'ok'})`;
+      });
+      if (diagEntries.length > 0) {
+        details = ` cands=[${diagEntries.join('; ')}]`;
+      }
     } catch {
       // Ignore
     }
-    return `[url=${location.href} hidden=${document.hidden} ce=${ceCount} ta=${taCount} rich=${richCount} v=${SCRIPT_VERSION}]`;
+    return `[url=${location.href} hidden=${document.hidden} ce=${ceCount} ta=${taCount} rich=${richCount} v=${SCRIPT_VERSION}${details}]`;
   }
 
   function queryFirst(selectorList, root = document) {
@@ -3988,7 +4152,7 @@
   }
 
   async function pollQueuedJobs() {
-    if (!config.enabled || !isPairedConfig(config) || isBusy || pollInFlight) return;
+    if (!tabRelayActive || !config.enabled || !isPairedConfig(config) || isBusy || pollInFlight) return;
     const hash = await ensureTokenHash();
     if (!hash) return;
     pollInFlight = true;
@@ -4000,7 +4164,7 @@
       markRestSuccess(false);
       if (Array.isArray(rows) && rows.length > 0) {
         for (const job of rows) {
-          if (!isBusy && config.enabled) {
+          if (!isBusy && tabRelayActive && config.enabled) {
             await handleBridgeJob(job);
           }
         }
@@ -4018,9 +4182,13 @@
   let pillDot = null;
   let pillLabel = null;
   let pauseBtn = null;
+  let tabToggleBtn = null;
   let modalBackdrop = null;
 
   function computeStatusSummary() {
+    if (!tabRelayActive) {
+      return { color: '#64748b', text: 'MarginMD Relay · Standby' };
+    }
     if (!isPairedConfig(config)) {
       return { color: '#94a3b8', text: `MarginMD Relay v${SCRIPT_VERSION} · Not Paired` };
     }
@@ -4046,10 +4214,31 @@
   }
 
   function updateStatusPill() {
-    if (!pillDot || !pillLabel || !pauseBtn) return;
+    if (!pillRoot || !pillDot || !pillLabel || !pauseBtn || !tabToggleBtn) return;
     const { color, text } = computeStatusSummary();
     pillDot.style.background = color;
     pillLabel.textContent = text;
+    if (!tabRelayActive) {
+      pillRoot.style.padding = '4px 8px';
+      pillRoot.style.opacity = '0.78';
+      pillRoot.style.fontSize = '10.5px';
+      pillDot.style.width = '7px';
+      pillDot.style.height = '7px';
+      pillRoot.title =
+        'MarginMD Relay is in Standby on this tab. Click "Use This Tab" to activate, or click pill for config.';
+      pauseBtn.style.display = 'none';
+      tabToggleBtn.textContent = 'Use This Tab';
+      tabToggleBtn.style.background = '#0f766e';
+      tabToggleBtn.style.borderColor = '#14b8a6';
+      tabToggleBtn.style.color = '#ffffff';
+      return;
+    }
+
+    pillRoot.style.padding = '6px 10px';
+    pillRoot.style.opacity = '1';
+    pillRoot.style.fontSize = '11px';
+    pillDot.style.width = '8px';
+    pillDot.style.height = '8px';
     const tooltipParts = [];
     if (lastError) tooltipParts.push(`Last error: ${lastError}`);
     if (lastWarning) tooltipParts.push(`Last warning: ${lastWarning}`);
@@ -4059,6 +4248,10 @@
         : 'Click to open MarginMD Relay config';
     pauseBtn.textContent = config.enabled ? 'Pause' : 'Resume';
     pauseBtn.style.display = isPairedConfig(config) ? 'inline-flex' : 'none';
+    tabToggleBtn.textContent = 'Standby';
+    tabToggleBtn.style.background = 'rgba(30, 41, 59, 0.9)';
+    tabToggleBtn.style.borderColor = 'rgba(148, 163, 184, 0.35)';
+    tabToggleBtn.style.color = '#e2e8f0';
   }
 
   function openConfigModal() {
@@ -4226,6 +4419,7 @@
         deviceName: deviceInput.value.trim() || 'PC Browser',
         timeoutSeconds: Number(timeoutInput.value) || 120,
       });
+      setTabRelayActive(true);
       tokenHash = '';
       lastError = '';
       lastWarning = '';
@@ -4269,6 +4463,14 @@
       fontWeight: '600',
       userSelect: 'none',
       cursor: 'grab',
+      transition: 'opacity 150ms ease',
+    });
+
+    root.addEventListener('mouseenter', () => {
+      root.style.opacity = '1';
+    });
+    root.addEventListener('mouseleave', () => {
+      if (!tabRelayActive) root.style.opacity = '0.78';
     });
 
     const dot = document.createElement('span');
@@ -4301,12 +4503,46 @@
     toggle.addEventListener('click', (e) => {
       e.stopPropagation();
       config = saveConfig({ enabled: !config.enabled });
-      if (config.enabled) {
+      if (config.enabled && tabRelayActive) {
         void startRelayLoops();
       } else {
         stopRelayLoops();
       }
       updateStatusPill();
+    });
+
+    const tabBtn = document.createElement('button');
+    tabBtn.type = 'button';
+    Object.assign(tabBtn.style, {
+      marginLeft: '2px',
+      padding: '2px 7px',
+      borderRadius: '9999px',
+      border: '1px solid rgba(148, 163, 184, 0.35)',
+      background: 'rgba(30, 41, 59, 0.9)',
+      color: '#e2e8f0',
+      fontSize: '10px',
+      fontWeight: '600',
+      cursor: 'pointer',
+      whiteSpace: 'nowrap',
+    });
+
+    tabBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (!tabRelayActive) {
+        setTabRelayActive(true);
+        if (isPairedConfig(config)) {
+          if (!config.enabled) {
+            config = saveConfig({ enabled: true });
+          }
+          void startRelayLoops();
+        } else {
+          updateStatusPill();
+        }
+      } else {
+        setTabRelayActive(false);
+        stopRelayLoops();
+        updateStatusPill();
+      }
     });
 
     // Drag-to-reposition support
@@ -4318,7 +4554,7 @@
     let startBottom = 16;
 
     root.addEventListener('pointerdown', (e) => {
-      if (e.target === toggle) return;
+      if (e.target === toggle || e.target === tabBtn) return;
       dragging = true;
       draggedDistance = 0;
       startX = e.clientX;
@@ -4369,12 +4605,14 @@
     root.appendChild(dot);
     root.appendChild(label);
     root.appendChild(toggle);
+    root.appendChild(tabBtn);
     document.body.appendChild(root);
 
     pillRoot = root;
     pillDot = dot;
     pillLabel = label;
     pauseBtn = toggle;
+    tabToggleBtn = tabBtn;
     updateStatusPill();
   }
 
@@ -4382,9 +4620,23 @@
 
   try {
     GM_registerMenuCommand('Configure MarginMD Relay', () => openConfigModal());
+    GM_registerMenuCommand('Use This Tab / Standby (Per-Tab)', () => {
+      if (!tabRelayActive) {
+        setTabRelayActive(true);
+        if (config.enabled && isPairedConfig(config)) {
+          void startRelayLoops();
+        } else {
+          updateStatusPill();
+        }
+      } else {
+        setTabRelayActive(false);
+        stopRelayLoops();
+        updateStatusPill();
+      }
+    });
     GM_registerMenuCommand('Pause / Resume MarginMD Relay', () => {
       config = saveConfig({ enabled: !config.enabled });
-      if (config.enabled) {
+      if (config.enabled && tabRelayActive) {
         void startRelayLoops();
       } else {
         stopRelayLoops();
@@ -4392,6 +4644,7 @@
       updateStatusPill();
     });
     GM_registerMenuCommand('Send Heartbeat & Poll Now', () => {
+      if (!tabRelayActive) return;
       void sendRestHeartbeat(true);
       void pollQueuedJobs();
     });
@@ -4399,31 +4652,42 @@
     // Ignore if menu command registration is unavailable
   }
 
-  // ---- Resilient Lifecycle Listeners (visibilitychange / focus / online) ----
+  // ---- Resilient Lifecycle Listeners (visibilitychange / focus / online / hashchange) ----
+
+  window.addEventListener('hashchange', () => {
+    if (!tabRelayActive && hasRelayUrlHash()) {
+      setTabRelayActive(true);
+      if (config.enabled && isPairedConfig(config)) {
+        void startRelayLoops();
+      } else {
+        updateStatusPill();
+      }
+    }
+  });
 
   document.addEventListener('visibilitychange', () => {
-    if (!document.hidden && config.enabled && isPairedConfig(config)) {
+    if (!document.hidden && tabRelayActive && config.enabled && isPairedConfig(config)) {
       void sendRestHeartbeat(true);
       void pollQueuedJobs();
     }
   });
 
   window.addEventListener('focus', () => {
-    if (config.enabled && isPairedConfig(config)) {
+    if (tabRelayActive && config.enabled && isPairedConfig(config)) {
       void sendRestHeartbeat();
       void pollQueuedJobs();
     }
   });
 
   window.addEventListener('online', () => {
-    if (config.enabled && isPairedConfig(config)) {
+    if (tabRelayActive && config.enabled && isPairedConfig(config)) {
       void startRelayLoops();
     }
   });
 
   // ---- Bootstrap ----
   mountStatusPill();
-  if (config.enabled && isPairedConfig(config)) {
+  if (tabRelayActive && config.enabled && isPairedConfig(config)) {
     void startRelayLoops();
   }
 })();

@@ -1333,7 +1333,7 @@ export const PreferencesHub: React.FC<PreferencesHubProps> = ({
                       </p>
                       <p className="text-[11px] text-[var(--text-muted)]">
                         1. Install Tampermonkey in Chrome &nbsp;2. Click Install / Update Script
-                        &nbsp;3. Click Pair This PC, then keep gemini.google.com open.
+                        &nbsp;3. Click Pair This PC, then click Open Relay Tab.
                       </p>
                     </div>
                     <span
@@ -1372,6 +1372,15 @@ export const PreferencesHub: React.FC<PreferencesHubProps> = ({
                       <Sparkles className="h-3.5 w-3.5" />
                       Pair This PC
                     </button>
+                    <a
+                      href="https://gemini.google.com/app#marginmd-relay"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs font-semibold text-[var(--text-primary)] hover:border-[var(--accent)]"
+                    >
+                      <ExternalLink className="h-3.5 w-3.5" />
+                      Open Relay Tab
+                    </a>
                     <button
                       type="button"
                       onClick={handleCopyRelayConfigJson}
