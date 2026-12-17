@@ -1430,7 +1430,10 @@ function shouldTriggerFailover(
 
 function formatFailoverBadgeReason(err: AiPipelineError): string {
   if (err.limitSource === 'free_tier_grounding') return 'No Free Search';
-  if (err.relayErrorCode) return err.relayErrorCode;
+  if (err.relayErrorCode) {
+    const tag = err.errorDetail?.match(/\[path=[^\]]*\]\s*$/)?.[0];
+    return tag ? `${err.relayErrorCode} ${tag}` : err.relayErrorCode;
+  }
   if (err.status === 503) return '503';
   if (err.status === 429 || err.code === 'rate_limit') return '429';
   if (err.status === 529) return '529';

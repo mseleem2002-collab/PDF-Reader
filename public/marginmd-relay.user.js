@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         MarginMD PC Relay
 // @namespace    marginmd-relay
-// @version      1.0.4
+// @version      1.0.5
 // @description  Auto-updating PC Gemini Web Relay for MarginMD (GM_xmlhttpRequest REST heartbeat + REST job polling + hardened model/thinking picker + DOM-to-Markdown + Storage image upload).
 // NOTE: Always bump @version on every edit to this file so Tampermonkey auto-updates trigger!
 // @match        https://gemini.google.com/*
@@ -28,7 +28,7 @@
 (() => {
   'use strict';
 
-  const SCRIPT_VERSION = '1.0.4';
+  const SCRIPT_VERSION = '1.0.5';
   const CONFIG_STORAGE_KEY = 'marginmd_relay_config_v1';
   const JOB_LOG_STORAGE_KEY = 'marginmd_relay_job_log_v1';
   const PILL_POS_STORAGE_KEY = 'marginmd_relay_pill_pos_v1';
@@ -784,7 +784,6 @@
     'a[aria-label*="Temporary chat" i]',
     'button[mattooltip*="Temporary chat" i]',
     'button[title*="Temporary chat" i]',
-    'button[aria-label*="temporary" i]',
   ].join(', ');
 
   const NEW_CHAT_FALLBACK_SELECTORS = [
@@ -964,7 +963,41 @@
   ];
   const COMPOSER_HINT_REGEX = /ask|prompt|gemini|message/i;
   const COMPOSER_CANDIDATE_SELECTOR =
-    '[contenteditable="true"], [contenteditable="plaintext-only"], textarea';
+    '[contenteditable]:not([contenteditable="false"]), textarea, [role="textbox"]';
+  const COMPOSER_CONTAINER_SELECTOR =
+    'rich-textarea, input-area-v2, .text-input-field, [data-placeholder]';
+
+  function isEditableEl(el) {
+    return !!el && (el.isContentEditable === true || el.tagName === 'TEXTAREA' ||
+      (el.getAttribute && el.getAttribute('role') === 'textbox'));
+  }
+
+  function isEditableCandidate(el) {
+    return isEditableEl(el) && isUsableElement(el) && !deepClosestForeign(el);
+  }
+
+  function deepActiveElement() {
+    let a = document.activeElement;
+    while (a && a.shadowRoot && a.shadowRoot.activeElement) a = a.shadowRoot.activeElement;
+    return a;
+  }
+
+  function findComposerByContainerClick() {
+    const containers = queryAllDeep(document, COMPOSER_CONTAINER_SELECTOR).filter(
+      (el) => isUsableElement(el) && !deepClosestForeign(el)
+    );
+    for (const c of containers) {
+      try {
+        if (typeof c.click === 'function') c.click();
+        if (typeof c.focus === 'function') c.focus();
+      } catch {
+        // Ignore
+      }
+      const active = deepActiveElement();
+      if (active && active !== document.body && isEditableCandidate(active)) return active;
+    }
+    return null;
+  }
 
   function findComposerDeep(selectors) {
     const custom = splitSelectorList((selectors && selectors.composer) || '');
@@ -975,7 +1008,7 @@
       if (hit) return hit;
     }
     const candidates = queryAllDeep(document, COMPOSER_CANDIDATE_SELECTOR).filter(
-      (el) => isUsableElement(el) && !deepClosestForeign(el)
+      (el) => isEditableCandidate(el)
     );
     const hinted = candidates.find((el) => {
       const hint = [
@@ -990,8 +1023,8 @@
     if (hinted) return hinted;
     const fallbackPool = queryAllDeep(
       document,
-      '[contenteditable="true"], [role="textbox"], textarea'
-    ).filter((el) => isUsableElement(el) && !deepClosestForeign(el));
+      COMPOSER_CANDIDATE_SELECTOR
+    ).filter((el) => isEditableCandidate(el));
     let best = null;
     let bestArea = -1;
     for (const el of fallbackPool) {
@@ -1002,7 +1035,7 @@
         bestArea = area;
       }
     }
-    return best;
+    return best || findComposerByContainerClick();
   }
 
   async function waitForComposer(selectors, timeoutMs = 6000, intervalMs = 200) {
@@ -1038,12 +1071,14 @@
     let ce = 0;
     let ta = 0;
     try {
-      ce = queryAllDeep(document, '[contenteditable="true"], [contenteditable="plaintext-only"]').length;
+      ce = queryAllDeep(document, COMPOSER_CANDIDATE_SELECTOR).filter(
+        (el) => el.isContentEditable === true || el.getAttribute('role') === 'textbox'
+      ).length;
       ta = queryAllDeep(document, 'textarea').length;
     } catch {
       // Ignore
     }
-    return `[path=${location.pathname} hidden=${document.hidden} contenteditable=${ce} textarea=${ta} v=${SCRIPT_VERSION}]`;
+    return `[path=${location.pathname} ce=${ce} ta=${ta} v=${SCRIPT_VERSION}]`;
   }
 
   function queryFirst(selectorList, root = document) {
@@ -2284,13 +2319,19 @@
     return true;
   }
 
+  function isExplicitTempChatControl(el) {
+    if (!el || !el.matches || !el.matches('button, a, [role="button"]')) return false;
+    const name = `${el.getAttribute('aria-label') || ''} ${el.innerText || el.textContent || ''}`;
+    return /temporary\s*chat/i.test(name);
+  }
+
   function findTempChatControl(selectors) {
     const combined = mergeSelectorLists(
       selectors && selectors.tempChatButton,
       TEMP_CHAT_FALLBACK_SELECTORS
     );
     for (const el of queryAllVisible(combined)) {
-      if (isClickableControl(el)) return el;
+      if (isClickableControl(el) && isExplicitTempChatControl(el)) return el;
     }
 
     // Scan sidebar / nav / header controls (both expanded and collapsed rail states)
@@ -2300,8 +2341,7 @@
       const controls = queryAllVisible('button, a[role="button"], a[href]', root);
       for (const el of controls) {
         if (!isClickableControl(el)) continue;
-        const hints = getElementControlHints(el);
-        if (/\b(temporary\s*chat|temp[\s_-]*chat|incognito|chat_dashed|temp_preferences)\b/i.test(hints)) {
+        if (isExplicitTempChatControl(el)) {
           return el;
         }
       }
@@ -2389,7 +2429,42 @@
     }
   }
 
+  async function recoverComposerAfterPartition(selectors) {
+    const end = Date.now() + 4000;
+    while (Date.now() < end) {
+      if (findComposerDeep(selectors)) return true;
+      await sleep(200);
+    }
+    const onApp = location.pathname === '/app' || location.pathname.startsWith('/app/');
+    if (!onApp) {
+      location.assign('https://gemini.google.com/app');
+      return false; // page reload; next job starts fresh
+    }
+    const btn = findNewChatControl(selectors);
+    if (btn) {
+      try {
+        triggerSafeClick(btn);
+      } catch {
+        // Ignore
+      }
+    }
+    return Boolean(await waitForComposer(selectors, 5000, 200));
+  }
+
   async function prepareChatForPartitionMode() {
+    try {
+      await prepareChatForPartitionModeInner();
+    } finally {
+      try {
+        const ok = await recoverComposerAfterPartition(config.selectors);
+        if (!ok) recordDiagnosticWarning('Partition switch: composer not recovered. ' + composerDiagnosticTail());
+      } catch {
+        // Ignore
+      }
+    }
+  }
+
+  async function prepareChatForPartitionModeInner() {
     const deadlineMs = Date.now() + PARTITION_SWITCH_TIMEOUT_MS;
     try {
       if (config.partitionMode === 'temporary') {
