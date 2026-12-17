@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         MarginMD PC Relay
 // @namespace    marginmd-relay
-// @version      1.0.2
+// @version      1.0.3
 // @description  Auto-updating PC Gemini Web Relay for MarginMD (GM_xmlhttpRequest REST heartbeat + REST job polling + hardened model/thinking picker + DOM-to-Markdown + Storage image upload).
 // NOTE: Always bump @version on every edit to this file so Tampermonkey auto-updates trigger!
 // @match        https://gemini.google.com/*
@@ -28,7 +28,7 @@
 (() => {
   'use strict';
 
-  const SCRIPT_VERSION = '1.0.2';
+  const SCRIPT_VERSION = '1.0.3';
   const CONFIG_STORAGE_KEY = 'marginmd_relay_config_v1';
   const JOB_LOG_STORAGE_KEY = 'marginmd_relay_job_log_v1';
   const PILL_POS_STORAGE_KEY = 'marginmd_relay_pill_pos_v1';
@@ -37,27 +37,27 @@
 
   const DEFAULT_SELECTORS = {
     composer:
-      'rich-textarea div[contenteditable="true"], div.ql-editor[contenteditable="true"], div[role="textbox"][contenteditable="true"], textarea[aria-label*="Enter a prompt"]',
+      'rich-textarea div[contenteditable="true"], rich-textarea [contenteditable="true"], div.ql-editor[contenteditable="true"], div[role="textbox"][contenteditable="true"], [contenteditable="true"][aria-label*="prompt" i], textarea[aria-label*="Enter a prompt"]',
     sendButton:
-      'button[aria-label*="Send message"], button[aria-label="Send"], button.send-button, button[data-mat-icon-name="send"]',
+      'button[aria-label*="Send message" i], button[aria-label="Send"], button.send-button, button[data-test-id*="send"]',
     stopButton:
       'button[aria-label*="Stop generating"], button[aria-label*="Stop response"], button[aria-label="Stop"], mat-icon[data-mat-icon-name="stop"]',
     tempChatButton:
-      'button[aria-label*="Temporary chat"], button[data-test-id*="temporary-chat"], button[aria-label*="temporary"]',
+      'button[data-test-id="temp-chat-button"], button[data-test-id*="temporary-chat"], button[aria-label*="Temporary chat" i], a[aria-label*="Temporary chat" i], button[mattooltip*="Temporary chat" i], button[title*="Temporary chat" i]',
     newChatButton:
-      'a[aria-label*="New chat"], button[aria-label*="New chat"], [data-test-id="new-chat-button"], a[href="/app"]',
+      '[data-test-id="new-chat-button"], button[data-test-id*="new-chat"], a[data-test-id*="new-chat"], button[aria-label*="New chat" i], a[aria-label*="New chat" i], button[mattooltip*="New chat" i], a[href="/app"]',
     modelPickerButton:
-      'button[data-test-id="bard-mode-menu-button"], bard-mode-switcher button, input-area-v2 bard-mode-switcher button, button[aria-label*="Switch model"], button[aria-label*="Choose your model"], button[aria-label*="Select model"]',
+      'button[data-test-id="bard-mode-menu-button"], bard-mode-switcher button, input-area-v2 bard-mode-switcher button, button[aria-label*="Switch model" i], button[aria-label*="Choose your model" i], button[aria-label*="Select model" i]',
     modelOptionItem:
       '[role="menuitem"], [role="option"], [role="menuitemradio"], .mat-mdc-menu-item, .mat-mdc-option',
     activeModelLabel:
       'button[data-test-id="bard-mode-menu-button"], bard-mode-switcher button, .logo-pill-label-container, [data-test-id="model-selector-label"]',
     thinkingPickerButton:
-      'button[aria-label*="Thinking"], button[data-test-id*="thinking"], button[aria-label*="Reasoning"]',
+      'button[aria-label*="Thinking" i], button[data-test-id*="thinking"], button[aria-label*="Reasoning" i]',
     thinkingOptionItem:
       '[role="menuitem"], [role="option"], [role="menuitemradio"], [role="radio"], .mat-mdc-menu-item, .mat-mdc-option',
     activeThinkingLabel:
-      'button[aria-label*="Thinking"], button[data-test-id*="thinking"], [data-test-id="thinking-level-label"]',
+      'button[aria-label*="Thinking" i], button[data-test-id*="thinking"], [data-test-id="thinking-level-label"]',
     responseContainer:
       'model-response .markdown-main-panel, model-response message-content .markdown, model-response .model-response-text, message-content .markdown',
   };
@@ -353,8 +353,9 @@
   const MAX_JOB_LOG = 15;
   const POLL_INTERVAL_MS = 1800;
   const HEARTBEAT_INTERVAL_MS = 12_000;
-  const MODEL_SELECTION_HARD_TIMEOUT_MS = 5000;
-  const THINKING_STEP_MAX_WAIT_MS = 1500;
+  const PARTITION_SWITCH_TIMEOUT_MS = 3000;
+  const MODEL_SELECTION_HARD_TIMEOUT_MS = 4000;
+  const THINKING_STEP_MAX_WAIT_MS = 1200;
 
   const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -400,6 +401,7 @@
   let currentActiveModel = '';
   let currentActiveThinking = '';
   let lastError = '';
+  let lastWarning = '';
   let restConnected = false;
   let lastHeartbeatSuccessAt = 0;
   let consecutiveRestFailures = 0;
@@ -412,6 +414,14 @@
   const processingJobIds = new Set();
   const completedJobIds = new Set();
   const submittedJobIds = new Set();
+
+  function recordDiagnosticWarning(message) {
+    const clean = String(message || '').replace(/\s+/g, ' ').trim();
+    if (!clean) return;
+    lastWarning = clean.length > 320 ? `${clean.slice(0, 317)}...` : clean;
+    console.warn(`[MarginMD Relay] ${lastWarning}`);
+    updateStatusPill();
+  }
 
   function appendJobLog(entry) {
     let list = [];
@@ -744,33 +754,74 @@
     '.mat-mdc-menu-panel',
   ];
 
+  const COMPOSER_FALLBACK_SELECTORS = [
+    'rich-textarea div[contenteditable="true"]',
+    'rich-textarea [contenteditable="true"]',
+    'div.ql-editor[contenteditable="true"]',
+    'div[role="textbox"][contenteditable="true"]',
+    '[contenteditable="true"][aria-label*="prompt" i]',
+    '[contenteditable="true"][aria-label*="Gemini" i]',
+    '[contenteditable="true"][data-placeholder]',
+    'textarea[aria-label*="Enter a prompt" i]',
+    'textarea[placeholder*="Ask" i]',
+  ].join(', ');
+
+  const SEND_BUTTON_FALLBACK_SELECTORS = [
+    'button[aria-label*="Send message" i]',
+    'button[aria-label="Send"]',
+    'button.send-button',
+    'button[data-test-id*="send"]',
+    'button[mattooltip*="Send" i]',
+    'button[title*="Send" i]',
+  ].join(', ');
+
+  const TEMP_CHAT_FALLBACK_SELECTORS = [
+    'button[data-test-id="temp-chat-button"]',
+    'button[data-test-id*="temporary-chat"]',
+    'button[data-test-id*="temp-chat"]',
+    'a[data-test-id*="temporary-chat"]',
+    'button[aria-label*="Temporary chat" i]',
+    'a[aria-label*="Temporary chat" i]',
+    'button[mattooltip*="Temporary chat" i]',
+    'button[title*="Temporary chat" i]',
+    'button[aria-label*="temporary" i]',
+  ].join(', ');
+
+  const NEW_CHAT_FALLBACK_SELECTORS = [
+    '[data-test-id="new-chat-button"]',
+    'button[data-test-id*="new-chat"]',
+    'a[data-test-id*="new-chat"]',
+    'button[aria-label*="New chat" i]',
+    'a[aria-label*="New chat" i]',
+    'button[mattooltip*="New chat" i]',
+    'a[mattooltip*="New chat" i]',
+    'button[title*="New chat" i]',
+    'a[title*="New chat" i]',
+    'a[href="/app"]',
+    'a[href^="/app?"]',
+  ].join(', ');
+
   const MODEL_PICKER_FALLBACK_SELECTORS = [
     'button[data-test-id="bard-mode-menu-button"]',
     'bard-mode-switcher button',
     'input-area-v2 bard-mode-switcher button',
     '.input-area-container bard-mode-switcher button',
     '.input-area bard-mode-switcher button',
-    'button[aria-label*="Switch model"]',
-    'button[aria-label*="Choose your model"]',
-    'button[aria-label*="Select model"]',
+    'model-picker button',
+    'button[aria-label*="Switch model" i]',
+    'button[aria-label*="Choose your model" i]',
+    'button[aria-label*="Select model" i]',
     '[data-test-id*="model-selector"] button',
     '[data-test-id*="mode-switcher"] button',
-    'input-area-v2 button[aria-haspopup="menu"]',
-    'input-area-v2 button[aria-haspopup="listbox"]',
-    '.input-area-container button[aria-haspopup="menu"]',
-    '.input-area-container button[aria-haspopup="listbox"]',
-    '.input-area button[aria-haspopup="menu"]',
-    '.input-area button[aria-haspopup="listbox"]',
-    'header button[aria-haspopup="menu"]',
   ].join(', ');
 
   const THINKING_PICKER_FALLBACK_SELECTORS = [
-    'button[aria-label*="Thinking"]',
+    'button[aria-label*="Thinking" i]',
     'button[data-test-id*="thinking"]',
-    'button[aria-label*="Reasoning"]',
-    'input-area-v2 button[aria-label*="Thinking"]',
-    '.input-area-container button[aria-label*="Thinking"]',
-    '.input-area button[aria-label*="Thinking"]',
+    'button[aria-label*="Reasoning" i]',
+    'input-area-v2 button[aria-label*="Thinking" i]',
+    '.input-area-container button[aria-label*="Thinking" i]',
+    '.input-area button[aria-label*="Thinking" i]',
   ].join(', ');
 
   const OVERLAY_OPTION_FALLBACK_SELECTORS = [
@@ -783,7 +834,7 @@
   ].join(', ');
 
   const MODEL_ALIAS_MAP = {
-    gemini_auto: ['Auto', 'Gemini Auto', 'Auto Smart'],
+    gemini_auto: ['Auto', 'Gemini Auto', 'Gemini 4 Auto', 'Auto Smart'],
     hydrogen: ['Hydrogen', 'Gemini 4 Hydrogen', 'Fast', 'Flash'],
     neon: ['Neon', 'Gemini 4 Neon', 'Thinking'],
     carbon: ['Carbon', 'Gemini 4 Carbon', 'Pro'],
@@ -797,6 +848,9 @@
 
   const KNOWN_MODEL_BUTTON_REGEX =
     /\b(auto|hydrogen|neon|carbon|gemini\s*4|gemini\s*3|gemini\s*2|fast|thinking|pro|flash)\b/i;
+
+  const NON_MODEL_BUTTON_REGEX =
+    /\b(send|stop|upload|add files|attach|microphone|mic|voice|tools|canvas|deep research|new chat|temporary chat|settings|help|menu|account|close|cancel)\b/i;
 
   const ICON_LIGATURE_REGEX =
     /\b(arrow_drop_down|expand_more|keyboard_arrow_down|keyboard_arrow_up|check|check_circle|chevron_right|chevron_left|lock|lock_outline|workspace_premium|auto_awesome|bolt|spark|sparkles|star|verified|info|help_outline|close)\b/gi;
@@ -932,6 +986,69 @@
     return (clone.textContent || '').replace(/\u00a0/g, ' ');
   }
 
+  function getComposerRoot() {
+    return (
+      queryFirstVisible(
+        'input-area-v2, .input-area-container, .input-area, .input-box-container, form'
+      ) || document
+    );
+  }
+
+  function findComposerElement(selectors) {
+    const combined = mergeSelectorLists(
+      selectors && selectors.composer,
+      COMPOSER_FALLBACK_SELECTORS
+    );
+    return queryFirstVisible(combined);
+  }
+
+  function findSendButton(selectors) {
+    const combined = mergeSelectorLists(
+      selectors && selectors.sendButton,
+      SEND_BUTTON_FALLBACK_SELECTORS
+    );
+    const direct = queryFirstVisible(combined);
+    if (direct) return direct;
+
+    // Handle <button><mat-icon data-mat-icon-name="send">...</mat-icon></button>
+    try {
+      const sendIcons = Array.from(
+        document.querySelectorAll(
+          'mat-icon[data-mat-icon-name="send"], mat-icon[fonticon="send"], .send-button-icon'
+        )
+      );
+      for (const icon of sendIcons) {
+        const btn = icon.closest('button');
+        if (btn && isElementVisible(btn)) return btn;
+      }
+    } catch {
+      // Ignore
+    }
+    return null;
+  }
+
+  function summarizeVisibleComposerButtons() {
+    const root = getComposerRoot();
+    const buttons = queryAllVisible('button', root);
+    const labels = [];
+    const seen = new Set();
+    for (const btn of buttons) {
+      const lbl = cleanLabel(
+        extractVisibleTextWithoutIcons(btn) ||
+          btn.getAttribute('aria-label') ||
+          btn.getAttribute('mattooltip') ||
+          btn.getAttribute('title') ||
+          '',
+        ''
+      );
+      if (!lbl || seen.has(lbl)) continue;
+      seen.add(lbl);
+      labels.push(lbl);
+      if (labels.length >= 10) break;
+    }
+    return labels;
+  }
+
   function findModelPickerButton(selectors) {
     const combined = mergeSelectorLists(
       selectors && selectors.modelPickerButton,
@@ -940,45 +1057,64 @@
     const direct = queryFirstVisible(combined);
     if (direct) return direct;
 
-    const composerRoot =
-      queryFirstVisible('input-area-v2, .input-area-container, .input-area, form') || document;
+    const composerRoot = getComposerRoot();
     const buttons = queryAllVisible('button', composerRoot);
+
+    // 1. Prefer compact model buttons in the composer (e.g. Auto / Hydrogen / Neon / Carbon / Gemini 4 ...)
     for (const btn of buttons) {
-      const text = cleanLabel(
-        extractVisibleTextWithoutIcons(btn) || btn.getAttribute('aria-label') || '',
-        ''
-      );
-      if (!text || text.length > 36) continue;
-      if (/\b(send|stop|upload|add files|microphone|voice|tools|canvas|deep research)\b/i.test(text)) {
-        continue;
-      }
+      const visibleTxt = cleanLabel(extractVisibleTextWithoutIcons(btn), '');
+      const ariaTxt = cleanLabel(btn.getAttribute('aria-label') || '', '');
+      const text = visibleTxt || ariaTxt;
+      if (!text || text.length > 40) continue;
+      if (NON_MODEL_BUTTON_REGEX.test(text)) continue;
+      if (/^(low|medium|high|xhigh)$/i.test(text)) continue;
       if (KNOWN_MODEL_BUTTON_REGEX.test(text)) {
         return btn;
       }
     }
+
+    // 2. Fallback to popup menu/listbox buttons in composer or header whose label looks like a model
+    const popupButtons = queryAllVisible(
+      'button[aria-haspopup="menu"], button[aria-haspopup="listbox"]',
+      composerRoot
+    );
+    for (const btn of popupButtons) {
+      const text = cleanLabel(
+        extractVisibleTextWithoutIcons(btn) || btn.getAttribute('aria-label') || '',
+        ''
+      );
+      if (!text || NON_MODEL_BUTTON_REGEX.test(text)) continue;
+      if (/^(low|medium|high|xhigh)$/i.test(text)) continue;
+      if (KNOWN_MODEL_BUTTON_REGEX.test(text)) return btn;
+    }
+
     return null;
   }
 
   function findThinkingPickerButton(selectors) {
+    const modelBtn = findModelPickerButton(selectors);
     const combined = mergeSelectorLists(
       selectors && selectors.thinkingPickerButton,
       THINKING_PICKER_FALLBACK_SELECTORS
     );
-    const direct = queryFirstVisible(combined);
-    if (direct) return direct;
+    for (const btn of queryAllVisible(combined)) {
+      if (modelBtn && (modelBtn === btn || modelBtn.contains(btn))) continue;
+      return btn;
+    }
 
-    const composerRoot =
-      queryFirstVisible('input-area-v2, .input-area-container, .input-area, form') || document;
+    const composerRoot = getComposerRoot();
     const buttons = queryAllVisible('button', composerRoot);
     for (const btn of buttons) {
-      const txt = cleanLabel(
-        extractVisibleTextWithoutIcons(btn) || btn.getAttribute('aria-label') || '',
-        ''
-      );
-      if (!txt || txt.length > 32) continue;
-      if (/\b(thinking|reasoning)\b/i.test(txt) || /^(low|medium|high)$/i.test(txt)) {
-        const modelBtn = findModelPickerButton(selectors);
-        if (modelBtn && (modelBtn === btn || modelBtn.contains(btn))) continue;
+      if (modelBtn && (modelBtn === btn || modelBtn.contains(btn))) continue;
+      const visibleTxt = cleanLabel(extractVisibleTextWithoutIcons(btn), '');
+      const ariaTxt = cleanLabel(btn.getAttribute('aria-label') || '', '');
+      const txt = visibleTxt || ariaTxt;
+      if (!txt || txt.length > 36) continue;
+      if (
+        /^(low|medium|high)$/i.test(visibleTxt) ||
+        /\b(thinking|reasoning)\b/i.test(ariaTxt) ||
+        /\bthinking\s*[:\-]?\s*(low|medium|high)\b/i.test(txt)
+      ) {
         return btn;
       }
     }
@@ -1526,9 +1662,10 @@
       Array.isArray(details.visibleMenuOptions) && details.visibleMenuOptions.length > 0
         ? details.visibleMenuOptions.join(' | ')
         : '(none)';
-    console.warn(
-      `[MarginMD Relay] Model/thinking selection fallback (${reason}) — requestedModel="${details.requestedModel || 'tab_default'}", requestedThinking="${details.requestedThinking || 'none'}", activeModel="${details.activeModel || 'unknown'}", activeThinking="${details.activeThinking || 'none'}", visibleMenuOptions=[${menuOpts}]. Continuing prompt submission with active model.`
-    );
+    const composerBtns = summarizeVisibleComposerButtons();
+    const btnSummary = composerBtns.length > 0 ? composerBtns.join(' | ') : '(none)';
+    const msg = `Model/thinking fallback (${reason}) — req=${details.requestedModel || 'tab_default'}/${details.requestedThinking || 'none'}, active=${details.activeModel || 'unknown'}/${details.activeThinking || 'none'}, buttons=[${btnSummary}], menu=[${menuOpts}]. Continuing with active model.`;
+    recordDiagnosticWarning(msg);
   }
 
   function summarizeVisibleMenuOptions(infos) {
@@ -1954,57 +2091,233 @@
     }
   }
 
-  async function ensureTemporaryChat(selectors) {
-    const alreadyTemp = Boolean(
-      document.querySelector(
-        '[data-test-id="temporary-chat-banner"], [aria-label*="Temporary chat"][aria-pressed="true"], .temporary-chat-indicator'
-      ) || /temporary/i.test(window.location.pathname + window.location.search)
-    );
-    if (alreadyTemp) return true;
-
-    const btn = queryFirstVisible(selectors && selectors.tempChatButton);
-    if (btn) {
-      try {
-        triggerSafeClick(btn);
-        await sleep(500);
+  function isTemporaryChatActive() {
+    try {
+      if (
+        document.querySelector(
+          '[data-test-id="temporary-chat-banner"], [data-test-id*="temporary-chat-header"], [aria-label*="Temporary chat" i][aria-pressed="true"], .temporary-chat-indicator, .temp-chat-banner'
+        )
+      ) {
         return true;
-      } catch {
-        // Fallback gracefully
       }
+      if (/temporary/i.test(window.location.pathname + window.location.search)) {
+        return true;
+      }
+    } catch {
+      // Ignore
     }
     return false;
   }
 
-  async function startFreshChatInSpa(selectors) {
-    const existingResponses = getResponseWrappers(selectors);
-    if (existingResponses.length === 0) return;
+  function getElementControlHints(el) {
+    if (!el) return '';
+    const parts = [
+      el.getAttribute('aria-label') || '',
+      el.getAttribute('data-test-id') || '',
+      el.getAttribute('mattooltip') || '',
+      el.getAttribute('title') || '',
+      el.getAttribute('data-tooltip') || '',
+      extractVisibleTextWithoutIcons(el) || '',
+    ];
+    try {
+      const icon = el.querySelector('mat-icon, [data-mat-icon-name], [fonticon]');
+      if (icon) {
+        parts.push(
+          icon.getAttribute('data-mat-icon-name') ||
+            icon.getAttribute('fonticon') ||
+            icon.getAttribute('aria-label') ||
+            icon.textContent ||
+            ''
+        );
+      }
+    } catch {
+      // Ignore
+    }
+    return parts.join(' ').replace(/\s+/g, ' ').trim();
+  }
 
-    const newChatBtn = queryFirstVisible(selectors && selectors.newChatButton);
-    if (newChatBtn) {
+  function isClickableControl(el) {
+    if (!el || !isElementVisible(el)) return false;
+    if (el.disabled || el.getAttribute('aria-disabled') === 'true') return false;
+    return true;
+  }
+
+  function findTempChatControl(selectors) {
+    const combined = mergeSelectorLists(
+      selectors && selectors.tempChatButton,
+      TEMP_CHAT_FALLBACK_SELECTORS
+    );
+    for (const el of queryAllVisible(combined)) {
+      if (isClickableControl(el)) return el;
+    }
+
+    // Scan sidebar / nav / header controls (both expanded and collapsed rail states)
+    const roots = queryAllVisible('side-navigation-content, mat-sidenav, nav, aside, header');
+    const scanRoots = roots.length > 0 ? roots : [document];
+    for (const root of scanRoots) {
+      const controls = queryAllVisible('button, a[role="button"], a[href]', root);
+      for (const el of controls) {
+        if (!isClickableControl(el)) continue;
+        const hints = getElementControlHints(el);
+        if (/\b(temporary\s*chat|temp[\s_-]*chat|incognito|chat_dashed|temp_preferences)\b/i.test(hints)) {
+          return el;
+        }
+      }
+    }
+    return null;
+  }
+
+  function findNewChatControl(selectors) {
+    const combined = mergeSelectorLists(
+      selectors && selectors.newChatButton,
+      NEW_CHAT_FALLBACK_SELECTORS
+    );
+    for (const el of queryAllVisible(combined)) {
+      if (isClickableControl(el)) return el;
+    }
+
+    // Scan sidebar / nav / header controls (expanded + collapsed icon buttons)
+    const roots = queryAllVisible('side-navigation-content, mat-sidenav, nav, aside, header');
+    const scanRoots = roots.length > 0 ? roots : [document];
+    for (const root of scanRoots) {
+      const controls = queryAllVisible('button, a[role="button"], a[href]', root);
+      for (const el of controls) {
+        if (!isClickableControl(el)) continue;
+        const hints = getElementControlHints(el);
+        if (/\b(new\s*chat|edit_square|add_comment|start\s*new\s*chat)\b/i.test(hints)) {
+          return el;
+        }
+      }
+    }
+    return null;
+  }
+
+  async function waitForControl(findFn, deadlineMs, intervalMs = 120) {
+    let found = findFn();
+    while (!found && Date.now() < deadlineMs) {
+      await sleep(Math.min(intervalMs, Math.max(0, deadlineMs - Date.now())));
+      found = findFn();
+    }
+    return found;
+  }
+
+  async function ensureTemporaryChat(selectors, deadlineMs) {
+    if (isTemporaryChatActive()) return true;
+
+    const btn = await waitForControl(
+      () => findTempChatControl(selectors),
+      Math.min(deadlineMs, Date.now() + 1200)
+    );
+    if (!btn) return false;
+
+    try {
+      triggerSafeClick(btn);
+      const settleEnd = Math.min(deadlineMs, Date.now() + 800);
+      while (Date.now() < settleEnd) {
+        if (isTemporaryChatActive()) return true;
+        await sleep(100);
+      }
+      return isTemporaryChatActive() || Boolean(findComposerElement(selectors));
+    } catch {
+      return false;
+    }
+  }
+
+  async function startFreshChatInSpa(selectors, deadlineMs, { force = false } = {}) {
+    const existingResponses = getResponseWrappers(selectors);
+    if (!force && existingResponses.length === 0) return true;
+
+    const newChatBtn = await waitForControl(
+      () => findNewChatControl(selectors),
+      Math.min(deadlineMs, Date.now() + 1000)
+    );
+    if (!newChatBtn) return false;
+
+    try {
       triggerSafeClick(newChatBtn);
-      await sleep(700);
-      await waitForVisibleElement(selectors && selectors.composer, 5000);
+      await sleep(Math.min(450, Math.max(0, deadlineMs - Date.now())));
+      const composerDeadline = Math.min(deadlineMs, Date.now() + 1200);
+      while (Date.now() < composerDeadline) {
+        if (findComposerElement(selectors)) return true;
+        await sleep(100);
+      }
+      return Boolean(findComposerElement(selectors));
+    } catch {
+      return false;
     }
   }
 
   async function prepareChatForPartitionMode() {
-    if (config.partitionMode === 'temporary') {
-      await startFreshChatInSpa(config.selectors);
-      await ensureTemporaryChat(config.selectors);
-      return;
-    }
-    if (config.partitionMode === 'notebook') {
-      if (config.threadJobCount >= config.notebookRotateEvery) {
-        await startFreshChatInSpa(config.selectors);
-        config = saveConfig({ threadJobCount: 0 });
+    const deadlineMs = Date.now() + PARTITION_SWITCH_TIMEOUT_MS;
+    try {
+      if (config.partitionMode === 'temporary') {
+        const hasResponses = getResponseWrappers(config.selectors).length > 0;
+        // If already in a fresh temporary chat with no prior turns, proceed immediately
+        if (isTemporaryChatActive() && !hasResponses) return;
+
+        // Try Temporary Chat directly first (works in both fresh and existing chats)
+        const tempSwitched = await ensureTemporaryChat(config.selectors, deadlineMs);
+        if (tempSwitched) {
+          if (hasResponses && getResponseWrappers(config.selectors).length > 0 && Date.now() < deadlineMs) {
+            await startFreshChatInSpa(config.selectors, deadlineMs, { force: true });
+          }
+          return;
+        }
+
+        // Fallback 1: click regular New chat if available
+        const newChatSwitched = await startFreshChatInSpa(config.selectors, deadlineMs, {
+          force: hasResponses,
+        });
+        if (newChatSwitched) {
+          recordDiagnosticWarning(
+            'Partition switch: Temporary chat button unavailable; fell back to New chat.'
+          );
+          return;
+        }
+
+        // Fallback 2: proceed directly in active chat if composer is present
+        if (findComposerElement(config.selectors)) {
+          recordDiagnosticWarning(
+            'Partition switch: Temporary chat and New chat controls not clickable within 3s; continuing in active chat.'
+          );
+        } else {
+          recordDiagnosticWarning(
+            'Partition switch: Temporary chat and New chat controls not found within 3s.'
+          );
+        }
+        return;
       }
-      return;
-    }
-    if (config.partitionMode === 'bound_rotate') {
-      if (config.threadJobCount >= config.boundRotateEvery) {
-        await startFreshChatInSpa(config.selectors);
-        config = saveConfig({ threadJobCount: 0 });
+
+      if (config.partitionMode === 'notebook') {
+        if (config.threadJobCount >= config.notebookRotateEvery) {
+          const rotated = await startFreshChatInSpa(config.selectors, deadlineMs, { force: true });
+          if (rotated) {
+            config = saveConfig({ threadJobCount: 0 });
+          } else {
+            recordDiagnosticWarning(
+              'Partition rotate (notebook): New chat button not clickable within 3s; continuing in active chat.'
+            );
+          }
+        }
+        return;
       }
+
+      if (config.partitionMode === 'bound_rotate') {
+        if (config.threadJobCount >= config.boundRotateEvery) {
+          const rotated = await startFreshChatInSpa(config.selectors, deadlineMs, { force: true });
+          if (rotated) {
+            config = saveConfig({ threadJobCount: 0 });
+          } else {
+            recordDiagnosticWarning(
+              'Partition rotate (bound): New chat button not clickable within 3s; continuing in active chat.'
+            );
+          }
+        }
+      }
+    } catch (err) {
+      recordDiagnosticWarning(
+        `Partition switch non-fatal error: ${err instanceof Error ? err.message : String(err)}. Continuing in active chat.`
+      );
     }
   }
 
@@ -2136,21 +2449,40 @@
     }
   }
 
+  function readComposerText(composer) {
+    if (!composer) return '';
+    if (composer.tagName === 'TEXTAREA' || composer.tagName === 'INPUT') {
+      return String(composer.value || '');
+    }
+    return String(composer.textContent || '');
+  }
+
   function injectPromptIntoComposer(composer, promptText) {
+    if (!composer) return false;
+    const text = String(promptText || '');
     composer.focus();
 
     if (composer.tagName === 'TEXTAREA' || composer.tagName === 'INPUT') {
       const proto = Object.getPrototypeOf(composer);
       const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
-      if (setter) setter.call(composer, promptText);
-      else composer.value = promptText;
+      if (setter) setter.call(composer, text);
+      else composer.value = text;
       composer.dispatchEvent(new Event('input', { bubbles: true }));
       composer.dispatchEvent(new Event('change', { bubbles: true }));
-      return;
+      return !text.trim() || readComposerText(composer).trim().length > 0;
     }
 
-    composer.innerHTML = '';
-    const lines = String(promptText).split('\n');
+    // Never assign composer.innerHTML = '' — gemini.google.com enforces Trusted Types CSP,
+    // which throws TypeError ("This document requires 'TrustedHTML' assignment").
+    if (typeof composer.replaceChildren === 'function') {
+      composer.replaceChildren();
+    } else {
+      while (composer.firstChild) {
+        composer.removeChild(composer.firstChild);
+      }
+    }
+
+    const lines = text.split('\n');
     for (const line of lines) {
       const p = document.createElement('p');
       if (line.length === 0) {
@@ -2166,10 +2498,12 @@
         bubbles: true,
         cancelable: true,
         inputType: 'insertText',
-        data: promptText,
+        data: text,
       })
     );
     composer.dispatchEvent(new Event('change', { bubbles: true }));
+
+    return !text.trim() || readComposerText(composer).trim().length > 0;
   }
 
   // ---- High-Fidelity DOM-to-Markdown Serializer ----
@@ -2896,11 +3230,15 @@
 
     await prepareChatForPartitionMode();
 
-    const composer = await waitForVisibleElement(config.selectors.composer, 5000);
+    const composerSelectorList = mergeSelectorLists(
+      config.selectors && config.selectors.composer,
+      COMPOSER_FALLBACK_SELECTORS
+    );
+    const composer = await waitForVisibleElement(composerSelectorList, 5000);
     if (!composer) {
       return {
         ok: false,
-        errorCode: 'DOM_SWITCH_FAILED',
+        errorCode: 'COMPOSER_NOT_FOUND',
         errorDetail:
           'Gemini prompt composer not found on this page. Ensure you are logged into gemini.google.com/app.',
         actualModel: readActiveModelLabel(config.selectors),
@@ -2908,7 +3246,7 @@
       };
     }
 
-    // 1. Model + thinking selection bounded by strict 5s hard timeout
+    // 1. Model + thinking selection bounded by strict <=4s hard timeout (never fatal)
     const selectionRes = await selectModelAndThinkingSafe(
       requestedModel,
       requestedThinking,
@@ -2929,22 +3267,44 @@
         : null;
     const prevLastText = prevLastBody ? extractResponseMarkdown(prevLastBody).markdown : '';
 
-    if (jobId) submittedJobIds.add(jobId);
-
-    const activeComposer = queryFirstVisible(config.selectors.composer) || composer;
+    const activeComposer = findComposerElement(config.selectors) || composer;
+    if (!activeComposer || !activeComposer.isConnected) {
+      return {
+        ok: false,
+        errorCode: 'COMPOSER_NOT_FOUND',
+        errorDetail: 'Gemini prompt composer disappeared before prompt injection.',
+        actualModel: selectionRes.actualModel || readActiveModelLabel(config.selectors),
+        actualThinking:
+          selectionRes.actualThinking !== undefined
+            ? selectionRes.actualThinking
+            : readActiveThinkingLabel(config.selectors),
+      };
+    }
 
     // 3. Optional Box/image attachment paste if present on job
     if (attachmentUrl) {
       await pasteImageAttachmentIntoComposer(activeComposer, attachmentUrl);
     }
 
-    // 4. Inject prompt text and submit
-    injectPromptIntoComposer(activeComposer, prompt);
+    // 4. Inject prompt text and verify composer was filled
+    const filled = injectPromptIntoComposer(activeComposer, prompt);
+    if (!filled) {
+      return {
+        ok: false,
+        errorCode: 'PROMPT_FILL_FAILED',
+        errorDetail: 'Unable to fill prompt text into the Gemini composer.',
+        actualModel: selectionRes.actualModel || readActiveModelLabel(config.selectors),
+        actualThinking:
+          selectionRes.actualThinking !== undefined
+            ? selectionRes.actualThinking
+            : readActiveThinkingLabel(config.selectors),
+      };
+    }
     await sleep(300);
 
     let sent = false;
     for (let attempt = 0; attempt < 10; attempt++) {
-      const sendBtn = queryFirstVisible(config.selectors.sendButton);
+      const sendBtn = findSendButton(config.selectors);
       if (sendBtn && !sendBtn.disabled && sendBtn.getAttribute('aria-disabled') !== 'true') {
         triggerSafeClick(sendBtn);
         sent = true;
@@ -2954,6 +3314,7 @@
     }
 
     if (!sent) {
+      activeComposer.focus();
       activeComposer.dispatchEvent(
         new KeyboardEvent('keydown', {
           key: 'Enter',
@@ -2961,9 +3322,28 @@
           keyCode: 13,
           which: 13,
           bubbles: true,
+          cancelable: true,
         })
       );
+      await sleep(450);
+      const stillHasFullPrompt =
+        String(prompt || '').trim().length > 0 &&
+        readComposerText(activeComposer).trim().length >= Math.min(20, String(prompt || '').trim().length);
+      if (stillHasFullPrompt && !isGenerating(config.selectors) && getResponseWrappers(config.selectors).length <= initialCount) {
+        return {
+          ok: false,
+          errorCode: 'SEND_FAILED',
+          errorDetail: 'Gemini Send button could not be clicked and Enter did not submit the prompt.',
+          actualModel: selectionRes.actualModel || readActiveModelLabel(config.selectors),
+          actualThinking:
+            selectionRes.actualThinking !== undefined
+              ? selectionRes.actualThinking
+              : readActiveThinkingLabel(config.selectors),
+        };
+      }
     }
+
+    if (jobId) submittedJobIds.add(jobId);
 
     const finalActualModel = selectionRes.actualModel || readActiveModelLabel(config.selectors);
     const finalActualThinking =
@@ -3203,7 +3583,7 @@
       });
 
       if (!submitRes || !submitRes.ok) {
-        const errCode = (submitRes && submitRes.errorCode) || 'DOM_SWITCH_FAILED';
+        const errCode = (submitRes && submitRes.errorCode) || 'DOM_BLOCKER';
         const errDetail =
           (submitRes && (submitRes.errorDetail || submitRes.error)) ||
           'Failed submitting prompt to Gemini Web.';
@@ -3294,7 +3674,7 @@
           resolvedModel: actualThinking ? `${actualModel} (${actualThinking})` : actualModel,
         });
       } else {
-        const errCode = (result && result.errorCode) || 'DOM_SWITCH_FAILED';
+        const errCode = (result && result.errorCode) || 'NO_RESPONSE';
         const errDetail =
           (result && (result.errorDetail || result.error)) || 'Gemini Web did not return a response.';
         const actualModel =
@@ -3325,7 +3705,7 @@
       try {
         await updateJob(job.id, {
           status: 'failed',
-          error_code: 'DOM_SWITCH_FAILED',
+          error_code: 'RELAY_ERROR',
           error_detail: errMsg,
           error_message: errMsg,
         });
@@ -3336,7 +3716,7 @@
         jobId: job.id,
         status: 'failed',
         requestedModel: job.requested_model || 'tab_default',
-        errorCode: 'DOM_SWITCH_FAILED',
+        errorCode: 'RELAY_ERROR',
         error: errMsg,
       });
     } finally {
@@ -3416,7 +3796,13 @@
     const { color, text } = computeStatusSummary();
     pillDot.style.background = color;
     pillLabel.textContent = text;
-    pillRoot.title = lastError ? `Last notice: ${lastError}` : 'Click to open MarginMD Relay config';
+    const tooltipParts = [];
+    if (lastError) tooltipParts.push(`Last error: ${lastError}`);
+    if (lastWarning) tooltipParts.push(`Last warning: ${lastWarning}`);
+    pillRoot.title =
+      tooltipParts.length > 0
+        ? `${tooltipParts.join('\n')}\nClick to open MarginMD Relay config`
+        : 'Click to open MarginMD Relay config';
     pauseBtn.textContent = config.enabled ? 'Pause' : 'Resume';
     pauseBtn.style.display = isPairedConfig(config) ? 'inline-flex' : 'none';
   }
@@ -3571,6 +3957,7 @@
       config = loadConfig();
       tokenHash = '';
       lastError = '';
+      lastWarning = '';
       stopRelayLoops();
       updateStatusPill();
       closeModal();
@@ -3587,6 +3974,7 @@
       });
       tokenHash = '';
       lastError = '';
+      lastWarning = '';
       restConnected = false;
       consecutiveRestFailures = 0;
       closeModal();
