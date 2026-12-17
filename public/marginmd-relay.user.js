@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         MarginMD PC Relay
 // @namespace    marginmd-relay
-// @version      1.0.3
+// @version      1.0.4
 // @description  Auto-updating PC Gemini Web Relay for MarginMD (GM_xmlhttpRequest REST heartbeat + REST job polling + hardened model/thinking picker + DOM-to-Markdown + Storage image upload).
 // NOTE: Always bump @version on every edit to this file so Tampermonkey auto-updates trigger!
 // @match        https://gemini.google.com/*
@@ -28,7 +28,7 @@
 (() => {
   'use strict';
 
-  const SCRIPT_VERSION = '1.0.3';
+  const SCRIPT_VERSION = '1.0.4';
   const CONFIG_STORAGE_KEY = 'marginmd_relay_config_v1';
   const JOB_LOG_STORAGE_KEY = 'marginmd_relay_job_log_v1';
   const PILL_POS_STORAGE_KEY = 'marginmd_relay_pill_pos_v1';
@@ -894,6 +894,158 @@
     return true;
   }
 
+
+  // ---- Shadow-DOM-aware deep querying + resilient composer/send discovery ----
+  function queryAllDeep(root, selector) {
+    const out = [];
+    const seen = new Set();
+    const walk = (node) => {
+      if (!node || !node.querySelectorAll) return;
+      try {
+        for (const el of node.querySelectorAll(selector)) {
+          if (!seen.has(el)) {
+            seen.add(el);
+            out.push(el);
+          }
+        }
+      } catch {
+        // Ignore invalid selector
+      }
+      let all = [];
+      try {
+        all = node.querySelectorAll('*');
+      } catch {
+        all = [];
+      }
+      for (const el of all) {
+        if (el.shadowRoot) walk(el.shadowRoot);
+      }
+    };
+    walk(root || document);
+    return out;
+  }
+
+  function isUsableElement(el) {
+    if (!el || !el.isConnected) return false;
+    let style;
+    try {
+      style = window.getComputedStyle(el);
+    } catch {
+      return false;
+    }
+    if (style.display === 'none' || style.visibility === 'hidden') return false;
+    if (document.hidden) return true; // background tab: layout may be throttled
+    const rect = el.getBoundingClientRect();
+    if (rect.width <= 0 && rect.height <= 0 && el.getClientRects().length === 0) return false;
+    return true;
+  }
+
+  function isForeignComposerArea(el) {
+    return !!el.closest(
+      '#marginmd-relay-status-pill, #marginmd-relay-modal-backdrop, nav, mat-sidenav, bard-sidenav, side-navigation-v2, [role="search"], [role="navigation"]'
+    );
+  }
+
+  function deepClosestForeign(el) {
+    // closest() does not cross shadow boundaries; walk host chain manually.
+    let node = el;
+    while (node) {
+      if (node.nodeType === 1 && isForeignComposerArea(node)) return true;
+      node = node.parentNode || node.host || null;
+    }
+    return false;
+  }
+
+  const DEEP_COMPOSER_PRIORITY = [
+    'rich-textarea .ql-editor[contenteditable="true"]',
+    'rich-textarea [contenteditable="true"]',
+    'div.ql-editor[contenteditable="true"]',
+    'div[role="textbox"][contenteditable="true"]',
+  ];
+  const COMPOSER_HINT_REGEX = /ask|prompt|gemini|message/i;
+  const COMPOSER_CANDIDATE_SELECTOR =
+    '[contenteditable="true"], [contenteditable="plaintext-only"], textarea';
+
+  function findComposerDeep(selectors) {
+    const custom = splitSelectorList((selectors && selectors.composer) || '');
+    for (const sel of [...DEEP_COMPOSER_PRIORITY, ...custom]) {
+      const hit = queryAllDeep(document, sel).find(
+        (el) => isUsableElement(el) && !deepClosestForeign(el)
+      );
+      if (hit) return hit;
+    }
+    const candidates = queryAllDeep(document, COMPOSER_CANDIDATE_SELECTOR).filter(
+      (el) => isUsableElement(el) && !deepClosestForeign(el)
+    );
+    const hinted = candidates.find((el) => {
+      const hint = [
+        el.getAttribute('aria-label'),
+        el.getAttribute('placeholder'),
+        el.getAttribute('data-placeholder'),
+      ]
+        .filter(Boolean)
+        .join(' ');
+      return COMPOSER_HINT_REGEX.test(hint);
+    });
+    if (hinted) return hinted;
+    const fallbackPool = queryAllDeep(
+      document,
+      '[contenteditable="true"], [role="textbox"], textarea'
+    ).filter((el) => isUsableElement(el) && !deepClosestForeign(el));
+    let best = null;
+    let bestArea = -1;
+    for (const el of fallbackPool) {
+      const r = el.getBoundingClientRect();
+      const area = r.width * r.height;
+      if (area > bestArea) {
+        best = el;
+        bestArea = area;
+      }
+    }
+    return best;
+  }
+
+  async function waitForComposer(selectors, timeoutMs = 6000, intervalMs = 200) {
+    const deadline = Date.now() + timeoutMs;
+    while (true) {
+      const el = findComposerDeep(selectors);
+      if (el) return el;
+      if (Date.now() >= deadline) return null;
+      await sleep(intervalMs);
+    }
+  }
+
+  function findSendButtonDeep(selectors) {
+    const buttons = queryAllDeep(document, 'button, [role="button"]').filter(
+      (b) => isUsableElement(b) && !deepClosestForeign(b)
+    );
+    const isSend = (b) => {
+      const label = `${b.getAttribute('aria-label') || ''} ${b.getAttribute('mattooltip') || ''}`;
+      if (/send|submit/i.test(label)) return true;
+      if (b.matches && b.matches('button.send-button, .send-button')) return true;
+      return !!b.querySelector(
+        'mat-icon[data-mat-icon-name="send"], mat-icon[fonticon="send"], .send-button-icon'
+      );
+    };
+    const matches = buttons.filter(isSend);
+    const enabled = matches.find(
+      (b) => !b.disabled && b.getAttribute('aria-disabled') !== 'true'
+    );
+    return enabled || findSendButton(selectors) || matches[0] || null;
+  }
+
+  function composerDiagnosticTail() {
+    let ce = 0;
+    let ta = 0;
+    try {
+      ce = queryAllDeep(document, '[contenteditable="true"], [contenteditable="plaintext-only"]').length;
+      ta = queryAllDeep(document, 'textarea').length;
+    } catch {
+      // Ignore
+    }
+    return `[path=${location.pathname} hidden=${document.hidden} contenteditable=${ce} textarea=${ta} v=${SCRIPT_VERSION}]`;
+  }
+
   function queryFirst(selectorList, root = document) {
     for (const sel of splitSelectorList(selectorList)) {
       try {
@@ -948,16 +1100,6 @@
       }
     }
     return out;
-  }
-
-  async function waitForVisibleElement(selectorList, timeoutMs = 4000, intervalMs = 100) {
-    const deadline = Date.now() + timeoutMs;
-    while (Date.now() < deadline) {
-      const el = queryFirstVisible(selectorList);
-      if (el) return el;
-      await sleep(intervalMs);
-    }
-    return queryFirstVisible(selectorList);
   }
 
   function escapeRegex(str) {
@@ -1113,7 +1255,7 @@
       if (
         /^(low|medium|high)$/i.test(visibleTxt) ||
         /\b(thinking|reasoning)\b/i.test(ariaTxt) ||
-        /\bthinking\s*[:\-]?\s*(low|medium|high)\b/i.test(txt)
+        /\bthinking\s*[:-]?\s*(low|medium|high)\b/i.test(txt)
       ) {
         return btn;
       }
@@ -2472,36 +2614,32 @@
       return !text.trim() || readComposerText(composer).trim().length > 0;
     }
 
-    // Never assign composer.innerHTML = '' — gemini.google.com enforces Trusted Types CSP,
-    // which throws TypeError ("This document requires 'TrustedHTML' assignment").
-    if (typeof composer.replaceChildren === 'function') {
-      composer.replaceChildren();
-    } else {
-      while (composer.firstChild) {
-        composer.removeChild(composer.firstChild);
-      }
+    // Never assign composer.innerHTML — gemini.google.com enforces Trusted Types CSP.
+    let inserted = false;
+    try {
+      const sel = window.getSelection();
+      const range = document.createRange();
+      range.selectNodeContents(composer);
+      sel.removeAllRanges();
+      sel.addRange(range);
+      document.execCommand('delete');
+      inserted = document.execCommand('insertText', false, text);
+    } catch {
+      inserted = false;
     }
-
-    const lines = text.split('\n');
-    for (const line of lines) {
-      const p = document.createElement('p');
-      if (line.length === 0) {
-        p.appendChild(document.createElement('br'));
-      } else {
-        p.textContent = line;
-      }
-      composer.appendChild(p);
+    if (!inserted || readComposerText(composer).trim().length === 0) {
+      if (typeof composer.replaceChildren === 'function') composer.replaceChildren();
+      composer.textContent = text;
     }
-
     composer.dispatchEvent(
       new InputEvent('input', {
         bubbles: true,
+        composed: true,
         cancelable: true,
         inputType: 'insertText',
         data: text,
       })
     );
-    composer.dispatchEvent(new Event('change', { bubbles: true }));
 
     return !text.trim() || readComposerText(composer).trim().length > 0;
   }
@@ -3230,17 +3368,14 @@
 
     await prepareChatForPartitionMode();
 
-    const composerSelectorList = mergeSelectorLists(
-      config.selectors && config.selectors.composer,
-      COMPOSER_FALLBACK_SELECTORS
-    );
-    const composer = await waitForVisibleElement(composerSelectorList, 5000);
+    const composer = await waitForComposer(config.selectors, 6000, 200);
     if (!composer) {
       return {
         ok: false,
         errorCode: 'COMPOSER_NOT_FOUND',
         errorDetail:
-          'Gemini prompt composer not found on this page. Ensure you are logged into gemini.google.com/app.',
+          'Gemini prompt composer not found on this page. Ensure you are logged into gemini.google.com/app. ' +
+          composerDiagnosticTail(),
         actualModel: readActiveModelLabel(config.selectors),
         actualThinking: readActiveThinkingLabel(config.selectors),
       };
@@ -3267,12 +3402,12 @@
         : null;
     const prevLastText = prevLastBody ? extractResponseMarkdown(prevLastBody).markdown : '';
 
-    const activeComposer = findComposerElement(config.selectors) || composer;
+    const activeComposer = findComposerDeep(config.selectors) || (composer.isConnected ? composer : null);
     if (!activeComposer || !activeComposer.isConnected) {
       return {
         ok: false,
         errorCode: 'COMPOSER_NOT_FOUND',
-        errorDetail: 'Gemini prompt composer disappeared before prompt injection.',
+        errorDetail: 'Gemini prompt composer disappeared before prompt injection. ' + composerDiagnosticTail(),
         actualModel: selectionRes.actualModel || readActiveModelLabel(config.selectors),
         actualThinking:
           selectionRes.actualThinking !== undefined
@@ -3303,28 +3438,34 @@
     await sleep(300);
 
     let sent = false;
-    for (let attempt = 0; attempt < 10; attempt++) {
-      const sendBtn = findSendButton(config.selectors);
+    const sendDeadline = Date.now() + 2000;
+    while (Date.now() < sendDeadline && !sent) {
+      const sendBtn = findSendButtonDeep(config.selectors);
       if (sendBtn && !sendBtn.disabled && sendBtn.getAttribute('aria-disabled') !== 'true') {
-        triggerSafeClick(sendBtn);
-        sent = true;
-        break;
+        try {
+          triggerSafeClick(sendBtn);
+          sent = true;
+          break;
+        } catch {
+          // fall through to Enter fallback
+        }
       }
       await sleep(150);
     }
 
     if (!sent) {
       activeComposer.focus();
-      activeComposer.dispatchEvent(
-        new KeyboardEvent('keydown', {
-          key: 'Enter',
-          code: 'Enter',
-          keyCode: 13,
-          which: 13,
-          bubbles: true,
-          cancelable: true,
-        })
-      );
+      const enterInit = {
+        key: 'Enter',
+        code: 'Enter',
+        keyCode: 13,
+        which: 13,
+        bubbles: true,
+        composed: true,
+        cancelable: true,
+      };
+      activeComposer.dispatchEvent(new KeyboardEvent('keydown', enterInit));
+      activeComposer.dispatchEvent(new KeyboardEvent('keyup', enterInit));
       await sleep(450);
       const stillHasFullPrompt =
         String(prompt || '').trim().length > 0 &&
@@ -3333,7 +3474,9 @@
         return {
           ok: false,
           errorCode: 'SEND_FAILED',
-          errorDetail: 'Gemini Send button could not be clicked and Enter did not submit the prompt.',
+          errorDetail:
+            'Gemini Send button could not be clicked and Enter did not submit the prompt. ' +
+            composerDiagnosticTail(),
           actualModel: selectionRes.actualModel || readActiveModelLabel(config.selectors),
           actualThinking:
             selectionRes.actualThinking !== undefined

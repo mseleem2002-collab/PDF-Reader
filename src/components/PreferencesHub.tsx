@@ -166,7 +166,7 @@ const SECTIONS: SectionMeta[] = [
   {
     id: 'pc_relay',
     label: 'PC Remote Relay',
-    keywords: 'pc relay extension chrome gemini web pairing token presence queue prune bridge',
+    keywords: 'pc relay tampermonkey chrome gemini web pairing token presence queue prune bridge',
     icon: <Radio className="h-3.5 w-3.5" />,
   },
   {
@@ -381,11 +381,11 @@ export const PreferencesHub: React.FC<PreferencesHubProps> = ({
         detectTouchDevice()
           ? {
               ok: true,
-              text: 'No Tampermonkey needed on iPad. Install and Auto-Pair once on your PC, then just turn ON "Enable PC Remote Relay" here with the same Pairing Token.',
+              text: 'Setup only happens once on your PC. Here, just turn ON Enable PC Relay and make sure the Pairing Key matches your PC.',
             }
           : {
               ok: false,
-              text: 'Tampermonkey userscript not detected on this tab. Install it first, refresh this page, or use Copy Config JSON.',
+              text: 'Tampermonkey userscript not detected on this tab. Install it first, refresh this page, or use Copy Config.',
             }
       );
     }
@@ -1253,18 +1253,18 @@ export const PreferencesHub: React.FC<PreferencesHubProps> = ({
           {effectiveSection === 'pc_relay' && (
             <div className="space-y-4">
               {renderSectionHeader(
-                'PC Gemini Web Remote Relay',
-                'Run Gemini Web on your PC simultaneously alongside direct APIs via Supabase Realtime + companion extension.',
+                'PC Relay (Gemini Web)',
+                'Route prompts through Gemini Web on your PC so you can use your Pro web plan alongside Direct APIs.',
                 'pc_relay'
               )}
 
               <label className="flex items-center justify-between rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-3 py-2.5">
                 <div>
                   <span className="block text-xs font-semibold text-[var(--text-primary)]">
-                    Enable PC Remote Relay
+                    Enable PC Relay
                   </span>
                   <span className="text-[11px] text-[var(--text-muted)]">
-                    When OFF, zero Realtime subscriptions run and relay entries stay hidden from pickers.
+                    When OFF, PC Relay stays disconnected and hidden from model pickers.
                   </span>
                 </div>
                 <input
@@ -1284,92 +1284,114 @@ export const PreferencesHub: React.FC<PreferencesHubProps> = ({
               </label>
 
               {/* Live Presence Pill */}
-              <div className="flex items-center justify-between rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-3 py-2 text-xs">
-                <span className="font-medium text-[var(--text-secondary)]">Live Presence Status</span>
-                <span className="inline-flex items-center gap-1.5 font-semibold text-[var(--text-primary)]">
-                  <span
-                    className={`h-2.5 w-2.5 rounded-full ${
-                      relayPresence === 'online'
-                        ? 'bg-emerald-500'
-                        : relayPresence === 'busy'
-                          ? 'bg-amber-500'
-                          : 'bg-neutral-400'
-                    }`}
-                  />
-                  PC Relay: {relayPresence.charAt(0).toUpperCase() + relayPresence.slice(1)}
-                </span>
-              </div>
-
-              {/* Tampermonkey Auto-Updating Relay Panel */}
-              <div className="space-y-2.5 rounded-xl border border-[var(--accent)]/40 bg-[var(--accent-soft)]/50 p-3">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div>
-                    <p className="text-xs font-semibold text-[var(--text-primary)]">
-                      Tampermonkey Auto-Updating Relay (Recommended)
-                    </p>
-                    <p className="text-[11px] text-[var(--text-muted)]">
-                      Installs once from this Vercel app and auto-updates on every deploy — no manual{' '}
-                      <code>git pull</code> or unpacked extension reloads.
-                    </p>
-                  </div>
-                  <span
-                    className={`inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-[10px] font-semibold ${
-                      userscriptVersion
-                        ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
-                        : 'bg-[var(--bg-surface)] text-[var(--text-muted)] border border-[var(--border-subtle)]'
-                    }`}
-                  >
+              <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-3 py-2 text-xs">
+                <div className="flex items-center justify-between">
+                  <span className="font-medium text-[var(--text-secondary)]">PC Status</span>
+                  <span className="inline-flex items-center gap-1.5 font-semibold text-[var(--text-primary)]">
                     <span
-                      className={`h-1.5 w-1.5 rounded-full ${
-                        userscriptVersion ? 'bg-emerald-500' : 'bg-neutral-400'
+                      className={`h-2.5 w-2.5 rounded-full ${
+                        relayPresence === 'online'
+                          ? 'bg-emerald-500'
+                          : relayPresence === 'busy'
+                            ? 'bg-amber-500'
+                            : 'bg-neutral-400'
                       }`}
                     />
-                    {userscriptVersion ? `Userscript v${userscriptVersion} detected` : 'Not detected on this tab'}
+                    {relayPresence.charAt(0).toUpperCase() + relayPresence.slice(1)}
                   </span>
                 </div>
+                {relayPresence === 'offline' && (
+                  <p className="mt-1 text-[11px] text-[var(--text-muted)]">
+                    Keep gemini.google.com open on your PC with Tampermonkey running.
+                  </p>
+                )}
+              </div>
 
-                <div className="flex flex-wrap items-center gap-2">
-                  <a
-                    href="/marginmd-relay.user.js"
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs font-semibold text-[var(--text-primary)] hover:border-[var(--accent)]"
-                  >
-                    <ExternalLink className="h-3.5 w-3.5" />
-                    Install / Update Userscript
-                  </a>
-                  <button
-                    type="button"
-                    onClick={handleAutoPairTampermonkey}
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-[#0f766e] px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-[#0d655e]"
-                  >
-                    <Sparkles className="h-3.5 w-3.5" />
-                    Auto-Pair With Tampermonkey
-                  </button>
+              {detectTouchDevice() ? (
+                <div className="space-y-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-3 py-2.5">
+                  <p className="text-xs font-semibold text-[var(--text-primary)]">
+                    Using PC Relay From This Device
+                  </p>
+                  <p className="text-[11px] text-[var(--text-muted)]">
+                    Setup only happens once on your PC. Here, just turn ON Enable PC Relay and make
+                    sure the Pairing Key below matches your PC (synced automatically via Cloud Sync).
+                  </p>
                   <button
                     type="button"
                     onClick={handleCopyRelayConfigJson}
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs font-medium text-[var(--text-primary)] hover:border-[var(--accent)]"
+                    className="text-[11px] text-[var(--text-muted)] underline hover:text-[var(--text-primary)]"
                   >
-                    <ClipboardCopy className="h-3.5 w-3.5" />
-                    Copy Config JSON
+                    Copy Config
                   </button>
                 </div>
-              </div>
+              ) : (
+                <div className="space-y-2.5 rounded-xl border border-[var(--accent)]/40 bg-[var(--accent-soft)]/50 p-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <p className="text-xs font-semibold text-[var(--text-primary)]">
+                        PC Setup (Auto-Updating Userscript)
+                      </p>
+                      <p className="text-[11px] text-[var(--text-muted)]">
+                        1. Install Tampermonkey in Chrome &nbsp;2. Click Install / Update Script
+                        &nbsp;3. Click Pair This PC, then keep gemini.google.com open.
+                      </p>
+                    </div>
+                    <span
+                      className={`inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                        userscriptVersion
+                          ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                          : 'bg-[var(--bg-surface)] text-[var(--text-muted)] border border-[var(--border-subtle)]'
+                      }`}
+                    >
+                      <span
+                        className={`h-1.5 w-1.5 rounded-full ${
+                          userscriptVersion ? 'bg-emerald-500' : 'bg-neutral-400'
+                        }`}
+                      />
+                      {userscriptVersion
+                        ? `Script v${userscriptVersion} detected`
+                        : 'Not detected on this tab'}
+                    </span>
+                  </div>
 
-              {detectTouchDevice() && (
-                <p className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-3 py-2 text-[11px] text-[var(--text-muted)]">
-                  On iPad / touch devices, Tampermonkey install and Auto-Pair are only needed once on
-                  your PC. Here, just turn ON <strong>Enable PC Remote Relay</strong> with the same
-                  Pairing Token (it syncs automatically via Cloud Sync).
-                </p>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <a
+                      href="/marginmd-relay.user.js"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs font-semibold text-[var(--text-primary)] hover:border-[var(--accent)]"
+                    >
+                      <ExternalLink className="h-3.5 w-3.5" />
+                      Install / Update Script
+                    </a>
+                    <button
+                      type="button"
+                      onClick={handleAutoPairTampermonkey}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-[#0f766e] px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-[#0d655e]"
+                    >
+                      <Sparkles className="h-3.5 w-3.5" />
+                      Pair This PC
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleCopyRelayConfigJson}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs font-medium text-[var(--text-primary)] hover:border-[var(--accent)]"
+                    >
+                      <ClipboardCopy className="h-3.5 w-3.5" />
+                      Copy Config
+                    </button>
+                  </div>
+                </div>
               )}
 
               {/* Pairing Token */}
               <div className="space-y-1.5">
                 <label className="block text-xs font-semibold text-[var(--text-primary)]">
-                  Pairing Token (auto-synced to Tampermonkey or paste into legacy extension)
+                  Pairing Key
                 </label>
+                <p className="text-[11px] text-[var(--text-muted)]">
+                  Shared automatically via Cloud Sync. Your PC and iPad must use the same key.
+                </p>
                 <div className="flex items-center gap-1.5">
                   <input
                     type="text"
@@ -1379,7 +1401,7 @@ export const PreferencesHub: React.FC<PreferencesHubProps> = ({
                         pcRelay: { ...prefs.pcRelay, pairingToken: e.target.value.trim() },
                       })
                     }
-                    placeholder="Click Generate to create a secure pairing token"
+                    placeholder="Click Generate to create a pairing key"
                     className="flex-1 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-subtle)] px-2.5 py-1.5 font-mono-code text-xs text-[var(--text-primary)]"
                   />
                   <button
@@ -1398,7 +1420,7 @@ export const PreferencesHub: React.FC<PreferencesHubProps> = ({
                     disabled={!prefs.pcRelay.pairingToken}
                     onClick={() => {
                       void navigator.clipboard?.writeText(prefs.pcRelay.pairingToken);
-                      setStatusNotice({ ok: true, text: 'Pairing token copied.' });
+                      setStatusNotice({ ok: true, text: 'Pairing key copied.' });
                     }}
                     className="inline-flex items-center gap-1 rounded-lg bg-[#0f766e] px-2.5 py-1.5 text-xs font-semibold text-white disabled:opacity-40"
                   >
@@ -1412,11 +1434,10 @@ export const PreferencesHub: React.FC<PreferencesHubProps> = ({
               <div className="space-y-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)] p-3">
                 <div>
                   <p className="text-xs font-semibold text-[var(--text-primary)]">
-                    Relay Tab Chat Partition Mode
+                    Gemini Chat Mode on PC
                   </p>
                   <p className="text-[11px] text-[var(--text-muted)]">
-                    Keeps your personal Gemini tabs untouched. Syncs automatically to the PC extension
-                    when connected (or configure directly in the extension popup).
+                    Controls how incoming prompts open on gemini.google.com so your personal chats stay untouched.
                   </p>
                 </div>
                 <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
@@ -1611,8 +1632,8 @@ export const PreferencesHub: React.FC<PreferencesHubProps> = ({
                   </p>
                   <p className="text-[11px] text-[var(--text-muted)]">
                     By default, the chat bar mirrors Gemini natively (Auto, Hydrogen, Neon, Carbon).
-                    Use the override options below if you prefer delegating to the PC extension popup
-                    or keeping the bound tab&apos;s active selection.
+                    Use the override options below if you prefer to keep whatever model is
+                    already selected on Gemini Web.
                   </p>
                 </div>
                 <select
@@ -1629,7 +1650,7 @@ export const PreferencesHub: React.FC<PreferencesHubProps> = ({
                   className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs text-[var(--text-primary)]"
                 >
                   <option value="chat_bar">Chat Bar (Gemini Native — recommended)</option>
-                  <option value="extension_default">Use Extension Default (Chrome extension popup)</option>
+                  <option value="extension_default">Use PC Default (whatever Gemini Web has selected)</option>
                   <option value="tab_default">Tab Default (do not switch Gemini Web menus)</option>
                 </select>
               </div>
@@ -1830,7 +1851,7 @@ export const PreferencesHub: React.FC<PreferencesHubProps> = ({
                           <option value="neon">Neon</option>
                           <option value="carbon">Carbon</option>
                           <option value="tab_default">Tab Default</option>
-                          <option value="extension_default">Use Extension Default</option>
+                          <option value="extension_default">Use PC Default</option>
                         </select>
                         {cfg.model === 'gemini_auto' ? (
                           <select
@@ -1949,18 +1970,6 @@ export const PreferencesHub: React.FC<PreferencesHubProps> = ({
                   />
                 </div>
               )}
-
-              <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)] p-3 text-[11px] leading-relaxed text-[var(--text-secondary)]">
-                <p className="font-semibold text-[var(--text-primary)]">Tampermonkey Userscript Setup (Recommended):</p>
-                <ol className="mt-1 list-decimal space-y-0.5 pl-4">
-                  <li>Install the <strong>Tampermonkey</strong> extension in Chrome/Edge, then click <strong>Install / Update Userscript</strong> above.</li>
-                  <li>Refresh this tab and click <strong>Auto-Pair With Tampermonkey</strong> (or click <strong>Copy Config JSON</strong> and paste it into the floating pill on <code>gemini.google.com</code>).</li>
-                  <li>Keep a <code>gemini.google.com</code> tab open — updates deploy automatically whenever Vercel publishes a new version.</li>
-                </ol>
-                <p className="mt-2 text-[10px] text-[var(--text-muted)]">
-                  Backup option: the legacy unpacked Chrome extension remains available in <code>marginmd-relay-extension/</code>.
-                </p>
-              </div>
             </div>
           )}
 
