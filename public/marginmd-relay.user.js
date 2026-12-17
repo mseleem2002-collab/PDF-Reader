@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         MarginMD PC Relay
 // @namespace    marginmd-relay
-// @version      1.0.6
+// @version      1.0.7
 // @description  Auto-updating PC Gemini Web Relay for MarginMD (GM_xmlhttpRequest REST heartbeat + REST job polling + hardened model/thinking picker + DOM-to-Markdown + Storage image upload).
 // NOTE: Always bump @version on every edit to this file so Tampermonkey auto-updates trigger!
 // @match        https://gemini.google.com/*
@@ -28,7 +28,7 @@
 (() => {
   'use strict';
 
-  const SCRIPT_VERSION = '1.0.6';
+  const SCRIPT_VERSION = '1.0.7';
   const CONFIG_STORAGE_KEY = 'marginmd_relay_config_v1';
   const JOB_LOG_STORAGE_KEY = 'marginmd_relay_job_log_v1';
   const PILL_POS_STORAGE_KEY = 'marginmd_relay_pill_pos_v1';
@@ -2871,9 +2871,40 @@
     return String(composer.textContent || '');
   }
 
-  function injectPromptIntoComposer(composer, promptText) {
-    if (!composer) return false;
+  function normalizeWs(s) {
+    return String(s || '').replace(/\s+/g, ' ').trim();
+  }
+
+  function isFullPromptInserted(composer, expectedText) {
+    const got = normalizeWs(readComposerText(composer));
+    const want = normalizeWs(expectedText);
+    if (!want) return true;
+    if (got.length < want.length * 0.85) return false;
+    if (want.length > 40) {
+      const tail = String(expectedText).replace(/\s+/g, '').slice(-16);
+      if (!got.replace(/\s+/g, '').includes(tail)) return false;
+    }
+    return true;
+  }
+
+  function placeCaretAtEnd(el) {
+    try {
+      const sel = window.getSelection();
+      const range = document.createRange();
+      range.selectNodeContents(el);
+      range.collapse(false);
+      sel.removeAllRanges();
+      sel.addRange(range);
+    } catch {
+      // Ignore
+    }
+  }
+
+  // Returns { ok, gotLen, expectedLen, stage }. Never uses innerHTML (Trusted Types CSP).
+  async function injectPromptIntoComposer(composer, promptText) {
+    if (!composer) return { ok: false, gotLen: 0, expectedLen: 0, stage: 'none' };
     const text = String(promptText || '');
+    const expectedLen = normalizeWs(text).length;
     composer.focus();
 
     if (composer.tagName === 'TEXTAREA' || composer.tagName === 'INPUT') {
@@ -2883,37 +2914,56 @@
       else composer.value = text;
       composer.dispatchEvent(new Event('input', { bubbles: true }));
       composer.dispatchEvent(new Event('change', { bubbles: true }));
-      return !text.trim() || readComposerText(composer).trim().length > 0;
+      const gotLen = normalizeWs(readComposerText(composer)).length;
+      return { ok: !text.trim() || gotLen > 0, gotLen, expectedLen, stage: 'textarea' };
     }
 
-    // Never assign composer.innerHTML — gemini.google.com enforces Trusted Types CSP.
-    let inserted = false;
+    const result = (ok, stage) => ({
+      ok,
+      gotLen: normalizeWs(readComposerText(composer)).length,
+      expectedLen,
+      stage,
+    });
+
+    // Stage 1: synthetic paste (Quill's native multi-line path)
     try {
+      composer.focus();
       const sel = window.getSelection();
       const range = document.createRange();
       range.selectNodeContents(composer);
       sel.removeAllRanges();
       sel.addRange(range);
-      document.execCommand('delete');
-      inserted = document.execCommand('insertText', false, text);
-    } catch {
-      inserted = false;
-    }
-    if (!inserted || readComposerText(composer).trim().length === 0) {
       if (typeof composer.replaceChildren === 'function') composer.replaceChildren();
-      composer.textContent = text;
+      const dt = new DataTransfer();
+      dt.setData('text/plain', text);
+      composer.dispatchEvent(
+        new ClipboardEvent('paste', { bubbles: true, cancelable: true, composed: true, clipboardData: dt })
+      );
+    } catch {
+      // fall through to stage 2
     }
-    composer.dispatchEvent(
-      new InputEvent('input', {
-        bubbles: true,
-        composed: true,
-        cancelable: true,
-        inputType: 'insertText',
-        data: text,
-      })
-    );
+    await sleep(120);
+    if (isFullPromptInserted(composer, text)) return result(true, 'paste');
 
-    return !text.trim() || readComposerText(composer).trim().length > 0;
+    // Stage 2: Trusted-Types-safe <p> paragraph build
+    try {
+      const paragraphs = text.split(/\r?\n/).map((line) => {
+        const p = document.createElement('p');
+        if (line) p.textContent = line;
+        else p.appendChild(document.createElement('br'));
+        return p;
+      });
+      composer.replaceChildren(...paragraphs);
+      placeCaretAtEnd(composer);
+      composer.dispatchEvent(
+        new InputEvent('input', { bubbles: true, composed: true, inputType: 'insertFromPaste', data: null })
+      );
+      composer.dispatchEvent(new Event('change', { bubbles: true }));
+    } catch {
+      // verified below
+    }
+    await sleep(150);
+    return result(isFullPromptInserted(composer, text), 'paragraphs');
   }
 
   // ---- High-Fidelity DOM-to-Markdown Serializer ----
@@ -3697,12 +3747,15 @@
     }
 
     // 4. Inject prompt text and verify composer was filled
-    const filled = injectPromptIntoComposer(activeComposer, prompt);
-    if (!filled) {
+    const injectRes = await injectPromptIntoComposer(activeComposer, prompt);
+    if (!injectRes.ok) {
+      const truncated = injectRes.gotLen > 0;
       return {
         ok: false,
-        errorCode: 'PROMPT_FILL_FAILED',
-        errorDetail: 'Unable to fill prompt text into the Gemini composer.',
+        errorCode: truncated ? 'INJECT_TRUNCATED' : 'PROMPT_FILL_FAILED',
+        errorDetail: truncated
+          ? `Prompt truncated in composer (${injectRes.gotLen}/${injectRes.expectedLen} chars, stage=${injectRes.stage}); not sent.`
+          : 'Unable to fill prompt text into the Gemini composer.',
         actualModel: selectionRes.actualModel || readActiveModelLabel(config.selectors),
         actualThinking:
           selectionRes.actualThinking !== undefined
