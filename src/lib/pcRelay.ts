@@ -49,6 +49,7 @@ let activePresenceChannel: RealtimeChannel | null = null;
 let activePresenceTokenHash = '';
 
 const RELAY_HEARTBEAT_TTL_MS = 35_000;
+const RELAY_PRESENCE_MARKER = '__marginmd_presence__';
 
 interface RelayHeartbeatPayload {
   role?: string;
@@ -96,8 +97,67 @@ export function subscribeRelayPresence(params: {
     }
   };
 
-  void hashPairingToken(pairingToken).then((tokenHash) => {
-    if (disposed || !tokenHash) return;
+  let dbPeer: { status: RelayPresenceStatus; activeModel?: string; expiresAt: number } | null =
+    null;
+  let dbPollTimer: number | null = null;
+  let reevaluate: () => void = () => {};
+  let currentHash = '';
+
+  const pollDbPresence = async () => {
+    if (disposed || !currentHash) return;
+    try {
+      const { data } = await supabase
+        .from('bridge_jobs')
+        .select('response_markdown, updated_at')
+        .eq('pairing_token_hash', currentHash)
+        .eq('prompt', RELAY_PRESENCE_MARKER)
+        .limit(1)
+        .maybeSingle();
+      if (disposed) return;
+      let next: typeof dbPeer = null;
+      if (data?.updated_at) {
+        const ts = Date.parse(String(data.updated_at));
+        let status: RelayPresenceStatus = 'online';
+        let activeModel: string | undefined;
+        try {
+          const info = JSON.parse(String(data.response_markdown || '{}')) as RelayHeartbeatPayload;
+          if (info.status === 'busy') status = 'busy';
+          if (typeof info.activeModel === 'string' && info.activeModel.trim()) {
+            activeModel = info.activeModel.trim();
+          }
+        } catch {
+          // ignore malformed payload
+        }
+        if (Number.isFinite(ts)) {
+          next = { status, activeModel, expiresAt: ts + RELAY_HEARTBEAT_TTL_MS };
+        }
+      }
+      dbPeer = next;
+      reevaluate();
+    } catch {
+      // network hiccup: keep prior state until TTL expires
+    }
+  };
+
+  const resubscribe = () => {
+    if (disposed || !currentHash) return;
+    if (channel) {
+      void supabase.removeChannel(channel);
+      channel = null;
+    }
+    startChannel(currentHash);
+    void pollDbPresence();
+  };
+
+  const onWake = () => {
+    if (typeof document !== 'undefined' && document.hidden) return;
+    resubscribe();
+  };
+  document.addEventListener('visibilitychange', onWake);
+  window.addEventListener('online', onWake);
+  window.addEventListener('focus', onWake);
+
+  const startChannel = (tokenHash: string) => {
 
     channel = supabase.channel(`marginmd-relay-presence:${tokenHash}`, {
       config: {
@@ -153,6 +213,17 @@ export function subscribeRelayPresence(params: {
         if (peer.activeModel) activeModel = peer.activeModel;
       }
 
+      // 3. DB presence fallback (bridge_jobs sentinel row written by the userscript)
+      if (dbPeer && dbPeer.expiresAt > now) {
+        if (dbPeer.expiresAt < earliestExpiryAt) earliestExpiryAt = dbPeer.expiresAt;
+        if (dbPeer.status === 'busy') {
+          resolved = 'busy';
+        } else if (resolved !== 'busy') {
+          resolved = 'online';
+        }
+        if (dbPeer.activeModel && !activeModel) activeModel = dbPeer.activeModel;
+      }
+
       clearHeartbeatTimer();
       if (Number.isFinite(earliestExpiryAt)) {
         const delayMs = Math.max(100, earliestExpiryAt - now + 50);
@@ -196,13 +267,28 @@ export function subscribeRelayPresence(params: {
         } else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT' || status === 'CLOSED') {
           clearHeartbeatTimer();
           heartbeatPeers.clear();
-          onStatusChange('offline');
+          clearHeartbeatTimer();
+          heartbeatPeers.clear();
+          reevaluate();
         }
       });
+    reevaluate = evaluateState;
+  };
+
+  void hashPairingToken(pairingToken).then((tokenHash) => {
+    if (disposed || !tokenHash) return;
+    currentHash = tokenHash;
+    startChannel(tokenHash);
+    void pollDbPresence();
+    dbPollTimer = window.setInterval(() => void pollDbPresence(), 15_000);
   });
 
   return () => {
     disposed = true;
+    document.removeEventListener('visibilitychange', onWake);
+    window.removeEventListener('online', onWake);
+    window.removeEventListener('focus', onWake);
+    if (dbPollTimer !== null) window.clearInterval(dbPollTimer);
     clearHeartbeatTimer();
     heartbeatPeers.clear();
     if (channel) {

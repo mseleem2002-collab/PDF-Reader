@@ -998,6 +998,23 @@ export function App() {
           void pushPreferencesToCloud(settingsRef.current.preferences);
         }
 
+        // Auto-pair: adopt the cloud-synced PC Relay token when this device has none yet.
+        const remoteRelay = summary.pulledPreferences?.pcRelay;
+        const remoteToken = remoteRelay?.pairingToken?.trim();
+        if (remoteToken && !settingsRef.current.preferences.pcRelay.pairingToken.trim()) {
+          setSettings((prev) =>
+            prev.preferences.pcRelay.pairingToken.trim()
+              ? prev
+              : {
+                  ...prev,
+                  preferences: {
+                    ...prev.preferences,
+                    pcRelay: { ...prev.preferences.pcRelay, pairingToken: remoteToken },
+                  },
+                }
+          );
+        }
+
         const activePdf = pdfStateRef.current;
         if (activePdf) {
           const refreshedThreads = await getThreadsForPdf(activePdf.fingerprint);

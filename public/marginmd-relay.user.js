@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         MarginMD PC Relay
 // @namespace    marginmd-relay
-// @version      1.0.1
+// @version      1.0.2
 // @description  Auto-updating PC Gemini Web Relay for MarginMD (GM_xmlhttpRequest REST heartbeat + REST job polling + hardened model/thinking picker + DOM-to-Markdown + Storage image upload).
 // NOTE: Always bump @version on every edit to this file so Tampermonkey auto-updates trigger!
 // @match        https://gemini.google.com/*
@@ -28,7 +28,7 @@
 (() => {
   'use strict';
 
-  const SCRIPT_VERSION = '1.0.1';
+  const SCRIPT_VERSION = '1.0.2';
   const CONFIG_STORAGE_KEY = 'marginmd_relay_config_v1';
   const JOB_LOG_STORAGE_KEY = 'marginmd_relay_job_log_v1';
   const PILL_POS_STORAGE_KEY = 'marginmd_relay_pill_pos_v1';
@@ -407,6 +407,7 @@
   let pollTimer = null;
   let pollInFlight = false;
   let heartbeatInFlight = false;
+  let broadcastError = '';
   const instanceKey = `usr_${Math.random().toString(36).slice(2, 10)}`;
   const processingJobIds = new Set();
   const completedJobIds = new Set();
@@ -534,7 +535,7 @@
   function markRestSuccess(isHeartbeat = false) {
     restConnected = true;
     consecutiveRestFailures = 0;
-    lastError = '';
+    lastError = broadcastError;
     if (isHeartbeat) {
       lastHeartbeatSuccessAt = Date.now();
     }
@@ -548,6 +549,34 @@
       restConnected = false;
     }
     updateStatusPill();
+  }
+
+  const PRESENCE_MARKER = '__marginmd_presence__';
+
+  async function writeDbPresence(hash) {
+    const body = {
+      status: 'cancelled',
+      response_markdown: JSON.stringify({
+        role: 'extension',
+        instanceKey,
+        version: SCRIPT_VERSION,
+        status: isBusy ? 'busy' : 'online',
+        activeModel: currentActiveModel || undefined,
+        updatedAt: Date.now(),
+      }),
+    };
+    const filter = `bridge_jobs?pairing_token_hash=eq.${encodeURIComponent(hash)}&prompt=eq.${PRESENCE_MARKER}`;
+    const updated = await supabaseRest(filter, {
+      method: 'PATCH',
+      headers: { Prefer: 'return=representation' },
+      body: JSON.stringify(body),
+    });
+    if (Array.isArray(updated) && updated.length > 0) return;
+    await supabaseRest('bridge_jobs', {
+      method: 'POST',
+      headers: { Prefer: 'return=minimal' },
+      body: JSON.stringify({ ...body, pairing_token_hash: hash, prompt: PRESENCE_MARKER }),
+    });
   }
 
   async function sendRestHeartbeat(force = false) {
@@ -597,12 +626,29 @@
         responseType: 'text',
       });
 
-      if (res.status >= 200 && res.status < 300) {
+      const broadcastOk = res.status >= 200 && res.status < 300;
+      if (broadcastOk) {
+        broadcastError = '';
+      } else {
+        const detail = String(res.responseText || '').slice(0, 140);
+        broadcastError = `Broadcast HTTP ${res.status}${detail ? `: ${detail}` : ''}`;
+      }
+
+      // DB presence fallback (existing bridge_jobs table, no migration): iPad polls this row.
+      let dbOk = false;
+      try {
+        await writeDbPresence(hash);
+        dbOk = true;
+      } catch (dbErr) {
+        const m = dbErr instanceof Error ? dbErr.message : 'DB presence failed';
+        broadcastError = broadcastError ? `${broadcastError}; ${m}` : m;
+      }
+
+      if (broadcastOk || dbOk) {
         markRestSuccess(true);
         return true;
       }
-      const detail = String(res.responseText || '').slice(0, 140);
-      markRestFailure(`Heartbeat HTTP ${res.status}${detail ? `: ${detail}` : ''}`);
+      markRestFailure(broadcastError);
       return false;
     } catch (err) {
       markRestFailure(err instanceof Error ? err.message : 'REST heartbeat failed');

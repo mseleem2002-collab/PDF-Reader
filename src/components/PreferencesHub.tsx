@@ -30,6 +30,7 @@ import {
   getContextExtentMeta,
   stepContextExtent,
 } from '../lib/context';
+import { detectTouchDevice } from '../lib/device';
 import { broadcastRelayPartitionConfig, generatePairingToken } from '../lib/pcRelay';
 import type { QuestionPreset } from '../lib/presets';
 import {
@@ -376,10 +377,17 @@ export const PreferencesHub: React.FC<PreferencesHubProps> = ({
     // Fallback event dispatch in case userscript bridge is sandboxed
     window.dispatchEvent(new CustomEvent('marginmd:sync-relay-config', { detail: payload }));
     if (!userscriptVersion) {
-      setStatusNotice({
-        ok: false,
-        text: 'Tampermonkey userscript not detected on this tab. Install it first, refresh this page, or use Copy Config JSON.',
-      });
+      setStatusNotice(
+        detectTouchDevice()
+          ? {
+              ok: true,
+              text: 'No Tampermonkey needed on iPad. Install and Auto-Pair once on your PC, then just turn ON "Enable PC Remote Relay" here with the same Pairing Token.',
+            }
+          : {
+              ok: false,
+              text: 'Tampermonkey userscript not detected on this tab. Install it first, refresh this page, or use Copy Config JSON.',
+            }
+      );
     }
   };
 
@@ -1348,6 +1356,14 @@ export const PreferencesHub: React.FC<PreferencesHubProps> = ({
                   </button>
                 </div>
               </div>
+
+              {detectTouchDevice() && (
+                <p className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-3 py-2 text-[11px] text-[var(--text-muted)]">
+                  On iPad / touch devices, Tampermonkey install and Auto-Pair are only needed once on
+                  your PC. Here, just turn ON <strong>Enable PC Remote Relay</strong> with the same
+                  Pairing Token (it syncs automatically via Cloud Sync).
+                </p>
+              )}
 
               {/* Pairing Token */}
               <div className="space-y-1.5">
