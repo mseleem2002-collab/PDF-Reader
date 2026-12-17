@@ -159,7 +159,6 @@ export const ChatComposer = React.memo(
         onSelectAgent,
         onSelectRelayModel,
         onSelectRelayThinking,
-        onSelectThinking,
         onOpenModesManager,
         onOpenPresetManager,
         onToggleBriefMode,
@@ -496,19 +495,6 @@ export const ChatComposer = React.memo(
         isAutoChainActive && liveRun?.activeRunningAgentId && liveRun.activeRunningAgentId !== AUTO_CHAIN_AGENT_ID
           ? agentOptions.find((a) => a.agentId === liveRun.activeRunningAgentId) ?? null
           : null;
-      const displayDirectThinking: ThinkingSelection = (() => {
-        const raw = liveRun?.activeRunningThinking ?? previewPlan?.directThinkingLevel;
-        if (
-          raw === 'low' ||
-          raw === 'medium' ||
-          raw === 'high' ||
-          raw === 'xhigh' ||
-          raw === 'auto'
-        ) {
-          return raw === 'xhigh' && !agentSupportsXhigh(displayAgentObj) ? 'high' : raw;
-        }
-        return effectiveDirectThinking;
-      })();
       const activeHealth = getHealthDot(displayAgentObj);
 
       const renderPresetChip = (preset: QuestionPreset) => {
@@ -1079,8 +1065,8 @@ export const ChatComposer = React.memo(
               )}
             </div>
           ) : (
-            activeAgentObj.category !== 'external' &&
-            (onSelectThinking || onSelectRelayModel || onSelectRelayThinking) && (
+            activeAgentObj.category === 'relay' &&
+            (onSelectRelayModel || onSelectRelayThinking) && (
               <div className="mb-1.5 space-y-1">
                 <div className="flex flex-wrap items-center gap-1.5">
                   {activeAgentObj.category === 'relay' && onSelectRelayModel && (
@@ -1101,7 +1087,7 @@ export const ChatComposer = React.memo(
                     </label>
                   )}
 
-                  {activeAgentObj.category === 'relay' ? (
+                  {(
                     <label
                       title={
                         normalizedRelayModel === 'gemini_auto'
@@ -1141,30 +1127,6 @@ export const ChatComposer = React.memo(
                         </select>
                       )}
                     </label>
-                  ) : (
-                    onSelectThinking && (
-                      <label
-                        title={`Thinking depth: ${formatThinkingLabel(displayDirectThinking)}`}
-                        className="inline-flex min-w-0 flex-1 items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-2 py-0.5 text-[10.5px] text-[var(--text-secondary)]"
-                      >
-                        <span className="shrink-0 font-semibold text-[var(--text-muted)]">
-                          Thinking
-                        </span>
-                        <select
-                          id="chat-direct-thinking-select"
-                          aria-label="Thinking Level"
-                          value={displayDirectThinking}
-                          onChange={(e) => onSelectThinking(e.target.value as ThinkingSelection)}
-                          className="min-w-0 flex-1 bg-transparent font-medium text-[var(--text-primary)] focus:outline-none"
-                        >
-                          <option value="auto">Auto (Smart)</option>
-                          <option value="low">Low</option>
-                          <option value="medium">Medium</option>
-                          <option value="high">High</option>
-                          {supportsXhigh && <option value="xhigh">xHigh</option>}
-                        </select>
-                      </label>
-                    )
                   )}
                 </div>
 

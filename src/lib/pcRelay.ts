@@ -11,6 +11,11 @@ import type {
 import { AiPipelineError } from './aiPipeline';
 import { getSupabaseClient } from './supabase';
 
+/** If the PC never claims a queued job within this window, fail fast instead of waiting the full timeout. */
+const PC_RELAY_PICKUP_TIMEOUT_MS = 15_000;
+/** Absolute ceiling for a claimed job even if the PC keeps reporting activity. */
+const PC_RELAY_MAX_TOTAL_MS = 15 * 60_000;
+
 /**
  * Computes a stable SHA-256 hex digest of the user's pairing token so raw tokens
  * are never stored in `bridge_jobs` or Realtime channel names.
@@ -609,12 +614,16 @@ export async function executePcRelayJob(params: {
         jobId: string;
       }>((resolve, reject) => {
         let settled = false;
+        const queuedAt = Date.now();
+        let claimedAt = 0;
+        let lastActivityAt = 0;
+        let lastActivityStamp = '';
 
         const finish = (fn: () => void) => {
           if (settled) return;
           settled = true;
           if (pollTimer !== null) window.clearInterval(pollTimer);
-          if (timeoutTimer !== null) window.clearTimeout(timeoutTimer);
+          if (timeoutTimer !== null) window.clearInterval(timeoutTimer);
           signal?.removeEventListener('abort', onAbort);
           if (jobChannel) {
             void supabase.removeChannel(jobChannel);
@@ -639,6 +648,13 @@ export async function executePcRelayJob(params: {
             return;
           }
           if (updated.status === 'running') {
+            // Activity-aware: any new updated_at / partial text from the PC resets the generation deadline.
+            const stamp = `${updated.updated_at || ''}|${(updated.response_markdown || '').length}`;
+            if (!claimedAt) claimedAt = Date.now();
+            if (stamp !== lastActivityStamp) {
+              lastActivityStamp = stamp;
+              lastActivityAt = Date.now();
+            }
             onStatusNotice?.('PC Relay: Running on PC (Gemini Web)…');
             return;
           }
@@ -714,18 +730,36 @@ export async function executePcRelayJob(params: {
         }
         signal?.addEventListener('abort', onAbort, { once: true });
 
-        timeoutTimer = window.setTimeout(() => {
+        // Two-phase, activity-aware deadline checked once per second:
+        //  1. Pickup: if the PC never claims the queued job within PC_RELAY_PICKUP_TIMEOUT_MS, fail fast.
+        //  2. Generation: once running, the deadline slides forward whenever the PC reports activity
+        //     (updated_at / partial text changes); only a silent PC for effectiveTimeoutSec aborts.
+        const failTimeout = (message: string) => {
           cancelRemoteJob();
           finish(() =>
-            reject(
-              new AiPipelineError(
-                `PC Relay timed out after ${effectiveTimeoutSec}s.`,
-                'timeout',
-                { relayErrorCode: 'TIMEOUT' }
-              )
-            )
+            reject(new AiPipelineError(message, 'timeout', { relayErrorCode: 'TIMEOUT' }))
           );
-        }, effectiveTimeoutSec * 1000);
+        };
+        timeoutTimer = window.setInterval(() => {
+          const now = Date.now();
+          if (!claimedAt) {
+            if (now - queuedAt >= PC_RELAY_PICKUP_TIMEOUT_MS) {
+              failTimeout(
+                `PC Relay timed out: PC did not pick up the job within ${Math.round(PC_RELAY_PICKUP_TIMEOUT_MS / 1000)}s.`
+              );
+            }
+            return;
+          }
+          if (now - claimedAt >= PC_RELAY_MAX_TOTAL_MS) {
+            failTimeout(
+              `PC Relay timed out after ${Math.round(PC_RELAY_MAX_TOTAL_MS / 1000)}s total.`
+            );
+            return;
+          }
+          if (now - Math.max(claimedAt, lastActivityAt) >= effectiveTimeoutSec * 1000) {
+            failTimeout(`PC Relay timed out after ${effectiveTimeoutSec}s without PC activity.`);
+          }
+        }, 1000);
 
         // Realtime listener for immediate transitions
         jobChannel = supabase
@@ -746,7 +780,7 @@ export async function executePcRelayJob(params: {
           )
           .subscribe();
 
-        // Lightweight backup poll every 2.5s in case mobile browser suspends websocket briefly
+        // Lightweight backup poll every 1.5s in case mobile browser suspends websocket briefly
         pollTimer = window.setInterval(() => {
           void supabase
             .from('bridge_jobs')
@@ -756,7 +790,7 @@ export async function executePcRelayJob(params: {
             .then(({ data }) => {
               if (data) handleRowUpdate(data as BridgeJobRecord);
             });
-        }, 2500);
+        }, 1500);
       });
     } finally {
       activeRelayJobCount = Math.max(0, activeRelayJobCount - 1);

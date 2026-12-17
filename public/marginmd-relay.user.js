@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         MarginMD PC Relay
 // @namespace    marginmd-relay
-// @version      1.0.9
+// @version      1.0.10
 // @description  Auto-updating PC Gemini Web Relay for MarginMD (GM_xmlhttpRequest REST heartbeat + REST job polling + hardened model/thinking picker + DOM-to-Markdown + Storage image upload).
 // NOTE: Always bump @version on every edit to this file so Tampermonkey auto-updates trigger!
 // @match        https://gemini.google.com/*
@@ -28,7 +28,7 @@
 (() => {
   'use strict';
 
-  const SCRIPT_VERSION = '1.0.9';
+  const SCRIPT_VERSION = '1.0.10';
   const CONFIG_STORAGE_KEY = 'marginmd_relay_config_v1';
   const JOB_LOG_STORAGE_KEY = 'marginmd_relay_job_log_v1';
   const PILL_POS_STORAGE_KEY = 'marginmd_relay_pill_pos_v1';
@@ -351,11 +351,12 @@
   const FALLBACK_DATA_URI_MAX_BYTES = 180 * 1024;
   const FALLBACK_TOTAL_MAX_BYTES = 450 * 1024;
   const MAX_JOB_LOG = 15;
-  const POLL_INTERVAL_MS = 1800;
+  const POLL_INTERVAL_MS = 900;
   const HEARTBEAT_INTERVAL_MS = 12_000;
   const PARTITION_SWITCH_TIMEOUT_MS = 3000;
-  const MODEL_MENU_WAIT_MS = 2500;
-  const MODEL_SELECTION_HARD_TIMEOUT_MS = 8500;
+  const MODEL_MENU_WAIT_MS = 1500;
+  const MODEL_MENU_POLL_MS = 60;
+  const MODEL_SELECTION_HARD_TIMEOUT_MS = 6000;
   const THINKING_STEP_MAX_WAIT_MS = 1800;
 
   const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -447,6 +448,8 @@
   let heartbeatTimer = null;
   let pollTimer = null;
   let pollInFlight = false;
+  let pollStartedAt = 0;
+  let pollSeq = 0;
   let heartbeatInFlight = false;
   let broadcastError = '';
   const instanceKey = `usr_${Math.random().toString(36).slice(2, 10)}`;
@@ -457,7 +460,7 @@
   function recordDiagnosticWarning(message) {
     const clean = String(message || '').replace(/\s+/g, ' ').trim();
     if (!clean) return;
-    lastWarning = clean.length > 320 ? `${clean.slice(0, 317)}...` : clean;
+    lastWarning = clean.length > 360 ? `${clean.slice(0, 357)}...` : clean;
     console.warn(`[MarginMD Relay] ${lastWarning}`);
     updateStatusPill();
   }
@@ -787,6 +790,13 @@
     'button[aria-label*="Share"]',
     'button[aria-label*="More"]',
     'button[data-test-id*="copy"]',
+    'button[aria-label*="Thumbs up" i]',
+    'button[aria-label*="Thumbs down" i]',
+    'button[aria-label*="Copy response" i]',
+    'button[mattooltip*="Copy" i]',
+    'button[mattooltip*="Good response" i]',
+    'mat-icon[fonticon="thumb_up"]',
+    'mat-icon[data-mat-icon-name="thumb_up"]',
     'message-actions button',
     '.response-footer button',
     'copy-button button',
@@ -889,6 +899,8 @@
     '[role="option"]',
     'mat-option',
     '[role="radio"]',
+    'button.mat-mdc-menu-item',
+    '[data-test-id*="bard-mode-option"]',
     '.mat-mdc-menu-item',
     '.mat-mdc-option',
   ].join(', ');
@@ -902,9 +914,9 @@
 
   const MODEL_ALIAS_MAP = {
     gemini_auto: ['Auto', 'Gemini Auto', 'Gemini 4 Auto'],
-    hydrogen: ['Hydrogen', 'Gemini 4 Hydrogen', 'Gemini Hydrogen'],
-    neon: ['Neon', 'Gemini 4 Neon', 'Gemini Neon'],
-    carbon: ['Carbon', 'Gemini 4 Carbon', 'Gemini Carbon'],
+    hydrogen: ['Hydrogen', 'Gemini 4 Hydrogen', 'Gemini Hydrogen', 'Fast'],
+    neon: ['Neon', 'Gemini 4 Neon', 'Gemini Neon', 'Thinking'],
+    carbon: ['Carbon', 'Gemini 4 Carbon', 'Gemini Carbon', 'Pro'],
   };
 
   const THINKING_ALIAS_MAP = {
@@ -964,33 +976,81 @@
 
 
   // ---- Shadow-DOM-aware deep querying + resilient composer/send discovery ----
-  function queryAllDeep(root, selector) {
-    const out = [];
-    const seen = new Set();
-    const walk = (node) => {
-      if (!node || !node.querySelectorAll) return;
-      try {
-        for (const el of node.querySelectorAll(selector)) {
-          if (!seen.has(el)) {
-            seen.add(el);
-            out.push(el);
+  // Gemini's Angular components render in the Light DOM, so direct querySelectorAll is the hot path.
+  // Shadow roots are only walked as a rare fallback (cached, never a full-tree walk per tick).
+  let lightOnlyDepth = 0;
+  let shadowRootCache = { at: 0, roots: [] };
+  const SHADOW_CACHE_TTL_MS = 10_000;
+
+  function queryAllLight(root, selector) {
+    try {
+      return Array.from((root || document).querySelectorAll(selector));
+    } catch {
+      return [];
+    }
+  }
+
+  function getCachedShadowRoots() {
+    const now = Date.now();
+    if (now - shadowRootCache.at >= SHADOW_CACHE_TTL_MS) {
+      const roots = [];
+      const walk = (node) => {
+        let all = [];
+        try {
+          all = node.querySelectorAll('*');
+        } catch {
+          return;
+        }
+        for (const el of all) {
+          if (el.shadowRoot) {
+            roots.push(el.shadowRoot);
+            walk(el.shadowRoot);
           }
         }
-      } catch {
-        // Ignore invalid selector
-      }
-      let all = [];
-      try {
-        all = node.querySelectorAll('*');
-      } catch {
-        all = [];
-      }
-      for (const el of all) {
-        if (el.shadowRoot) walk(el.shadowRoot);
+      };
+      walk(document);
+      shadowRootCache = { at: now, roots };
+    }
+    return shadowRootCache.roots.filter((r) => r.host && r.host.isConnected);
+  }
+
+  function queryAllDeep(root, selector) {
+    const direct = queryAllLight(root, selector);
+    if (direct.length > 0 || lightOnlyDepth > 0) return direct;
+    const base = root || document;
+    const out = [];
+    const seen = new Set();
+    const consider = (sr) => {
+      for (const el of queryAllLight(sr, selector)) {
+        if (!seen.has(el)) {
+          seen.add(el);
+          out.push(el);
+        }
       }
     };
-    walk(root || document);
+    if (base.shadowRoot) consider(base.shadowRoot);
+    for (const sr of getCachedShadowRoots()) {
+      if (base === document || base.nodeType === 9 || (base.contains && base.contains(sr.host))) {
+        consider(sr);
+      }
+    }
     return out;
+  }
+
+  function runLightOnly(fn) {
+    lightOnlyDepth++;
+    try {
+      return fn();
+    } finally {
+      lightOnlyDepth--;
+    }
+  }
+
+  // Try the cheap Light-DOM path first; only fall back to the shadow-root-aware path when it finds nothing.
+  function lightFirst(fn) {
+    const r = runLightOnly(fn);
+    const ok = Array.isArray(r) ? r.length > 0 : Boolean(r);
+    return ok ? r : fn();
   }
 
   function isUsableElement(el) {
@@ -1126,7 +1186,7 @@
     return null;
   }
 
-  function findComposerDeep(selectors) {
+  function findComposerDeepImpl(selectors) {
     const custom = splitSelectorList((selectors && selectors.composer) || '');
     const fallbackSels = splitSelectorList(COMPOSER_FALLBACK_SELECTORS);
     for (const sel of [...DEEP_COMPOSER_PRIORITY, ...custom, ...fallbackSels]) {
@@ -1207,7 +1267,11 @@
     return null;
   }
 
-  async function waitForComposer(selectors, timeoutMs = 6000, intervalMs = 200) {
+  function findComposerDeep(selectors) {
+    return lightFirst(() => findComposerDeepImpl(selectors));
+  }
+
+  async function waitForComposer(selectors, timeoutMs = 6000, intervalMs = 150) {
     const deadline = Date.now() + timeoutMs;
     let triedContainerFocus = false;
     while (true) {
@@ -1223,7 +1287,7 @@
     }
   }
 
-  function findSendButtonDeep(selectors) {
+  function findSendButtonDeepImpl(selectors) {
     const buttons = queryAllDeep(document, 'button, [role="button"]').filter(
       (b) => isUsableElement(b) && !deepClosestForeign(b)
     );
@@ -1240,6 +1304,10 @@
       (b) => !b.disabled && b.getAttribute('aria-disabled') !== 'true'
     );
     return enabled || findSendButton(selectors) || matches[0] || null;
+  }
+
+  function findSendButtonDeep(selectors) {
+    return lightFirst(() => findSendButtonDeepImpl(selectors));
   }
 
   function composerDiagnosticTail() {
@@ -1482,7 +1550,7 @@
     return false;
   }
 
-  function findModelPickerButton(selectors) {
+  function findModelPickerButtonImpl(selectors) {
     const combined = mergeSelectorLists(
       selectors && selectors.modelPickerButton,
       MODEL_PICKER_FALLBACK_SELECTORS
@@ -1528,6 +1596,10 @@
     return null;
   }
 
+  function findModelPickerButton(selectors) {
+    return lightFirst(() => findModelPickerButtonImpl(selectors));
+  }
+
   function normalizeThinkingDisplay(raw) {
     const clean = cleanLabel(raw, '');
     if (!clean) return null;
@@ -1541,7 +1613,7 @@
     return null;
   }
 
-  function findThinkingPickerButton(selectors) {
+  function findThinkingPickerButtonImpl(selectors) {
     const modelBtn = findModelPickerButton(selectors);
     const isSameOrNestedInModelBtn = (btn) =>
       Boolean(modelBtn && (modelBtn === btn || modelBtn.contains(btn) || btn.contains(modelBtn)));
@@ -1594,7 +1666,11 @@
     return null;
   }
 
-  function readActiveModelLabel(selectors) {
+  function findThinkingPickerButton(selectors) {
+    return lightFirst(() => findThinkingPickerButtonImpl(selectors));
+  }
+
+  function readActiveModelLabelImpl(selectors) {
     const pickerBtn = findModelPickerButton(selectors);
     if (pickerBtn) {
       const parsed = parsePrimaryModelLabel(pickerBtn);
@@ -1613,7 +1689,11 @@
     return '';
   }
 
-  function readActiveThinkingLabel(selectors) {
+  function readActiveModelLabel(selectors) {
+    return lightFirst(() => readActiveModelLabelImpl(selectors));
+  }
+
+  function readActiveThinkingLabelImpl(selectors) {
     const thinkingBtn = findThinkingPickerButton(selectors);
     if (thinkingBtn) {
       const vis = cleanLabel(extractVisibleTextWithoutIcons(thinkingBtn), '');
@@ -1642,6 +1722,10 @@
       }
     }
     return null;
+  }
+
+  function readActiveThinkingLabel(selectors) {
+    return lightFirst(() => readActiveThinkingLabelImpl(selectors));
   }
 
   function isPcDefaultModelKey(raw) {
@@ -1899,7 +1983,7 @@
 
     let hasLockIcon = false;
     try {
-      const icons = queryAllDeep(item, 'mat-icon, svg, [data-mat-icon-name]');
+      const icons = queryAllLight(item, 'mat-icon, svg, [data-mat-icon-name]');
       hasLockIcon = icons.some((ic) => {
         const iconName = (
           (ic.getAttribute && ic.getAttribute('data-mat-icon-name')) ||
@@ -1920,7 +2004,9 @@
       // Ignore
     }
 
-    const hasLockedText = LOCKED_TEXT_REGEX.test(fullText) || LOCKED_TEXT_REGEX.test(ariaLabel);
+    // Only judge lock state from the title/aria label; descriptions routinely say "unavailable"/"limit" etc.
+    const hasLockedText = LOCKED_TEXT_REGEX.test(primaryLabel) || LOCKED_TEXT_REGEX.test(ariaLabel);
+    const testId = String((item.getAttribute && item.getAttribute('data-test-id')) || '').toLowerCase();
     const isLockedOrDisabled = hasDisabledAttr || hasLockIcon || hasLockedText;
 
     const isSelected =
@@ -1939,6 +2025,7 @@
       primaryLabel,
       ariaLabel,
       fullText,
+      testId,
       isLockedOrDisabled,
       isSelected,
     };
@@ -1984,15 +2071,19 @@
 
   async function waitForOpenMenuItems(itemSelectorList, deadlineMs, maxWaitMs = MODEL_MENU_WAIT_MS) {
     const end = Math.min(deadlineMs, Date.now() + maxWaitMs);
+    const readLight = () =>
+      runLightOnly(() => findOpenOverlayMenuItems(itemSelectorList, { includeButtons: true }));
     while (Date.now() < end) {
-      const items = findOpenOverlayMenuItems(itemSelectorList, { includeButtons: true });
+      const items = readLight();
       if (items.length > 0) {
-        const settle = Math.min(120, Math.max(0, end - Date.now()));
+        const settle = Math.min(100, Math.max(0, end - Date.now()));
         if (settle > 0) await sleep(settle);
-        return findOpenOverlayMenuItems(itemSelectorList, { includeButtons: true });
+        const again = readLight();
+        return again.length > 0 ? again : items;
       }
-      await sleep(75);
+      await sleep(MODEL_MENU_POLL_MS);
     }
+    // Rare shadow-root fallback exactly once, after the cheap Light-DOM polling window expired
     return findOpenOverlayMenuItems(itemSelectorList, { includeButtons: true });
   }
 
@@ -2035,6 +2126,23 @@
           return Boolean(a) && isSafe(a) && (a === cleanDesired || wordRegex.test(a));
         });
         if (ariaMatch) return ariaMatch;
+      }
+
+      // Title/description text that starts with the model name (e.g. "Hydrogen  Fast all-round help")
+      for (const cand of candidateLabels) {
+        const cleanDesired = cleanLabel(cand, '').toLowerCase();
+        if (!cleanDesired) continue;
+        const startRegex = new RegExp(`^(?:gemini\\s*(?:4\\s*)?)?${escapeRegex(cleanDesired)}\\b`, 'i');
+        const startMatch = list.find((info) => isSafe(info.fullText) && startRegex.test(info.fullText));
+        if (startMatch) return startMatch;
+      }
+
+      // data-test-id hints (e.g. bard-mode-option-hydrogen)
+      for (const cand of candidateLabels) {
+        const cleanDesired = cleanLabel(cand, '').toLowerCase().replace(/\s+/g, '-');
+        if (!cleanDesired) continue;
+        const idMatch = list.find((info) => info.testId && new RegExp(`(^|[^a-z])${escapeRegex(cleanDesired)}($|[^a-z])`).test(info.testId));
+        if (idMatch) return idMatch;
       }
 
       return null;
@@ -2189,7 +2297,7 @@
       if (cur && doesLabelMatchAny(cur, candidateLabels, opts)) {
         return { matched: true, label: cur };
       }
-      await sleep(85);
+      await sleep(60);
     }
     const finalLabel = readFn();
     return {
@@ -2198,13 +2306,16 @@
     };
   }
 
+  let modelSwitchTriggerText = '';
+  let partitionActionAt = 0;
+
   function recordModelSwitchFailure(reason, details) {
     const seenOpts =
       Array.isArray(details.visibleMenuOptions) && details.visibleMenuOptions.length > 0
         ? details.visibleMenuOptions.join(', ')
         : '';
-    const diag = `${reason} (req=${details.requestedModel || 'pc_default'}, active=${details.activeModel || 'unreadable'}, seen=[${seenOpts}])`;
-    lastError = diag.length > 320 ? `${diag.slice(0, 317)}...` : diag;
+    const diag = `${reason} (req=${details.requestedModel || 'pc_default'}, active=${details.activeModel || 'unreadable'}, trigger=${details.triggerText || modelSwitchTriggerText || 'none'} items=[${seenOpts}])`;
+    lastError = diag.length > 360 ? `${diag.slice(0, 357)}...` : diag;
     recordDiagnosticWarning(diag);
   }
 
@@ -2385,6 +2496,7 @@
       };
     }
 
+    modelSwitchTriggerText = '';
     const modelCandidates = getModelCandidateLabels(requestedModel, modelLabels);
     const activeModelBefore = readActiveModelLabel(selectors);
     const modelAlreadyActive = doesLabelMatchAny(activeModelBefore, modelCandidates);
@@ -2407,18 +2519,25 @@
           });
           closeOpenOverlays({ force: true });
         } else {
-          // Click model trigger and wait up to 2.5s; retry trigger click once if no menu appears
+          // Click model trigger; poll the overlay every ~60ms and fail fast (~1.5s total, one re-click)
+          modelSwitchTriggerText = cleanLabel(
+            extractVisibleTextWithoutIcons(pickerBtn) ||
+              (pickerBtn.getAttribute && pickerBtn.getAttribute('aria-label')) ||
+              '',
+            ''
+          );
+          const menuDeadline = Math.min(deadlineMs, Date.now() + MODEL_MENU_WAIT_MS);
           let items = [];
           for (let openAttempt = 0; openAttempt < 2; openAttempt++) {
             triggerSafeClick(pickerBtn);
             items = await waitForOpenMenuItems(
               selectors && selectors.modelOptionItem,
-              deadlineMs,
-              openAttempt === 0 ? MODEL_MENU_WAIT_MS : Math.min(MODEL_MENU_WAIT_MS, 1800)
+              menuDeadline,
+              openAttempt === 0 ? 850 : Math.max(200, menuDeadline - Date.now())
             );
             if (items.length > 0) break;
-            if (Date.now() >= deadlineMs - 500) break;
-            await sleep(150);
+            if (Date.now() >= menuDeadline - 150) break;
+            pickerBtn = findModelPickerButton(selectors) || pickerBtn;
           }
 
           if (items.length === 0) {
@@ -2426,6 +2545,7 @@
               requestedModel: getCanonicalRequestedModelLabel(requestedModel, rawRequestedModel),
               activeModel: readActiveModelLabel(selectors),
               visibleMenuOptions: [],
+              triggerText: modelSwitchTriggerText,
             });
             closeOpenOverlays({ force: true });
           } else {
@@ -2447,7 +2567,7 @@
               closeOpenOverlays({ force: true });
             } else {
               triggerSafeClick(match.el);
-              await sleep(Math.min(400, Math.max(0, deadlineMs - Date.now())));
+              await sleep(Math.min(150, Math.max(0, deadlineMs - Date.now())));
 
               const upgradePrompt = detectUpgradeModal();
               if (upgradePrompt) {
@@ -2463,7 +2583,7 @@
                   modelCandidates,
                   {},
                   deadlineMs,
-                  700
+                  1000
                 );
                 if (!verification.matched) {
                   recordModelSwitchFailure('Model switch did not take effect after click', {
@@ -2697,6 +2817,7 @@
     if (!btn) return false;
 
     try {
+      partitionActionAt = Date.now();
       triggerSafeClick(btn);
       const settleEnd = Math.min(deadlineMs, Date.now() + 800);
       while (Date.now() < settleEnd) {
@@ -2720,8 +2841,9 @@
     if (!newChatBtn) return false;
 
     try {
+      partitionActionAt = Date.now();
       triggerSafeClick(newChatBtn);
-      await sleep(Math.min(450, Math.max(0, deadlineMs - Date.now())));
+      await sleep(Math.min(300, Math.max(0, deadlineMs - Date.now())));
       const composerDeadline = Math.min(deadlineMs, Date.now() + 1200);
       while (Date.now() < composerDeadline) {
         if (findComposerDeep(selectors)) return true;
@@ -2762,6 +2884,28 @@
       }
     }
     return Boolean(await waitForComposer(selectors, 5000, 200));
+  }
+
+  // Opening a new/temporary chat re-hydrates Gemini's UI and resets the picker to Auto, so wait until the
+  // composer + model trigger exist and stay stable before touching the model picker.
+  async function waitForPartitionSettle(selectors, maxMs = 1800) {
+    const end = Date.now() + maxMs;
+    await sleep(250);
+    let lastBtn = null;
+    let stableReads = 0;
+    while (Date.now() < end) {
+      const btn = findModelPickerButton(selectors);
+      const composer = findComposerDeep(selectors);
+      if (btn && composer && btn.isConnected) {
+        stableReads = btn === lastBtn ? stableReads + 1 : 1;
+        if (stableReads >= 3) return true;
+      } else {
+        stableReads = 0;
+      }
+      lastBtn = btn;
+      await sleep(80);
+    }
+    return false;
   }
 
   async function prepareChatForPartitionMode() {
@@ -2928,31 +3072,30 @@
     return TRANSIENT_STATUS_RE.test(t);
   }
 
-  function isGenerating(selectors, wrapper) {
-    const stopBtn = queryFirstVisible(selectors && selectors.stopButton);
-    if (stopBtn) return true;
-    const GEN_SEL = [
-      'button[aria-label*="Stop" i]',
-      'mat-icon[fonticon="stop"]',
-      '.stop-icon',
-      'mat-progress-bar',
-      'mat-spinner',
-      'mat-progress-spinner',
-      '[aria-busy="true"]',
-      '[data-is-streaming="true"]',
-      '.response-streaming',
-      '.streaming-cursor',
-      '.typing-cursor',
-      '.thinking-indicator',
-      '.loading-indicator',
-    ].join(',');
+  const GENERATING_DOC_SELECTOR =
+    'button[aria-label*="Stop" i], button[mattooltip*="Stop" i], mat-icon[fonticon="stop"], mat-icon[data-mat-icon-name="stop"], .stop-icon, mat-progress-bar[mode="indeterminate"], mat-spinner, [data-is-streaming="true"], .response-streaming';
+  const GENERATING_WRAPPER_SELECTOR =
+    'mat-progress-bar, mat-progress-spinner, .streaming-cursor, .typing-cursor, .thinking-indicator, .loading-indicator';
+
+  function anyVisible(root, selector) {
+    let list;
     try {
-      const inWrapper = wrapper ? queryAllDeep(wrapper, GEN_SEL) : [];
-      if (inWrapper.some((el) => isElementVisible(el))) return true;
-      const sendStop = queryAllDeep(document, 'button[aria-label*="Stop" i], mat-icon[fonticon="stop"], .stop-icon');
-      if (sendStop.some((el) => isElementVisible(el))) return true;
-      const bars = queryAllDeep(document, 'mat-progress-bar[mode="indeterminate"], mat-spinner, [data-is-streaming="true"], .response-streaming');
-      if (bars.some((el) => isElementVisible(el))) return true;
+      list = root.querySelectorAll(selector);
+    } catch {
+      return false;
+    }
+    for (const el of list) {
+      if (isElementVisible(el)) return true;
+    }
+    return false;
+  }
+
+  // Hot-path: direct Light-DOM selectors only (no shadow walk / no '*' scan).
+  function isGenerating(selectors, wrapper) {
+    try {
+      if (selectors && selectors.stopButton && anyVisible(document, selectors.stopButton)) return true;
+      if (anyVisible(document, GENERATING_DOC_SELECTOR)) return true;
+      if (wrapper && anyVisible(wrapper, GENERATING_WRAPPER_SELECTOR)) return true;
     } catch {
       // Ignore
     }
@@ -2962,7 +3105,7 @@
   function hasPendingImages(wrapper) {
     if (!wrapper) return false;
     try {
-      const imgs = queryAllDeep(wrapper, 'generated-image img, single-image img, .image-container img, img');
+      const imgs = queryAllLight(wrapper, 'generated-image img, single-image img, .image-container img, img');
       for (const img of imgs) {
         if (img.closest('model-thoughts') || img.closest('.thoughts-container')) continue;
         if (!img.complete || img.naturalWidth === 0) {
@@ -2970,7 +3113,7 @@
           if (src) return true;
         }
       }
-      const holders = queryAllDeep(wrapper, 'generated-image, single-image');
+      const holders = queryAllLight(wrapper, 'generated-image, single-image');
       if (holders.length > 0 && imgs.length === 0) return true;
     } catch {
       // Ignore
@@ -2980,7 +3123,7 @@
 
   function hasImageHolder(wrapper) {
     try {
-      return queryAllDeep(wrapper, 'generated-image, single-image').length > 0;
+      return queryAllLight(wrapper, 'generated-image, single-image').length > 0;
     } catch {
       return false;
     }
@@ -3809,6 +3952,21 @@
     }
   }
 
+  // Lightweight activity heartbeat; guarded by status=running so it can never resurrect a cancelled job.
+  async function touchRunningJob(jobId) {
+    try {
+      await supabaseRest(
+        `bridge_jobs?id=eq.${encodeURIComponent(jobId)}&status=eq.running`,
+        {
+          method: 'PATCH',
+          body: JSON.stringify({ updated_at: new Date().toISOString() }),
+        }
+      );
+    } catch {
+      // Best-effort only
+    }
+  }
+
   const DIAGNOSTIC_V2_COLUMNS = [
     'actual_model',
     'actual_thinking',
@@ -3891,9 +4049,15 @@
       };
     }
 
+    // 0. Chat partition (Temporary Chat / New Chat) FIRST: it resets the Gemini picker to Auto.
+    const partitionStartedAt = Date.now();
     await prepareChatForPartitionMode();
+    const partitionChanged = partitionActionAt >= partitionStartedAt;
+    if (partitionChanged) {
+      await waitForPartitionSettle(config.selectors);
+    }
 
-    const composer = await waitForComposer(config.selectors, 6000, 200);
+    const composer = await waitForComposer(config.selectors, 6000, 150);
     if (!composer) {
       const report = buildCurrentReport();
       return {
@@ -3915,6 +4079,22 @@
       config.modelLabels,
       config.thinkingLabels
     );
+
+    // 1b. A late Gemini re-render after a partition switch can still flip the picker back to Auto: re-verify once.
+    if (requestedModel && requestedModel !== 'pc_default') {
+      if (partitionChanged) await sleep(200);
+      const cands = getModelCandidateLabels(requestedModel, config.modelLabels);
+      const cur = readActiveModelLabel(config.selectors);
+      if (cur && !doesLabelMatchAny(cur, cands)) {
+        await selectModelAndThinkingSafe(
+          rawRequestedModel || requestedModel,
+          requestedThinking,
+          config.selectors,
+          config.modelLabels,
+          config.thinkingLabels
+        );
+      }
+    }
 
     // 2. Snapshot pre-existing response wrappers
     const existingWrappers = getResponseWrappers(config.selectors);
@@ -3963,7 +4143,7 @@
         actualThinking: report.actualThinking,
       };
     }
-    await sleep(300);
+    await sleep(150);
 
     // 5. Re-read detectedModel and detectedThinking right before clicking Send for honest reporting
     const preSendDetectedModel = readActiveModelLabel(config.selectors);
@@ -3989,7 +4169,7 @@
           // fall through to Enter fallback
         }
       }
-      await sleep(150);
+      await sleep(80);
     }
 
     if (!sent) {
@@ -4054,8 +4234,9 @@
     }
 
     const generating = isGenerating(config.selectors, targetWrapper);
-    const activeModel = readActiveModelLabel(config.selectors);
-    const activeThinking = readActiveThinkingLabel(config.selectors);
+    // Polling path stays on Light-DOM selectors only; the full shadow-aware lookup is for one-off reads.
+    const activeModel = runLightOnly(() => readActiveModelLabelImpl(config.selectors));
+    const activeThinking = runLightOnly(() => readActiveThinkingLabelImpl(config.selectors));
 
     if (!targetWrapper) {
       const runtimeErr = detectGeminiRuntimeError('');
@@ -4075,9 +4256,16 @@
     }
 
     const bodyEl = resolveAnswerBodyElement(targetWrapper, config.selectors);
-    const { markdown: md, images: rawImages } = extractResponseMarkdown(bodyEl, {
-      collectImages: Boolean(includeMarkdown && includeImages),
-    });
+    // Cheap text read while polling; the full markdown/image serializer only runs for the final snapshot.
+    let md;
+    let rawImages = [];
+    if (includeMarkdown) {
+      const ext = extractResponseMarkdown(bodyEl, { collectImages: Boolean(includeImages) });
+      md = ext.markdown;
+      rawImages = ext.images || [];
+    } else {
+      md = String((bodyEl && bodyEl.textContent) || '').replace(/\s+/g, ' ').trim();
+    }
     const hasActions = hasPostResponseActions(targetWrapper);
     const runtimeErr = !generating ? detectGeminiRuntimeError(md) : null;
     const transient = isTransientStatusText(md.replace(/__MARGINMD_IMG_\d+__/g, ''));
@@ -4113,11 +4301,19 @@
     let lastObservedModel = currentActiveModel || '';
     let lastObservedThinking = currentActiveThinking || null;
 
+    let lastTouchAt = 0;
+
     while (Date.now() < deadline) {
-      await sleep(1000);
+      await sleep(250);
       pollTicks += 1;
 
-      if (pollTicks % 5 === 0) {
+      // Activity heartbeat so the MarginMD client's activity-aware timeout does not abort a live job
+      if (Date.now() - lastTouchAt >= 4000) {
+        lastTouchAt = Date.now();
+        void touchRunningJob(jobId);
+      }
+
+      if (pollTicks % 20 === 0) {
         if (await isJobCancelledRemotely(jobId)) {
           return { ok: false, cancelled: true, error: 'Job cancelled by MarginMD client.' };
         }
@@ -4173,8 +4369,8 @@
       } else {
         actionsSeenAt = 0;
       }
-      const fastComplete = poll.hasActionButtons && Date.now() - actionsSeenAt >= 800 && stableMs >= 800;
-      const cleanStabilityComplete = !poll.hasActionButtons && stableMs >= 6000;
+      const fastComplete = poll.hasActionButtons && Date.now() - actionsSeenAt >= 400 && stableMs >= 400;
+      const cleanStabilityComplete = !poll.hasActionButtons && stableMs >= 2500;
       const fallbackStabilityComplete = false;
 
       if (fastComplete || cleanStabilityComplete || fallbackStabilityComplete) {
@@ -4414,27 +4610,33 @@
   }
 
   async function pollQueuedJobs() {
-    if (!tabRelayActive || !config.enabled || !isPairedConfig(config) || isBusy || pollInFlight) return;
+    if (!tabRelayActive || !config.enabled || !isPairedConfig(config) || isBusy) return;
+    // A slow/hung request must never lock out future polls: stale in-flight flags expire after 6s.
+    if (pollInFlight && Date.now() - pollStartedAt < 6000) return;
     const hash = await ensureTokenHash();
     if (!hash) return;
+    const mySeq = ++pollSeq;
     pollInFlight = true;
+    pollStartedAt = Date.now();
+    let rows = null;
     try {
-      const rows = await supabaseRest(
+      rows = await supabaseRest(
         `bridge_jobs?pairing_token_hash=eq.${encodeURIComponent(hash)}&status=eq.queued&order=created_at.asc&limit=5`,
         { method: 'GET' }
       );
       markRestSuccess(false);
-      if (Array.isArray(rows) && rows.length > 0) {
-        for (const job of rows) {
-          if (!isBusy && tabRelayActive && config.enabled) {
-            await handleBridgeJob(job);
-          }
-        }
-      }
     } catch (err) {
       markRestFailure(err instanceof Error ? err.message : 'REST poll failed');
     } finally {
-      pollInFlight = false;
+      // Release before running jobs so the post-job immediate re-poll is never dropped
+      if (pollSeq === mySeq) pollInFlight = false;
+    }
+    if (Array.isArray(rows) && rows.length > 0) {
+      for (const job of rows) {
+        if (!isBusy && tabRelayActive && config.enabled) {
+          await handleBridgeJob(job);
+        }
+      }
     }
   }
 
