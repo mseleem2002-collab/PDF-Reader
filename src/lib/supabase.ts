@@ -33,6 +33,17 @@ export function getSupabaseConfigStatus(): SupabaseConfigStatus {
 }
 
 /**
+ * Returns the build-time public Supabase URL and anon key for pairing the
+ * MarginMD Tampermonkey PC Relay userscript.
+ */
+export function getSupabasePublicCredentials(): { supabaseUrl: string; supabaseAnonKey: string } {
+  return {
+    supabaseUrl: RAW_SUPABASE_URL,
+    supabaseAnonKey: RAW_SUPABASE_ANON_KEY,
+  };
+}
+
+/**
  * Lazily returns the shared Supabase client when both build-time env vars are configured,
  * or `null` when running in purely local-only mode.
  */

@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   BookOpen,
@@ -49,6 +49,7 @@ import {
   normalizeNativeRelayModel,
   normalizeNativeRelayThinking,
 } from '../lib/smartRouter';
+import { getSupabasePublicCredentials } from '../lib/supabase';
 import type {
   AppSettings,
   BadgeConnectorBehavior,
@@ -240,6 +241,60 @@ export const PreferencesHub: React.FC<PreferencesHubProps> = ({
   const [statusNotice, setStatusNotice] = useState<{ ok: boolean; text: string } | null>(null);
   const [newExtLabel, setNewExtLabel] = useState('');
   const [newExtUrl, setNewExtUrl] = useState('');
+  const [userscriptVersion, setUserscriptVersion] = useState<string | null>(() => {
+    if (typeof window === 'undefined') return null;
+    const bridge = (
+      window as unknown as {
+        __MARGINMD_RELAY_USERSCRIPT__?: { version?: string };
+      }
+    ).__MARGINMD_RELAY_USERSCRIPT__;
+    return (
+      bridge?.version ||
+      document.documentElement.getAttribute('data-marginmd-relay-version') ||
+      null
+    );
+  });
+
+  useEffect(() => {
+    const syncDetectedVersion = () => {
+      const bridge = (
+        window as unknown as {
+          __MARGINMD_RELAY_USERSCRIPT__?: { version?: string };
+        }
+      ).__MARGINMD_RELAY_USERSCRIPT__;
+      const v =
+        bridge?.version ||
+        document.documentElement.getAttribute('data-marginmd-relay-version') ||
+        null;
+      if (v) setUserscriptVersion(v);
+    };
+
+    syncDetectedVersion();
+    const onBridgeReady = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ version?: string }>).detail;
+      if (detail?.version) setUserscriptVersion(detail.version);
+      else syncDetectedVersion();
+    };
+    const onConfigSynced = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ ok?: boolean; version?: string; error?: string }>).detail;
+      if (detail?.version) setUserscriptVersion(detail.version);
+      if (detail?.ok) {
+        setStatusNotice({
+          ok: true,
+          text: `Paired Tampermonkey Relay v${detail.version || ''} successfully. Open gemini.google.com to connect.`,
+        });
+      } else if (detail?.error) {
+        setStatusNotice({ ok: false, text: `Tampermonkey pairing failed: ${detail.error}` });
+      }
+    };
+
+    window.addEventListener('marginmd:relay-bridge-ready', onBridgeReady);
+    window.addEventListener('marginmd:relay-config-synced', onConfigSynced);
+    return () => {
+      window.removeEventListener('marginmd:relay-bridge-ready', onBridgeReady);
+      window.removeEventListener('marginmd:relay-config-synced', onConfigSynced);
+    };
+  }, []);
 
   const settingsImportRef = useRef<HTMLInputElement | null>(null);
   const threadsImportRef = useRef<HTMLInputElement | null>(null);
@@ -253,6 +308,87 @@ export const PreferencesHub: React.FC<PreferencesHubProps> = ({
         ...patch,
         updatedAt: Date.now(),
       },
+    });
+  };
+
+  const buildRelayPairingPayload = () => {
+    const { supabaseUrl, supabaseAnonKey } = getSupabasePublicCredentials();
+    const token = prefs.pcRelay.pairingToken.trim() || generatePairingToken();
+    if (token !== prefs.pcRelay.pairingToken) {
+      updatePrefs({
+        pcRelay: {
+          ...prefs.pcRelay,
+          enabled: true,
+          pairingToken: token,
+        },
+      });
+    }
+    return {
+      supabaseUrl,
+      supabaseAnonKey,
+      pairingToken: token,
+      deviceName: 'PC Browser',
+      partitionMode: prefs.pcRelay.partitionMode,
+      notebookUrl: prefs.pcRelay.notebookUrl,
+      notebookRotateEvery: prefs.pcRelay.notebookRotateEvery,
+      boundRotateEvery: prefs.pcRelay.boundRotateEvery,
+      timeoutSeconds: prefs.pcRelay.timeoutSeconds,
+      enabled: true,
+    };
+  };
+
+  const handleAutoPairTampermonkey = () => {
+    const payload = buildRelayPairingPayload();
+    if (!payload.supabaseUrl || !payload.supabaseAnonKey) {
+      setStatusNotice({
+        ok: false,
+        text: 'Supabase URL / anon key are not configured in this build.',
+      });
+      return;
+    }
+
+    const bridge = (
+      window as unknown as {
+        __MARGINMD_RELAY_USERSCRIPT__?: {
+          version?: string;
+          saveConfig?: (cfg: Record<string, unknown>) => { ok?: boolean; version?: string; error?: string };
+        };
+      }
+    ).__MARGINMD_RELAY_USERSCRIPT__;
+
+    if (bridge && typeof bridge.saveConfig === 'function') {
+      const res = bridge.saveConfig(payload);
+      if (res?.version) setUserscriptVersion(res.version);
+      if (res?.ok) {
+        setStatusNotice({
+          ok: true,
+          text: `Auto-paired with MarginMD Relay Userscript v${res.version || userscriptVersion || ''}! Open gemini.google.com to connect.`,
+        });
+      } else {
+        setStatusNotice({
+          ok: false,
+          text: res?.error || 'Userscript rejected pairing config.',
+        });
+      }
+      return;
+    }
+
+    // Fallback event dispatch in case userscript bridge is sandboxed
+    window.dispatchEvent(new CustomEvent('marginmd:sync-relay-config', { detail: payload }));
+    if (!userscriptVersion) {
+      setStatusNotice({
+        ok: false,
+        text: 'Tampermonkey userscript not detected on this tab. Install it first, refresh this page, or use Copy Config JSON.',
+      });
+    }
+  };
+
+  const handleCopyRelayConfigJson = () => {
+    const payload = buildRelayPairingPayload();
+    void navigator.clipboard?.writeText(JSON.stringify(payload, null, 2));
+    setStatusNotice({
+      ok: true,
+      text: 'Relay Config JSON copied! Paste it into the MarginMD Relay pill on gemini.google.com.',
     });
   };
 
@@ -1156,10 +1292,67 @@ export const PreferencesHub: React.FC<PreferencesHubProps> = ({
                 </span>
               </div>
 
+              {/* Tampermonkey Auto-Updating Relay Panel */}
+              <div className="space-y-2.5 rounded-xl border border-[var(--accent)]/40 bg-[var(--accent-soft)]/50 p-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <p className="text-xs font-semibold text-[var(--text-primary)]">
+                      Tampermonkey Auto-Updating Relay (Recommended)
+                    </p>
+                    <p className="text-[11px] text-[var(--text-muted)]">
+                      Installs once from this Vercel app and auto-updates on every deploy — no manual{' '}
+                      <code>git pull</code> or unpacked extension reloads.
+                    </p>
+                  </div>
+                  <span
+                    className={`inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                      userscriptVersion
+                        ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                        : 'bg-[var(--bg-surface)] text-[var(--text-muted)] border border-[var(--border-subtle)]'
+                    }`}
+                  >
+                    <span
+                      className={`h-1.5 w-1.5 rounded-full ${
+                        userscriptVersion ? 'bg-emerald-500' : 'bg-neutral-400'
+                      }`}
+                    />
+                    {userscriptVersion ? `Userscript v${userscriptVersion} detected` : 'Not detected on this tab'}
+                  </span>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <a
+                    href="/marginmd-relay.user.js"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs font-semibold text-[var(--text-primary)] hover:border-[var(--accent)]"
+                  >
+                    <ExternalLink className="h-3.5 w-3.5" />
+                    Install / Update Userscript
+                  </a>
+                  <button
+                    type="button"
+                    onClick={handleAutoPairTampermonkey}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-[#0f766e] px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-[#0d655e]"
+                  >
+                    <Sparkles className="h-3.5 w-3.5" />
+                    Auto-Pair With Tampermonkey
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleCopyRelayConfigJson}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs font-medium text-[var(--text-primary)] hover:border-[var(--accent)]"
+                  >
+                    <ClipboardCopy className="h-3.5 w-3.5" />
+                    Copy Config JSON
+                  </button>
+                </div>
+              </div>
+
               {/* Pairing Token */}
               <div className="space-y-1.5">
                 <label className="block text-xs font-semibold text-[var(--text-primary)]">
-                  Pairing Token (paste into the Chrome/Edge extension popup)
+                  Pairing Token (auto-synced to Tampermonkey or paste into legacy extension)
                 </label>
                 <div className="flex items-center gap-1.5">
                   <input
@@ -1742,12 +1935,15 @@ export const PreferencesHub: React.FC<PreferencesHubProps> = ({
               )}
 
               <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)] p-3 text-[11px] leading-relaxed text-[var(--text-secondary)]">
-                <p className="font-semibold text-[var(--text-primary)]">Companion Extension Setup:</p>
+                <p className="font-semibold text-[var(--text-primary)]">Tampermonkey Userscript Setup (Recommended):</p>
                 <ol className="mt-1 list-decimal space-y-0.5 pl-4">
-                  <li>Run the Supabase SQL migration to create <code>bridge_jobs</code> with Realtime enabled.</li>
-                  <li>Open <code>chrome://extensions</code> (or <code>edge://extensions</code>), enable Developer mode, and click <strong>Load unpacked</strong> → select <code>marginmd-relay-extension/</code>.</li>
-                  <li>Paste your Supabase URL, anon key, and the Pairing Token above into the extension popup while keeping a <code>gemini.google.com</code> tab open.</li>
+                  <li>Install the <strong>Tampermonkey</strong> extension in Chrome/Edge, then click <strong>Install / Update Userscript</strong> above.</li>
+                  <li>Refresh this tab and click <strong>Auto-Pair With Tampermonkey</strong> (or click <strong>Copy Config JSON</strong> and paste it into the floating pill on <code>gemini.google.com</code>).</li>
+                  <li>Keep a <code>gemini.google.com</code> tab open — updates deploy automatically whenever Vercel publishes a new version.</li>
                 </ol>
+                <p className="mt-2 text-[10px] text-[var(--text-muted)]">
+                  Backup option: the legacy unpacked Chrome extension remains available in <code>marginmd-relay-extension/</code>.
+                </p>
               </div>
             </div>
           )}
