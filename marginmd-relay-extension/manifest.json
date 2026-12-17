@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "MarginMD PC Gemini Web Relay",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "Bridges MarginMD PDF study prompts from your iPad or desktop to an active Gemini Web tab via Supabase Realtime.",
   "permissions": [
     "storage",
@@ -12,6 +12,7 @@
   "host_permissions": [
     "https://gemini.google.com/*",
     "https://*.googleusercontent.com/*",
+    "https://*.usercontent.google.com/*",
     "https://*.gstatic.com/*",
     "https://*.googleapis.com/*",
     "https://*.supabase.co/*",

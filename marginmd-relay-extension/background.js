@@ -50,13 +50,16 @@ const DEFAULT_THINKING_LABELS = {
   low: 'Low',
   medium: 'Medium',
   high: 'High',
+  xhigh: 'XHigh',
 };
 
-const RELAY_IMAGES_BUCKET = 'relay-images';
-const IMAGE_MAX_EDGE = 1024;
-const IMAGE_QUALITY = 0.8;
-const FALLBACK_DATA_URI_MAX_BYTES = 180 * 1024;
-const FALLBACK_TOTAL_MAX_BYTES = 450 * 1024;
+const EXTENSION_VERSION =
+  (chrome.runtime && chrome.runtime.getManifest && chrome.runtime.getManifest().version) || '1.2.0';
+const PRESENCE_MARKER = '__marginmd_presence__';
+const IMAGE_MAX_WIDTH = 1400;
+const IMAGE_QUALITY = 0.85;
+const DATA_URI_SINGLE_MAX_BYTES = 750 * 1024;
+const DATA_URI_TOTAL_MAX_BYTES = 2400 * 1024;
 
 const DEFAULT_CONFIG = {
   enabled: false,
@@ -70,8 +73,8 @@ const DEFAULT_CONFIG = {
   notebookRotateEvery: 5,
   boundRotateEvery: 10,
   threadJobCount: 0,
-  defaultModel: 'tab_default',
-  defaultThinking: 'tab_default',
+  defaultModel: 'pc_default',
+  defaultThinking: 'pc_default',
   allowAppOverride: true,
   timeoutSeconds: 120,
   selectors: DEFAULT_SELECTORS,
@@ -95,6 +98,9 @@ let currentActiveModel = '';
 let currentActiveThinking = '';
 let lastError = '';
 let reconnectTimer = null;
+let dbPresenceTimer = null;
+let dbPresenceInFlight = null;
+let lastDbPresenceWriteAt = 0;
 const processingJobIds = new Set();
 const completedJobIds = new Set();
 const instanceKey = `ext_${Math.random().toString(36).slice(2, 10)}`;
@@ -225,20 +231,119 @@ function updateBadge(status) {
   chrome.action.setBadgeBackgroundColor({ color: cfg.color }).catch(() => {});
 }
 
-async function pushPresenceTrack() {
-  if (!presenceChannel || !channelJoined || !tokenHash) return;
-  try {
-    await presenceChannel.track({
+function stopDbPresenceTimer() {
+  if (dbPresenceTimer) {
+    clearInterval(dbPresenceTimer);
+    dbPresenceTimer = null;
+  }
+}
+
+function startDbPresenceTimer() {
+  stopDbPresenceTimer();
+  dbPresenceTimer = setInterval(() => {
+    if (!config.enabled || !tokenHash) return;
+    void upsertDbPresence(false);
+  }, 20_000);
+}
+
+async function upsertDbPresence(force = false) {
+  if (!config.enabled || !config.supabaseUrl || !config.supabaseAnonKey || !tokenHash) return;
+  const now = Date.now();
+  if (!force && now - lastDbPresenceWriteAt < 5000) return;
+
+  if (dbPresenceInFlight) {
+    if (!force) return dbPresenceInFlight;
+    try {
+      await dbPresenceInFlight;
+    } catch {
+      // Ignore prior error
+    }
+  }
+
+  const run = (async () => {
+    const payload = {
       role: 'extension',
+      instanceKey,
+      version: EXTENSION_VERSION,
       status: isBusy ? 'busy' : 'online',
       activeModel: currentActiveModel || undefined,
-      activeThinking: currentActiveThinking || undefined,
-      partitionMode: config.partitionMode,
       updatedAt: Date.now(),
+    };
+    const body = {
+      status: 'cancelled',
+      response_markdown: JSON.stringify(payload),
+      updated_at: new Date().toISOString(),
+    };
+    const filter = `bridge_jobs?pairing_token_hash=eq.${encodeURIComponent(tokenHash)}&prompt=eq.${encodeURIComponent(PRESENCE_MARKER)}`;
+    try {
+      const updated = await supabaseRest(filter, {
+        method: 'PATCH',
+        headers: { Prefer: 'return=representation' },
+        body: JSON.stringify(body),
+      });
+      if (Array.isArray(updated) && updated.length > 0) {
+        lastDbPresenceWriteAt = Date.now();
+        return;
+      }
+      await supabaseRest('bridge_jobs', {
+        method: 'POST',
+        headers: { Prefer: 'return=minimal' },
+        body: JSON.stringify({
+          ...body,
+          pairing_token_hash: tokenHash,
+          prompt: PRESENCE_MARKER,
+        }),
+      });
+      lastDbPresenceWriteAt = Date.now();
+    } catch {
+      // Best-effort DB presence fallback; Realtime presence remains primary
+    }
+  })();
+
+  dbPresenceInFlight = run;
+  try {
+    await run;
+  } finally {
+    if (dbPresenceInFlight === run) {
+      dbPresenceInFlight = null;
+    }
+  }
+}
+
+async function clearDbPresence() {
+  if (!config.supabaseUrl || !config.supabaseAnonKey || !tokenHash) return;
+  try {
+    const filter = `bridge_jobs?pairing_token_hash=eq.${encodeURIComponent(tokenHash)}&prompt=eq.${encodeURIComponent(PRESENCE_MARKER)}`;
+    await supabaseRest(filter, {
+      method: 'DELETE',
+      headers: { Prefer: 'return=minimal' },
     });
-  } catch (err) {
-    lastError = err instanceof Error ? err.message : 'Presence track failed';
-    await saveRuntimeStatus();
+  } catch {
+    // Best-effort cleanup
+  }
+}
+
+async function pushPresenceTrack(forceDb = false) {
+  if (!tokenHash) return;
+  if (presenceChannel && channelJoined) {
+    try {
+      await presenceChannel.track({
+        role: 'extension',
+        instanceKey,
+        version: EXTENSION_VERSION,
+        status: isBusy ? 'busy' : 'online',
+        activeModel: currentActiveModel || undefined,
+        activeThinking: currentActiveThinking || undefined,
+        partitionMode: config.partitionMode,
+        updatedAt: Date.now(),
+      });
+    } catch (err) {
+      lastError = err instanceof Error ? err.message : 'Presence track failed';
+      await saveRuntimeStatus();
+    }
+  }
+  if (config.enabled) {
+    void upsertDbPresence(forceDb);
   }
 }
 
@@ -257,11 +362,16 @@ function scheduleReconnect() {
   }, 5000);
 }
 
-async function disconnectRealtime() {
+async function disconnectRealtime({ clearRemotePresence = false } = {}) {
   clearReconnectTimer();
+  stopDbPresenceTimer();
   isTearingDown = true;
   wsConnected = false;
   channelJoined = false;
+
+  if (clearRemotePresence) {
+    void clearDbPresence();
+  }
 
   const client = realtimeClient;
   realtimeClient = null;
@@ -286,12 +396,12 @@ async function disconnectRealtime() {
 async function connectRealtime() {
   await loadStoredConfig();
   if (!config.enabled || !config.supabaseUrl || !config.supabaseAnonKey || !tokenHash) {
-    await disconnectRealtime();
+    await disconnectRealtime({ clearRemotePresence: !config.enabled });
     return;
   }
 
   if (realtimeClient && realtimeClient.isConnected() && channelJoined) {
-    void pushPresenceTrack();
+    void pushPresenceTrack(true);
     return;
   }
 
@@ -312,6 +422,7 @@ async function connectRealtime() {
       if (realtimeClient !== client || isTearingDown) return;
       if (hbStatus === 'ok') {
         wsConnected = true;
+        void upsertDbPresence(false);
       } else if (hbStatus === 'disconnected' || hbStatus === 'timeout') {
         wsConnected = false;
         channelJoined = false;
@@ -368,8 +479,9 @@ async function connectRealtime() {
         wsConnected = true;
         channelJoined = true;
         lastError = '';
+        startDbPresenceTimer();
         await saveRuntimeStatus();
-        void pushPresenceTrack();
+        void pushPresenceTrack(true);
         void pollQueuedJobs();
         return;
       }
@@ -408,7 +520,12 @@ async function connectRealtime() {
       },
       (payload) => {
         const record = payload && payload.new;
-        if (record && record.id && record.status === 'queued') {
+        if (
+          record &&
+          record.id &&
+          record.status === 'queued' &&
+          record.prompt !== PRESENCE_MARKER
+        ) {
           void handleBridgeJob(record);
         }
       }
@@ -693,25 +810,66 @@ async function refreshActiveGeminiModelLabel() {
 
 function normalizeStoredModelChoice(raw) {
   const clean = String(raw || '').trim().toLowerCase();
-  if (!clean || clean === 'tab_default') return 'tab_default';
-  if (clean === 'extension_default') return 'extension_default';
-  if (clean === 'gemini_auto' || clean === 'auto' || clean === 'auto_smart') return 'gemini_auto';
-  if (clean === 'hydrogen' || clean === 'fast' || clean === 'flash') return 'hydrogen';
-  if (clean === 'neon' || clean === 'thinking') return 'neon';
-  if (clean === 'carbon' || clean === 'pro') return 'carbon';
-  return 'tab_default';
+  if (!clean || clean === 'pc_default' || clean === 'extension_default' || clean === 'tab_default') {
+    return 'pc_default';
+  }
+  if (
+    clean === 'gemini_auto' ||
+    clean === 'auto' ||
+    clean === 'gemini-auto' ||
+    clean === 'gemini 4 auto' ||
+    clean === 'auto_smart'
+  ) {
+    return 'gemini_auto';
+  }
+  if (
+    clean === 'hydrogen' ||
+    clean === 'gemini 4 hydrogen' ||
+    clean === 'gemini-4-hydrogen' ||
+    clean === 'gemini-hydrogen' ||
+    clean === 'fast' ||
+    clean === 'flash'
+  ) {
+    return 'hydrogen';
+  }
+  if (
+    clean === 'neon' ||
+    clean === 'gemini 4 neon' ||
+    clean === 'gemini-4-neon' ||
+    clean === 'gemini-neon' ||
+    clean === 'thinking'
+  ) {
+    return 'neon';
+  }
+  if (
+    clean === 'carbon' ||
+    clean === 'gemini 4 carbon' ||
+    clean === 'gemini-4-carbon' ||
+    clean === 'gemini-carbon' ||
+    clean === 'pro'
+  ) {
+    return 'carbon';
+  }
+  return 'pc_default';
 }
 
 function normalizeStoredThinkingChoice(raw) {
   const clean = String(raw || '').trim().toLowerCase();
-  if (!clean || clean === 'tab_default' || clean === 'auto' || clean === 'managed_by_gemini') {
-    return 'tab_default';
+  if (
+    !clean ||
+    clean === 'pc_default' ||
+    clean === 'extension_default' ||
+    clean === 'tab_default' ||
+    clean === 'auto' ||
+    clean === 'managed_by_gemini'
+  ) {
+    return null;
   }
-  if (clean === 'extension_default') return 'extension_default';
   if (clean === 'low' || clean === 'minimal') return 'low';
   if (clean === 'medium') return 'medium';
-  if (clean === 'high' || clean === 'xhigh') return 'high';
-  return 'tab_default';
+  if (clean === 'high') return 'high';
+  if (clean === 'xhigh' || clean === 'x-high' || clean === 'extra high') return 'xhigh';
+  return null;
 }
 
 function resolveEffectiveJobModelAndThinking(claimed) {
@@ -721,7 +879,10 @@ function resolveEffectiveJobModelAndThinking(claimed) {
   if (!config.allowAppOverride) {
     return {
       requestedModel: extDefaultModel,
-      requestedThinking: extDefaultModel === 'gemini_auto' ? null : extDefaultThinking,
+      requestedThinking:
+        extDefaultModel === 'gemini_auto' || extDefaultModel === 'pc_default'
+          ? null
+          : extDefaultThinking,
     };
   }
 
@@ -730,26 +891,30 @@ function resolveEffectiveJobModelAndThinking(claimed) {
     ? String(claimed.requested_thinking).trim().toLowerCase()
     : '';
 
-  const requestedModel =
-    rawJobModel === 'extension_default'
-      ? extDefaultModel
-      : normalizeStoredModelChoice(rawJobModel || 'tab_default');
-
-  // Strict rule: When Auto (`gemini_auto`) is requested, NEVER touch the thinking dropdown
-  if (requestedModel === 'gemini_auto') {
+  // pc_default / extension_default / tab_default leaves the PC tab's active model untouched
+  if (
+    !rawJobModel ||
+    rawJobModel === 'pc_default' ||
+    rawJobModel === 'extension_default' ||
+    rawJobModel === 'tab_default'
+  ) {
     return {
-      requestedModel: 'gemini_auto',
+      requestedModel: 'pc_default',
       requestedThinking: null,
     };
   }
 
-  const requestedThinking =
-    rawJobThinking === 'extension_default'
-      ? extDefaultThinking
-      : rawJobThinking
-        ? normalizeStoredThinkingChoice(rawJobThinking)
-        : 'tab_default';
+  const requestedModel = normalizeStoredModelChoice(rawJobModel);
 
+  // Strict rule: When Auto (`gemini_auto`) or PC default is requested, NEVER touch thinking control
+  if (requestedModel === 'gemini_auto' || requestedModel === 'pc_default') {
+    return {
+      requestedModel,
+      requestedThinking: null,
+    };
+  }
+
+  const requestedThinking = normalizeStoredThinkingChoice(rawJobThinking);
   return { requestedModel, requestedThinking };
 }
 
@@ -766,6 +931,24 @@ async function claimJob(jobId) {
     }
   );
   return Array.isArray(rows) && rows.length > 0 ? rows[0] : null;
+}
+
+async function touchRunningJobHeartbeat(jobId) {
+  if (!jobId) return;
+  try {
+    await supabaseRest(
+      `bridge_jobs?id=eq.${encodeURIComponent(jobId)}&status=eq.running`,
+      {
+        method: 'PATCH',
+        headers: { Prefer: 'return=minimal' },
+        body: JSON.stringify({
+          updated_at: new Date().toISOString(),
+        }),
+      }
+    );
+  } catch {
+    // Best-effort activity heartbeat
+  }
 }
 
 async function isJobCancelledRemotely(jobId) {
@@ -820,7 +1003,7 @@ async function updateJob(jobId, patch) {
   }
 }
 
-// ---- Inline Image Compression (OffscreenCanvas) & Supabase Storage Upload ----
+// ---- Inline Image Compression (OffscreenCanvas) & Data-URI Embedding ----
 
 function base64ToUint8Array(base64) {
   const binary = atob(base64);
@@ -841,7 +1024,7 @@ function uint8ArrayToBase64(bytes) {
   return btoa(binary);
 }
 
-async function compressBlobInWorker(rawBlob, maxEdge = IMAGE_MAX_EDGE, quality = IMAGE_QUALITY) {
+async function compressBlobInWorker(rawBlob, maxWidth = IMAGE_MAX_WIDTH, quality = IMAGE_QUALITY) {
   if (typeof createImageBitmap !== 'function' || typeof OffscreenCanvas === 'undefined') {
     const buf = await rawBlob.arrayBuffer();
     return {
@@ -856,7 +1039,7 @@ async function compressBlobInWorker(rawBlob, maxEdge = IMAGE_MAX_EDGE, quality =
     const srcH = bitmap.height || 0;
     if (!srcW || !srcH) return null;
 
-    const scale = Math.min(1, maxEdge / Math.max(srcW, srcH));
+    const scale = srcW > maxWidth ? maxWidth / srcW : 1;
     const targetW = Math.max(1, Math.round(srcW * scale));
     const targetH = Math.max(1, Math.round(srcH * scale));
 
@@ -899,136 +1082,108 @@ async function fetchAndCompressImage(entry) {
     return null;
   }
 
-  const res = await fetch(entry.src, { credentials: 'include' });
-  if (!res.ok) return null;
+  let res = null;
+  try {
+    res = await fetch(entry.src, { credentials: 'include' });
+  } catch {
+    res = null;
+  }
+  if (!res || !res.ok) {
+    try {
+      res = await fetch(entry.src, { credentials: 'omit' });
+    } catch {
+      res = null;
+    }
+  }
+  if (!res || !res.ok) return null;
   const rawBlob = await res.blob();
   if (!rawBlob || rawBlob.size === 0) return null;
-  return compressBlobInWorker(rawBlob, IMAGE_MAX_EDGE, IMAGE_QUALITY);
+  return compressBlobInWorker(rawBlob, IMAGE_MAX_WIDTH, IMAGE_QUALITY);
 }
 
-async function uploadImageToSupabaseStorage({ ownerPrefix, jobId, index, bytes, mimeType }) {
-  const base = normalizeBaseUrl(config.supabaseUrl);
-  if (!base || !config.supabaseAnonKey) return null;
-
-  const ext = mimeType.includes('webp')
-    ? 'webp'
-    : mimeType.includes('png')
-      ? 'png'
-      : 'jpg';
-  const safeOwner = String(ownerPrefix || 'anon').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 36) || 'anon';
-  const safeJob = String(jobId || 'job').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 48) || 'job';
-  const rand = Math.random().toString(36).slice(2, 8);
-  const objectPath = `${safeOwner}/${safeJob}/img_${index}_${rand}.${ext}`;
-
-  const uploadUrl = `${base}/storage/v1/object/${RELAY_IMAGES_BUCKET}/${objectPath}`;
-  const res = await fetch(uploadUrl, {
-    method: 'POST',
-    headers: {
-      apikey: config.supabaseAnonKey,
-      Authorization: `Bearer ${config.supabaseAnonKey}`,
-      'Content-Type': mimeType,
-      'x-upsert': 'true',
-    },
-    body: bytes,
-  });
-
-  if (!res.ok) {
-    return null;
+async function processAndEmbedResponseImages({ markdown, images }) {
+  if (!Array.isArray(images) || images.length === 0) {
+    return markdown || '';
   }
 
-  return `${base}/storage/v1/object/public/${RELAY_IMAGES_BUCKET}/${objectPath}`;
-}
-
-async function processAndUploadResponseImages({ markdown, images, jobId, userId }) {
-  if (!markdown || !Array.isArray(images) || images.length === 0) {
-    return markdown;
-  }
-
-  const ownerPrefix = userId || (tokenHash ? tokenHash.slice(0, 24) : 'relay');
-  let output = markdown;
-  let fallbackBytesUsed = 0;
+  let output = markdown || '';
+  let totalBytesUsed = 0;
 
   for (const img of images) {
     const placeholder = `__MARGINMD_IMG_${img.index}__`;
-    if (!output.includes(placeholder)) continue;
+    const altClean = (img.alt || 'Gemini image').replace(/[\r\n[\]]+/g, ' ').trim() || 'Gemini image';
 
-    let replacementUrl = null;
+    let dataUrl = null;
     try {
       const prepared = await fetchAndCompressImage(img);
       if (prepared && prepared.bytes && prepared.bytes.byteLength > 0) {
-        // 1. Primary path: Upload compressed WebP/JPEG to Supabase Storage
-        replacementUrl = await uploadImageToSupabaseStorage({
-          ownerPrefix,
-          jobId,
-          index: img.index,
-          bytes: prepared.bytes,
-          mimeType: prepared.mimeType,
-        });
+        let bytes = prepared.bytes;
+        let mimeType = prepared.mimeType;
 
-        // 2. Fallback path ONLY if Storage upload fails: size-capped data URI
-        if (!replacementUrl) {
-          let fallbackBytes = prepared.bytes;
-          let fallbackMime = prepared.mimeType;
-
-          if (fallbackBytes.byteLength > FALLBACK_DATA_URI_MAX_BYTES) {
-            try {
-              const smaller = await compressBlobInWorker(
-                new Blob([fallbackBytes], { type: fallbackMime }),
-                768,
-                0.65
-              );
-              if (smaller && smaller.bytes.byteLength < fallbackBytes.byteLength) {
-                fallbackBytes = smaller.bytes;
-                fallbackMime = smaller.mimeType;
-              }
-            } catch {
-              // Keep existing bytes if re-compression fails
+        if (bytes.byteLength > DATA_URI_SINGLE_MAX_BYTES) {
+          try {
+            const smaller = await compressBlobInWorker(
+              new Blob([bytes], { type: mimeType }),
+              1024,
+              0.72
+            );
+            if (smaller && smaller.bytes.byteLength < bytes.byteLength) {
+              bytes = smaller.bytes;
+              mimeType = smaller.mimeType;
             }
+          } catch {
+            // Keep existing bytes if re-compression fails
           }
+        }
 
-          if (
-            fallbackBytes.byteLength <= FALLBACK_DATA_URI_MAX_BYTES &&
-            fallbackBytesUsed + fallbackBytes.byteLength <= FALLBACK_TOTAL_MAX_BYTES
-          ) {
-            const b64 = uint8ArrayToBase64(fallbackBytes);
-            replacementUrl = `data:${fallbackMime};base64,${b64}`;
-            fallbackBytesUsed += fallbackBytes.byteLength;
-          }
+        if (
+          bytes.byteLength <= DATA_URI_SINGLE_MAX_BYTES &&
+          totalBytesUsed + bytes.byteLength <= DATA_URI_TOTAL_MAX_BYTES
+        ) {
+          const b64 = uint8ArrayToBase64(bytes);
+          dataUrl = `data:${mimeType};base64,${b64}`;
+          totalBytesUsed += bytes.byteLength;
         }
       }
     } catch {
-      replacementUrl = null;
+      dataUrl = null;
     }
 
-    if (replacementUrl) {
-      output = output.split(placeholder).join(replacementUrl);
-    } else {
-      const altClean = img.alt || 'Gemini image';
+    if (dataUrl) {
+      if (output.includes(placeholder)) {
+        output = output.split(placeholder).join(dataUrl);
+      } else {
+        output = output ? `${output}\n\n![${altClean}](${dataUrl})` : `![${altClean}](${dataUrl})`;
+      }
+    } else if (output.includes(placeholder)) {
       output = output
         .split(`![${altClean}](${placeholder})`)
-        .join(`*[Inline image "${altClean}" could not be uploaded — ensure Supabase bucket \`${RELAY_IMAGES_BUCKET}\` is configured]*`)
+        .join(`*[Inline image "${altClean}" could not be captured]*`)
         .split(placeholder)
         .join('');
     }
   }
 
-  return output;
+  return output.trim();
 }
 
 async function waitForGeminiCompletion({ tabId, jobId, initialCount, prevLastTextHash, timeoutMs }) {
   const deadline = Date.now() + timeoutMs;
   let lastSnapshotHash = '';
   let lastChangeAt = 0;
-  let hasGrown = false;
+  let actionButtonsSince = 0;
+  let pendingImageSince = 0;
   let pollTicks = 0;
-  let lastObservedModel = currentActiveModel || 'Gemini Web';
+  let lastObservedModel = currentActiveModel || '';
   let lastObservedThinking = currentActiveThinking || '';
 
+  const IMAGE_LOAD_MAX_WAIT_MS = 10_000;
+
   while (Date.now() < deadline) {
-    await sleep(1000);
+    await sleep(350);
     pollTicks += 1;
 
-    if (pollTicks % 5 === 0) {
+    if (pollTicks % 14 === 0) {
       if (await isJobCancelledRemotely(jobId)) {
         return { ok: false, cancelled: true, error: 'Job cancelled by MarginMD client.' };
       }
@@ -1051,8 +1206,8 @@ async function waitForGeminiCompletion({ tabId, jobId, initialCount, prevLastTex
     }
 
     if (!poll || !poll.ok) continue;
-    if (poll.actualModel || poll.resolvedModel) {
-      lastObservedModel = poll.actualModel || poll.resolvedModel;
+    if (poll.actualModel) {
+      lastObservedModel = poll.actualModel;
     }
     if (typeof poll.actualThinking === 'string' && poll.actualThinking) {
       lastObservedThinking = poll.actualThinking;
@@ -1070,26 +1225,57 @@ async function waitForGeminiCompletion({ tabId, jobId, initialCount, prevLastTex
       };
     }
 
-    if (!poll.hasNewResponse || poll.textLength === 0) continue;
-
-    hasGrown = true;
-    if (poll.snapshotHash !== lastSnapshotHash) {
-      lastSnapshotHash = poll.snapshotHash;
-      lastChangeAt = Date.now();
+    const now = Date.now();
+    const hasContent = poll.hasNewResponse && (poll.textLength > 0 || Boolean(poll.hasImages));
+    if (!hasContent) {
+      actionButtonsSince = 0;
       continue;
     }
 
-    const stableMs = Date.now() - lastChangeAt;
-    // Layered completion signals:
-    // (1) Stop button / streaming gone + post-reply action buttons visible + 1.2s stable
-    const fastComplete = !poll.isGenerating && poll.hasActionButtons && stableMs >= 1200;
-    // (2) Stop button / streaming gone + ~3s text-stability fallback
-    const cleanStabilityComplete = !poll.isGenerating && stableMs >= 2800;
-    // (3) Resilient stability fallback even if stop-button selector misfires after text grew
-    const fallbackStabilityComplete =
-      hasGrown && poll.textLength >= 10 && stableMs >= (poll.hasActionButtons ? 3000 : 6500);
+    // Track pending image container load (wait up to 10s for complete && naturalWidth > 0)
+    if (poll.hasPendingImages) {
+      if (!pendingImageSince) pendingImageSince = now;
+    } else {
+      pendingImageSince = 0;
+    }
+    const waitingForImages =
+      Boolean(poll.hasPendingImages) && now - pendingImageSince < IMAGE_LOAD_MAX_WAIT_MS;
 
-    if (fastComplete || cleanStabilityComplete || fallbackStabilityComplete) {
+    // Never finalize while generating indicators or transient status phrases are present
+    if (poll.isGenerating || poll.isTransientStatus) {
+      lastSnapshotHash = poll.snapshotHash || '';
+      lastChangeAt = now;
+      actionButtonsSince = 0;
+      continue;
+    }
+
+    if (poll.snapshotHash !== lastSnapshotHash) {
+      lastSnapshotHash = poll.snapshotHash || '';
+      lastChangeAt = now;
+      actionButtonsSince = 0;
+      continue;
+    }
+
+    if (waitingForImages) {
+      continue;
+    }
+
+    if (poll.hasActionButtons) {
+      if (!actionButtonsSince) actionButtonsSince = now;
+    } else {
+      actionButtonsSince = 0;
+    }
+
+    const stableMs = lastChangeAt ? now - lastChangeAt : 0;
+    const actionSettleMs = actionButtonsSince ? now - actionButtonsSince : 0;
+
+    // Finalize once generating indicators & transient phrases clear AND either:
+    // (1) Post-response action bar (Copy / Thumbs) has settled (~400ms), OR
+    // (2) Substantive non-placeholder content has remained unchanged for ~2.5s
+    const actionComplete = Boolean(poll.hasActionButtons) && actionSettleMs >= 400;
+    const stabilityComplete = stableMs >= 2500;
+
+    if (actionComplete || stabilityComplete) {
       const finalPoll = await chrome.tabs.sendMessage(tabId, {
         type: 'POLL_GEMINI_RESPONSE',
         jobId,
@@ -1109,23 +1295,24 @@ async function waitForGeminiCompletion({ tabId, jobId, initialCount, prevLastTex
           actualThinking: finalPoll.actualThinking || lastObservedThinking,
         };
       }
-      if (finalPoll && finalPoll.ok && finalPoll.markdown) {
+      if (
+        finalPoll &&
+        finalPoll.ok &&
+        !finalPoll.isTransientStatus &&
+        (finalPoll.markdown || (Array.isArray(finalPoll.images) && finalPoll.images.length > 0))
+      ) {
         return {
           ok: true,
-          markdown: finalPoll.markdown,
+          markdown: finalPoll.markdown || '',
           images: Array.isArray(finalPoll.images) ? finalPoll.images : [],
-          resolvedModel: finalPoll.actualModel || finalPoll.resolvedModel || lastObservedModel,
-          actualModel: finalPoll.actualModel || finalPoll.resolvedModel || lastObservedModel,
-          resolvedThinking:
-            finalPoll.actualThinking || finalPoll.resolvedThinking || lastObservedThinking,
-          actualThinking:
-            finalPoll.actualThinking || finalPoll.resolvedThinking || lastObservedThinking,
+          actualModel: finalPoll.actualModel || lastObservedModel,
+          actualThinking: finalPoll.actualThinking || lastObservedThinking,
         };
       }
     }
   }
 
-  // Last-chance scrape before timing out
+  // Last-chance scrape before timing out (only if non-transient and not actively generating)
   try {
     const finalPoll = await chrome.tabs.sendMessage(tabId, {
       type: 'POLL_GEMINI_RESPONSE',
@@ -1140,19 +1327,16 @@ async function waitForGeminiCompletion({ tabId, jobId, initialCount, prevLastTex
       finalPoll &&
       finalPoll.ok &&
       finalPoll.hasNewResponse &&
-      finalPoll.markdown &&
-      !finalPoll.isGenerating
+      !finalPoll.isGenerating &&
+      !finalPoll.isTransientStatus &&
+      (finalPoll.markdown || (Array.isArray(finalPoll.images) && finalPoll.images.length > 0))
     ) {
       return {
         ok: true,
-        markdown: finalPoll.markdown,
+        markdown: finalPoll.markdown || '',
         images: Array.isArray(finalPoll.images) ? finalPoll.images : [],
-        resolvedModel: finalPoll.actualModel || finalPoll.resolvedModel || lastObservedModel,
-        actualModel: finalPoll.actualModel || finalPoll.resolvedModel || lastObservedModel,
-        resolvedThinking:
-          finalPoll.actualThinking || finalPoll.resolvedThinking || lastObservedThinking,
-        actualThinking:
-          finalPoll.actualThinking || finalPoll.resolvedThinking || lastObservedThinking,
+        actualModel: finalPoll.actualModel || lastObservedModel,
+        actualThinking: finalPoll.actualThinking || lastObservedThinking,
       };
     }
   } catch {
@@ -1176,8 +1360,16 @@ async function handleBridgeJob(job) {
   }
   processingJobIds.add(job.id);
   isBusy = true;
-  void pushPresenceTrack();
+  void pushPresenceTrack(true);
   await saveRuntimeStatus();
+
+  let jobHeartbeatTimer = null;
+  const stopJobHeartbeat = () => {
+    if (jobHeartbeatTimer) {
+      clearInterval(jobHeartbeatTimer);
+      jobHeartbeatTimer = null;
+    }
+  };
 
   try {
     const claimed = await claimJob(job.id);
@@ -1185,20 +1377,27 @@ async function handleBridgeJob(job) {
       return;
     }
 
+    // Touch bridge_jobs.updated_at every ~4s (guarded by status=eq.running) so MarginMD's
+    // activity-aware timeout never aborts active thinking, search, or image generation.
+    jobHeartbeatTimer = setInterval(() => {
+      void touchRunningJobHeartbeat(job.id);
+    }, 4000);
+
     const { tab, useTemporaryChat } = await ensureDedicatedRelayTabForJob();
     if (!tab || !tab.id) {
       const errMsg = 'Could not open a dedicated Relay tab on gemini.google.com.';
+      stopJobHeartbeat();
       await updateJob(job.id, {
         status: 'failed',
         error_message: errMsg,
-        error_code: 'DOM_SWITCH_FAILED',
+        error_code: 'COMPOSER_NOT_FOUND',
         error_detail: errMsg,
       });
       await appendJobLog({
         jobId: job.id,
         status: 'failed',
-        requestedModel: claimed.requested_model || 'tab_default',
-        errorCode: 'DOM_SWITCH_FAILED',
+        requestedModel: claimed.requested_model || 'pc_default',
+        errorCode: 'COMPOSER_NOT_FOUND',
         error: errMsg,
       });
       return;
@@ -1208,17 +1407,18 @@ async function handleBridgeJob(job) {
     if (!ready) {
       const errMsg =
         'Could not attach relay script to the bound Relay tab. Refresh your dedicated Gemini tab.';
+      stopJobHeartbeat();
       await updateJob(job.id, {
         status: 'failed',
         error_message: errMsg,
-        error_code: 'DOM_SWITCH_FAILED',
+        error_code: 'COMPOSER_NOT_FOUND',
         error_detail: errMsg,
       });
       await appendJobLog({
         jobId: job.id,
         status: 'failed',
-        requestedModel: claimed.requested_model || 'tab_default',
-        errorCode: 'DOM_SWITCH_FAILED',
+        requestedModel: claimed.requested_model || 'pc_default',
+        errorCode: 'COMPOSER_NOT_FOUND',
         error: errMsg,
       });
       return;
@@ -1239,18 +1439,21 @@ async function handleBridgeJob(job) {
     });
 
     if (!submitRes || !submitRes.ok) {
-      const errCode = (submitRes && submitRes.errorCode) || 'DOM_SWITCH_FAILED';
+      const errCode = (submitRes && submitRes.errorCode) || 'SEND_FAILED';
       const errDetail =
         (submitRes && (submitRes.errorDetail || submitRes.error)) ||
         'Failed submitting prompt to Gemini Web.';
-      const actualModel = (submitRes && submitRes.actualModel) || currentActiveModel || null;
-      const actualThinking = (submitRes && submitRes.actualThinking) || null;
+      const reportedModel =
+        (submitRes && (submitRes.reportedModel || submitRes.actualModel)) || null;
+      const reportedThinking =
+        (submitRes && (submitRes.reportedThinking || submitRes.actualThinking)) || null;
+      stopJobHeartbeat();
       await updateJob(job.id, {
         status: 'failed',
-        actual_model: actualModel,
-        actual_thinking: actualThinking,
-        resolved_model: actualModel,
-        resolved_thinking: actualThinking,
+        actual_model: reportedModel,
+        actual_thinking: reportedThinking,
+        resolved_model: reportedModel,
+        resolved_thinking: reportedThinking,
         error_code: errCode,
         error_detail: errDetail,
         error_message: errDetail,
@@ -1284,36 +1487,35 @@ async function handleBridgeJob(job) {
       return;
     }
 
-    if (result && result.ok && result.markdown) {
+    if (
+      result &&
+      result.ok &&
+      (result.markdown || (Array.isArray(result.images) && result.images.length > 0))
+    ) {
       completedJobIds.add(job.id);
-      const actualModel =
+
+      // Compress and embed captured images as data:image/... URLs in response_markdown
+      const finalMarkdown = await processAndEmbedResponseImages({
+        markdown: result.markdown || '',
+        images: result.images || [],
+      });
+
+      const reportedModel =
+        submitRes.reportedModel ||
         submitRes.actualModel ||
         result.actualModel ||
-        result.resolvedModel ||
-        currentActiveModel ||
-        'Gemini Web';
-      const actualThinking =
-        requestedModel === 'gemini_auto'
-          ? 'Managed by Gemini'
-          : submitRes.actualThinking ||
-            result.actualThinking ||
-            result.resolvedThinking ||
-            (requestedThinking &&
-            requestedThinking !== 'tab_default' &&
-            requestedThinking !== 'extension_default'
-              ? requestedThinking
-              : '');
+        'Unknown';
+      const reportedThinking =
+        submitRes.reportedThinking !== undefined
+          ? submitRes.reportedThinking
+          : submitRes.actualThinking || null;
 
-      currentActiveModel = actualModel;
-      currentActiveThinking = actualThinking === 'Managed by Gemini' ? '' : actualThinking;
-
-      // Upload captured inline images to Supabase Storage (with capped data-URI fallback)
-      const finalMarkdown = await processAndUploadResponseImages({
-        markdown: result.markdown,
-        images: result.images || [],
-        jobId: job.id,
-        userId: claimed.user_id || null,
-      });
+      if (submitRes.rawActualModel) {
+        currentActiveModel = submitRes.rawActualModel;
+      } else if (result.actualModel) {
+        currentActiveModel = result.actualModel;
+      }
+      currentActiveThinking = reportedThinking || '';
 
       // Save updated dedicated chat URL in `bound_rotate` mode
       if (config.partitionMode === 'bound_rotate') {
@@ -1327,13 +1529,14 @@ async function handleBridgeJob(job) {
         }
       }
 
+      stopJobHeartbeat();
       await updateJob(job.id, {
         status: 'completed',
         response_markdown: finalMarkdown,
-        resolved_model: actualModel,
-        resolved_thinking: actualThinking || null,
-        actual_model: actualModel,
-        actual_thinking: actualThinking || null,
+        resolved_model: reportedModel,
+        resolved_thinking: reportedThinking || null,
+        actual_model: reportedModel,
+        actual_thinking: reportedThinking || null,
         error_code: null,
         error_detail: null,
         error_message: null,
@@ -1342,22 +1545,29 @@ async function handleBridgeJob(job) {
         jobId: job.id,
         status: 'completed',
         requestedModel,
-        resolvedModel: actualThinking ? `${actualModel} (${actualThinking})` : actualModel,
+        resolvedModel: reportedThinking ? `${reportedModel} · ${reportedThinking}` : reportedModel,
+        diag: submitRes.switchDiag || '',
       });
     } else {
-      const errCode = (result && result.errorCode) || 'DOM_SWITCH_FAILED';
+      const errCode = (result && result.errorCode) || 'TIMEOUT';
       const errDetail =
         (result && (result.errorDetail || result.error)) || 'Gemini Web did not return a response.';
-      const actualModel =
-        (result && result.actualModel) || submitRes.actualModel || currentActiveModel || null;
-      const actualThinking =
-        (result && result.actualThinking) || submitRes.actualThinking || null;
+      const reportedModel =
+        submitRes.reportedModel ||
+        (result && result.actualModel) ||
+        submitRes.actualModel ||
+        null;
+      const reportedThinking =
+        submitRes.reportedThinking !== undefined
+          ? submitRes.reportedThinking
+          : (result && result.actualThinking) || submitRes.actualThinking || null;
+      stopJobHeartbeat();
       await updateJob(job.id, {
         status: 'failed',
-        actual_model: actualModel,
-        actual_thinking: actualThinking,
-        resolved_model: actualModel,
-        resolved_thinking: actualThinking,
+        actual_model: reportedModel,
+        actual_thinking: reportedThinking,
+        resolved_model: reportedModel,
+        resolved_thinking: reportedThinking,
         error_code: errCode,
         error_detail: errDetail,
         error_message: errDetail,
@@ -1372,10 +1582,11 @@ async function handleBridgeJob(job) {
     }
   } catch (err) {
     const errMsg = err instanceof Error ? err.message : 'Unexpected relay error';
+    stopJobHeartbeat();
     try {
       await updateJob(job.id, {
         status: 'failed',
-        error_code: 'DOM_SWITCH_FAILED',
+        error_code: 'SEND_FAILED',
         error_detail: errMsg,
         error_message: errMsg,
       });
@@ -1385,18 +1596,19 @@ async function handleBridgeJob(job) {
     await appendJobLog({
       jobId: job.id,
       status: 'failed',
-      requestedModel: job.requested_model || 'tab_default',
-      errorCode: 'DOM_SWITCH_FAILED',
+      requestedModel: job.requested_model || 'pc_default',
+      errorCode: 'SEND_FAILED',
       error: errMsg,
     });
   } finally {
+    stopJobHeartbeat();
     processingJobIds.delete(job.id);
     if (completedJobIds.size > 200) {
       const first = completedJobIds.values().next().value;
       if (first) completedJobIds.delete(first);
     }
     isBusy = false;
-    void pushPresenceTrack();
+    void pushPresenceTrack(true);
     await saveRuntimeStatus();
     void pollQueuedJobs();
   }
@@ -1408,7 +1620,7 @@ if (chrome.tabs && chrome.tabs.onRemoved) {
       void persistConfigPatch({ boundTabId: null, threadJobCount: 0 }).then(() => {
         currentActiveModel = '';
         currentActiveThinking = '';
-        void pushPresenceTrack();
+        void pushPresenceTrack(false);
         void saveRuntimeStatus();
       });
     }
@@ -1437,7 +1649,7 @@ chrome.alarms.onAlarm.addListener((alarm) => {
       await connectRealtime();
     } else {
       await refreshActiveGeminiModelLabel();
-      void pushPresenceTrack();
+      void pushPresenceTrack(false);
       await pollQueuedJobs();
     }
   });
@@ -1457,7 +1669,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   if (msg.type === 'CONFIG_UPDATED') {
     void loadStoredConfig()
       .then(async () => {
-        await disconnectRealtime();
+        await disconnectRealtime({ clearRemotePresence: !config.enabled });
         if (config.enabled) {
           await connectRealtime();
         }

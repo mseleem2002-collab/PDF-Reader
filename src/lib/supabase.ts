@@ -34,7 +34,7 @@ export function getSupabaseConfigStatus(): SupabaseConfigStatus {
 
 /**
  * Returns the build-time public Supabase URL and anon key for pairing the
- * MarginMD Tampermonkey PC Relay userscript.
+ * MarginMD PC Relay Chrome extension.
  */
 export function getSupabasePublicCredentials(): { supabaseUrl: string; supabaseAnonKey: string } {
   return {

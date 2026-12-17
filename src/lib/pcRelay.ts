@@ -199,7 +199,7 @@ export function subscribeRelayPresence(params: {
         }
       }
 
-      // 2. REST Broadcast Heartbeats (CSP-safe Tampermonkey userscript)
+      // 2. REST Broadcast Heartbeats (optional secondary heartbeat channel)
       let earliestExpiryAt = Infinity;
       for (const [peerKey, peer] of heartbeatPeers.entries()) {
         const expiresAt = peer.receivedAt + RELAY_HEARTBEAT_TTL_MS;
@@ -218,7 +218,7 @@ export function subscribeRelayPresence(params: {
         if (peer.activeModel) activeModel = peer.activeModel;
       }
 
-      // 3. DB presence fallback (bridge_jobs sentinel row written by the userscript)
+      // 3. DB presence fallback (bridge_jobs sentinel row written by the PC extension)
       if (dbPeer && dbPeer.expiresAt > now) {
         if (dbPeer.expiresAt < earliestExpiryAt) earliestExpiryAt = dbPeer.expiresAt;
         if (dbPeer.status === 'busy') {
@@ -254,7 +254,7 @@ export function subscribeRelayPresence(params: {
         const peerKey =
           typeof raw.instanceKey === 'string' && raw.instanceKey.trim()
             ? raw.instanceKey.trim()
-            : 'userscript';
+            : 'extension';
         heartbeatPeers.set(peerKey, {
           status: raw.status === 'busy' ? 'busy' : 'online',
           activeModel:
@@ -270,8 +270,6 @@ export function subscribeRelayPresence(params: {
         if (status === 'SUBSCRIBED') {
           evaluateState();
         } else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT' || status === 'CLOSED') {
-          clearHeartbeatTimer();
-          heartbeatPeers.clear();
           clearHeartbeatTimer();
           heartbeatPeers.clear();
           reevaluate();

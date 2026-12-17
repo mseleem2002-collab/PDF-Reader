@@ -173,7 +173,8 @@ body {
 }
 
 .field input,
-.field select {
+.field select,
+.field textarea {
   width: 100%;
   padding: 6px 8px;
   border-radius: 6px;
@@ -181,10 +182,18 @@ body {
   background: #0f172a;
   color: var(--text);
   font-size: 12px;
+  font-family: inherit;
+}
+
+.field textarea {
+  resize: vertical;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 10.5px;
 }
 
 .field input:focus,
-.field select:focus {
+.field select:focus,
+.field textarea:focus {
   outline: 1.5px solid var(--accent-hover);
   border-color: var(--accent-hover);
 }
@@ -327,5 +336,13 @@ body {
   margin-top: 2px;
   color: #fca5a5;
   font-size: 10px;
+  word-break: break-word;
+}
+
+.job-diag {
+  margin-top: 2px;
+  color: #fbbf24;
+  font-size: 10px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   word-break: break-word;
 }

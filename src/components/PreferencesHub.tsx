@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
   Activity,
   BookOpen,
@@ -166,7 +166,7 @@ const SECTIONS: SectionMeta[] = [
   {
     id: 'pc_relay',
     label: 'PC Remote Relay',
-    keywords: 'pc relay tampermonkey chrome gemini web pairing token presence queue prune bridge',
+    keywords: 'pc relay chrome extension gemini web pairing token presence queue prune bridge',
     icon: <Radio className="h-3.5 w-3.5" />,
   },
   {
@@ -242,60 +242,6 @@ export const PreferencesHub: React.FC<PreferencesHubProps> = ({
   const [statusNotice, setStatusNotice] = useState<{ ok: boolean; text: string } | null>(null);
   const [newExtLabel, setNewExtLabel] = useState('');
   const [newExtUrl, setNewExtUrl] = useState('');
-  const [userscriptVersion, setUserscriptVersion] = useState<string | null>(() => {
-    if (typeof window === 'undefined') return null;
-    const bridge = (
-      window as unknown as {
-        __MARGINMD_RELAY_USERSCRIPT__?: { version?: string };
-      }
-    ).__MARGINMD_RELAY_USERSCRIPT__;
-    return (
-      bridge?.version ||
-      document.documentElement.getAttribute('data-marginmd-relay-version') ||
-      null
-    );
-  });
-
-  useEffect(() => {
-    const syncDetectedVersion = () => {
-      const bridge = (
-        window as unknown as {
-          __MARGINMD_RELAY_USERSCRIPT__?: { version?: string };
-        }
-      ).__MARGINMD_RELAY_USERSCRIPT__;
-      const v =
-        bridge?.version ||
-        document.documentElement.getAttribute('data-marginmd-relay-version') ||
-        null;
-      if (v) setUserscriptVersion(v);
-    };
-
-    syncDetectedVersion();
-    const onBridgeReady = (ev: Event) => {
-      const detail = (ev as CustomEvent<{ version?: string }>).detail;
-      if (detail?.version) setUserscriptVersion(detail.version);
-      else syncDetectedVersion();
-    };
-    const onConfigSynced = (ev: Event) => {
-      const detail = (ev as CustomEvent<{ ok?: boolean; version?: string; error?: string }>).detail;
-      if (detail?.version) setUserscriptVersion(detail.version);
-      if (detail?.ok) {
-        setStatusNotice({
-          ok: true,
-          text: `Paired Tampermonkey Relay v${detail.version || ''} successfully. Open gemini.google.com to connect.`,
-        });
-      } else if (detail?.error) {
-        setStatusNotice({ ok: false, text: `Tampermonkey pairing failed: ${detail.error}` });
-      }
-    };
-
-    window.addEventListener('marginmd:relay-bridge-ready', onBridgeReady);
-    window.addEventListener('marginmd:relay-config-synced', onConfigSynced);
-    return () => {
-      window.removeEventListener('marginmd:relay-bridge-ready', onBridgeReady);
-      window.removeEventListener('marginmd:relay-config-synced', onConfigSynced);
-    };
-  }, []);
 
   const settingsImportRef = useRef<HTMLInputElement | null>(null);
   const threadsImportRef = useRef<HTMLInputElement | null>(null);
@@ -338,7 +284,7 @@ export const PreferencesHub: React.FC<PreferencesHubProps> = ({
     };
   };
 
-  const handleAutoPairTampermonkey = () => {
+  const handleCopyRelayConfigJson = () => {
     const payload = buildRelayPairingPayload();
     if (!payload.supabaseUrl || !payload.supabaseAnonKey) {
       setStatusNotice({
@@ -347,56 +293,10 @@ export const PreferencesHub: React.FC<PreferencesHubProps> = ({
       });
       return;
     }
-
-    const bridge = (
-      window as unknown as {
-        __MARGINMD_RELAY_USERSCRIPT__?: {
-          version?: string;
-          saveConfig?: (cfg: Record<string, unknown>) => { ok?: boolean; version?: string; error?: string };
-        };
-      }
-    ).__MARGINMD_RELAY_USERSCRIPT__;
-
-    if (bridge && typeof bridge.saveConfig === 'function') {
-      const res = bridge.saveConfig(payload);
-      if (res?.version) setUserscriptVersion(res.version);
-      if (res?.ok) {
-        setStatusNotice({
-          ok: true,
-          text: `Auto-paired with MarginMD Relay Userscript v${res.version || userscriptVersion || ''}! Open gemini.google.com to connect.`,
-        });
-      } else {
-        setStatusNotice({
-          ok: false,
-          text: res?.error || 'Userscript rejected pairing config.',
-        });
-      }
-      return;
-    }
-
-    // Fallback event dispatch in case userscript bridge is sandboxed
-    window.dispatchEvent(new CustomEvent('marginmd:sync-relay-config', { detail: payload }));
-    if (!userscriptVersion) {
-      setStatusNotice(
-        detectTouchDevice()
-          ? {
-              ok: true,
-              text: 'Setup only happens once on your PC. Here, just turn ON Enable PC Relay and make sure the Pairing Key matches your PC.',
-            }
-          : {
-              ok: false,
-              text: 'Tampermonkey userscript not detected on this tab. Install it first, refresh this page, or use Copy Config.',
-            }
-      );
-    }
-  };
-
-  const handleCopyRelayConfigJson = () => {
-    const payload = buildRelayPairingPayload();
     void navigator.clipboard?.writeText(JSON.stringify(payload, null, 2));
     setStatusNotice({
       ok: true,
-      text: 'Relay Config JSON copied! Paste it into the MarginMD Relay pill on gemini.google.com.',
+      text: 'Relay Config JSON copied! Paste it into the MarginMD Relay extension popup in Chrome.',
     });
   };
 
@@ -1302,7 +1202,7 @@ export const PreferencesHub: React.FC<PreferencesHubProps> = ({
                 </div>
                 {relayPresence === 'offline' && (
                   <p className="mt-1 text-[11px] text-[var(--text-muted)]">
-                    Keep gemini.google.com open on your PC with Tampermonkey running.
+                    Keep your dedicated Gemini relay tab open in Chrome on your PC with the MarginMD Relay extension active.
                   </p>
                 )}
               </div>
@@ -1313,8 +1213,8 @@ export const PreferencesHub: React.FC<PreferencesHubProps> = ({
                     Using PC Relay From This Device
                   </p>
                   <p className="text-[11px] text-[var(--text-muted)]">
-                    Setup only happens once on your PC. Here, just turn ON Enable PC Relay and make
-                    sure the Pairing Key below matches your PC (synced automatically via Cloud Sync).
+                    Setup only happens once in Chrome on your PC. Here, just turn ON Enable PC Relay
+                    and make sure the Pairing Key matches your PC (synced automatically via Cloud Sync).
                   </p>
                   <button
                     type="button"
@@ -1326,54 +1226,29 @@ export const PreferencesHub: React.FC<PreferencesHubProps> = ({
                 </div>
               ) : (
                 <div className="space-y-2.5 rounded-xl border border-[var(--accent)]/40 bg-[var(--accent-soft)]/50 p-3">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div>
-                      <p className="text-xs font-semibold text-[var(--text-primary)]">
-                        PC Setup (Auto-Updating Userscript)
-                      </p>
-                      <p className="text-[11px] text-[var(--text-muted)]">
-                        1. Install Tampermonkey in Chrome &nbsp;2. Click Install / Update Script
-                        &nbsp;3. Click Pair This PC, then click Open Relay Tab.
-                      </p>
-                    </div>
-                    <span
-                      className={`inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-[10px] font-semibold ${
-                        userscriptVersion
-                          ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
-                          : 'bg-[var(--bg-surface)] text-[var(--text-muted)] border border-[var(--border-subtle)]'
-                      }`}
-                    >
-                      <span
-                        className={`h-1.5 w-1.5 rounded-full ${
-                          userscriptVersion ? 'bg-emerald-500' : 'bg-neutral-400'
-                        }`}
-                      />
-                      {userscriptVersion
-                        ? `Script v${userscriptVersion} detected`
-                        : 'Not detected on this tab'}
-                    </span>
+                  <div>
+                    <p className="text-xs font-semibold text-[var(--text-primary)]">
+                      PC Chrome Extension Setup
+                    </p>
+                    <p className="mt-0.5 text-[11px] text-[var(--text-muted)]">
+                      1. Load <code className="font-mono-code text-[10.5px]">marginmd-relay-extension</code> in{' '}
+                      <code className="font-mono-code text-[10.5px]">chrome://extensions</code> (Developer Mode)
+                      &nbsp;&nbsp;2. Click Copy Config and paste it into the extension popup
+                      &nbsp;&nbsp;3. Keep your dedicated Gemini relay tab open.
+                    </p>
                   </div>
 
                   <div className="flex flex-wrap items-center gap-2">
-                    <a
-                      href="/marginmd-relay.user.js"
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs font-semibold text-[var(--text-primary)] hover:border-[var(--accent)]"
-                    >
-                      <ExternalLink className="h-3.5 w-3.5" />
-                      Install / Update Script
-                    </a>
                     <button
                       type="button"
-                      onClick={handleAutoPairTampermonkey}
-                      className="inline-flex items-center gap-1.5 rounded-lg bg-[#0f766e] px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-[#0d655e]"
+                      onClick={handleCopyRelayConfigJson}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-[#0f766e] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#0d655e]"
                     >
-                      <Sparkles className="h-3.5 w-3.5" />
-                      Pair This PC
+                      <ClipboardCopy className="h-3.5 w-3.5" />
+                      Copy Config
                     </button>
                     <a
-                      href="https://gemini.google.com/app#marginmd-relay"
+                      href="https://gemini.google.com/app"
                       target="_blank"
                       rel="noopener noreferrer"
                       className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs font-semibold text-[var(--text-primary)] hover:border-[var(--accent)]"
@@ -1381,14 +1256,6 @@ export const PreferencesHub: React.FC<PreferencesHubProps> = ({
                       <ExternalLink className="h-3.5 w-3.5" />
                       Open Relay Tab
                     </a>
-                    <button
-                      type="button"
-                      onClick={handleCopyRelayConfigJson}
-                      className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs font-medium text-[var(--text-primary)] hover:border-[var(--accent)]"
-                    >
-                      <ClipboardCopy className="h-3.5 w-3.5" />
-                      Copy Config
-                    </button>
                   </div>
                 </div>
               )}

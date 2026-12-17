@@ -62,6 +62,9 @@
     '.cdk-overlay-pane [role="listbox"]',
     '.cdk-overlay-pane .mat-mdc-menu-panel',
     '.cdk-overlay-pane',
+    '.cdk-overlay-container [role="menu"]',
+    '.cdk-overlay-container .mat-mdc-menu-panel',
+    '.cdk-overlay-container',
     '[role="menu"]',
     '[role="listbox"]',
     '.mat-mdc-menu-panel',
@@ -88,8 +91,10 @@
   ].join(', ');
 
   const THINKING_PICKER_FALLBACK_SELECTORS = [
-    'button[aria-label*="Thinking"]',
-    'button[data-test-id*="thinking"]',
+    'button[aria-label*="Thinking level"]',
+    'button[aria-label*="Thinking budget"]',
+    'button[data-test-id*="thinking-level"]',
+    'button[data-test-id*="thinking-picker"]',
     'button[aria-label*="Reasoning"]',
     'input-area-v2 button[aria-label*="Thinking"]',
     '.input-area-container button[aria-label*="Thinking"]',
@@ -97,10 +102,12 @@
   ].join(', ');
 
   const OVERLAY_OPTION_FALLBACK_SELECTORS = [
+    '[data-test-id*="bard-mode-option"]',
     '[role="menuitem"]',
-    '[role="option"]',
     '[role="menuitemradio"]',
+    '[role="option"]',
     '[role="radio"]',
+    'button.mat-mdc-menu-item',
     '.mat-mdc-menu-item',
     '.mat-mdc-option',
   ].join(', ');
@@ -109,16 +116,24 @@
   const THINKING_STEP_MAX_WAIT_MS = 1500;
 
   const MODEL_ALIAS_MAP = {
-    gemini_auto: ['Auto', 'Gemini Auto', 'Auto Smart'],
+    gemini_auto: ['Auto', 'Gemini Auto', 'Gemini 4 Auto', 'Auto Smart'],
     hydrogen: ['Hydrogen', 'Gemini 4 Hydrogen', 'Fast', 'Flash'],
     neon: ['Neon', 'Gemini 4 Neon', 'Thinking'],
     carbon: ['Carbon', 'Gemini 4 Carbon', 'Pro'],
+  };
+
+  const CANONICAL_MODEL_DISPLAY = {
+    gemini_auto: 'Auto',
+    hydrogen: 'Hydrogen',
+    neon: 'Neon',
+    carbon: 'Carbon',
   };
 
   const THINKING_ALIAS_MAP = {
     low: ['Low'],
     medium: ['Medium'],
     high: ['High'],
+    xhigh: ['XHigh', 'X-High', 'Extra High'],
   };
 
   const KNOWN_MODEL_BUTTON_REGEX =
@@ -132,6 +147,9 @@
 
   const RATE_LIMIT_TEXT_REGEX =
     /(you(?:'|’)ve reached (?:your|the) (?:usage |message |model )?limit|reached your limit|usage limit|too many requests|quota exceeded|limit resets|temporarily unavailable due to high demand|try again (?:later|in \d+))/i;
+
+  const TRANSIENT_STATUS_REGEX =
+    /^(?:searching(?:\s+the\s+web)?|thinking|show\s+thinking|hide\s+thinking|analyzing|generating\s+image|creating\s+image|just\s+a\s+sec|loading|working\s+on\s+it|checking(?:\s+sources)?|looking\s+up|reading(?:\s+sources)?)(?:[\s.…·•:-]*(?:searching(?:\s+the\s+web)?|thinking|show\s+thinking|analyzing|generating\s+image|creating\s+image|just\s+a\s+sec|loading))?[\s.…]*$/i;
 
   function splitSelectorList(selectorList) {
     if (!selectorList) return [];
@@ -286,27 +304,56 @@
     return null;
   }
 
+  function normalizeThinkingDisplay(raw) {
+    const clean = cleanLabel(raw, '');
+    if (!clean) return '';
+    if (/\b(show|hide)\s+thinking\b/i.test(clean)) return '';
+    if (/\b(xhigh|x-high|extra\s+high)\b/i.test(clean)) return 'XHigh';
+    if (/\bhigh\b/i.test(clean)) return 'High';
+    if (/\bmedium\b/i.test(clean)) return 'Medium';
+    if (/\blow\b/i.test(clean)) return 'Low';
+    return '';
+  }
+
   function findThinkingPickerButton(selectors) {
+    const modelBtn = findModelPickerButton(selectors);
+    const isGenuineThinkingBtn = (btn) => {
+      if (!btn || !isElementVisible(btn)) return false;
+      if (modelBtn && (modelBtn === btn || modelBtn.contains(btn) || btn.contains(modelBtn))) {
+        return false;
+      }
+      if (btn.closest('model-thoughts, .thoughts-container, model-response')) return false;
+      const txt = cleanLabel(
+        extractVisibleTextWithoutIcons(btn) || btn.getAttribute('aria-label') || '',
+        ''
+      );
+      if (/\b(show|hide)\s+thinking\b/i.test(txt)) return false;
+      return true;
+    };
+
     const combined = mergeSelectorLists(
       selectors && selectors.thinkingPickerButton,
       THINKING_PICKER_FALLBACK_SELECTORS
     );
-    const direct = queryFirstVisible(combined);
-    if (direct) return direct;
+    const directCandidates = queryAllVisible(combined);
+    for (const btn of directCandidates) {
+      if (isGenuineThinkingBtn(btn)) return btn;
+    }
 
     const composerRoot =
       queryFirstVisible('input-area-v2, .input-area-container, .input-area, form') || document;
     const buttons = queryAllVisible('button', composerRoot);
     for (const btn of buttons) {
+      if (!isGenuineThinkingBtn(btn)) continue;
       const txt = cleanLabel(
         extractVisibleTextWithoutIcons(btn) || btn.getAttribute('aria-label') || '',
         ''
       );
       if (!txt || txt.length > 32) continue;
-      if (/\b(thinking|reasoning)\b/i.test(txt) || /^(low|medium|high)$/i.test(txt)) {
-        // Avoid colliding with the main model picker button (e.g., if model button itself says "Thinking")
-        const modelBtn = findModelPickerButton(selectors);
-        if (modelBtn && (modelBtn === btn || modelBtn.contains(btn))) continue;
+      if (
+        /\b(thinking\s+level|thinking\s+budget|reasoning)\b/i.test(txt) ||
+        /^(low|medium|high|xhigh|x-high)$/i.test(txt)
+      ) {
         return btn;
       }
     }
@@ -332,33 +379,74 @@
       );
       if (cleanText) return cleanText;
     }
-    return 'Gemini Web';
+    // Never fabricate a guessed label like 'Auto' or 'Gemini Web'
+    return '';
   }
 
   function readActiveThinkingLabel(selectors) {
-    const el =
-      queryFirstVisible(selectors && selectors.activeThinkingLabel) ||
-      queryFirst(selectors && selectors.activeThinkingLabel) ||
-      findThinkingPickerButton(selectors);
-    if (el) {
-      const txt = cleanLabel(
-        extractVisibleTextWithoutIcons(el) || el.getAttribute('aria-label') || '',
-        ''
-      );
-      const m = txt.match(/\b(xhigh|high|medium|low)\b/i);
-      if (m) return m[1];
-      if (txt) return txt;
+    const btn = findThinkingPickerButton(selectors);
+    if (btn) {
+      const fromVis = normalizeThinkingDisplay(extractVisibleTextWithoutIcons(btn));
+      if (fromVis) return fromVis;
+      const fromAria = normalizeThinkingDisplay(btn.getAttribute('aria-label') || '');
+      if (fromAria) return fromAria;
+    }
+    const candidates = queryAllVisible(selectors && selectors.activeThinkingLabel);
+    for (const el of candidates) {
+      if (el.closest('model-thoughts, .thoughts-container, model-response')) continue;
+      const vis = normalizeThinkingDisplay(extractVisibleTextWithoutIcons(el));
+      if (vis) return vis;
+      const aria = normalizeThinkingDisplay(el.getAttribute('aria-label') || '');
+      if (aria) return aria;
     }
     return '';
   }
 
+  function isPcDefaultKey(raw) {
+    const clean = String(raw || '').trim().toLowerCase();
+    return !clean || clean === 'pc_default' || clean === 'extension_default' || clean === 'tab_default';
+  }
+
   function normalizeRequestedModelKey(raw) {
     const clean = String(raw || '').trim().toLowerCase();
-    if (!clean || clean === 'tab_default' || clean === 'extension_default') return clean;
-    if (clean === 'auto' || clean === 'gemini_auto' || clean === 'auto_smart') return 'gemini_auto';
-    if (clean === 'hydrogen' || clean === 'fast' || clean === 'flash') return 'hydrogen';
-    if (clean === 'neon' || clean === 'thinking') return 'neon';
-    if (clean === 'carbon' || clean === 'pro') return 'carbon';
+    if (isPcDefaultKey(clean)) return 'pc_default';
+    if (
+      clean === 'auto' ||
+      clean === 'gemini_auto' ||
+      clean === 'gemini-auto' ||
+      clean === 'gemini 4 auto' ||
+      clean === 'auto_smart'
+    ) {
+      return 'gemini_auto';
+    }
+    if (
+      clean === 'hydrogen' ||
+      clean === 'gemini 4 hydrogen' ||
+      clean === 'gemini-4-hydrogen' ||
+      clean === 'gemini-hydrogen' ||
+      clean === 'fast' ||
+      clean === 'flash'
+    ) {
+      return 'hydrogen';
+    }
+    if (
+      clean === 'neon' ||
+      clean === 'gemini 4 neon' ||
+      clean === 'gemini-4-neon' ||
+      clean === 'gemini-neon' ||
+      clean === 'thinking'
+    ) {
+      return 'neon';
+    }
+    if (
+      clean === 'carbon' ||
+      clean === 'gemini 4 carbon' ||
+      clean === 'gemini-4-carbon' ||
+      clean === 'gemini-carbon' ||
+      clean === 'pro'
+    ) {
+      return 'carbon';
+    }
     return clean;
   }
 
@@ -366,6 +454,7 @@
     const clean = String(raw || '').trim().toLowerCase();
     if (
       !clean ||
+      clean === 'pc_default' ||
       clean === 'tab_default' ||
       clean === 'extension_default' ||
       clean === 'auto' ||
@@ -375,8 +464,15 @@
     }
     if (clean === 'low' || clean === 'minimal') return 'low';
     if (clean === 'medium') return 'medium';
-    if (clean === 'high' || clean === 'xhigh') return 'high';
+    if (clean === 'high') return 'high';
+    if (clean === 'xhigh' || clean === 'x-high' || clean === 'extra high') return 'xhigh';
     return clean;
+  }
+
+  function getCanonicalRequestedModelLabel(modelKey) {
+    if (CANONICAL_MODEL_DISPLAY[modelKey]) return CANONICAL_MODEL_DISPLAY[modelKey];
+    const clean = cleanLabel(modelKey, '');
+    return clean ? clean.charAt(0).toUpperCase() + clean.slice(1) : 'Unknown';
   }
 
   function getModelCandidateLabels(requestedModel, modelLabels) {
@@ -446,6 +542,12 @@
 
   function extractMenuItemInfo(item) {
     const ariaLabel = cleanLabel(item.getAttribute('aria-label') || '', '');
+    const dataTestId = String(
+      item.getAttribute('data-test-id') ||
+        item.closest('[data-test-id*="bard-mode-option"]')?.getAttribute('data-test-id') ||
+        ''
+    ).trim();
+
     const titleSelectors = [
       '.mode-title',
       '.title',
@@ -492,7 +594,8 @@
 
     const fullText = lines.join(' ') || ariaLabel;
 
-    // Detect disabled or locked (e.g., Carbon without Ultra)
+    // Judge locked/disabled status ONLY from disabled, aria-disabled="true", disabled classes,
+    // and the option's primary title / aria-label (NEVER from long subtitle descriptions).
     const hasDisabledAttr =
       Boolean(item.disabled) ||
       item.getAttribute('aria-disabled') === 'true' ||
@@ -500,31 +603,9 @@
       item.classList.contains('disabled') ||
       Boolean(item.closest('[aria-disabled="true"]'));
 
-    let hasLockIcon = false;
-    try {
-      const icons = Array.from(item.querySelectorAll('mat-icon, svg, [data-mat-icon-name]'));
-      hasLockIcon = icons.some((ic) => {
-        const iconName = (
-          ic.getAttribute('data-mat-icon-name') ||
-          ic.getAttribute('aria-label') ||
-          ic.textContent ||
-          ''
-        )
-          .trim()
-          .toLowerCase();
-        return (
-          iconName === 'lock' ||
-          iconName === 'lock_outline' ||
-          iconName.includes('lock') ||
-          iconName === 'workspace_premium'
-        );
-      });
-    } catch {
-      // Ignore
-    }
-
-    const hasLockedText = LOCKED_TEXT_REGEX.test(fullText) || LOCKED_TEXT_REGEX.test(ariaLabel);
-    const isLockedOrDisabled = hasDisabledAttr || hasLockIcon || hasLockedText;
+    const hasLockedTitle =
+      LOCKED_TEXT_REGEX.test(primaryLabel) || LOCKED_TEXT_REGEX.test(ariaLabel);
+    const isLockedOrDisabled = hasDisabledAttr || hasLockedTitle;
 
     const isSelected =
       item.getAttribute('aria-checked') === 'true' ||
@@ -537,6 +618,7 @@
       el: item,
       primaryLabel,
       ariaLabel,
+      dataTestId,
       fullText,
       isLockedOrDisabled,
       isSelected,
@@ -612,7 +694,7 @@
         if (exact) return exact;
       }
 
-      // 2. Word-boundary match on primary visible label ONLY (ignores subtitle/description collisions)
+      // 2. Word-boundary match on primary visible label ONLY
       for (const cand of candidateLabels) {
         const cleanDesired = cleanLabel(cand, '').toLowerCase();
         if (!cleanDesired) continue;
@@ -624,7 +706,22 @@
         if (wordMatch) return wordMatch;
       }
 
-      // 3. Exact or word-boundary match on aria-label (if primary title was icon-only)
+      // 3. Leading text prefix match (e.g. "Hydrogen Fast everyday help" when title wasn't split into separate element)
+      for (const cand of candidateLabels) {
+        const cleanDesired = cleanLabel(cand, '').toLowerCase();
+        if (!cleanDesired) continue;
+        const prefixRegex = new RegExp(
+          `^(?:gemini(?:\\s+\\d+)?\\s+)?${escapeRegex(cleanDesired)}(?:\\b|\\s|$)`,
+          'i'
+        );
+        const prefixMatch = list.find((info) => {
+          const f = info.fullText.toLowerCase();
+          return Boolean(f) && isSafe(f.slice(0, 32)) && prefixRegex.test(f);
+        });
+        if (prefixMatch) return prefixMatch;
+      }
+
+      // 4. Exact or word-boundary match on aria-label
       for (const cand of candidateLabels) {
         const cleanDesired = cleanLabel(cand, '').toLowerCase();
         if (!cleanDesired) continue;
@@ -634,6 +731,19 @@
           return Boolean(a) && isSafe(a) && (a === cleanDesired || wordRegex.test(a));
         });
         if (ariaMatch) return ariaMatch;
+      }
+
+      // 5. Match on data-test-id (e.g. bard-mode-option-hydrogen, bard-mode-option-pro)
+      for (const cand of candidateLabels) {
+        const token = cleanLabel(cand, '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+        const lastWord = token.split(/\s+/).pop() || '';
+        if (!lastWord || lastWord.length < 3) continue;
+        const testIdRegex = new RegExp(`(?:^|[-_])${escapeRegex(lastWord)}(?:$|[-_])`, 'i');
+        const testIdMatch = list.find((info) => {
+          const tid = info.dataTestId.toLowerCase();
+          return Boolean(tid) && isSafe(tid) && testIdRegex.test(tid);
+        });
+        if (testIdMatch) return testIdMatch;
       }
 
       return null;
@@ -795,13 +905,35 @@
     };
   }
 
-  function logModelSelectionWarning(reason, details) {
-    const menuOpts =
-      Array.isArray(details.visibleMenuOptions) && details.visibleMenuOptions.length > 0
-        ? details.visibleMenuOptions.join(' | ')
-        : '(none)';
+  function describeTriggerElement(btn) {
+    if (!btn) return 'none';
+    const tag = (btn.tagName || 'el').toLowerCase();
+    const tid = btn.getAttribute('data-test-id');
+    const lbl = cleanLabel(
+      extractVisibleTextWithoutIcons(btn) || btn.getAttribute('aria-label') || '',
+      ''
+    );
+    return `${tag}${tid ? `[${tid}]` : ''}(${lbl || '?'})`;
+  }
+
+  function formatSwitchDiag(diagState, reason = '') {
+    const items =
+      Array.isArray(diagState.visibleMenuOptions) && diagState.visibleMenuOptions.length > 0
+        ? diagState.visibleMenuOptions.join(', ')
+        : 'none';
+    const trigger = diagState.triggerDesc || 'none';
+    const prefix = reason ? `${reason} | ` : '';
+    return `${prefix}trigger=${trigger} items=[${items}]`;
+  }
+
+  function logModelSelectionWarning(reason, details, diagState) {
+    const diag = formatSwitchDiag(
+      diagState || { triggerDesc: details.triggerDesc, visibleMenuOptions: details.visibleMenuOptions },
+      reason
+    );
+    if (diagState) diagState.summary = diag;
     console.warn(
-      `[MarginMD Relay] Model/thinking selection fallback (${reason}) — requestedModel="${details.requestedModel || 'tab_default'}", requestedThinking="${details.requestedThinking || 'none'}", activeModel="${details.activeModel || 'unknown'}", activeThinking="${details.activeThinking || 'none'}", visibleMenuOptions=[${menuOpts}]. Continuing prompt submission with active model.`
+      `[MarginMD Relay] Model/thinking switch note (${diag}) — requestedModel="${details.requestedModel || 'pc_default'}", requestedThinking="${details.requestedThinking || 'none'}", activeModel="${details.activeModel || 'unknown'}", activeThinking="${details.activeThinking || 'none'}". Continuing with active model.`
     );
   }
 
@@ -812,7 +944,7 @@
     for (const info of infos) {
       const lbl = info.primaryLabel || info.ariaLabel || info.fullText;
       if (!lbl) continue;
-      const tag = info.isLockedOrDisabled ? `${lbl} [locked/disabled]` : lbl;
+      const tag = info.isLockedOrDisabled ? `${lbl} [locked]` : lbl;
       if (!seen.has(tag)) {
         seen.add(tag);
         out.push(tag);
@@ -821,11 +953,72 @@
     return out;
   }
 
+  function buildHonestModelReport(requestedModel, rawActualModel, rawActualThinking, modelLabels) {
+    const normReq = normalizeRequestedModelKey(requestedModel);
+    const cleanActual = cleanLabel(rawActualModel, '');
+    const verifiedThinking = normalizeThinkingDisplay(rawActualThinking) || null;
+
+    let reportedModel;
+    if (normReq === 'pc_default') {
+      reportedModel = `${cleanActual || 'Unknown'} (PC default)`;
+    } else if (!cleanActual) {
+      reportedModel = `Unknown (requested ${getCanonicalRequestedModelLabel(normReq)})`;
+    } else {
+      const candidates = getModelCandidateLabels(normReq, modelLabels);
+      if (doesLabelMatchAny(cleanActual, candidates)) {
+        reportedModel = cleanActual;
+      } else {
+        reportedModel = `${cleanActual} (fallback from ${getCanonicalRequestedModelLabel(normReq)})`;
+      }
+    }
+
+    return {
+      reportedModel,
+      reportedThinking: verifiedThinking,
+      rawActualModel: cleanActual,
+    };
+  }
+
+  /**
+   * Waits for the composer AND model-picker button to stabilize after chat-partition switching
+   * (3 consecutive identical reads, up to ~1.8s), because opening a new/temporary chat
+   * asynchronously resets Gemini Web back to Auto.
+   */
+  async function waitForComposerAndPickerStable(selectors, timeoutMs = 1800) {
+    const deadline = Date.now() + timeoutMs;
+    let consecutive = 0;
+    let lastKey = '';
+    while (Date.now() < deadline) {
+      const comp = queryFirstVisible(selectors && selectors.composer);
+      const pickerBtn = findModelPickerButton(selectors);
+      const activeLbl = readActiveModelLabel(selectors);
+      if (comp && pickerBtn && activeLbl) {
+        const key = `${activeLbl}|${pickerBtn.getAttribute('data-test-id') || ''}`;
+        if (key === lastKey) {
+          consecutive += 1;
+          if (consecutive >= 3) {
+            return { composer: comp, activeModel: activeLbl };
+          }
+        } else {
+          lastKey = key;
+          consecutive = 1;
+        }
+      } else {
+        consecutive = 0;
+        lastKey = '';
+      }
+      await sleep(120);
+    }
+    return {
+      composer: queryFirstVisible(selectors && selectors.composer),
+      activeModel: readActiveModelLabel(selectors),
+    };
+  }
+
   /**
    * Two-step thinking selection capped at ~1.5s (and bounded by overall deadline):
-   * - Never runs for `gemini_auto` or unspecified/`auto` thinking.
-   * - Supports either a thinking sub-control inside the open overlay menu OR a secondary thinking pill in the composer.
-   * - Never hangs or blocks prompt submission if absent or already selected.
+   * - Never runs when active model is Auto or when no separate thinking control exists.
+   * - Verifies the new thinking label afterward; returns empty string when no separate picker exists.
    */
   async function selectThinkingBounded(
     requestedThinking,
@@ -836,8 +1029,12 @@
     diagState
   ) {
     const normModel = normalizeRequestedModelKey(requestedModel);
-    if (normModel === 'gemini_auto') {
-      return { actualThinking: 'Managed by Gemini', skipped: true };
+    const activeModelNow = readActiveModelLabel(selectors);
+    if (
+      normModel === 'gemini_auto' ||
+      doesLabelMatchAny(activeModelNow, MODEL_ALIAS_MAP.gemini_auto)
+    ) {
+      return { actualThinking: '', skipped: true };
     }
 
     const normThink = normalizeRequestedThinkingKey(requestedThinking);
@@ -849,129 +1046,79 @@
     const candidates = getThinkingCandidateLabels(normThink, thinkingLabels);
     const rejectXhigh = normThink === 'high';
 
-    // Already-selected short-circuit
     if (doesLabelMatchAny(currentBefore, candidates, { rejectXhigh })) {
       return { actualThinking: currentBefore, switched: false };
     }
 
-    const thinkingDeadline = Math.min(deadlineMs, Date.now() + THINKING_STEP_MAX_WAIT_MS);
-
-    while (Date.now() < thinkingDeadline) {
-      // Re-check active thinking pill in case it hydrated after model switch
-      const hydratedThinking = readActiveThinkingLabel(selectors);
-      if (doesLabelMatchAny(hydratedThinking, candidates, { rejectXhigh })) {
-        return { actualThinking: hydratedThinking, switched: false };
-      }
-
-      // Case A: Thinking sub-control inside a currently open overlay/menu panel
-      const openOverlayItems = findOpenOverlayMenuItems(selectors && selectors.thinkingOptionItem, {
-        includeButtons: true,
-      });
-      if (openOverlayItems.length > 0) {
-        const { match, lockedMatch, allInfos } = findMatchingMenuItem(openOverlayItems, candidates, {
-          rejectXhigh,
-        });
-        const optsList = summarizeVisibleMenuOptions(allInfos);
-        if (optsList.length > 0) diagState.visibleMenuOptions = optsList;
-
-        if (match) {
-          if (match.isSelected) {
-            closeOpenOverlays();
-            return { actualThinking: match.primaryLabel || candidates[0], switched: false };
-          }
-          triggerSafeClick(match.el);
-          await sleep(Math.min(150, Math.max(0, thinkingDeadline - Date.now())));
-          closeOpenOverlays();
-          return {
-            actualThinking: readActiveThinkingLabel(selectors) || match.primaryLabel || candidates[0],
-            switched: true,
-          };
-        }
-        if (lockedMatch) {
-          logModelSelectionWarning('thinking option locked/disabled', {
-            requestedModel: normModel,
-            requestedThinking: normThink,
-            activeModel: readActiveModelLabel(selectors),
-            activeThinking: hydratedThinking,
-            visibleMenuOptions: optsList,
-          });
-          closeOpenOverlays();
-          return { actualThinking: hydratedThinking, fallback: true };
-        }
-      }
-
-      // Case B: Secondary thinking pill in the composer
-      const thinkingBtn = findThinkingPickerButton(selectors);
-      if (thinkingBtn) {
-        const btnText = cleanLabel(
-          extractVisibleTextWithoutIcons(thinkingBtn) || thinkingBtn.getAttribute('aria-label') || '',
-          ''
-        );
-        if (doesLabelMatchAny(btnText, candidates, { rejectXhigh })) {
-          return { actualThinking: btnText, switched: false };
-        }
-
-        triggerSafeClick(thinkingBtn);
-        const menuItems = await waitForOpenMenuItems(
-          selectors && selectors.thinkingOptionItem,
-          thinkingDeadline,
-          Math.max(200, thinkingDeadline - Date.now())
-        );
-
-        if (menuItems.length > 0) {
-          const { match, lockedMatch, allInfos } = findMatchingMenuItem(menuItems, candidates, {
-            rejectXhigh,
-          });
-          const optsList = summarizeVisibleMenuOptions(allInfos);
-          if (optsList.length > 0) diagState.visibleMenuOptions = optsList;
-
-          if (match) {
-            if (!match.isSelected) {
-              triggerSafeClick(match.el);
-              await sleep(Math.min(150, Math.max(0, thinkingDeadline - Date.now())));
-            }
-            const verified = readActiveThinkingLabel(selectors) || match.primaryLabel || candidates[0];
-            closeOpenOverlays();
-            return { actualThinking: verified, switched: !match.isSelected };
-          }
-
-          logModelSelectionWarning(
-            lockedMatch ? 'thinking option locked/disabled' : 'thinking option not found in menu',
-            {
-              requestedModel: normModel,
-              requestedThinking: normThink,
-              activeModel: readActiveModelLabel(selectors),
-              activeThinking: hydratedThinking,
-              visibleMenuOptions: optsList,
-            }
-          );
-          closeOpenOverlays();
-          return { actualThinking: hydratedThinking, fallback: true };
-        }
-
-        // Clicked thinking pill but no overlay appeared — maybe it toggled directly
-        const afterClick = readActiveThinkingLabel(selectors);
-        if (doesLabelMatchAny(afterClick, candidates, { rejectXhigh })) {
-          return { actualThinking: afterClick, switched: true };
-        }
-        closeOpenOverlays();
-        break;
-      }
-
-      await sleep(100);
+    // Only switch if a separate thinking control genuinely exists on the page
+    const thinkingBtn = findThinkingPickerButton(selectors);
+    if (!thinkingBtn) {
+      return { actualThinking: currentBefore, skipped: true };
     }
 
-    // Thinking control absent or timed out within ~1.5s — proceed cleanly without hanging
-    const finalThinking = readActiveThinkingLabel(selectors);
-    logModelSelectionWarning('thinking control absent or timed out', {
-      requestedModel: normModel,
-      requestedThinking: normThink,
-      activeModel: readActiveModelLabel(selectors),
-      activeThinking: finalThinking,
-      visibleMenuOptions: diagState.visibleMenuOptions,
-    });
+    const thinkingDeadline = Math.min(deadlineMs, Date.now() + THINKING_STEP_MAX_WAIT_MS);
+    const btnText = normalizeThinkingDisplay(
+      extractVisibleTextWithoutIcons(thinkingBtn) || thinkingBtn.getAttribute('aria-label') || ''
+    );
+    if (doesLabelMatchAny(btnText, candidates, { rejectXhigh })) {
+      return { actualThinking: btnText, switched: false };
+    }
+
+    triggerSafeClick(thinkingBtn);
+    const menuItems = await waitForOpenMenuItems(
+      selectors && selectors.thinkingOptionItem,
+      thinkingDeadline,
+      Math.max(250, thinkingDeadline - Date.now())
+    );
+
+    if (menuItems.length > 0) {
+      const { match, lockedMatch, allInfos } = findMatchingMenuItem(menuItems, candidates, {
+        rejectXhigh,
+      });
+      const optsList = summarizeVisibleMenuOptions(allInfos);
+      if (optsList.length > 0) diagState.visibleMenuOptions = optsList;
+
+      if (match) {
+        if (!match.isSelected) {
+          triggerSafeClick(match.el);
+          await sleep(Math.min(150, Math.max(0, thinkingDeadline - Date.now())));
+        }
+        const verification = await waitForActiveLabelMatch(
+          () => readActiveThinkingLabel(selectors),
+          candidates,
+          { rejectXhigh },
+          thinkingDeadline,
+          700
+        );
+        closeOpenOverlays();
+        return {
+          actualThinking: verification.matched ? verification.label : readActiveThinkingLabel(selectors),
+          switched: verification.matched && !match.isSelected,
+        };
+      }
+
+      logModelSelectionWarning(
+        lockedMatch ? 'thinking option locked/disabled' : 'thinking option not found',
+        {
+          requestedModel: normModel,
+          requestedThinking: normThink,
+          activeModel: readActiveModelLabel(selectors),
+          activeThinking: currentBefore,
+          visibleMenuOptions: optsList,
+        },
+        diagState
+      );
+      closeOpenOverlays();
+      return { actualThinking: readActiveThinkingLabel(selectors), fallback: true };
+    }
+
+    // Clicked thinking pill but no overlay appeared — check if it toggled directly
+    const afterClick = readActiveThinkingLabel(selectors);
     closeOpenOverlays();
-    return { actualThinking: finalThinking, fallback: true };
+    if (doesLabelMatchAny(afterClick, candidates, { rejectXhigh })) {
+      return { actualThinking: afterClick, switched: true };
+    }
+    return { actualThinking: afterClick, fallback: true };
   }
 
   /**
@@ -988,16 +1135,14 @@
   ) {
     const requestedModel = normalizeRequestedModelKey(rawRequestedModel);
     const requestedThinking =
-      requestedModel === 'gemini_auto' ? '' : normalizeRequestedThinkingKey(rawRequestedThinking);
+      requestedModel === 'gemini_auto' || requestedModel === 'pc_default'
+        ? ''
+        : normalizeRequestedThinkingKey(rawRequestedThinking);
 
     const activeModelBefore = readActiveModelLabel(selectors);
-    const activeThinkingBefore =
-      requestedModel === 'gemini_auto' ? 'Managed by Gemini' : readActiveThinkingLabel(selectors);
+    const activeThinkingBefore = readActiveThinkingLabel(selectors);
 
-    const wantsModelSwitch =
-      Boolean(requestedModel) &&
-      requestedModel !== 'tab_default' &&
-      requestedModel !== 'extension_default';
+    const wantsModelSwitch = Boolean(requestedModel) && requestedModel !== 'pc_default';
 
     const modelCandidates = wantsModelSwitch
       ? getModelCandidateLabels(requestedModel, modelLabels)
@@ -1013,7 +1158,7 @@
       !requestedThinking ||
       doesLabelMatchAny(activeThinkingBefore, thinkingCandidates, { rejectXhigh });
 
-    // Already-selected short-circuit: skip opening picker entirely
+    // Already-selected or pc_default short-circuit: skip opening picker entirely
     if (modelAlreadyActive && thinkingAlreadyActive) {
       return {
         actualModel: activeModelBefore,
@@ -1025,26 +1170,29 @@
     let resolvedModel = activeModelBefore;
 
     if (!modelAlreadyActive) {
-      // Wait briefly (bounded by deadline, max 1.2s) for model picker button to hydrate
       const pickerWaitEnd = Math.min(deadlineMs, Date.now() + 1200);
       let pickerBtn = findModelPickerButton(selectors);
       while (!pickerBtn && Date.now() < pickerWaitEnd) {
         await sleep(80);
         pickerBtn = findModelPickerButton(selectors);
       }
+      diagState.triggerDesc = describeTriggerElement(pickerBtn);
 
-      // Re-check active label after hydration
       const hydratedModel = readActiveModelLabel(selectors);
       if (doesLabelMatchAny(hydratedModel, modelCandidates)) {
         resolvedModel = hydratedModel;
       } else if (!pickerBtn) {
-        logModelSelectionWarning('model picker button not found', {
-          requestedModel,
-          requestedThinking,
-          activeModel: hydratedModel,
-          activeThinking: activeThinkingBefore,
-          visibleMenuOptions: diagState.visibleMenuOptions,
-        });
+        logModelSelectionWarning(
+          'model picker button not found',
+          {
+            requestedModel,
+            requestedThinking,
+            activeModel: hydratedModel,
+            activeThinking: activeThinkingBefore,
+            visibleMenuOptions: diagState.visibleMenuOptions,
+          },
+          diagState
+        );
         closeOpenOverlays();
         return {
           actualModel: hydratedModel,
@@ -1061,13 +1209,17 @@
         );
 
         if (items.length === 0) {
-          logModelSelectionWarning('model menu did not open or no options visible', {
-            requestedModel,
-            requestedThinking,
-            activeModel: readActiveModelLabel(selectors),
-            activeThinking: activeThinkingBefore,
-            visibleMenuOptions: [],
-          });
+          logModelSelectionWarning(
+            'model menu did not open',
+            {
+              requestedModel,
+              requestedThinking,
+              activeModel: readActiveModelLabel(selectors),
+              activeThinking: activeThinkingBefore,
+              visibleMenuOptions: [],
+            },
+            diagState
+          );
           closeOpenOverlays();
           return {
             actualModel: readActiveModelLabel(selectors),
@@ -1082,14 +1234,15 @@
 
         if (!match) {
           logModelSelectionWarning(
-            lockedMatch ? 'requested model is locked/disabled' : 'requested model not found in menu',
+            lockedMatch ? 'requested model locked/disabled' : 'requested model not found in menu',
             {
               requestedModel,
               requestedThinking,
               activeModel: readActiveModelLabel(selectors),
               activeThinking: activeThinkingBefore,
               visibleMenuOptions: optsList,
-            }
+            },
+            diagState
           );
           closeOpenOverlays();
           return {
@@ -1104,13 +1257,17 @@
 
         const upgradePrompt = detectUpgradeModal();
         if (upgradePrompt) {
-          logModelSelectionWarning(`upgrade modal appeared (${upgradePrompt.slice(0, 80)})`, {
-            requestedModel,
-            requestedThinking,
-            activeModel: readActiveModelLabel(selectors),
-            activeThinking: activeThinkingBefore,
-            visibleMenuOptions: optsList,
-          });
+          logModelSelectionWarning(
+            `upgrade modal (${upgradePrompt.slice(0, 60)})`,
+            {
+              requestedModel,
+              requestedThinking,
+              activeModel: readActiveModelLabel(selectors),
+              activeThinking: activeThinkingBefore,
+              visibleMenuOptions: optsList,
+            },
+            diagState
+          );
           closeOpenOverlays();
           return {
             actualModel: readActiveModelLabel(selectors),
@@ -1124,31 +1281,32 @@
           modelCandidates,
           {},
           deadlineMs,
-          1000
+          1100
         );
-        resolvedModel = verification.label || match.primaryLabel || hydratedModel;
+        resolvedModel = verification.label || readActiveModelLabel(selectors);
 
         if (!verification.matched) {
-          logModelSelectionWarning('model click did not update active pill within window', {
-            requestedModel,
-            requestedThinking,
-            activeModel: resolvedModel,
-            activeThinking: activeThinkingBefore,
-            visibleMenuOptions: optsList,
-          });
+          logModelSelectionWarning(
+            'model click did not update active pill',
+            {
+              requestedModel,
+              requestedThinking,
+              activeModel: resolvedModel,
+              activeThinking: activeThinkingBefore,
+              visibleMenuOptions: optsList,
+            },
+            diagState
+          );
         }
       }
     }
 
-    // Step 2: Two-step thinking selection (only for manual models with explicit Low/Medium/High)
+    // Step 2: Optional thinking selection (only if separate thinking picker exists and model != Auto)
     if (requestedModel === 'gemini_auto' || !requestedThinking) {
       closeOpenOverlays();
       return {
-        actualModel: resolvedModel,
-        actualThinking:
-          requestedModel === 'gemini_auto'
-            ? 'Managed by Gemini'
-            : readActiveThinkingLabel(selectors),
+        actualModel: readActiveModelLabel(selectors) || resolvedModel,
+        actualThinking: readActiveThinkingLabel(selectors),
         switched: !modelAlreadyActive,
       };
     }
@@ -1173,7 +1331,7 @@
 
   /**
    * Hard-timeout (5s max) wrapper around model + thinking selection.
-   * GUARANTEED to never hang and never block prompt submission.
+   * GUARANTEED to never hang and never abort prompt submission.
    */
   async function selectModelAndThinkingSafe(
     rawRequestedModel,
@@ -1183,34 +1341,35 @@
     thinkingLabels
   ) {
     const deadlineMs = Date.now() + MODEL_SELECTION_HARD_TIMEOUT_MS;
-    const diagState = { visibleMenuOptions: [] };
+    const diagState = { triggerDesc: 'none', visibleMenuOptions: [], summary: '' };
     let timeoutId = null;
 
     const timeoutPromise = new Promise((resolve) => {
       timeoutId = setTimeout(() => {
-        // Capture any currently visible overlay options for diagnostics before dismissing
         if (diagState.visibleMenuOptions.length === 0) {
           const openItems = findOpenOverlayMenuItems(selectors && selectors.modelOptionItem);
           diagState.visibleMenuOptions = summarizeVisibleMenuOptions(
             openItems.map(extractMenuItemInfo)
           );
         }
-        logModelSelectionWarning(`hard timeout (${MODEL_SELECTION_HARD_TIMEOUT_MS}ms) exceeded`, {
-          requestedModel: rawRequestedModel,
-          requestedThinking: rawRequestedThinking,
-          activeModel: readActiveModelLabel(selectors),
-          activeThinking: readActiveThinkingLabel(selectors),
-          visibleMenuOptions: diagState.visibleMenuOptions,
-        });
-        closeOpenOverlays();
+        logModelSelectionWarning(
+          `hard timeout (${MODEL_SELECTION_HARD_TIMEOUT_MS}ms)`,
+          {
+            requestedModel: rawRequestedModel,
+            requestedThinking: rawRequestedThinking,
+            activeModel: readActiveModelLabel(selectors),
+            activeThinking: readActiveThinkingLabel(selectors),
+            visibleMenuOptions: diagState.visibleMenuOptions,
+          },
+          diagState
+        );
+        closeOpenOverlays({ force: true });
         resolve({
           actualModel: readActiveModelLabel(selectors),
-          actualThinking:
-            normalizeRequestedModelKey(rawRequestedModel) === 'gemini_auto'
-              ? 'Managed by Gemini'
-              : readActiveThinkingLabel(selectors),
+          actualThinking: readActiveThinkingLabel(selectors),
           fallback: true,
           timedOut: true,
+          switchDiag: diagState.summary,
         });
       }, MODEL_SELECTION_HARD_TIMEOUT_MS);
     });
@@ -1228,23 +1387,28 @@
         ),
         timeoutPromise,
       ]);
-      return result;
+      return {
+        ...result,
+        switchDiag: result.switchDiag || diagState.summary || '',
+      };
     } catch (err) {
-      logModelSelectionWarning(err instanceof Error ? err.message : 'unexpected error', {
-        requestedModel: rawRequestedModel,
-        requestedThinking: rawRequestedThinking,
-        activeModel: readActiveModelLabel(selectors),
-        activeThinking: readActiveThinkingLabel(selectors),
-        visibleMenuOptions: diagState.visibleMenuOptions,
-      });
-      closeOpenOverlays();
+      logModelSelectionWarning(
+        err instanceof Error ? err.message : 'unexpected error',
+        {
+          requestedModel: rawRequestedModel,
+          requestedThinking: rawRequestedThinking,
+          activeModel: readActiveModelLabel(selectors),
+          activeThinking: readActiveThinkingLabel(selectors),
+          visibleMenuOptions: diagState.visibleMenuOptions,
+        },
+        diagState
+      );
+      closeOpenOverlays({ force: true });
       return {
         actualModel: readActiveModelLabel(selectors),
-        actualThinking:
-          normalizeRequestedModelKey(rawRequestedModel) === 'gemini_auto'
-            ? 'Managed by Gemini'
-            : readActiveThinkingLabel(selectors),
+        actualThinking: readActiveThinkingLabel(selectors),
         fallback: true,
+        switchDiag: diagState.summary,
       };
     } finally {
       if (timeoutId) clearTimeout(timeoutId);
@@ -1264,10 +1428,10 @@
     if (btn) {
       try {
         triggerSafeClick(btn);
-        await sleep(500);
+        await sleep(450);
         return true;
       } catch {
-        // Fallback gracefully to fresh /app chat
+        // Non-fatal: proceed with current chat
       }
     }
     return false;
@@ -1334,14 +1498,63 @@
     return false;
   }
 
+  function isTransientStatusText(text) {
+    const clean = String(text || '')
+      .replace(/[*_`~#>]/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (!clean) return false;
+    if (clean.length > 90) return false;
+    return TRANSIENT_STATUS_REGEX.test(clean);
+  }
+
   function isGenerating(selectors) {
     const stopBtn = queryFirstVisible(selectors && selectors.stopButton);
     if (stopBtn) return true;
-    const streamingEl = document.querySelector(
-      '[data-is-streaming="true"], .response-streaming, mat-progress-bar[mode="indeterminate"], .stop-icon'
+    const streamingIndicators = queryAllVisible(
+      '[data-is-streaming="true"], .response-streaming, mat-progress-bar, mat-spinner, mat-progress-spinner, [role="progressbar"], .stop-icon, .loading-spinner, .thinking-indicator, .avatar-spinner, bard-avatar.thinking'
     );
-    if (streamingEl && isElementVisible(streamingEl)) return true;
+    if (streamingIndicators.length > 0) return true;
     return false;
+  }
+
+  function inspectTurnImages(wrapper) {
+    if (!wrapper) return { hasPendingImages: false, hasLoadedImages: false };
+    let hasPendingImages = false;
+    let hasLoadedImages = false;
+    try {
+      const searchRoot = wrapper.parentElement && wrapper.tagName.toLowerCase() === 'message-content'
+        ? wrapper.parentElement
+        : wrapper;
+      const holders = Array.from(
+        searchRoot.querySelectorAll('generated-image, single-image, .generated-image-container')
+      ).filter((el) => !el.closest('model-thoughts, .thoughts-container'));
+
+      const imgs = Array.from(
+        searchRoot.querySelectorAll('generated-image img, single-image img, .image-container img, img')
+      ).filter(
+        (img) =>
+          !img.closest(
+            'button, message-actions, model-thoughts, .thoughts-container, .response-footer, .avatar, .user-avatar, .model-avatar, bard-avatar, mat-icon, .source-favicon, .citation-favicon, .favicon, [role="tooltip"]'
+          )
+      );
+
+      if (holders.length > 0 && imgs.length === 0) {
+        hasPendingImages = true;
+      }
+      for (const img of imgs) {
+        const src = (img.currentSrc || img.getAttribute('src') || '').trim();
+        if (!src || src.toLowerCase().startsWith('data:image/svg+xml')) continue;
+        if (!img.complete || img.naturalWidth === 0) {
+          hasPendingImages = true;
+        } else if (isMeaningfulContentImage(img)) {
+          hasLoadedImages = true;
+        }
+      }
+    } catch {
+      // Ignore
+    }
+    return { hasPendingImages, hasLoadedImages };
   }
 
   function detectGeminiRuntimeError(responseText = '') {
@@ -1371,40 +1584,115 @@
     return null;
   }
 
-  function injectPromptIntoComposer(composer, promptText) {
+  // ---- Verified 2-Stage Multi-Line Prompt Injection (Trusted Types Safe, Zero innerHTML) ----
+
+  function normalizeForPromptVerify(str) {
+    return String(str || '')
+      .replace(/\r\n/g, '\n')
+      .replace(/\u00a0/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+  }
+
+  function readComposerText(composer) {
+    if (!composer) return '';
+    if (composer.tagName === 'TEXTAREA' || composer.tagName === 'INPUT') {
+      return composer.value || '';
+    }
+    return composer.innerText || composer.textContent || '';
+  }
+
+  function verifyInjectedPrompt(composer, promptText) {
+    const expectedNorm = normalizeForPromptVerify(promptText);
+    const gotNorm = normalizeForPromptVerify(readComposerText(composer));
+    const expectedLen = expectedNorm.length;
+    const gotLen = gotNorm.length;
+
+    if (expectedLen === 0) {
+      return { ok: true, gotLen, expectedLen };
+    }
+    if (gotLen === 0 || gotLen < Math.floor(expectedLen * 0.85)) {
+      return { ok: false, gotLen, expectedLen };
+    }
+    if (expectedLen > 40) {
+      const expNoWs = expectedNorm.replace(/\s+/g, '');
+      const gotNoWs = gotNorm.replace(/\s+/g, '');
+      const tail = expNoWs.slice(-16);
+      if (tail && !gotNoWs.includes(tail)) {
+        return { ok: false, gotLen, expectedLen };
+      }
+    }
+    return { ok: true, gotLen, expectedLen };
+  }
+
+  async function injectAndVerifyPrompt(composer, promptText) {
+    const cleanPrompt = String(promptText || '').replace(/\r\n/g, '\n');
     composer.focus();
 
     if (composer.tagName === 'TEXTAREA' || composer.tagName === 'INPUT') {
       const proto = Object.getPrototypeOf(composer);
       const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
-      if (setter) setter.call(composer, promptText);
-      else composer.value = promptText;
+      if (setter) setter.call(composer, cleanPrompt);
+      else composer.value = cleanPrompt;
       composer.dispatchEvent(new Event('input', { bubbles: true }));
       composer.dispatchEvent(new Event('change', { bubbles: true }));
-      return;
+      await sleep(80);
+      const v = verifyInjectedPrompt(composer, cleanPrompt);
+      return { ...v, stage: 'textarea' };
     }
 
-    composer.innerHTML = '';
-    const lines = String(promptText).split('\n');
-    for (const line of lines) {
-      const p = document.createElement('p');
-      if (line.length === 0) {
-        p.appendChild(document.createElement('br'));
-      } else {
-        p.textContent = line;
-      }
-      composer.appendChild(p);
-    }
-
-    composer.dispatchEvent(
-      new InputEvent('input', {
+    // Stage 1: Synthetic ClipboardEvent('paste') with DataTransfer ('text/plain')
+    try {
+      composer.replaceChildren();
+      composer.focus();
+      const dt = new DataTransfer();
+      dt.setData('text/plain', cleanPrompt);
+      const pasteEvent = new ClipboardEvent('paste', {
         bubbles: true,
         cancelable: true,
-        inputType: 'insertText',
-        data: promptText,
-      })
-    );
-    composer.dispatchEvent(new Event('change', { bubbles: true }));
+        clipboardData: dt,
+      });
+      composer.dispatchEvent(pasteEvent);
+      await sleep(140);
+      const v1 = verifyInjectedPrompt(composer, cleanPrompt);
+      if (v1.ok) {
+        return { ...v1, stage: 'paste' };
+      }
+    } catch {
+      // Fall through to Stage 2
+    }
+
+    // Stage 2 fallback: Build native <p> paragraphs, replaceChildren(...paragraphs), dispatch InputEvent + change
+    try {
+      const lines = cleanPrompt.split('\n');
+      const paragraphs = lines.map((line) => {
+        const p = document.createElement('p');
+        if (line.length === 0) {
+          p.appendChild(document.createElement('br'));
+        } else {
+          p.textContent = line;
+        }
+        return p;
+      });
+      composer.replaceChildren(...paragraphs);
+      composer.focus();
+      composer.dispatchEvent(
+        new InputEvent('input', {
+          bubbles: true,
+          composed: true,
+          cancelable: true,
+          inputType: 'insertFromPaste',
+          data: null,
+        })
+      );
+      composer.dispatchEvent(new Event('change', { bubbles: true }));
+      await sleep(140);
+      const v2 = verifyInjectedPrompt(composer, cleanPrompt);
+      return { ...v2, stage: 'paragraphs' };
+    } catch {
+      const vErr = verifyInjectedPrompt(composer, cleanPrompt);
+      return { ...vErr, stage: 'paragraphs_error' };
+    }
   }
 
   // ---- High-Fidelity DOM-to-Markdown Serializer (Math + GFM + Nested Lists + Code + Images) ----
@@ -1520,18 +1808,12 @@
       return false;
     }
 
-    const rect = imgEl.getBoundingClientRect();
-    const w = Math.max(imgEl.naturalWidth || 0, Math.round(rect.width || 0));
-    const h = Math.max(imgEl.naturalHeight || 0, Math.round(rect.height || 0));
-
-    // Filter out icons, badges, avatars, and 1x1 tracking pixels
-    if (w < 48 || h < 48) {
-      // Allow wide strip charts/banners if max edge >= 120 and min edge >= 36
-      if (!(Math.max(w, h) >= 120 && Math.min(w, h) >= 36)) {
-        return false;
-      }
+    // Require genuine content/generated image dimensions (naturalWidth >= 100 && naturalHeight >= 100)
+    const natW = imgEl.naturalWidth || 0;
+    const natH = imgEl.naturalHeight || 0;
+    if (natW < 100 || natH < 100) {
+      return false;
     }
-    if (Math.max(w, h) < 72) return false;
 
     return true;
   }
@@ -1572,6 +1854,9 @@
         'tts-control',
         'source-footnote',
         'sources-carousel',
+        'search-chip',
+        'search-entry-point',
+        'tool-use',
       ].includes(tag)
     ) {
       return true;
@@ -1587,6 +1872,9 @@
       el.classList.contains('response-footer') ||
       el.classList.contains('table-footer') ||
       el.classList.contains('export-sheets-button') ||
+      el.classList.contains('search-chip') ||
+      el.classList.contains('search-status') ||
+      el.classList.contains('tool-status') ||
       el.classList.contains('katex-html')
     ) {
       return true;
@@ -1875,12 +2163,12 @@
     });
   }
 
-  async function compressBitmapViaCanvas(sourceElOrBitmap, maxEdge = 1024, quality = 0.8) {
+  async function compressBitmapViaCanvas(sourceElOrBitmap, maxWidth = 1400, quality = 0.85) {
     const srcW = sourceElOrBitmap.naturalWidth || sourceElOrBitmap.width || 0;
     const srcH = sourceElOrBitmap.naturalHeight || sourceElOrBitmap.height || 0;
     if (!srcW || !srcH) return null;
 
-    const scale = Math.min(1, maxEdge / Math.max(srcW, srcH));
+    const scale = srcW > maxWidth ? maxWidth / srcW : 1;
     const targetW = Math.max(1, Math.round(srcW * scale));
     const targetH = Math.max(1, Math.round(srcH * scale));
 
@@ -1892,7 +2180,7 @@
 
     ctx2d.drawImage(sourceElOrBitmap, 0, 0, targetW, targetH);
 
-    // Prefer WebP (~0.8), fallback to JPEG (~0.8)
+    // Prefer WebP (~0.85), fallback to JPEG (~0.85)
     const toBlobAsync = (mime, q) =>
       new Promise((resolve) => {
         try {
@@ -1913,6 +2201,47 @@
     const base64 = await blobToBase64(blob);
     if (!base64) return null;
     return { base64, mimeType, width: targetW, height: targetH, byteLength: blob.size };
+  }
+
+  function collectTurnSiblingImages(wrapper, existingImages) {
+    if (!wrapper) return { appendedMarkdown: '', extraImages: [] };
+    const seenEls = new Set(existingImages.map((e) => e.el).filter(Boolean));
+    const seenSrcs = new Set(existingImages.map((e) => e.src).filter(Boolean));
+    const extraImages = [];
+    const tokens = [];
+
+    try {
+      const searchRoot =
+        wrapper.parentElement && wrapper.tagName.toLowerCase() === 'message-content'
+          ? wrapper.parentElement
+          : wrapper;
+      const candidates = Array.from(
+        searchRoot.querySelectorAll('generated-image img, single-image img, .image-container img, img')
+      );
+      for (const imgEl of candidates) {
+        if (seenEls.has(imgEl)) continue;
+        if (!isMeaningfulContentImage(imgEl)) continue;
+        const src = (imgEl.currentSrc || imgEl.getAttribute('src') || '').trim();
+        if (!src || seenSrcs.has(src)) continue;
+        seenEls.add(imgEl);
+        seenSrcs.add(src);
+        const alt =
+          (imgEl.getAttribute('alt') || 'Gemini image')
+            .replace(/[\r\n[\]]+/g, ' ')
+            .trim()
+            .slice(0, 140) || 'Gemini image';
+        const idx = existingImages.length + extraImages.length;
+        extraImages.push({ index: idx, src, alt, el: imgEl });
+        tokens.push(`![${alt}](__MARGINMD_IMG_${idx}__)`);
+      }
+    } catch {
+      // Ignore
+    }
+
+    return {
+      appendedMarkdown: tokens.join('\n\n'),
+      extraImages,
+    };
   }
 
   async function captureInlineImages(imageEntries) {
@@ -1942,7 +2271,7 @@
             const rawBlob = await res.blob();
             const bitmap = await createImageBitmap(rawBlob);
             try {
-              const compressed = await compressBitmapViaCanvas(bitmap, 1024, 0.8);
+              const compressed = await compressBitmapViaCanvas(bitmap, 1400, 0.85);
               if (compressed) {
                 item.base64 = compressed.base64;
                 item.mimeType = compressed.mimeType;
@@ -1961,7 +2290,7 @@
       // If still not captured and DOM <img> is already loaded, attempt CORS-clean canvas draw
       if (!item.base64 && entry.el && entry.el.complete && entry.el.naturalWidth > 0) {
         try {
-          const compressed = await compressBitmapViaCanvas(entry.el, 1024, 0.8);
+          const compressed = await compressBitmapViaCanvas(entry.el, 1400, 0.85);
           if (compressed) {
             item.base64 = compressed.base64;
             item.mimeType = compressed.mimeType;
@@ -1998,46 +2327,66 @@
     thinkingLabels,
   }) {
     if (jobId && submittedJobIds.has(jobId)) {
-      const activeModel = readActiveModelLabel(selectors);
-      const activeThinking = readActiveThinkingLabel(selectors);
+      const report = buildHonestModelReport(
+        requestedModel,
+        readActiveModelLabel(selectors),
+        readActiveThinkingLabel(selectors),
+        modelLabels
+      );
       return {
         ok: true,
         duplicateSkipped: true,
-        resolvedModel: activeModel,
-        actualModel: activeModel,
-        resolvedThinking: activeThinking,
-        actualThinking: activeThinking,
+        reportedModel: report.reportedModel,
+        reportedThinking: report.reportedThinking,
+        rawActualModel: report.rawActualModel,
+        actualModel: report.reportedModel,
+        actualThinking: report.reportedThinking,
       };
     }
 
+    // 1. Strict order of operations: ALWAYS switch chat partition (Temporary Chat) FIRST
     if (useTemporaryChat) {
       await ensureTemporaryChat(selectors);
     }
 
-    const composer = await waitForVisibleElement(selectors && selectors.composer, 5000);
-    if (!composer) {
+    // 2. Wait for composer to be visible
+    const initialComposer = await waitForVisibleElement(selectors && selectors.composer, 5000);
+    if (!initialComposer) {
+      const report = buildHonestModelReport(
+        requestedModel,
+        readActiveModelLabel(selectors),
+        readActiveThinkingLabel(selectors),
+        modelLabels
+      );
       return {
         ok: false,
-        errorCode: 'DOM_SWITCH_FAILED',
+        errorCode: 'COMPOSER_NOT_FOUND',
         errorDetail:
-          'Gemini prompt composer not found in the bound Relay tab. Open a Gemini chat or update CSS selectors in Advanced.',
+          'Gemini prompt composer not found in the bound Relay tab. Open a Gemini chat or check selectors in Advanced.',
         error:
-          'Gemini prompt composer not found in the bound Relay tab. Open a Gemini chat or update CSS selectors in Advanced.',
-        actualModel: readActiveModelLabel(selectors),
-        actualThinking: readActiveThinkingLabel(selectors),
+          'Gemini prompt composer not found in the bound Relay tab. Open a Gemini chat or check selectors in Advanced.',
+        reportedModel: report.reportedModel,
+        reportedThinking: report.reportedThinking,
+        actualModel: report.reportedModel,
+        actualThinking: report.reportedThinking,
       };
     }
 
-    // 1. Select model & thinking under a strict 5s hard timeout — NEVER blocks prompt submission
-    const selectionRes = await selectModelAndThinkingSafe(
+    // 3. Wait until the new chat's composer AND model-picker button stabilize (3 consecutive reads, up to ~1.8s)
+    //    because opening a new/temporary chat asynchronously resets Gemini back to Auto.
+    await waitForComposerAndPickerStable(selectors, 1800);
+
+    // 4. Select model & optional thinking (non-fatal, bounded by 5s hard timeout)
+    let selectionRes = await selectModelAndThinkingSafe(
       requestedModel,
       requestedThinking,
       selectors,
       modelLabels,
       thinkingLabels
     );
+    let switchDiag = selectionRes.switchDiag || '';
 
-    // Strictly snapshot & tag all pre-existing model response nodes before sending
+    // 5. Strictly snapshot & tag all pre-existing model response nodes before sending
     const existingWrappers = getResponseWrappers(selectors);
     for (const el of existingWrappers) {
       el.setAttribute('data-mmd-seen', '1');
@@ -2049,12 +2398,54 @@
         : null;
     const prevLastText = prevLastBody ? extractResponseMarkdown(prevLastBody).markdown : '';
 
+    // 6. Verified 2-stage multi-line prompt injection (zero innerHTML, zero execCommand)
+    const activeComposer = queryFirstVisible(selectors && selectors.composer) || initialComposer;
+    const injectRes = await injectAndVerifyPrompt(activeComposer, prompt);
+    if (!injectRes.ok) {
+      const report = buildHonestModelReport(
+        requestedModel,
+        readActiveModelLabel(selectors),
+        readActiveThinkingLabel(selectors),
+        modelLabels
+      );
+      return {
+        ok: false,
+        errorCode: 'INJECT_TRUNCATED',
+        errorDetail: `Prompt verification failed after injection (${injectRes.gotLen}/${injectRes.expectedLen} chars, stage=${injectRes.stage}); aborted before send.`,
+        error: `Prompt verification failed after injection (${injectRes.gotLen}/${injectRes.expectedLen} chars, stage=${injectRes.stage}); aborted before send.`,
+        reportedModel: report.reportedModel,
+        reportedThinking: report.reportedThinking,
+        actualModel: report.reportedModel,
+        actualThinking: report.reportedThinking,
+      };
+    }
+
+    // 7. Pre-send re-read: if a late Angular re-render flipped the model back (e.g. to Auto), retry switch once
+    const normReq = normalizeRequestedModelKey(requestedModel);
+    if (normReq !== 'pc_default') {
+      const modelCandidates = getModelCandidateLabels(normReq, modelLabels);
+      const labelBeforeSend = readActiveModelLabel(selectors);
+      if (labelBeforeSend && !doesLabelMatchAny(labelBeforeSend, modelCandidates)) {
+        const retryRes = await selectModelAndThinkingSafe(
+          requestedModel,
+          requestedThinking,
+          selectors,
+          modelLabels,
+          thinkingLabels
+        );
+        selectionRes = retryRes;
+        if (retryRes.switchDiag) switchDiag = retryRes.switchDiag;
+      }
+    }
+
+    // 8. Re-read actual active model & thinking right before clicking Send for 100% honest reporting
+    const preSendModel = readActiveModelLabel(selectors);
+    const preSendThinking = readActiveThinkingLabel(selectors);
+    const report = buildHonestModelReport(requestedModel, preSendModel, preSendThinking, modelLabels);
+
     if (jobId) submittedJobIds.add(jobId);
 
-    const activeComposer = queryFirstVisible(selectors && selectors.composer) || composer;
-    injectPromptIntoComposer(activeComposer, prompt);
-    await sleep(300);
-
+    // 9. Click Send button (with Enter key fallback)
     let sent = false;
     for (let attempt = 0; attempt < 10; attempt++) {
       const sendBtn = queryFirstVisible(selectors && selectors.sendButton);
@@ -2063,33 +2454,60 @@
         sent = true;
         break;
       }
-      await sleep(150);
+      await sleep(140);
     }
 
     if (!sent) {
-      activeComposer.dispatchEvent(
-        new KeyboardEvent('keydown', {
-          key: 'Enter',
-          code: 'Enter',
-          keyCode: 13,
-          which: 13,
-          bubbles: true,
-        })
-      );
+      try {
+        activeComposer.focus();
+        activeComposer.dispatchEvent(
+          new KeyboardEvent('keydown', {
+            key: 'Enter',
+            code: 'Enter',
+            keyCode: 13,
+            which: 13,
+            bubbles: true,
+            cancelable: true,
+          })
+        );
+        activeComposer.dispatchEvent(
+          new KeyboardEvent('keyup', {
+            key: 'Enter',
+            code: 'Enter',
+            keyCode: 13,
+            which: 13,
+            bubbles: true,
+          })
+        );
+        sent = true;
+      } catch {
+        sent = false;
+      }
     }
 
-    const finalActualModel = selectionRes.actualModel || readActiveModelLabel(selectors);
-    const finalActualThinking =
-      selectionRes.actualThinking !== undefined
-        ? selectionRes.actualThinking
-        : readActiveThinkingLabel(selectors);
+    if (!sent) {
+      return {
+        ok: false,
+        errorCode: 'SEND_FAILED',
+        errorDetail: 'Could not click Send or submit via Enter in Gemini Web composer.',
+        error: 'Could not click Send or submit via Enter in Gemini Web composer.',
+        reportedModel: report.reportedModel,
+        reportedThinking: report.reportedThinking,
+        actualModel: report.reportedModel,
+        actualThinking: report.reportedThinking,
+      };
+    }
 
     return {
       ok: true,
-      resolvedModel: finalActualModel,
-      actualModel: finalActualModel,
-      resolvedThinking: finalActualThinking,
-      actualThinking: finalActualThinking,
+      reportedModel: report.reportedModel,
+      reportedThinking: report.reportedThinking,
+      rawActualModel: report.rawActualModel,
+      resolvedModel: report.reportedModel,
+      actualModel: report.reportedModel,
+      resolvedThinking: report.reportedThinking,
+      actualThinking: report.reportedThinking,
+      switchDiag,
       initialCount,
       prevLastTextHash: quickHash(prevLastText),
       submittedAt: Date.now(),
@@ -2129,6 +2547,9 @@
         textLength: 0,
         snapshotHash: '0:0',
         isGenerating: generating,
+        isTransientStatus: false,
+        hasPendingImages: false,
+        hasImages: false,
         hasActionButtons: false,
         resolvedModel: activeModel,
         actualModel: activeModel,
@@ -2139,30 +2560,49 @@
     }
 
     const bodyEl = resolveAnswerBodyElement(targetWrapper, selectors);
-    const { markdown: md, images: rawImages } = extractResponseMarkdown(bodyEl, {
-      collectImages: Boolean(includeMarkdown && includeImages),
+    const shouldCollect = Boolean(includeMarkdown && includeImages);
+    const { markdown: bodyMd, images: inlineImages } = extractResponseMarkdown(bodyEl, {
+      collectImages: shouldCollect,
     });
-    const textLength = md.length;
+    const imgState = inspectTurnImages(targetWrapper);
+
+    let fullMd = bodyMd;
+    let allImages = inlineImages;
+    if (shouldCollect) {
+      const sibling = collectTurnSiblingImages(targetWrapper, inlineImages);
+      if (sibling.extraImages.length > 0) {
+        allImages = [...inlineImages, ...sibling.extraImages];
+        fullMd = fullMd ? `${fullMd}\n\n${sibling.appendedMarkdown}` : sibling.appendedMarkdown;
+      }
+    }
+
+    const isTransient = !imgState.hasLoadedImages && isTransientStatusText(bodyMd);
+    const textLength = fullMd.length;
     const hasActions = hasPostResponseActions(targetWrapper);
-    const runtimeErr = !generating ? detectGeminiRuntimeError(md) : null;
+    const runtimeErr = !generating ? detectGeminiRuntimeError(fullMd) : null;
 
     let capturedImages;
-    if (includeMarkdown && includeImages && rawImages.length > 0) {
-      capturedImages = await captureInlineImages(rawImages);
+    if (shouldCollect && allImages.length > 0) {
+      capturedImages = await captureInlineImages(allImages);
     }
+
+    const snapshotBasis = `${fullMd}|imgs:${imgState.hasLoadedImages ? 1 : 0}|pend:${imgState.hasPendingImages ? 1 : 0}`;
 
     return {
       ok: true,
       hasNewResponse: true,
       textLength,
-      snapshotHash: quickHash(md),
+      snapshotHash: quickHash(snapshotBasis),
       isGenerating: generating,
+      isTransientStatus: isTransient,
+      hasPendingImages: imgState.hasPendingImages,
+      hasImages: imgState.hasLoadedImages || imgState.hasPendingImages,
       hasActionButtons: hasActions,
       resolvedModel: activeModel,
       actualModel: activeModel,
       resolvedThinking: activeThinking,
       actualThinking: activeThinking,
-      markdown: includeMarkdown ? md : undefined,
+      markdown: includeMarkdown ? fullMd : undefined,
       images: capturedImages,
       ...(runtimeErr || {}),
     };
@@ -2178,19 +2618,30 @@
     }
     const lastWrapper = wrappers[wrappers.length - 1];
     const bodyEl = resolveAnswerBodyElement(lastWrapper, selectors);
-    const { markdown, images } = extractResponseMarkdown(bodyEl, { collectImages: true });
+    const { markdown: bodyMd, images: inlineImages } = extractResponseMarkdown(bodyEl, {
+      collectImages: true,
+    });
+    const sibling = collectTurnSiblingImages(lastWrapper, inlineImages);
+    const allImages = [...inlineImages, ...sibling.extraImages];
+    const markdown =
+      sibling.appendedMarkdown
+        ? bodyMd
+          ? `${bodyMd}\n\n${sibling.appendedMarkdown}`
+          : sibling.appendedMarkdown
+        : bodyMd;
+
     if (!markdown) {
       return {
         ok: false,
         error: 'Found response element, but extracted Markdown was empty.',
       };
     }
-    const activeModel = readActiveModelLabel(selectors);
+    const activeModel = readActiveModelLabel(selectors) || 'Unknown';
     const activeThinking = readActiveThinkingLabel(selectors);
     return {
       ok: true,
       markdown,
-      imageCount: images.length,
+      imageCount: allImages.length,
       charCount: markdown.length,
       responseCount: wrappers.length,
       hasActionButtons: hasPostResponseActions(lastWrapper),
@@ -2228,7 +2679,7 @@
         .catch((err) =>
           sendResponse({
             ok: false,
-            errorCode: 'DOM_SWITCH_FAILED',
+            errorCode: 'SEND_FAILED',
             errorDetail: err instanceof Error ? err.message : 'Prompt submission error',
             error: err instanceof Error ? err.message : 'Prompt submission error',
           })

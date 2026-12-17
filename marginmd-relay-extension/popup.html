@@ -42,10 +42,10 @@
 
         <div class="btn-row">
           <button id="open-bind-btn" type="button" class="btn-primary">
-            Open / Bind Relay Tab
+            Open Relay Tab
           </button>
           <button id="bind-current-btn" type="button" class="btn-secondary">
-            Bind Current Tab
+            Use Current Tab
           </button>
         </div>
 
@@ -95,7 +95,7 @@
           <div class="field" style="flex: 1">
             <label for="default-model-select">Default Model</label>
             <select id="default-model-select">
-              <option value="tab_default">Tab Default</option>
+              <option value="pc_default">PC Tab Default</option>
               <option value="gemini_auto">Auto</option>
               <option value="hydrogen">Hydrogen</option>
               <option value="neon">Neon</option>
@@ -105,10 +105,11 @@
           <div class="field" style="flex: 1">
             <label for="default-thinking-select">Default Thinking</label>
             <select id="default-thinking-select">
-              <option value="tab_default">Tab Default</option>
+              <option value="pc_default">PC Tab Default</option>
               <option value="low">Low</option>
               <option value="medium">Medium</option>
               <option value="high">High</option>
+              <option value="xhigh">XHigh</option>
             </select>
           </div>
         </div>
@@ -131,6 +132,22 @@
 
       <!-- Supabase Pairing -->
       <section class="card form-card">
+        <div class="label-strong">MarginMD Config Pairing</div>
+        <div class="field">
+          <label for="paste-config-input">Quick Paste (from MarginMD → Copy Config)</label>
+          <textarea
+            id="paste-config-input"
+            rows="2"
+            placeholder='Paste JSON from MarginMD "Copy Config" here…'
+            spellcheck="false"
+          ></textarea>
+        </div>
+        <div class="btn-row" style="margin-top: 0">
+          <button id="paste-config-btn" type="button" class="btn-primary">
+            Paste Config &amp; Connect
+          </button>
+        </div>
+
         <div class="field">
           <label for="supabase-url">Supabase Project URL</label>
           <input
@@ -150,7 +167,7 @@
           />
         </div>
         <div class="field">
-          <label for="pairing-token">Pairing Token (from MarginMD Settings)</label>
+          <label for="pairing-token">Pairing Key (from MarginMD Settings)</label>
           <input
             id="pairing-token"
             type="password"
@@ -160,7 +177,7 @@
         </div>
 
         <div class="btn-row">
-          <button id="save-btn" type="button" class="btn-primary">Save &amp; Connect</button>
+          <button id="save-btn" type="button" class="btn-secondary">Save &amp; Connect</button>
         </div>
         <div id="feedback" class="feedback" aria-live="polite"></div>
       </section>

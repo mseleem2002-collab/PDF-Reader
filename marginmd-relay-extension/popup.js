@@ -36,6 +36,7 @@ const DEFAULT_THINKING_LABELS = {
   low: 'Low',
   medium: 'Medium',
   high: 'High',
+  xhigh: 'XHigh',
 };
 
 const $ = (id) => document.getElementById(id);
@@ -47,18 +48,19 @@ let currentThreadJobCount = 0;
 function normalizePopupModel(raw) {
   const clean = String(raw || '').trim().toLowerCase();
   if (clean === 'gemini_auto' || clean === 'auto' || clean === 'auto_smart') return 'gemini_auto';
-  if (clean === 'hydrogen' || clean === 'fast') return 'hydrogen';
+  if (clean === 'hydrogen' || clean === 'fast' || clean === 'flash') return 'hydrogen';
   if (clean === 'neon' || clean === 'thinking') return 'neon';
   if (clean === 'carbon' || clean === 'pro') return 'carbon';
-  return 'tab_default';
+  return 'pc_default';
 }
 
 function normalizePopupThinking(raw) {
   const clean = String(raw || '').trim().toLowerCase();
   if (clean === 'low' || clean === 'minimal') return 'low';
   if (clean === 'medium') return 'medium';
-  if (clean === 'high' || clean === 'xhigh') return 'high';
-  return 'tab_default';
+  if (clean === 'high') return 'high';
+  if (clean === 'xhigh' || clean === 'x-high' || clean === 'extra high') return 'xhigh';
+  return 'pc_default';
 }
 
 function setFeedback(text, isError = false) {
@@ -141,8 +143,8 @@ function renderJobLog(list) {
     const errTag = item.errorCode ? ` [${item.errorCode}]` : '';
     statusSpan.textContent =
       item.status === 'completed'
-        ? `✓ ${item.resolvedModel || item.requestedModel || 'Gemini Web'}`
-        : `✕ Failed${errTag} (${item.requestedModel || 'tab_default'})`;
+        ? `✓ ${item.resolvedModel || item.requestedModel || 'Unknown'}`
+        : `✕ Failed${errTag} (${item.requestedModel || 'pc_default'})`;
 
     const timeSpan = document.createElement('span');
     timeSpan.className = 'muted';
@@ -151,6 +153,13 @@ function renderJobLog(list) {
     top.appendChild(statusSpan);
     top.appendChild(timeSpan);
     row.appendChild(top);
+
+    if (item.diag) {
+      const diagDiv = document.createElement('div');
+      diagDiv.className = 'job-diag';
+      diagDiv.textContent = item.diag;
+      row.appendChild(diagDiv);
+    }
 
     if (item.error) {
       const errDiv = document.createElement('div');
@@ -243,6 +252,7 @@ function readFormConfig() {
       low: $('tlabel-low').value.trim() || DEFAULT_THINKING_LABELS.low,
       medium: $('tlabel-medium').value.trim() || DEFAULT_THINKING_LABELS.medium,
       high: $('tlabel-high').value.trim() || DEFAULT_THINKING_LABELS.high,
+      xhigh: DEFAULT_THINKING_LABELS.xhigh,
     },
     selectors: {
       composer: $('sel-composer').value.trim() || DEFAULT_SELECTORS.composer,
@@ -273,6 +283,77 @@ async function saveAndNotify(feedbackMsg) {
     setFeedback((res && res.error) || 'Failed updating background worker', true);
   }
   setTimeout(refreshStatus, 600);
+}
+
+async function applyPastedConfigJson(rawText) {
+  const trimmed = String(rawText || '').trim();
+  if (!trimmed) {
+    setFeedback('Paste the JSON from MarginMD → Copy Config first.', true);
+    return false;
+  }
+
+  let parsed;
+  try {
+    parsed = JSON.parse(trimmed);
+  } catch {
+    setFeedback('Invalid JSON. Click "Copy Config" in MarginMD Settings and paste it here.', true);
+    return false;
+  }
+
+  if (!parsed || typeof parsed !== 'object') {
+    setFeedback('Config JSON must be an object.', true);
+    return false;
+  }
+
+  const supabaseUrl = String(parsed.supabaseUrl || parsed.url || '').trim();
+  const supabaseAnonKey = String(parsed.supabaseAnonKey || parsed.anonKey || '').trim();
+  const pairingToken = String(parsed.pairingToken || parsed.pairingKey || '').trim();
+
+  if (!supabaseUrl || !supabaseAnonKey || !pairingToken) {
+    setFeedback(
+      'Config JSON is missing supabaseUrl, supabaseAnonKey, or pairingToken.',
+      true
+    );
+    return false;
+  }
+
+  $('supabase-url').value = supabaseUrl;
+  $('supabase-anon').value = supabaseAnonKey;
+  $('pairing-token').value = pairingToken;
+  $('enabled-toggle').checked = parsed.enabled !== false;
+
+  if (
+    parsed.partitionMode === 'temporary' ||
+    parsed.partitionMode === 'notebook' ||
+    parsed.partitionMode === 'bound_rotate'
+  ) {
+    $('partition-mode-select').value = parsed.partitionMode;
+    updatePartitionFieldVisibility();
+  }
+  if (typeof parsed.notebookUrl === 'string') {
+    $('notebook-url').value = parsed.notebookUrl.trim();
+  }
+  if (typeof parsed.notebookRotateEvery === 'number') {
+    $('notebook-rotate-every').value = String(
+      Math.max(1, Math.min(100, Math.round(parsed.notebookRotateEvery)))
+    );
+  }
+  if (typeof parsed.boundRotateEvery === 'number') {
+    $('bound-rotate-every').value = String(
+      Math.max(1, Math.min(100, Math.round(parsed.boundRotateEvery)))
+    );
+  }
+  if (typeof parsed.timeoutSeconds === 'number') {
+    $('timeout-seconds').value = String(
+      Math.max(30, Math.min(300, Math.round(parsed.timeoutSeconds)))
+    );
+  }
+
+  const pasteInput = $('paste-config-input');
+  if (pasteInput) pasteInput.value = '';
+
+  await saveAndNotify('Config imported & connecting…');
+  return true;
 }
 
 async function refreshStatus() {
@@ -316,6 +397,40 @@ document.addEventListener('DOMContentLoaded', () => {
         ? 'MarginMD app overrides enabled.'
         : 'Extension popup Model & Thinking locked.'
     );
+  });
+
+  $('paste-config-input').addEventListener('paste', (ev) => {
+    const text = ev.clipboardData?.getData('text') || '';
+    if (text.trim().startsWith('{')) {
+      ev.preventDefault();
+      void applyPastedConfigJson(text);
+    }
+  });
+
+  // Also allow pasting full Copy Config JSON directly into any credential input
+  for (const fieldId of ['supabase-url', 'supabase-anon', 'pairing-token']) {
+    $(fieldId).addEventListener('paste', (ev) => {
+      const text = ev.clipboardData?.getData('text') || '';
+      if (text.trim().startsWith('{')) {
+        ev.preventDefault();
+        void applyPastedConfigJson(text);
+      }
+    });
+  }
+
+  $('paste-config-btn').addEventListener('click', async () => {
+    const manualText = $('paste-config-input').value.trim();
+    if (manualText) {
+      await applyPastedConfigJson(manualText);
+      return;
+    }
+    try {
+      const clipText = await navigator.clipboard.readText();
+      await applyPastedConfigJson(clipText);
+    } catch {
+      setFeedback('Press Ctrl+V in the Quick Paste box above to paste your Config JSON.', true);
+      $('paste-config-input').focus();
+    }
   });
 
   $('save-btn').addEventListener('click', () => {
