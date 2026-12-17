@@ -76,13 +76,13 @@ export const MessageVersionControls: React.FC<MessageVersionControlsProps> = ({
   const costLabel = formatCostUsd(active.estimatedCostUsd, active.costTier);
 
   const choices = useMemo(() => {
-    const list = (agentOptions ?? []).filter((o) => o.category !== 'external');
+    const list = (agentOptions ?? []).filter((o) => o.category === 'api' || o.category === 'relay');
     return list;
   }, [agentOptions]);
 
   const selectedAgent = rerunAgent || choices[0]?.agentId || '';
   const isRelaySel = selectedAgent === 'relay:gemini_web';
-  const [relayModel, setRelayModel] = useState<NativeRelayModel>('gemini_auto' as NativeRelayModel);
+  const [relayModel, setRelayModel] = useState<NativeRelayModel>('hydrogen');
 
   return (
     <div data-version-controls={msg.id} className="mt-2 flex flex-col gap-1.5 text-[10.5px] select-none">

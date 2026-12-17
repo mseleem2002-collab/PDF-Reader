@@ -702,13 +702,21 @@ export const ChatMessageBubble: React.FC<ChatMessageBubbleProps> = React.memo(
       Boolean(addressingInfo?.distinctQuestion) &&
       (addressingInfo?.distinctQuestion.length ?? 0) > 68;
     const rawModelLabel = msg.modelUsed || msg.model || activeModel;
-    const baseModelLabel =
-      msg.providerLabel && !rawModelLabel.startsWith(msg.providerLabel)
+    const isRelayMsg =
+      msg.providerId === 'pc_relay' ||
+      msg.agentId === 'relay:gemini_web' ||
+      msg.costTier === 'relay';
+    const baseModelLabel = isRelayMsg
+      ? `PC Relay · ${rawModelLabel.replace(/^PC Relay\s*·\s*/i, '').trim() || 'Unknown'}`
+      : msg.providerLabel && !rawModelLabel.startsWith(msg.providerLabel)
         ? `${msg.providerLabel} / ${rawModelLabel}`
         : rawModelLabel;
+    const rawThinking = msg.resolvedThinking?.trim() || '';
+    const cleanThinking =
+      rawThinking && !/^managed by gemini$/i.test(rawThinking) ? rawThinking : '';
     const thinkingSuffix =
-      msg.resolvedThinking && !baseModelLabel.toLowerCase().includes(`(${msg.resolvedThinking.toLowerCase()})`)
-        ? ` (${msg.resolvedThinking === 'xhigh' ? 'xHigh' : msg.resolvedThinking.charAt(0).toUpperCase() + msg.resolvedThinking.slice(1)})`
+      cleanThinking && !baseModelLabel.toLowerCase().includes(`(${cleanThinking.toLowerCase()})`)
+        ? ` (${cleanThinking.toLowerCase() === 'xhigh' ? 'xHigh' : cleanThinking.charAt(0).toUpperCase() + cleanThinking.slice(1)})`
         : '';
     const displayProviderModel = msg.sourceLabel
       ? msg.sourceLabel

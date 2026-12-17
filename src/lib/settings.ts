@@ -373,14 +373,19 @@ export function makeExternalAgentId(targetId: string): string {
   return `external:${targetId}`;
 }
 
+export const AUTO_CHAIN_AGENT_ID = 'auto:chain';
 export const PC_RELAY_AGENT_ID = 'relay:gemini_web';
 
 export function parseAgentId(agentId: string):
+  | { category: 'auto_chain'; targetId: 'chain' }
   | { category: 'api'; providerId: string; modelId: string }
   | { category: 'external'; targetId: string }
   | { category: 'relay'; targetId: 'gemini_web' }
   | null {
   if (!agentId || typeof agentId !== 'string') return null;
+  if (agentId === AUTO_CHAIN_AGENT_ID) {
+    return { category: 'auto_chain', targetId: 'chain' };
+  }
   if (agentId === PC_RELAY_AGENT_ID) {
     return { category: 'relay', targetId: 'gemini_web' };
   }
@@ -510,12 +515,85 @@ export function inferModelCapabilities(
 }
 
 /**
- * Builds the flat unified list of enabled agents across Direct APIs, External Bridge, and PC Relay.
+ * Returns true for specialized, image-generation, video, audio, or TTS models that should be
+ * grouped at the bottom of the composer dropdown so they never bury everyday text/reasoning models.
+ */
+export function isSpecializedOrMediaModel(modelId: string): boolean {
+  const lower = (modelId || '').trim().toLowerCase();
+  if (!lower) return false;
+  return /(?:^|[-_/:])(image|imagen|tts|preview-tts|audio|native-audio|video|veo|lyria|speech|whisper|transcribe|robotics|computer-use|live|aqa|embedding|moderation)(?:$|[-_/:0-9])/i.test(
+    lower
+  );
+}
+
+/**
+ * Ranks core Direct API models so newest and most useful everyday text/reasoning models appear first.
+ */
+function rankCoreDirectModel(kind: ProviderKind, modelId: string, originalIdx: number): number {
+  const lower = (modelId || '').trim().toLowerCase();
+  if (kind === 'gemini') {
+    if (lower === 'gemini-4-hydrogen') return 0;
+    if (lower === 'gemini-4-neon') return 1;
+    if (lower === 'gemini-4-carbon') return 2;
+    if (/^gemini-4(?:\.|-|$)/.test(lower)) return 3;
+    if (/^gemini-3\.8/.test(lower)) return 10;
+    if (/^gemini-3\.6/.test(lower)) return 11;
+    if (/^gemini-3\.5-flash(?!-lite)/.test(lower)) return 12;
+    if (/^gemini-3\.5-flash-lite/.test(lower)) return 13;
+    if (/^gemini-3\.5/.test(lower)) return 14;
+    if (/^gemini-3\.1-flash-lite/.test(lower)) return 15;
+    if (/^gemini-3(?:\.|-|$)/.test(lower)) return 16;
+    if (lower === 'gemini-2.5-pro') return 20;
+    if (lower === 'gemini-2.5-flash') return 21;
+    if (lower === 'gemini-2.5-flash-lite') return 22;
+    if (/^gemini-2\.5/.test(lower)) return 23;
+    if (/^gemini-2\.0/.test(lower)) return 30;
+    if (/^gemini-1\./.test(lower)) return 40;
+    return 35 + originalIdx * 0.001;
+  }
+  return 100 + originalIdx * 0.001;
+}
+
+/**
+ * Builds the flat unified list of enabled agents in composer priority order:
+ * 1. Auto Chain (top-level automatic Fallback Agent Chain)
+ * 2. PC Relay · Gemini Web (pinned at #2 whenever PC Relay is enabled)
+ * 3. Core Direct API text/reasoning models (newest/most useful first)
+ * 4. Specialized / Media / TTS Direct API models (grouped at the bottom)
+ * 5. External Bridge targets (when visibility === 'always')
  */
 export function buildUnifiedAgentOptions(settings: AppSettings): UnifiedAgentOption[] {
   const options: UnifiedAgentOption[] = [];
+  const specializedApiOptions: UnifiedAgentOption[] = [];
   const prefs = settings.preferences;
 
+  // 1. Top-level Auto Chain pinned at #1
+  options.push({
+    agentId: AUTO_CHAIN_AGENT_ID,
+    category: 'auto_chain',
+    providerId: 'auto_chain',
+    providerLabel: 'Automatic',
+    modelId: 'auto_chain',
+    displayName: 'Auto Chain',
+    supportsVision: true,
+    supportsWebSearch: true,
+  });
+
+  // 2. PC Relay · Gemini Web pinned right at #2 whenever enabled
+  if (prefs.pcRelay.enabled) {
+    options.push({
+      agentId: PC_RELAY_AGENT_ID,
+      category: 'relay',
+      providerId: 'pc_relay',
+      providerLabel: 'PC Remote Relay',
+      modelId: prefs.pcRelay.defaultModelChoice,
+      displayName: 'PC Relay · Gemini Web',
+      supportsVision: false,
+      supportsWebSearch: true,
+    });
+  }
+
+  // 3. Core Direct API text/reasoning models (newest/most useful first) + 4. Specialized/Media/TTS collected for bottom
   for (const prov of prefs.providers) {
     if (!prov.enabled) continue;
     const seen = new Set<string>();
@@ -553,38 +631,52 @@ export function buildUnifiedAgentOptions(settings: AppSettings): UnifiedAgentOpt
       }
     }
 
+    const coreForProvider: Array<{ opt: UnifiedAgentOption; rank: number; idx: number }> = [];
+    let idxCounter = 0;
+
     for (const m of allModels) {
       const cleanId = m.id.trim().replace(/^models\//, '');
       if (!cleanId || seen.has(cleanId)) continue;
       seen.add(cleanId);
       const inferred = inferModelCapabilities(prov.kind, cleanId);
-      options.push({
+      const isMedia = isSpecializedOrMediaModel(cleanId);
+      const opt: UnifiedAgentOption = {
         agentId: makeApiAgentId(prov.id, cleanId),
         category: 'api',
         providerId: prov.id,
         providerKind: prov.kind,
-        providerLabel: prov.label || PROVIDER_CATALOG[prov.kind].defaultLabel,
+        providerLabel: isMedia
+          ? 'Specialized / Media & TTS'
+          : prov.label || PROVIDER_CATALOG[prov.kind].defaultLabel,
         modelId: cleanId,
         displayName: m.displayName || cleanId,
         supportsVision: m.supportsVision ?? inferred.supportsVision,
         supportsWebSearch: m.supportsWebSearch ?? inferred.supportsWebSearch,
-      });
+      };
+      if (isMedia) {
+        specializedApiOptions.push(opt);
+      } else {
+        coreForProvider.push({
+          opt,
+          rank: rankCoreDirectModel(prov.kind, cleanId, idxCounter),
+          idx: idxCounter,
+        });
+      }
+      idxCounter += 1;
+    }
+
+    coreForProvider.sort((a, b) => (a.rank !== b.rank ? a.rank - b.rank : a.idx - b.idx));
+    for (const item of coreForProvider) {
+      options.push(item.opt);
     }
   }
 
-  if (prefs.pcRelay.enabled) {
-    options.push({
-      agentId: PC_RELAY_AGENT_ID,
-      category: 'relay',
-      providerId: 'pc_relay',
-      providerLabel: 'PC Remote Relay',
-      modelId: prefs.pcRelay.defaultModelChoice,
-      displayName: 'PC Relay · Gemini Web',
-      supportsVision: false,
-      supportsWebSearch: true,
-    });
+  // 4. Specialized / media / TTS models grouped at the very bottom of Direct API models
+  for (const specOpt of specializedApiOptions) {
+    options.push(specOpt);
   }
 
+  // 5. External Bridge targets (when always visible)
   if (prefs.externalBridge.visibility === 'always') {
     const targets = [...BUILT_IN_EXTERNAL_TARGETS, ...(prefs.externalBridge.customTargets ?? [])];
     for (const t of targets) {
@@ -990,6 +1082,9 @@ export function getActiveModelId(settings: AppSettings): string {
     return override.replace(/^models\//, '');
   }
   const parsed = parseAgentId(settings.preferences.activeAgentId);
+  if (parsed?.category === 'auto_chain') {
+    return 'Auto Chain';
+  }
   if (parsed?.category === 'api') {
     return parsed.modelId;
   }

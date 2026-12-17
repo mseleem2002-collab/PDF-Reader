@@ -482,7 +482,6 @@ export function getDefaultFailoverChainEntries(): FailoverChainEntry[] {
       enabled: true,
       slotKind: 'pc_relay',
       agentId: 'relay:gemini_web',
-      relayModel: 'gemini_auto',
       isFreeTier: true,
     },
     {

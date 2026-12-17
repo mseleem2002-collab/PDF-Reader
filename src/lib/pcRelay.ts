@@ -481,11 +481,15 @@ export async function executePcRelayJob(params: {
     onJobId,
   } = params;
 
-  // Guard: never send `xhigh` to PC Relay (clamp xhigh -> high; null when Gemini Auto manages thinking)
+  // Guard: never send `xhigh` to PC Relay (clamp xhigh -> high; null when Auto or PC/tab default manages thinking)
   const sanitizedRelayThinking =
     requestedThinking === 'xhigh' ? 'high' : (requestedThinking ?? null);
   const effectiveRequestedThinking =
-    requestedModel === 'gemini_auto' ? null : sanitizedRelayThinking;
+    requestedModel === 'gemini_auto' ||
+    requestedModel === 'extension_default' ||
+    requestedModel === 'tab_default'
+      ? null
+      : sanitizedRelayThinking;
 
   if (!relaySettings.enabled) {
     throw new AiPipelineError('PC Remote Relay is turned OFF in Settings.', 'relay_offline');
@@ -654,11 +658,13 @@ export async function executePcRelayJob(params: {
             const resolvedModel =
               updated.actual_model?.trim() ||
               updated.resolved_model?.trim() ||
-              'Gemini Web';
-            const resolvedThinking =
+              'Unknown';
+            const rawThinking =
               updated.actual_thinking?.trim() ||
               updated.resolved_thinking?.trim() ||
-              undefined;
+              '';
+            const resolvedThinking =
+              rawThinking && !/^managed by gemini$/i.test(rawThinking) ? rawThinking : undefined;
             finish(() => resolve({ text: md, resolvedModel, resolvedThinking, jobId }));
             return;
           }

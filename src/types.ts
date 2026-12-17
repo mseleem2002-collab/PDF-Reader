@@ -267,14 +267,15 @@ export interface ProviderConfig {
 }
 
 export interface UnifiedAgentOption {
-  /** Canonical ID: `api:<providerId>:<modelId>` | `external:<targetId>` | `relay:gemini_web` */
+  /** Canonical ID: `auto:chain` | `api:<providerId>:<modelId>` | `external:<targetId>` | `relay:gemini_web` */
   agentId: string;
-  category: 'api' | 'external' | 'relay';
+  category: 'auto_chain' | 'api' | 'external' | 'relay';
   providerId: string;
   providerKind?: ProviderKind;
   providerLabel: string;
   modelId: string;
   displayName: string;
+  subtitle?: string;
   supportsVision: boolean;
   supportsWebSearch: boolean;
 }

@@ -2823,6 +2823,8 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
                   : null
               }
               smartRouter={prefs.smartRouter}
+              fallbackSettings={prefs.fallback}
+              pcRelayEnabled={prefs.pcRelay.enabled}
               activeRelayModel={prefs.activeRelayModel}
               activeRelayThinking={prefs.pcRelay.defaultThinkingChoice}
               relayOverrideMode={prefs.pcRelay.overrideMode}

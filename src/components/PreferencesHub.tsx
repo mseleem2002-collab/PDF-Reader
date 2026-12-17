@@ -1682,6 +1682,7 @@ export const PreferencesHub: React.FC<PreferencesHubProps> = ({
                         activeRelayModel: val,
                         pcRelay: {
                           ...prefs.pcRelay,
+                          overrideMode: 'chat_bar',
                           defaultModelChoice: val,
                           defaultThinkingChoice: nextThinking,
                         },
@@ -1714,7 +1715,11 @@ export const PreferencesHub: React.FC<PreferencesHubProps> = ({
                       onChange={(e) => {
                         const val = normalizeNativeRelayThinking(e.target.value);
                         updatePrefs({
-                          pcRelay: { ...prefs.pcRelay, defaultThinkingChoice: val },
+                          pcRelay: {
+                            ...prefs.pcRelay,
+                            overrideMode: 'chat_bar',
+                            defaultThinkingChoice: val,
+                          },
                         });
                       }}
                       className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-subtle)] px-2.5 py-1.5 text-xs text-[var(--text-primary)]"

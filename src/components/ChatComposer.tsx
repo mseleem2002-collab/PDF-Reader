@@ -30,8 +30,12 @@ import {
   normalizeNativeRelayModel,
   normalizeNativeRelayThinking,
 } from '../lib/smartRouter';
+import { formatCompactModelName } from '../lib/modelCapabilities';
+import { AUTO_CHAIN_AGENT_ID, PC_RELAY_AGENT_ID } from '../lib/settings';
 import { evaluateAgentHealth, subscribeUsageRecords } from '../lib/usageLimits';
 import type {
+  FailoverChainEntry,
+  FallbackSettings,
   LiveRunInfo,
   SmartRouterSettings,
   LimitsSettings,
@@ -67,6 +71,8 @@ interface ChatComposerProps {
   /** Agent/thinking actually recruited for the latest/current turn (router pick or failover hop) */
   liveRun?: LiveRunInfo | null;
   smartRouter?: SmartRouterSettings;
+  fallbackSettings?: FallbackSettings;
+  pcRelayEnabled?: boolean;
   activeRelayModel?: NativeRelayModel;
   activeRelayThinking?: NativeRelayThinking;
   relayOverrideMode?: RelayOverrideMode;
@@ -86,10 +92,42 @@ interface ChatComposerProps {
   onSubmit: (userText: string, useWebSearch: boolean, options?: SendMessageOptions) => void;
 }
 
+function formatChainEntryShortName(
+  entry: FailoverChainEntry,
+  agentOptions: readonly UnifiedAgentOption[]
+): string {
+  if (entry.slotKind === 'pc_relay' || entry.agentId === PC_RELAY_AGENT_ID) {
+    return 'PC Relay';
+  }
+  if (entry.slotKind === 'secondary_free' && !entry.agentId) {
+    return 'Secondary Free API';
+  }
+  if (entry.slotKind === 'paid_api' && !entry.agentId) {
+    return 'Paid API';
+  }
+  if (entry.agentId) {
+    const matched = agentOptions.find((o) => o.agentId === entry.agentId);
+    if (matched) {
+      const compact = formatCompactModelName(matched.modelId);
+      return entry.isFreeTier && matched.providerKind === 'gemini' ? `${compact} Free` : compact;
+    }
+    const parts = entry.agentId.split(':');
+    if (parts.length >= 3) {
+      const compact = formatCompactModelName(parts.slice(2).join(':'));
+      return entry.isFreeTier ? `${compact} Free` : compact;
+    }
+  }
+  if (entry.modelId) {
+    const compact = formatCompactModelName(entry.modelId);
+    return entry.isFreeTier ? `${compact} Free` : compact;
+  }
+  return entry.label || 'Model';
+}
+
 /**
  * Isolated chat composer + customizable collapsible preset drawer
- * + independent mid-chat Mode picker, Unified Agent/Model picker (with live quota dots & Relay presence),
- * compact side-by-side Model/Thinking controls, Brief toggle, and Web Search toggle.
+ * + independent mid-chat Mode picker, Unified Agent/Model picker (with Auto Chain #1, PC Relay #2,
+ * live quota dots & Relay presence), compact side-by-side Model/Thinking controls, Brief toggle, and Web Search toggle.
  */
 export const ChatComposer = React.memo(
   React.forwardRef<ChatComposerHandle, ChatComposerProps>(
@@ -108,6 +146,8 @@ export const ChatComposer = React.memo(
         activeAgentId,
         liveRun = null,
         smartRouter,
+        fallbackSettings,
+        pcRelayEnabled = false,
         activeRelayModel = 'gemini_auto',
         activeRelayThinking = 'low',
         relayOverrideMode = 'chat_bar',
@@ -141,7 +181,21 @@ export const ChatComposer = React.memo(
       const [nowTick, setNowTick] = useState(() => Date.now());
 
       const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+      const agentMenuScrollRef = useRef<HTMLDivElement | null>(null);
       const capTimerRef = useRef<number | null>(null);
+
+      // Ensure the composer Model dropdown always opens scrolled cleanly to the top (#1 Auto Chain, #2 PC Relay)
+      useEffect(() => {
+        if (!isAgentMenuOpen) return;
+        const resetScroll = () => {
+          if (agentMenuScrollRef.current) {
+            agentMenuScrollRef.current.scrollTop = 0;
+          }
+        };
+        resetScroll();
+        const rafId = window.requestAnimationFrame(resetScroll);
+        return () => window.cancelAnimationFrame(rafId);
+      }, [isAgentMenuOpen]);
 
       useEffect(() => {
         if (!limitsSettings?.showQuotaBadgesInPicker) return;
@@ -202,15 +256,63 @@ export const ChatComposer = React.memo(
         [agentOptions, activeAgentId]
       );
 
-      const groupedAgents = useMemo(() => {
+      const autoChainSummary = useMemo(() => {
+        const entries = (fallbackSettings?.entries ?? []).filter((e) => {
+          if (!e.enabled) return false;
+          const isRelayEntry = e.slotKind === 'pc_relay' || e.agentId === PC_RELAY_AGENT_ID;
+          if (isRelayEntry && !pcRelayEnabled) return false;
+          return true;
+        });
+        if (entries.length === 0) {
+          return {
+            subtitle: 'No enabled steps in Fallback Agent Chain',
+            barText: 'No enabled steps — configure in Settings → Fallback Agent Chain',
+            hasRelayInChain: false,
+            relayFirstOffline: false,
+          };
+        }
+        const names = entries.map((e) => formatChainEntryShortName(e, agentOptions));
+        const firstIsRelay =
+          entries[0].slotKind === 'pc_relay' || entries[0].agentId === PC_RELAY_AGENT_ID;
+        const hasRelayInChain = entries.some(
+          (e) => e.slotKind === 'pc_relay' || e.agentId === PC_RELAY_AGENT_ID
+        );
+        const relayFirstOffline = firstIsRelay && relayPresence === 'offline';
+        const topPreview = names.slice(0, 3).join(' → ');
+        const subtitle =
+          relayFirstOffline && names.length > 1
+            ? `Starts with ${names[1]} (PC Relay offline → skipped)`
+            : `Starts with ${names.slice(0, 2).join(' → ')}`;
+        const barText =
+          relayFirstOffline && names.length > 1
+            ? `${names.slice(1, 3).join(' → ')} (PC Relay offline, skipped)`
+            : topPreview;
+        return { subtitle, barText, hasRelayInChain, relayFirstOffline };
+      }, [fallbackSettings?.entries, pcRelayEnabled, agentOptions, relayPresence]);
+
+      const { autoChainOption, relayOption, groupedRemainingAgents } = useMemo(() => {
+        let autoOpt: UnifiedAgentOption | null = null;
+        let relayOpt: UnifiedAgentOption | null = null;
         const groups = new Map<string, UnifiedAgentOption[]>();
         for (const opt of agentOptions) {
+          if (opt.category === 'auto_chain') {
+            autoOpt = opt;
+            continue;
+          }
+          if (opt.category === 'relay') {
+            relayOpt = opt;
+            continue;
+          }
           const groupKey = opt.providerLabel;
           const list = groups.get(groupKey);
           if (list) list.push(opt);
           else groups.set(groupKey, [opt]);
         }
-        return Array.from(groups.entries());
+        return {
+          autoChainOption: autoOpt,
+          relayOption: relayOpt,
+          groupedRemainingAgents: Array.from(groups.entries()),
+        };
       }, [agentOptions]);
 
       const showCapNotice = () => {
@@ -250,6 +352,8 @@ export const ChatComposer = React.memo(
             ? 'auto'
             : activeThinking;
 
+      const isAutoChainActive = activeAgentObj.category === 'auto_chain';
+
       const dispatchSend = (overridePresets?: PresetId[]) => {
         const trimmed = inputText.trim();
         const presetsToSend = sortPresetsChronologically(
@@ -263,7 +367,7 @@ export const ChatComposer = React.memo(
         const effectiveBrief = overrides.briefMode ?? briefMode;
         const effectiveWebSearch = overrides.useWebSearch ?? useWebSearch;
 
-        // Strict priority: an explicit manual model/thinking choice in the chat bar ALWAYS
+        // Strict priority: Auto Chain or an explicit manual model/thinking choice in the chat bar ALWAYS
         // overrides preset defaults and automatic routing.
         const isManualRelayChoice =
           activeAgentObj.category === 'relay' &&
@@ -276,9 +380,13 @@ export const ChatComposer = React.memo(
             effectiveDirectThinking === 'high' ||
             effectiveDirectThinking === 'xhigh');
 
-        const allowPresetAgentOverride = !isManualRelayChoice && !isManualDirectThinking;
-        const effectiveAgentId =
-          allowPresetAgentOverride && overrides.agentId ? overrides.agentId : activeAgentId;
+        const allowPresetAgentOverride =
+          !isAutoChainActive && !isManualRelayChoice && !isManualDirectThinking;
+        const effectiveAgentId = isAutoChainActive
+          ? AUTO_CHAIN_AGENT_ID
+          : allowPresetAgentOverride && overrides.agentId
+            ? overrides.agentId
+            : activeAgentId;
 
         setInputText('');
         setSelectedPresets([]);
@@ -293,8 +401,12 @@ export const ChatComposer = React.memo(
           briefMode: effectiveBrief,
           agentId: effectiveAgentId,
           thinkingLevel: effectiveDirectThinking,
-          relayModelChoice: normalizedRelayModel,
-          relayThinkingChoice: normalizedRelayThinking,
+          ...(relayOverrideMode === 'chat_bar'
+            ? {
+                relayModelChoice: normalizedRelayModel,
+                relayThinkingChoice: normalizedRelayThinking,
+              }
+            : {}),
           ...(allowPresetAgentOverride && overrides.agentId
             ? { presetAgentOverride: overrides.agentId }
             : {}),
@@ -321,7 +433,13 @@ export const ChatComposer = React.memo(
               : relayPresence === 'busy'
                 ? 'bg-amber-500'
                 : 'bg-neutral-400';
-          return { dotClass: color, label: relayPresence };
+          const statusLabel =
+            relayPresence === 'online'
+              ? 'Online'
+              : relayPresence === 'busy'
+                ? 'Busy'
+                : 'Offline';
+          return { dotClass: color, label: statusLabel };
         }
         if (opt.category !== 'api' || !limitsSettings?.showQuotaBadgesInPicker) return null;
         const h = evaluateAgentHealth(
@@ -342,7 +460,7 @@ export const ChatComposer = React.memo(
 
       // Live-synced display agent + thinking: live recruited run > resolved preview > manual pick
       const previewPlan = useMemo(() => {
-        if (!smartRouter) return null;
+        if (!smartRouter || isAutoChainActive) return null;
         const ov = resolvePresetOverrides(selectedPresets, presets);
         const isRelay = activeAgentObj.category === 'relay';
         return resolveSmartRoutePlan({
@@ -359,6 +477,7 @@ export const ChatComposer = React.memo(
         // eslint-disable-next-line react-hooks/exhaustive-deps
       }, [
         smartRouter,
+        isAutoChainActive,
         selectedPresets,
         presets,
         activeAgentId,
@@ -368,10 +487,15 @@ export const ChatComposer = React.memo(
         normalizedRelayThinking,
         effectiveDirectThinking,
       ]);
-      const displayAgentId =
-        liveRun?.activeRunningAgentId ?? previewPlan?.effectiveAgentId ?? activeAgentId;
+      const displayAgentId = isAutoChainActive
+        ? activeAgentId
+        : (liveRun?.activeRunningAgentId ?? previewPlan?.effectiveAgentId ?? activeAgentId);
       const displayAgentObj =
         agentOptions.find((a) => a.agentId === displayAgentId) ?? activeAgentObj;
+      const liveChainStepObj =
+        isAutoChainActive && liveRun?.activeRunningAgentId && liveRun.activeRunningAgentId !== AUTO_CHAIN_AGENT_ID
+          ? agentOptions.find((a) => a.agentId === liveRun.activeRunningAgentId) ?? null
+          : null;
       const displayDirectThinking: ThinkingSelection = (() => {
         const raw = liveRun?.activeRunningThinking ?? previewPlan?.directThinkingLevel;
         if (
@@ -719,7 +843,7 @@ export const ChatComposer = React.memo(
               )}
             </div>
 
-            {/* Unified Grouped Agent / Model Picker with Quota & Relay Health Dots */}
+            {/* Unified Grouped Agent / Model Picker: #1 Auto Chain, #2 PC Relay, #3 Core Direct APIs, #4 Specialized */}
             <div className="relative min-w-0 flex-1">
               <button
                 type="button"
@@ -730,10 +854,16 @@ export const ChatComposer = React.memo(
                   setIsAgentMenuOpen((v) => !v);
                   setIsModeMenuOpen(false);
                 }}
-                title={`Active Agent: ${displayAgentObj.providerLabel} · ${displayAgentObj.displayName}`}
+                title={
+                  isAutoChainActive
+                    ? `Auto Chain · ${autoChainSummary.subtitle}`
+                    : `Active Agent: ${displayAgentObj.providerLabel} · ${displayAgentObj.displayName}`
+                }
                 className="flex w-full items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-2 py-1 text-left text-[11px] text-[var(--text-primary)] transition-colors hover:border-[var(--accent)]"
               >
-                {activeHealth ? (
+                {isAutoChainActive ? (
+                  <Sparkles className="h-3 w-3 shrink-0 text-[var(--accent)]" />
+                ) : activeHealth ? (
                   <span
                     className={`h-2 w-2 shrink-0 rounded-full ${activeHealth.dotClass}`}
                     title={activeHealth.label}
@@ -742,9 +872,17 @@ export const ChatComposer = React.memo(
                   <Cpu className="h-3 w-3 shrink-0 opacity-75" />
                 )}
                 <span className="min-w-0 flex-1 truncate font-mono-code text-[11px]">
-                  {displayAgentObj.category === 'api'
-                    ? displayAgentObj.modelId
-                    : displayAgentObj.displayName}
+                  {isAutoChainActive
+                    ? liveChainStepObj
+                      ? `Auto Chain · ${
+                          liveChainStepObj.category === 'api'
+                            ? liveChainStepObj.modelId
+                            : liveChainStepObj.displayName
+                        }`
+                      : 'Auto Chain'
+                    : displayAgentObj.category === 'api'
+                      ? displayAgentObj.modelId
+                      : displayAgentObj.displayName}
                 </span>
                 <ChevronDown className="h-3 w-3 shrink-0 opacity-65" />
               </button>
@@ -762,8 +900,93 @@ export const ChatComposer = React.memo(
                     aria-label="Select AI Agent or Model"
                     className="animate-popup-in absolute right-0 bottom-full z-50 mb-1.5 w-72 max-w-[calc(100vw-24px)] rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-1.5 shadow-xl"
                   >
-                    <div className="max-h-64 space-y-2 overflow-y-auto p-0.5">
-                      {groupedAgents.map(([groupLabel, opts]) => (
+                    <div
+                      ref={agentMenuScrollRef}
+                      className="max-h-64 space-y-2 overflow-y-auto p-0.5"
+                    >
+                      {/* #1 Auto Chain & #2 PC Relay pinned cleanly at the top */}
+                      {(autoChainOption || relayOption) && (
+                        <div className="space-y-0.5 border-b border-[var(--border-subtle)]/70 pb-1.5">
+                          {autoChainOption && (() => {
+                            const selected = autoChainOption.agentId === activeAgentId;
+                            return (
+                              <button
+                                key={autoChainOption.agentId}
+                                type="button"
+                                role="menuitemradio"
+                                aria-checked={selected}
+                                data-agent-option={autoChainOption.agentId}
+                                onClick={() => {
+                                  onSelectAgent(autoChainOption.agentId);
+                                  setIsAgentMenuOpen(false);
+                                }}
+                                className={`flex w-full items-start justify-between gap-2 rounded-lg px-2 py-1.5 text-left text-xs transition-colors ${
+                                  selected
+                                    ? 'bg-[var(--accent-soft)] text-[var(--accent)]'
+                                    : 'text-[var(--text-primary)] hover:bg-[var(--bg-subtle)]'
+                                }`}
+                              >
+                                <span className="flex min-w-0 flex-1 items-start gap-1.5">
+                                  <Sparkles className="mt-0.5 h-3 w-3 shrink-0 text-[var(--accent)]" />
+                                  <span className="min-w-0 flex-1">
+                                    <span className="block truncate text-[11.5px] font-semibold">
+                                      Auto Chain
+                                    </span>
+                                    <span className="line-clamp-2 block text-[10px] leading-snug text-[var(--text-muted)]">
+                                      {autoChainSummary.subtitle}
+                                    </span>
+                                  </span>
+                                </span>
+                                {selected && (
+                                  <Check className="mt-0.5 h-3 w-3 shrink-0 text-[var(--accent)]" />
+                                )}
+                              </button>
+                            );
+                          })()}
+
+                          {relayOption && (() => {
+                            const selected = relayOption.agentId === activeAgentId;
+                            const h = getHealthDot(relayOption);
+                            return (
+                              <button
+                                key={relayOption.agentId}
+                                type="button"
+                                role="menuitemradio"
+                                aria-checked={selected}
+                                data-agent-option={relayOption.agentId}
+                                onClick={() => {
+                                  onSelectAgent(relayOption.agentId);
+                                  setIsAgentMenuOpen(false);
+                                }}
+                                className={`flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left text-xs transition-colors ${
+                                  selected
+                                    ? 'bg-[var(--accent-soft)] text-[var(--accent)]'
+                                    : 'text-[var(--text-primary)] hover:bg-[var(--bg-subtle)]'
+                                }`}
+                              >
+                                <span className="flex min-w-0 flex-1 items-center gap-1.5">
+                                  {h && (
+                                    <span
+                                      className={`h-2 w-2 shrink-0 rounded-full ${h.dotClass}`}
+                                      title={h.label}
+                                    />
+                                  )}
+                                  <span className="truncate font-mono-code text-[11px] font-medium">
+                                    {relayOption.displayName}
+                                  </span>
+                                </span>
+                                <span className="flex shrink-0 items-center gap-1 text-[9.5px] text-[var(--text-muted)]">
+                                  {h && <span>{h.label}</span>}
+                                  {selected && <Check className="h-3 w-3 text-[var(--accent)]" />}
+                                </span>
+                              </button>
+                            );
+                          })()}
+                        </div>
+                      )}
+
+                      {/* #3 Core Direct API text/reasoning models + #4 Specialized / Media & TTS at bottom */}
+                      {groupedRemainingAgents.map(([groupLabel, opts]) => (
                         <div key={groupLabel} className="space-y-0.5">
                           <p className="px-2 py-0.5 text-[10px] font-semibold tracking-wide text-[var(--text-muted)] uppercase">
                             {groupLabel}
@@ -820,8 +1043,43 @@ export const ChatComposer = React.memo(
             </div>
           </div>
 
-          {/* Compact Side-by-Side Model & Thinking Controls (Gemini Native PC Relay & Direct APIs) */}
-          {activeAgentObj.category !== 'external' &&
+          {/* Active Chain Indicator (when Auto Chain is selected) OR Side-by-Side Model/Thinking Controls */}
+          {isAutoChainActive ? (
+            <div
+              id="chat-auto-chain-indicator"
+              className="mb-1.5 flex items-center justify-between gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-2.5 py-1 text-[10.5px] text-[var(--text-secondary)]"
+            >
+              <span className="flex min-w-0 items-center gap-1.5 truncate">
+                <Sparkles className="h-3 w-3 shrink-0 text-[var(--accent)]" />
+                <span className="shrink-0 font-semibold text-[var(--text-primary)]">
+                  Fallback Chain:
+                </span>
+                <span className="truncate">{autoChainSummary.barText}</span>
+              </span>
+              {autoChainSummary.hasRelayInChain && (
+                <span className="inline-flex shrink-0 items-center gap-1 text-[10px] text-[var(--text-muted)]">
+                  <span
+                    className={`h-1.5 w-1.5 rounded-full ${
+                      relayPresence === 'online'
+                        ? 'bg-emerald-500'
+                        : relayPresence === 'busy'
+                          ? 'bg-amber-500'
+                          : 'bg-neutral-400'
+                    }`}
+                  />
+                  <span>
+                    Relay{' '}
+                    {relayPresence === 'online'
+                      ? 'Online'
+                      : relayPresence === 'busy'
+                        ? 'Busy'
+                        : 'Offline'}
+                  </span>
+                </span>
+              )}
+            </div>
+          ) : (
+            activeAgentObj.category !== 'external' &&
             (onSelectThinking || onSelectRelayModel || onSelectRelayThinking) && (
               <div className="mb-1.5 space-y-1">
                 <div className="flex flex-wrap items-center gap-1.5">
@@ -916,7 +1174,7 @@ export const ChatComposer = React.memo(
                       Settings → PC Relay override active:{' '}
                       <strong>
                         {relayOverrideMode === 'extension_default'
-                          ? 'Use Extension Default'
+                          ? 'Use PC Default'
                           : 'Tab Default'}
                       </strong>
                     </span>
@@ -932,7 +1190,8 @@ export const ChatComposer = React.memo(
                   </div>
                 )}
               </div>
-            )}
+            )
+          )}
 
           {/* Compact Auto-Growing Input Box */}
           <div className="rounded-xl border border-[var(--border-strong)] bg-[var(--bg-subtle)] transition-colors focus-within:border-[var(--accent)]">

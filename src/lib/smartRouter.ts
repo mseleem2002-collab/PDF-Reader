@@ -98,9 +98,30 @@ export const RELAY_MODEL_LABELS: Record<RelayModelChoice, string> = {
  */
 export function normalizeNativeRelayModel(raw: string | undefined | null): NativeRelayModel {
   const clean = String(raw || '').trim().toLowerCase();
-  if (clean === 'hydrogen' || clean === 'fast') return 'hydrogen';
-  if (clean === 'neon' || clean === 'thinking') return 'neon';
-  if (clean === 'carbon' || clean === 'pro') return 'carbon';
+  if (
+    clean === 'hydrogen' ||
+    clean === 'gemini-4-hydrogen' ||
+    clean === 'gemini-hydrogen' ||
+    clean === 'fast'
+  ) {
+    return 'hydrogen';
+  }
+  if (
+    clean === 'neon' ||
+    clean === 'gemini-4-neon' ||
+    clean === 'gemini-neon' ||
+    clean === 'thinking'
+  ) {
+    return 'neon';
+  }
+  if (
+    clean === 'carbon' ||
+    clean === 'gemini-4-carbon' ||
+    clean === 'gemini-carbon' ||
+    clean === 'pro'
+  ) {
+    return 'carbon';
+  }
   return 'gemini_auto';
 }
 
@@ -247,6 +268,35 @@ export function resolveSmartRoutePlan(params: {
 
   const presetHasThinking =
     presetThinkingOverride && presetThinkingOverride !== 'follow' ? presetThinkingOverride : null;
+
+  // 0. Top-level Auto Chain runs the user's Fallback Agent Chain from step 1
+  if (primaryAgentId === 'auto:chain') {
+    const nativeModel =
+      relayOverrideMode === 'extension_default' || relayOverrideMode === 'tab_default'
+        ? relayOverrideMode
+        : normalizeNativeRelayModel(chatBarRelayModel);
+    const nativeThinking =
+      nativeModel === 'gemini_auto' ||
+      nativeModel === 'extension_default' ||
+      nativeModel === 'tab_default'
+        ? null
+        : normalizeNativeRelayThinking(chatBarRelayThinking ?? chatBarThinking);
+    const explicitDirect: 'auto' | ThinkingLevel =
+      chatBarThinking === 'low' ||
+      chatBarThinking === 'medium' ||
+      chatBarThinking === 'high' ||
+      chatBarThinking === 'xhigh'
+        ? chatBarThinking
+        : presetHasThinking ?? 'auto';
+    return {
+      effectiveAgentId: 'auto:chain',
+      requestedRelayModel: nativeModel,
+      requestedRelayThinking: nativeThinking,
+      directThinkingLevel: explicitDirect,
+      routingMode: 'auto_chain',
+      autoRouted: false,
+    };
+  }
 
   // 1. Explicit Upgrade / Manual Jump / Try Next in Chain bypasses Router completely
   if (skipRouter) {
@@ -403,11 +453,13 @@ export function buildAutoFooterBadge(params: {
   resolvedModel: string;
   resolvedThinking?: string | null;
 }): string {
-  const cleanModel = params.resolvedModel.replace(/^PC Relay\s*·\s*/i, '').trim() || 'Gemini Web';
+  const cleanModel = params.resolvedModel.replace(/^PC Relay\s*·\s*/i, '').trim() || 'Unknown';
   const rawThink = params.resolvedThinking?.trim() || '';
   const thinkLbl =
     rawThink && !/^managed by gemini$/i.test(rawThink) ? formatThinkingLabel(rawThink) : '';
-  const modelWithThink = thinkLbl ? `${cleanModel} (${thinkLbl})` : cleanModel;
+  const alreadyHasThink =
+    Boolean(thinkLbl) && cleanModel.toLowerCase().includes(`(${thinkLbl.toLowerCase()})`);
+  const modelWithThink = thinkLbl && !alreadyHasThink ? `${cleanModel} (${thinkLbl})` : cleanModel;
   if (params.isRelay) {
     return params.autoRouted
       ? `Router → PC Relay · ${modelWithThink}`
@@ -500,25 +552,82 @@ export function materializeMessageActiveVersion(
 }
 
 /**
- * Formats a concise label for a version switcher pill, e.g. `Hydrogen (High)` or `Neon (High) · Relay`.
+ * Formats a concise label for a version switcher pill.
+ * For PC Relay versions, renders the exact reported `actualModel` string
+ * (e.g. `PC Relay · Hydrogen`, `PC Relay · Neon (fallback from Hydrogen)`,
+ * `PC Relay · Neon (PC default)`), appending `(<actualThinking>)` only when non-empty.
  */
 export function formatVersionPillLabel(version: ChatMessageVersion): string {
-  const isRelay = version.providerId === 'pc_relay' || version.costTier === 'relay';
-  const shortModel = formatCompactModelName(
-    version.model,
-    isRelay ? normalizeNativeRelayModel(version.model) : undefined
-  );
+  const isRelay =
+    version.providerId === 'pc_relay' ||
+    version.agentId === 'relay:gemini_web' ||
+    version.costTier === 'relay';
+  const rawThink = version.thinking?.trim() || '';
   const thinkLbl =
-    version.thinking && !/^managed by gemini$/i.test(version.thinking)
-      ? formatThinkingLabel(version.thinking)
-      : '';
-  const base = thinkLbl ? `${shortModel} (${thinkLbl})` : shortModel;
-  return isRelay ? `${base} · Relay` : base;
+    rawThink && !/^managed by gemini$/i.test(rawThink) ? formatThinkingLabel(rawThink) : '';
+  if (isRelay) {
+    const cleanActual = (version.model || '').replace(/^PC Relay\s*·\s*/i, '').trim() || 'Unknown';
+    const alreadyHasThink =
+      Boolean(thinkLbl) && cleanActual.toLowerCase().includes(`(${thinkLbl.toLowerCase()})`);
+    const withThink = thinkLbl && !alreadyHasThink ? `${cleanActual} (${thinkLbl})` : cleanActual;
+    return `PC Relay · ${withThink}`;
+  }
+  const shortModel = formatCompactModelName(version.model);
+  return thinkLbl ? `${shortModel} (${thinkLbl})` : shortModel;
+}
+
+/**
+ * Extracts the primary answering model name from a reported model string by stripping
+ * `PC Relay · ` / `Router → ` prefixes and trailing parenthetical annotations such as
+ * `(fallback from Hydrogen)`, `(requested Hydrogen)`, or `(PC default)`.
+ */
+function extractPrimaryModelForTiering(rawModel: string | undefined | null): string {
+  return String(rawModel || '')
+    .replace(/^Router\s*→\s*/i, '')
+    .replace(/^PC Relay\s*·\s*/i, '')
+    .replace(/\s*\([^)]*\)\s*/g, ' ')
+    .trim()
+    .toLowerCase();
+}
+
+function getModelTierRank(modelLower: string): number {
+  if (!modelLower) return 0;
+  if (/\bcarbon\b/.test(modelLower) || modelLower.includes('gemini-4-carbon')) return 3;
+  if (/\bneon\b/.test(modelLower) || modelLower.includes('gemini-4-neon')) return 2;
+  if (/\bhydrogen\b/.test(modelLower) || modelLower.includes('gemini-4-hydrogen')) return 1;
+  return 0;
+}
+
+function getThinkingRank(thinkingLower: string): number {
+  switch (thinkingLower) {
+    case 'low':
+    case 'minimal':
+      return 1;
+    case 'medium':
+      return 2;
+    case 'high':
+      return 3;
+    case 'xhigh':
+      return 4;
+    default:
+      return 0;
+  }
+}
+
+function getRungTierRank(rung: UpgradeLadderRung): number {
+  if (rung.targetType === 'relay') {
+    return getModelTierRank(rung.relayModel || 'neon');
+  }
+  const rungModelId = rung.agentId.split(':').slice(2).join(':').toLowerCase();
+  return getModelTierRank(rungModelId);
 }
 
 /**
  * Finds the next enabled higher rung in the Quality-First Upgrade Ladder above the current
  * active version of an assistant reply.
+ * Never offers `Hydrogen (Medium)` (or lower) if the actual answering model is already
+ * `Hydrogen` at equal/higher thinking (or PC Relay Hydrogen with unverified thinking) or
+ * a stronger tier (`Neon`, `Carbon`).
  */
 export function findNextUpgradeLadderRung(
   ladder: readonly UpgradeLadderRung[],
@@ -536,64 +645,45 @@ export function findNextUpgradeLadderRung(
     activeVersion.providerId === 'pc_relay' ||
     activeVersion.agentId === 'relay:gemini_web' ||
     activeVersion.costTier === 'relay';
-  const curModelLower = (activeVersion.model || '').toLowerCase();
-  const curThinkLower = (activeVersion.thinking || '').toLowerCase();
-  const curAgentId = activeVersion.agentId || '';
+  const primaryModelLower = extractPrimaryModelForTiering(activeVersion.model);
+  const curTier = getModelTierRank(primaryModelLower);
+  const curThinkLower = (activeVersion.thinking || '').trim().toLowerCase();
+  const explicitThinkRank = getThinkingRank(curThinkLower);
+  // If PC Relay answered with Hydrogen/Neon without a verifiable thinking picker on Gemini Web,
+  // treat its effective thinking rank as at least Medium (2) for Hydrogen / High (3) for Neon so
+  // we never offer a lateral/downgrade `Upgrade → Hydrogen (Medium)` button.
+  const effectiveThinkRank =
+    explicitThinkRank > 0
+      ? explicitThinkRank
+      : curIsRelay && curTier === 1
+        ? 2
+        : curIsRelay && curTier >= 2
+          ? 3
+          : 1;
 
-  const matchesRung = (rung: UpgradeLadderRung): boolean => {
-    const rungThink = rung.thinking.toLowerCase();
-    if (rung.targetType === 'relay') {
-      if (!curIsRelay) return false;
-      const rungRelayModel = (rung.relayModel || 'neon').toLowerCase();
-      const modelMatch =
-        curModelLower.includes(rungRelayModel) ||
-        (rungRelayModel === 'gemini_auto' && curModelLower.includes('auto'));
-      return modelMatch && (!curThinkLower || curThinkLower === rungThink);
-    }
-    if (curIsRelay) return false;
-    const rungModelId = rung.agentId.split(':').slice(2).join(':').toLowerCase();
-    const modelMatch =
-      (curAgentId && curAgentId === rung.agentId) ||
-      (rungModelId && curModelLower === rungModelId) ||
-      (rungModelId && curModelLower.includes(rungModelId));
-    if (!modelMatch) return false;
-    if (!curThinkLower) return rungThink === 'low';
-    return curThinkLower === rungThink;
-  };
-
-  let matchedIdx = -1;
-  for (let i = 0; i < enabledRungs.length; i++) {
-    if (matchesRung(enabledRungs[i])) {
-      matchedIdx = i;
-    }
-  }
-
-  if (matchedIdx !== -1) {
-    return enabledRungs[matchedIdx + 1] ?? null;
-  }
-
-  // If the current reply came from a non-ladder model (e.g., 3.8 Flash / 2.5 Flash / external),
-  // step to rung #2 (e.g. Hydrogen · Medium) if rung #1 is baseline Low, or rung #1 if only 1 rung exists.
-  if (curModelLower.includes('carbon')) {
+  // Carbon is already top tier
+  if (curTier >= 3) {
     return null;
   }
-  if (curModelLower.includes('neon') && curThinkLower === 'high') {
-    const carbonRung = enabledRungs.find(
-      (r) => r.relayModel === 'carbon' || r.agentId.toLowerCase().includes('carbon')
-    );
-    return carbonRung ?? null;
-  }
-  if (curModelLower.includes('hydrogen')) {
-    const order: ThinkingLevel[] = ['low', 'medium', 'high', 'xhigh'];
-    const curRank = order.indexOf((curThinkLower as ThinkingLevel) || 'low');
+
+  // For any known tier (Hydrogen = 1, Neon = 2), pick the first enabled rung that is strictly stronger:
+  // either a strictly higher model tier, OR the same model tier with strictly higher thinking rank.
+  if (curTier >= 1) {
     for (const rung of enabledRungs) {
-      if (rung.targetType === 'relay') return rung;
-      const rungRank = order.indexOf(rung.thinking);
-      if (rungRank > curRank) return rung;
+      const rungTier = getRungTierRank(rung);
+      const rungThinkRank = getThinkingRank(rung.thinking.toLowerCase());
+      if (rungTier > curTier) {
+        return rung;
+      }
+      if (rungTier === curTier && rungThinkRank > effectiveThinkRank) {
+        return rung;
+      }
     }
     return null;
   }
 
+  // If the current reply came from a non-ladder / lower-tier model (e.g., Auto, Unknown, 3.8 Flash, 2.5 Flash),
+  // step to rung #2 (e.g. Hydrogen · Medium) if rung #1 is baseline Low, or rung #1 if only 1 rung exists.
   return enabledRungs[Math.min(1, enabledRungs.length - 1)] ?? enabledRungs[0] ?? null;
 }
 

@@ -2388,11 +2388,13 @@ export function App() {
       const controller = new AbortController();
       activeControllersRef.current.set(threadId, controller);
       const displayModel =
-        parsedAgent?.category === 'api'
-          ? parsedAgent.modelId
-          : parsedAgent?.category === 'relay'
-            ? 'PC Relay · Gemini Web'
-            : curSettings.selectedModel;
+        parsedAgent?.category === 'auto_chain'
+          ? 'Auto Chain'
+          : parsedAgent?.category === 'api'
+            ? parsedAgent.modelId
+            : parsedAgent?.category === 'relay'
+              ? 'PC Relay · Gemini Web'
+              : curSettings.selectedModel;
 
       setRequestStates((prev) => ({
         ...prev,
@@ -2484,10 +2486,12 @@ export function App() {
           }
 
           const parsedReqAgent = parseAgentId(requestedAgentId);
+          const isAutoChainAgent = parsedReqAgent?.category === 'auto_chain';
           const isRelayAgent = parsedReqAgent?.category === 'relay';
           const chatBarThinkingVal = options?.thinkingLevel ?? curSettings.preferences.activeThinking;
           const isManualDirectThinking =
             !isRelayAgent &&
+            !isAutoChainAgent &&
             (chatBarThinkingVal === 'low' ||
               chatBarThinkingVal === 'medium' ||
               chatBarThinkingVal === 'high' ||
@@ -2505,10 +2509,11 @@ export function App() {
             baselineProv && (baselineProv.apiKey.trim() || baselineProv.kind === 'custom_openai')
           );
 
-          // Optional Direct-API AI Question Triage (default OFF; never runs on manual overrides or presets)
+          // Optional Direct-API AI Question Triage (default OFF; never runs on manual overrides, Auto Chain, or presets)
           let triageTier: SmartRouterTier | null = null;
           if (
             !options?.skipRouter &&
+            !isAutoChainAgent &&
             !isRelayAgent &&
             !isManualDirectThinking &&
             !options?.presetAgentOverride &&
@@ -2621,8 +2626,14 @@ export function App() {
                 presenceStatus: relayPresenceRef.current,
                 prompt: relayWrapped || compiledPrompt,
                 compactPromptSummary: compactSummary,
-                requestedModel: relayMeta?.requestedModel ?? routePlan.requestedRelayModel,
-                requestedThinking: relayMeta?.requestedThinking ?? routePlan.requestedRelayThinking,
+                requestedModel:
+                  relayMeta?.requestedModel !== undefined
+                    ? relayMeta.requestedModel
+                    : routePlan.requestedRelayModel,
+                requestedThinking:
+                  relayMeta && 'requestedThinking' in relayMeta
+                    ? relayMeta.requestedThinking
+                    : routePlan.requestedRelayThinking,
                 routingMode: relayMeta?.routingMode ?? routePlan.routingMode,
                 signal: relaySignal,
                 onStatusNotice: (msg) => {
@@ -2649,9 +2660,11 @@ export function App() {
           const addressedLabel =
             effectivePromptText || (presetLabels.length > 0 ? presetLabels.join(' · ') : undefined);
           const isRelayReply = result.providerId === 'pc_relay';
-          const effectiveThinkingStamp =
-            result.resolvedThinking ||
-            (routePlan.directThinkingLevel !== 'auto' ? routePlan.directThinkingLevel : undefined);
+          // For PC Relay replies, strictly report verified actualThinking from Gemini Web (never echo requested thinking)
+          const effectiveThinkingStamp = isRelayReply
+            ? result.resolvedThinking || undefined
+            : result.resolvedThinking ||
+              (routePlan.directThinkingLevel !== 'auto' ? routePlan.directThinkingLevel : undefined);
           const stampedSourceLabel =
             isRelayReply || routePlan.autoRouted
               ? buildAutoFooterBadge({
@@ -3299,8 +3312,14 @@ export function App() {
                 relaySettings: curSettings.preferences.pcRelay,
                 presenceStatus: relayPresenceRef.current,
                 prompt: compiledPrompt,
-                requestedModel: relayMeta?.requestedModel ?? sqRoutePlan.requestedRelayModel,
-                requestedThinking: relayMeta?.requestedThinking ?? sqRoutePlan.requestedRelayThinking,
+                requestedModel:
+                  relayMeta?.requestedModel !== undefined
+                    ? relayMeta.requestedModel
+                    : sqRoutePlan.requestedRelayModel,
+                requestedThinking:
+                  relayMeta && 'requestedThinking' in relayMeta
+                    ? relayMeta.requestedThinking
+                    : sqRoutePlan.requestedRelayThinking,
                 routingMode: relayMeta?.routingMode ?? sqRoutePlan.routingMode,
                 signal: relaySignal,
                 onStatusNotice: (msg) => {
@@ -3323,11 +3342,12 @@ export function App() {
           const replyTs = Date.now();
           const presetLabels = getPresetLabels(chosenPresets, presets);
           const isSqRelay = res.providerId === 'pc_relay';
-          const sqThinkingStamp =
-            res.resolvedThinking ||
-            (sqRoutePlan.directThinkingLevel !== 'auto'
-              ? sqRoutePlan.directThinkingLevel
-              : undefined);
+          const sqThinkingStamp = isSqRelay
+            ? res.resolvedThinking || undefined
+            : res.resolvedThinking ||
+              (sqRoutePlan.directThinkingLevel !== 'auto'
+                ? sqRoutePlan.directThinkingLevel
+                : undefined);
           const sqSourceLabel =
             isSqRelay || sqRoutePlan.autoRouted
               ? buildAutoFooterBadge({

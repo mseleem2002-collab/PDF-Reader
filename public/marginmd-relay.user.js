@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         MarginMD PC Relay
 // @namespace    marginmd-relay
-// @version      1.0.8
+// @version      1.0.9
 // @description  Auto-updating PC Gemini Web Relay for MarginMD (GM_xmlhttpRequest REST heartbeat + REST job polling + hardened model/thinking picker + DOM-to-Markdown + Storage image upload).
 // NOTE: Always bump @version on every edit to this file so Tampermonkey auto-updates trigger!
 // @match        https://gemini.google.com/*
@@ -28,7 +28,7 @@
 (() => {
   'use strict';
 
-  const SCRIPT_VERSION = '1.0.8';
+  const SCRIPT_VERSION = '1.0.9';
   const CONFIG_STORAGE_KEY = 'marginmd_relay_config_v1';
   const JOB_LOG_STORAGE_KEY = 'marginmd_relay_job_log_v1';
   const PILL_POS_STORAGE_KEY = 'marginmd_relay_pill_pos_v1';
@@ -354,8 +354,9 @@
   const POLL_INTERVAL_MS = 1800;
   const HEARTBEAT_INTERVAL_MS = 12_000;
   const PARTITION_SWITCH_TIMEOUT_MS = 3000;
-  const MODEL_SELECTION_HARD_TIMEOUT_MS = 4000;
-  const THINKING_STEP_MAX_WAIT_MS = 1200;
+  const MODEL_MENU_WAIT_MS = 2500;
+  const MODEL_SELECTION_HARD_TIMEOUT_MS = 8500;
+  const THINKING_STEP_MAX_WAIT_MS = 1800;
 
   const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -438,6 +439,7 @@
   let currentActiveModel = '';
   let currentActiveThinking = '';
   let lastError = '';
+  let restError = '';
   let lastWarning = '';
   let restConnected = false;
   let lastHeartbeatSuccessAt = 0;
@@ -582,7 +584,11 @@
   function markRestSuccess(isHeartbeat = false) {
     restConnected = true;
     consecutiveRestFailures = 0;
-    lastError = broadcastError;
+    const prevRestErr = restError;
+    restError = broadcastError;
+    if (!lastError || lastError === prevRestErr) {
+      lastError = broadcastError;
+    }
     if (isHeartbeat) {
       lastHeartbeatSuccessAt = Date.now();
     }
@@ -591,7 +597,8 @@
 
   function markRestFailure(message) {
     consecutiveRestFailures += 1;
-    lastError = message || 'GM_xmlhttpRequest failed';
+    restError = message || 'GM_xmlhttpRequest failed';
+    lastError = restError;
     if (!restConnected || consecutiveRestFailures >= 2) {
       restConnected = false;
     }
@@ -786,6 +793,11 @@
   ].join(', ');
 
   const OVERLAY_MENU_SELECTORS = [
+    'cdk-overlay-container .cdk-overlay-pane [role="menu"]',
+    'cdk-overlay-container .cdk-overlay-pane [role="listbox"]',
+    'cdk-overlay-container .cdk-overlay-pane .mat-mdc-menu-panel',
+    'cdk-overlay-container .cdk-overlay-pane',
+    'cdk-overlay-container',
     '.cdk-overlay-pane [role="menu"]',
     '.cdk-overlay-pane [role="listbox"]',
     '.cdk-overlay-pane .mat-mdc-menu-panel',
@@ -851,14 +863,21 @@
     'button[aria-label*="Switch model" i]',
     'button[aria-label*="Choose your model" i]',
     'button[aria-label*="Select model" i]',
+    'button[aria-label*="Open mode picker" i]',
+    'button[aria-label*="mode picker" i]',
+    'button[aria-label*="model picker" i]',
     '[data-test-id*="model-selector"] button',
     '[data-test-id*="mode-switcher"] button',
+    '[data-test-id*="bard-mode"] button',
   ].join(', ');
 
   const THINKING_PICKER_FALLBACK_SELECTORS = [
-    'button[aria-label*="Thinking" i]',
-    'button[data-test-id*="thinking"]',
+    'button[aria-label*="Thinking level" i]',
+    'button[aria-label*="Thinking depth" i]',
+    'button[aria-label*="Reasoning level" i]',
     'button[aria-label*="Reasoning" i]',
+    'button[data-test-id*="thinking-level"]',
+    'button[data-test-id*="thinking"]',
     'input-area-v2 button[aria-label*="Thinking" i]',
     '.input-area-container button[aria-label*="Thinking" i]',
     '.input-area button[aria-label*="Thinking" i]',
@@ -866,31 +885,40 @@
 
   const OVERLAY_OPTION_FALLBACK_SELECTORS = [
     '[role="menuitem"]',
-    '[role="option"]',
     '[role="menuitemradio"]',
+    '[role="option"]',
+    'mat-option',
     '[role="radio"]',
     '.mat-mdc-menu-item',
     '.mat-mdc-option',
   ].join(', ');
 
+  const CANONICAL_MODEL_DISPLAY = {
+    gemini_auto: 'Auto',
+    hydrogen: 'Hydrogen',
+    neon: 'Neon',
+    carbon: 'Carbon',
+  };
+
   const MODEL_ALIAS_MAP = {
-    gemini_auto: ['Auto', 'Gemini Auto', 'Gemini 4 Auto', 'Auto Smart'],
-    hydrogen: ['Hydrogen', 'Gemini 4 Hydrogen', 'Fast', 'Flash'],
-    neon: ['Neon', 'Gemini 4 Neon', 'Thinking'],
-    carbon: ['Carbon', 'Gemini 4 Carbon', 'Pro'],
+    gemini_auto: ['Auto', 'Gemini Auto', 'Gemini 4 Auto'],
+    hydrogen: ['Hydrogen', 'Gemini 4 Hydrogen', 'Gemini Hydrogen'],
+    neon: ['Neon', 'Gemini 4 Neon', 'Gemini Neon'],
+    carbon: ['Carbon', 'Gemini 4 Carbon', 'Gemini Carbon'],
   };
 
   const THINKING_ALIAS_MAP = {
     low: ['Low'],
     medium: ['Medium'],
     high: ['High'],
+    xhigh: ['XHigh', 'xHigh'],
   };
 
   const KNOWN_MODEL_BUTTON_REGEX =
-    /\b(auto|hydrogen|neon|carbon|gemini\s*4|gemini\s*3|gemini\s*2|fast|thinking|pro|flash)\b/i;
+    /\b(auto|hydrogen|neon|carbon|gemini\s*4|gemini\s*3|gemini\s*2)\b/i;
 
   const NON_MODEL_BUTTON_REGEX =
-    /\b(send|stop|upload|add files|attach|microphone|mic|voice|tools|canvas|deep research|new chat|temporary chat|settings|help|menu|account|close|cancel)\b/i;
+    /\b(send|stop|upload|add files|attach|microphone|mic|voice|tools|canvas|deep research|new chat|temporary chat|settings|help|menu|account|close|cancel|copy|redo|share|more|image|video)\b/i;
 
   const ICON_LIGATURE_REGEX =
     /\b(arrow_drop_down|expand_more|keyboard_arrow_down|keyboard_arrow_up|check|check_circle|chevron_right|chevron_left|lock|lock_outline|workspace_premium|auto_awesome|bolt|spark|sparkles|star|verified|info|help_outline|close)\b/gi;
@@ -1271,18 +1299,6 @@
     return `[url=${location.href} hidden=${document.hidden} ce=${ceCount} ta=${taCount} rich=${richCount} v=${SCRIPT_VERSION}${details}]`;
   }
 
-  function queryFirst(selectorList, root = document) {
-    for (const sel of splitSelectorList(selectorList)) {
-      try {
-        const el = root.querySelector(sel);
-        if (el) return el;
-      } catch {
-        // Ignore invalid CSS selector
-      }
-    }
-    return null;
-  }
-
   function queryFirstVisible(selectorList, root = document) {
     for (const sel of splitSelectorList(selectorList)) {
       try {
@@ -1353,14 +1369,6 @@
     return (clone.textContent || '').replace(/\u00a0/g, ' ');
   }
 
-  function getComposerRoot() {
-    return (
-      queryFirstVisible(
-        'input-area-v2, .input-area-container, .input-area, .input-box-container, form'
-      ) || document
-    );
-  }
-
   function findSendButton(selectors) {
     const combined = mergeSelectorLists(
       selectors && selectors.sendButton,
@@ -1386,26 +1394,92 @@
     return null;
   }
 
-  function summarizeVisibleComposerButtons() {
-    const root = getComposerRoot();
-    const buttons = queryAllVisible('button', root);
-    const labels = [];
-    const seen = new Set();
-    for (const btn of buttons) {
-      const lbl = cleanLabel(
-        extractVisibleTextWithoutIcons(btn) ||
-          btn.getAttribute('aria-label') ||
-          btn.getAttribute('mattooltip') ||
-          btn.getAttribute('title') ||
-          '',
-        ''
-      );
-      if (!lbl || seen.has(lbl)) continue;
-      seen.add(lbl);
-      labels.push(lbl);
-      if (labels.length >= 10) break;
+  function deepIsInsideNavOrMarginMd(el) {
+    let node = el;
+    let inAllowedArea = false;
+    while (node) {
+      if (node.nodeType === 1 && node.closest) {
+        if (node.closest(MARGINMD_OVERLAY_SELECTOR)) return true;
+        if (
+          node.closest(
+            'bard-mode-switcher, input-area-v2, rich-textarea, chat-window, bard-sidenav-content, cdk-overlay-container, .cdk-overlay-pane'
+          )
+        ) {
+          inAllowedArea = true;
+        } else if (
+          !inAllowedArea &&
+          node.closest('side-navigation-v2, side-navigation-content, mat-sidenav, nav, [role="navigation"], [role="search"]')
+        ) {
+          return true;
+        }
+      }
+      node = node.parentNode || node.host || null;
     }
-    return labels;
+    return false;
+  }
+
+  function getComposerRootDeep() {
+    const candidates = queryAllDeep(
+      document,
+      'input-area-v2, .input-area-container, .input-area, .input-box-container, form'
+    ).filter((el) => isUsableElement(el) && !deepIsInsideNavOrMarginMd(el));
+    return candidates[0] || document;
+  }
+
+  function normalizeCanonicalModelDisplay(raw) {
+    const cleaned = cleanLabel(raw, '');
+    if (!cleaned) return '';
+    const stripped = cleaned
+      .replace(/^(?:switch|choose|select|change|open|current)\s+(?:your\s+)?(?:model|mode)(?:\s+picker)?(?:\s*[:\-–—]|\s+from)?\s*/i, '')
+      .replace(/\s*(?:model|mode)\s+picker\s*$/i, '')
+      .trim();
+    if (!stripped || NON_MODEL_BUTTON_REGEX.test(stripped)) return '';
+    if (/^(low|medium|high|xhigh|x-high)$/i.test(stripped)) return '';
+    if (/^(?:gemini\s*(?:4\s*)?)?auto(?:\s+smart)?$/i.test(stripped)) return 'Auto';
+    if (/^(?:gemini\s*(?:4\s*)?)?hydrogen$/i.test(stripped)) return 'Hydrogen';
+    if (/^(?:gemini\s*(?:4\s*)?)?neon$/i.test(stripped)) return 'Neon';
+    if (/^(?:gemini\s*(?:4\s*)?)?carbon$/i.test(stripped)) return 'Carbon';
+    const canonicalToken = stripped.match(/\b(Auto|Hydrogen|Neon|Carbon)\b/i);
+    if (canonicalToken && stripped.length <= 28) {
+      const tok = canonicalToken[1].toLowerCase();
+      return tok.charAt(0).toUpperCase() + tok.slice(1);
+    }
+    return stripped;
+  }
+
+  function parsePrimaryModelLabel(el) {
+    if (!el) return '';
+    const rawVisible = extractVisibleTextWithoutIcons(el);
+    const lines = String(rawVisible || '')
+      .split(/\r?\n/)
+      .map((l) => cleanLabel(l, ''))
+      .filter(Boolean);
+    for (const line of lines) {
+      const normalized = normalizeCanonicalModelDisplay(line);
+      if (normalized) return normalized;
+    }
+    const aria = el.getAttribute ? el.getAttribute('aria-label') || '' : '';
+    if (aria) {
+      const normalizedAria = normalizeCanonicalModelDisplay(aria);
+      if (normalizedAria) return normalizedAria;
+    }
+    return '';
+  }
+
+  function isLikelyModelPickerButton(btn) {
+    if (!btn || !isUsableElement(btn) || deepIsInsideNavOrMarginMd(btn)) return false;
+    const rawVisible = cleanLabel(extractVisibleTextWithoutIcons(btn), '');
+    const rawAria = cleanLabel((btn.getAttribute && btn.getAttribute('aria-label')) || '', '');
+    const combined = `${rawVisible} ${rawAria}`.trim();
+    if (!combined || rawVisible.length > 44) return false;
+    if (NON_MODEL_BUTTON_REGEX.test(rawVisible || rawAria)) return false;
+    if (/^(low|medium|high|xhigh|x-high)$/i.test(rawVisible)) return false;
+    const primary = parsePrimaryModelLabel(btn);
+    if (primary && KNOWN_MODEL_BUTTON_REGEX.test(primary)) return true;
+    if (/\b(switch model|choose your model|select model|mode picker|model picker|bard-mode)\b/i.test(rawAria)) {
+      return true;
+    }
+    return false;
   }
 
   function findModelPickerButton(selectors) {
@@ -1413,66 +1487,106 @@
       selectors && selectors.modelPickerButton,
       MODEL_PICKER_FALLBACK_SELECTORS
     );
-    const direct = queryFirstVisible(combined);
-    if (direct) return direct;
+    const directCandidates = queryAllDeep(document, combined).filter(
+      (el) => isUsableElement(el) && !deepIsInsideNavOrMarginMd(el)
+    );
+    // Prefer a direct selector match inside the composer bar / bard-mode-switcher
+    const directInComposer = directCandidates.find(
+      (el) =>
+        isLikelyModelPickerButton(el) ||
+        Boolean(el.closest && el.closest('bard-mode-switcher, input-area-v2, .input-area-container'))
+    );
+    if (directInComposer) return directInComposer;
+    if (directCandidates.length > 0) return directCandidates[0];
 
-    const composerRoot = getComposerRoot();
-    const buttons = queryAllVisible('button', composerRoot);
-
-    // 1. Prefer compact model buttons in the composer (e.g. Auto / Hydrogen / Neon / Carbon / Gemini 4 ...)
-    for (const btn of buttons) {
-      const visibleTxt = cleanLabel(extractVisibleTextWithoutIcons(btn), '');
-      const ariaTxt = cleanLabel(btn.getAttribute('aria-label') || '', '');
-      const text = visibleTxt || ariaTxt;
-      if (!text || text.length > 40) continue;
-      if (NON_MODEL_BUTTON_REGEX.test(text)) continue;
-      if (/^(low|medium|high|xhigh)$/i.test(text)) continue;
-      if (KNOWN_MODEL_BUTTON_REGEX.test(text)) {
+    // 1. Scan compact buttons in the composer bar (e.g. next to the mic showing Auto/Hydrogen/Neon/Carbon)
+    const composerRoot = getComposerRootDeep();
+    const composerButtons = queryAllDeep(composerRoot, 'button, [role="button"]').filter(
+      (el) => isUsableElement(el) && !deepIsInsideNavOrMarginMd(el)
+    );
+    for (const btn of composerButtons) {
+      const primary = parsePrimaryModelLabel(btn);
+      if (primary && /^(Auto|Hydrogen|Neon|Carbon)$/i.test(primary)) {
+        return btn;
+      }
+    }
+    for (const btn of composerButtons) {
+      if (isLikelyModelPickerButton(btn)) {
         return btn;
       }
     }
 
-    // 2. Fallback to popup menu/listbox buttons in composer or header whose label looks like a model
-    const popupButtons = queryAllVisible(
-      'button[aria-haspopup="menu"], button[aria-haspopup="listbox"]',
-      composerRoot
-    );
+    // 2. Fallback: popup menu/listbox buttons anywhere outside sidebar nav / MarginMD overlay
+    const popupButtons = queryAllDeep(
+      document,
+      'button[aria-haspopup="menu"], button[aria-haspopup="listbox"], bard-mode-switcher button'
+    ).filter((el) => isUsableElement(el) && !deepIsInsideNavOrMarginMd(el));
     for (const btn of popupButtons) {
-      const text = cleanLabel(
-        extractVisibleTextWithoutIcons(btn) || btn.getAttribute('aria-label') || '',
-        ''
-      );
-      if (!text || NON_MODEL_BUTTON_REGEX.test(text)) continue;
-      if (/^(low|medium|high|xhigh)$/i.test(text)) continue;
-      if (KNOWN_MODEL_BUTTON_REGEX.test(text)) return btn;
+      if (isLikelyModelPickerButton(btn)) return btn;
     }
 
     return null;
   }
 
+  function normalizeThinkingDisplay(raw) {
+    const clean = cleanLabel(raw, '');
+    if (!clean) return null;
+    const m = clean.match(/\b(xhigh|x-high|high|medium|low)\b/i);
+    if (!m) return null;
+    const tok = m[1].toLowerCase();
+    if (tok === 'xhigh' || tok === 'x-high') return 'XHigh';
+    if (tok === 'high') return 'High';
+    if (tok === 'medium') return 'Medium';
+    if (tok === 'low') return 'Low';
+    return null;
+  }
+
   function findThinkingPickerButton(selectors) {
     const modelBtn = findModelPickerButton(selectors);
+    const isSameOrNestedInModelBtn = (btn) =>
+      Boolean(modelBtn && (modelBtn === btn || modelBtn.contains(btn) || btn.contains(modelBtn)));
+
     const combined = mergeSelectorLists(
       selectors && selectors.thinkingPickerButton,
       THINKING_PICKER_FALLBACK_SELECTORS
     );
-    for (const btn of queryAllVisible(combined)) {
-      if (modelBtn && (modelBtn === btn || modelBtn.contains(btn))) continue;
-      return btn;
+    const directCandidates = queryAllDeep(document, combined).filter(
+      (btn) =>
+        isUsableElement(btn) &&
+        !deepIsInsideNavOrMarginMd(btn) &&
+        !isSameOrNestedInModelBtn(btn)
+    );
+    for (const btn of directCandidates) {
+      const vis = cleanLabel(extractVisibleTextWithoutIcons(btn), '');
+      const aria = cleanLabel((btn.getAttribute && btn.getAttribute('aria-label')) || '', '');
+      // Guard against matching a "Show thinking" toggle inside a model response
+      if (/\b(show|hide)\s+thinking\b/i.test(`${vis} ${aria}`)) continue;
+      if (btn.closest && btn.closest('model-response, model-thoughts, .thoughts-container')) continue;
+      if (
+        normalizeThinkingDisplay(vis) ||
+        normalizeThinkingDisplay(aria) ||
+        /\b(thinking\s+(?:level|depth|budget|effort)|reasoning\s+(?:level|effort))\b/i.test(aria)
+      ) {
+        return btn;
+      }
     }
 
-    const composerRoot = getComposerRoot();
-    const buttons = queryAllVisible('button', composerRoot);
+    const composerRoot = getComposerRootDeep();
+    const buttons = queryAllDeep(composerRoot, 'button, [role="button"]').filter(
+      (btn) =>
+        isUsableElement(btn) &&
+        !deepIsInsideNavOrMarginMd(btn) &&
+        !isSameOrNestedInModelBtn(btn)
+    );
     for (const btn of buttons) {
-      if (modelBtn && (modelBtn === btn || modelBtn.contains(btn))) continue;
+      if (btn.closest && btn.closest('model-response, model-thoughts, .thoughts-container')) continue;
       const visibleTxt = cleanLabel(extractVisibleTextWithoutIcons(btn), '');
-      const ariaTxt = cleanLabel(btn.getAttribute('aria-label') || '', '');
-      const txt = visibleTxt || ariaTxt;
-      if (!txt || txt.length > 36) continue;
+      const ariaTxt = cleanLabel((btn.getAttribute && btn.getAttribute('aria-label')) || '', '');
+      if (/\b(show|hide)\s+thinking\b/i.test(`${visibleTxt} ${ariaTxt}`)) continue;
       if (
-        /^(low|medium|high)$/i.test(visibleTxt) ||
-        /\b(thinking|reasoning)\b/i.test(ariaTxt) ||
-        /\bthinking\s*[:-]?\s*(low|medium|high)\b/i.test(txt)
+        /^(low|medium|high|xhigh|x-high)$/i.test(visibleTxt) ||
+        /\b(thinking|reasoning)\s*[:-]?\s*(low|medium|high|xhigh)\b/i.test(`${visibleTxt} ${ariaTxt}`) ||
+        /\b(thinking\s+(?:level|depth|effort)|reasoning\s+(?:level|effort))\b/i.test(ariaTxt)
       ) {
         return btn;
       }
@@ -1483,118 +1597,105 @@
   function readActiveModelLabel(selectors) {
     const pickerBtn = findModelPickerButton(selectors);
     if (pickerBtn) {
-      const btnText = cleanLabel(
-        extractVisibleTextWithoutIcons(pickerBtn) || pickerBtn.getAttribute('aria-label') || '',
-        ''
-      );
-      if (btnText) return btnText;
+      const parsed = parsePrimaryModelLabel(pickerBtn);
+      if (parsed) return parsed;
     }
-    const el =
-      queryFirstVisible(selectors && selectors.activeModelLabel) ||
-      queryFirst(selectors && selectors.activeModelLabel);
-    if (el) {
-      const cleanText = cleanLabel(
-        extractVisibleTextWithoutIcons(el) || el.getAttribute('aria-label') || '',
-        ''
+    if (selectors && selectors.activeModelLabel) {
+      const els = queryAllDeep(document, selectors.activeModelLabel).filter(
+        (el) => isUsableElement(el) && !deepIsInsideNavOrMarginMd(el)
       );
-      if (cleanText) return cleanText;
+      for (const el of els) {
+        const parsed = parsePrimaryModelLabel(el);
+        if (parsed) return parsed;
+      }
     }
-    return 'Gemini Web';
+    // Never guess 'Auto' or 'Gemini Web' when unreadable
+    return '';
   }
 
   function readActiveThinkingLabel(selectors) {
-    const el =
-      queryFirstVisible(selectors && selectors.activeThinkingLabel) ||
-      queryFirst(selectors && selectors.activeThinkingLabel) ||
-      findThinkingPickerButton(selectors);
-    if (el) {
-      const txt = cleanLabel(
-        extractVisibleTextWithoutIcons(el) || el.getAttribute('aria-label') || '',
+    const thinkingBtn = findThinkingPickerButton(selectors);
+    if (thinkingBtn) {
+      const vis = cleanLabel(extractVisibleTextWithoutIcons(thinkingBtn), '');
+      const aria = cleanLabel(
+        (thinkingBtn.getAttribute && thinkingBtn.getAttribute('aria-label')) || '',
         ''
       );
-      const m = txt.match(/\b(xhigh|high|medium|low)\b/i);
-      if (m) return m[1];
-      if (txt) return txt;
+      const parsed = normalizeThinkingDisplay(vis) || normalizeThinkingDisplay(aria);
+      if (parsed) return parsed;
     }
-    return '';
+    if (selectors && selectors.activeThinkingLabel) {
+      const modelBtn = findModelPickerButton(selectors);
+      const els = queryAllDeep(document, selectors.activeThinkingLabel).filter(
+        (el) =>
+          isUsableElement(el) &&
+          !deepIsInsideNavOrMarginMd(el) &&
+          !(el.closest && el.closest('model-response, model-thoughts, .thoughts-container')) &&
+          !(modelBtn && (modelBtn === el || modelBtn.contains(el)))
+      );
+      for (const el of els) {
+        const vis = cleanLabel(extractVisibleTextWithoutIcons(el), '');
+        const aria = cleanLabel((el.getAttribute && el.getAttribute('aria-label')) || '', '');
+        if (/\b(show|hide)\s+thinking\b/i.test(`${vis} ${aria}`)) continue;
+        const parsed = normalizeThinkingDisplay(vis) || normalizeThinkingDisplay(aria);
+        if (parsed) return parsed;
+      }
+    }
+    return null;
+  }
+
+  function isPcDefaultModelKey(raw) {
+    const clean = String(raw || '').trim().toLowerCase();
+    return !clean || clean === 'extension_default' || clean === 'pc_default' || clean === 'tab_default';
   }
 
   function normalizeStoredModelChoice(raw) {
     const clean = String(raw || '').trim().toLowerCase();
-    if (!clean || clean === 'tab_default') return 'tab_default';
-    if (clean === 'extension_default') return 'extension_default';
-    if (clean === 'gemini_auto' || clean === 'auto' || clean === 'auto_smart') return 'gemini_auto';
-    if (clean === 'hydrogen' || clean === 'fast' || clean === 'flash') return 'hydrogen';
-    if (clean === 'neon' || clean === 'thinking') return 'neon';
-    if (clean === 'carbon' || clean === 'pro') return 'carbon';
-    return 'tab_default';
+    if (!clean || clean === 'extension_default' || clean === 'pc_default' || clean === 'tab_default') {
+      return 'pc_default';
+    }
+    if (
+      clean === 'auto' ||
+      clean === 'gemini-auto' ||
+      clean === 'gemini_auto' ||
+      clean === 'gemini 4 auto' ||
+      clean === 'auto_smart'
+    ) {
+      return 'gemini_auto';
+    }
+    if (
+      clean === 'hydrogen' ||
+      clean === 'gemini-4-hydrogen' ||
+      clean === 'gemini-hydrogen' ||
+      clean === 'gemini 4 hydrogen'
+    ) {
+      return 'hydrogen';
+    }
+    if (
+      clean === 'neon' ||
+      clean === 'gemini-4-neon' ||
+      clean === 'gemini-neon' ||
+      clean === 'gemini 4 neon'
+    ) {
+      return 'neon';
+    }
+    if (
+      clean === 'carbon' ||
+      clean === 'gemini-4-carbon' ||
+      clean === 'gemini-carbon' ||
+      clean === 'gemini 4 carbon'
+    ) {
+      return 'carbon';
+    }
+    return 'pc_default';
   }
 
   function normalizeStoredThinkingChoice(raw) {
     const clean = String(raw || '').trim().toLowerCase();
-    if (!clean || clean === 'tab_default' || clean === 'auto' || clean === 'managed_by_gemini') {
-      return 'tab_default';
-    }
-    if (clean === 'extension_default') return 'extension_default';
-    if (clean === 'low' || clean === 'minimal') return 'low';
-    if (clean === 'medium') return 'medium';
-    if (clean === 'high' || clean === 'xhigh') return 'high';
-    return 'tab_default';
-  }
-
-  function resolveEffectiveJobModelAndThinking(claimed) {
-    const extDefaultModel = normalizeStoredModelChoice(config.defaultModel);
-    const extDefaultThinking = normalizeStoredThinkingChoice(config.defaultThinking);
-
-    if (!config.allowAppOverride) {
-      return {
-        requestedModel: extDefaultModel,
-        requestedThinking: extDefaultModel === 'gemini_auto' ? null : extDefaultThinking,
-      };
-    }
-
-    const rawJobModel = String(claimed.requested_model || '').trim().toLowerCase();
-    const rawJobThinking = claimed.requested_thinking
-      ? String(claimed.requested_thinking).trim().toLowerCase()
-      : '';
-
-    const requestedModel =
-      rawJobModel === 'extension_default'
-        ? extDefaultModel
-        : normalizeStoredModelChoice(rawJobModel || 'tab_default');
-
-    if (requestedModel === 'gemini_auto') {
-      return {
-        requestedModel: 'gemini_auto',
-        requestedThinking: null,
-      };
-    }
-
-    const requestedThinking =
-      rawJobThinking === 'extension_default'
-        ? extDefaultThinking
-        : rawJobThinking
-          ? normalizeStoredThinkingChoice(rawJobThinking)
-          : 'tab_default';
-
-    return { requestedModel, requestedThinking };
-  }
-
-  function normalizeRequestedModelKey(raw) {
-    const clean = String(raw || '').trim().toLowerCase();
-    if (!clean || clean === 'tab_default' || clean === 'extension_default') return clean;
-    if (clean === 'auto' || clean === 'gemini_auto' || clean === 'auto_smart') return 'gemini_auto';
-    if (clean === 'hydrogen' || clean === 'fast' || clean === 'flash') return 'hydrogen';
-    if (clean === 'neon' || clean === 'thinking') return 'neon';
-    if (clean === 'carbon' || clean === 'pro') return 'carbon';
-    return clean;
-  }
-
-  function normalizeRequestedThinkingKey(raw) {
-    const clean = String(raw || '').trim().toLowerCase();
     if (
       !clean ||
       clean === 'tab_default' ||
+      clean === 'pc_default' ||
       clean === 'extension_default' ||
       clean === 'auto' ||
       clean === 'managed_by_gemini'
@@ -1604,7 +1705,68 @@
     if (clean === 'low' || clean === 'minimal') return 'low';
     if (clean === 'medium') return 'medium';
     if (clean === 'high' || clean === 'xhigh') return 'high';
-    return clean;
+    return '';
+  }
+
+  function getCanonicalRequestedModelLabel(modelKey, rawFallback = '') {
+    if (CANONICAL_MODEL_DISPLAY[modelKey]) return CANONICAL_MODEL_DISPLAY[modelKey];
+    const clean = cleanLabel(rawFallback, '');
+    return clean ? clean.charAt(0).toUpperCase() + clean.slice(1) : 'Unknown';
+  }
+
+  function resolveEffectiveJobModelAndThinking(claimed) {
+    const extDefaultModel = normalizeStoredModelChoice(config.defaultModel);
+    const extDefaultThinking = normalizeStoredThinkingChoice(config.defaultThinking);
+
+    if (!config.allowAppOverride) {
+      return {
+        rawRequestedModel: config.defaultModel || 'pc_default',
+        requestedModel: extDefaultModel,
+        requestedThinking: extDefaultModel === 'gemini_auto' || extDefaultModel === 'pc_default' ? null : extDefaultThinking || null,
+      };
+    }
+
+    const rawJobModel = String(claimed.requested_model || '').trim();
+    const rawJobThinking = claimed.requested_thinking
+      ? String(claimed.requested_thinking).trim()
+      : '';
+
+    if (isPcDefaultModelKey(rawJobModel)) {
+      return {
+        rawRequestedModel: rawJobModel || 'pc_default',
+        requestedModel: 'pc_default',
+        requestedThinking: null,
+      };
+    }
+
+    const requestedModel = normalizeStoredModelChoice(rawJobModel);
+    if (requestedModel === 'gemini_auto' || requestedModel === 'pc_default') {
+      return {
+        rawRequestedModel: rawJobModel,
+        requestedModel,
+        requestedThinking: null,
+      };
+    }
+
+    const requestedThinking = rawJobThinking
+      ? normalizeStoredThinkingChoice(rawJobThinking) || null
+      : null;
+
+    return {
+      rawRequestedModel: rawJobModel,
+      requestedModel,
+      requestedThinking,
+    };
+  }
+
+  function normalizeRequestedModelKey(raw) {
+    const clean = String(raw || '').trim().toLowerCase();
+    if (isPcDefaultModelKey(clean)) return 'pc_default';
+    return normalizeStoredModelChoice(clean);
+  }
+
+  function normalizeRequestedThinkingKey(raw) {
+    return normalizeStoredThinkingChoice(raw);
   }
 
   function getModelCandidateLabels(requestedModel, modelLabels) {
@@ -1616,13 +1778,16 @@
         candidates.push(c);
       }
     };
+    if (CANONICAL_MODEL_DISPLAY[requestedModel]) {
+      pushUnique(CANONICAL_MODEL_DISPLAY[requestedModel]);
+    }
     if (modelLabels && modelLabels[requestedModel]) {
       pushUnique(modelLabels[requestedModel]);
     }
     const aliases = MODEL_ALIAS_MAP[requestedModel];
     if (Array.isArray(aliases)) {
       for (const a of aliases) pushUnique(a);
-    } else if (requestedModel) {
+    } else if (requestedModel && requestedModel !== 'pc_default') {
       pushUnique(requestedModel.charAt(0).toUpperCase() + requestedModel.slice(1));
     }
     return candidates;
@@ -1668,12 +1833,12 @@
   }
 
   function doesLabelMatchAny(actualLabel, candidateLabels, opts = {}) {
-    if (!Array.isArray(candidateLabels) || candidateLabels.length === 0) return false;
+    if (!actualLabel || !Array.isArray(candidateLabels) || candidateLabels.length === 0) return false;
     return candidateLabels.some((cand) => doesLabelMatchDesired(actualLabel, cand, opts));
   }
 
   function extractMenuItemInfo(item) {
-    const ariaLabel = cleanLabel(item.getAttribute('aria-label') || '', '');
+    const ariaLabel = cleanLabel((item.getAttribute && item.getAttribute('aria-label')) || '', '');
     const titleSelectors = [
       '.mode-title',
       '.title',
@@ -1682,20 +1847,23 @@
       '[data-test-id*="title"]',
       '[data-test-id*="name"]',
       '[data-test-id*="label"]',
+      'h1',
+      'h2',
       'h3',
       'h4',
       'strong',
       '.mat-mdc-menu-item-text > span:first-child',
       '.mat-mdc-menu-item-text > div:first-child',
+      '.mdc-list-item__primary-text',
     ];
 
     let primaryLabel = '';
     for (const sel of titleSelectors) {
       try {
         const sub = item.querySelector(sel);
-        if (sub && isElementVisible(sub)) {
+        if (sub && isUsableElement(sub)) {
           const candidate = cleanLabel(extractVisibleTextWithoutIcons(sub), '');
-          if (candidate && candidate.length <= 36) {
+          if (candidate && candidate.length <= 40) {
             primaryLabel = candidate;
             break;
           }
@@ -1722,18 +1890,20 @@
 
     const hasDisabledAttr =
       Boolean(item.disabled) ||
-      item.getAttribute('aria-disabled') === 'true' ||
-      item.classList.contains('mat-mdc-menu-item-disabled') ||
-      item.classList.contains('disabled') ||
-      Boolean(item.closest('[aria-disabled="true"]'));
+      (item.getAttribute && item.getAttribute('aria-disabled') === 'true') ||
+      (item.classList &&
+        (item.classList.contains('mat-mdc-menu-item-disabled') ||
+          item.classList.contains('mdc-list-item--disabled') ||
+          item.classList.contains('disabled'))) ||
+      Boolean(item.closest && item.closest('[aria-disabled="true"], [disabled]'));
 
     let hasLockIcon = false;
     try {
-      const icons = Array.from(item.querySelectorAll('mat-icon, svg, [data-mat-icon-name]'));
+      const icons = queryAllDeep(item, 'mat-icon, svg, [data-mat-icon-name]');
       hasLockIcon = icons.some((ic) => {
         const iconName = (
-          ic.getAttribute('data-mat-icon-name') ||
-          ic.getAttribute('aria-label') ||
+          (ic.getAttribute && ic.getAttribute('data-mat-icon-name')) ||
+          (ic.getAttribute && ic.getAttribute('aria-label')) ||
           ic.textContent ||
           ''
         )
@@ -1754,11 +1924,15 @@
     const isLockedOrDisabled = hasDisabledAttr || hasLockIcon || hasLockedText;
 
     const isSelected =
-      item.getAttribute('aria-checked') === 'true' ||
-      item.getAttribute('aria-selected') === 'true' ||
-      item.getAttribute('aria-pressed') === 'true' ||
-      item.classList.contains('mat-mdc-option-active') ||
-      item.classList.contains('selected');
+      (item.getAttribute &&
+        (item.getAttribute('aria-checked') === 'true' ||
+          item.getAttribute('aria-selected') === 'true' ||
+          item.getAttribute('aria-pressed') === 'true')) ||
+      Boolean(
+        item.classList &&
+          (item.classList.contains('mat-mdc-option-active') ||
+            item.classList.contains('selected'))
+      );
 
     return {
       el: item,
@@ -1774,18 +1948,14 @@
     const out = [];
     const seen = new Set();
     for (const overlaySel of OVERLAY_MENU_SELECTORS) {
-      try {
-        const containers = Array.from(document.querySelectorAll(overlaySel)).filter((c) =>
-          isElementVisible(c)
-        );
-        for (let i = containers.length - 1; i >= 0; i--) {
-          if (!seen.has(containers[i])) {
-            seen.add(containers[i]);
-            out.push(containers[i]);
-          }
+      const containers = queryAllDeep(document, overlaySel).filter(
+        (c) => isUsableElement(c) && !deepIsMarginMdOverlay(c)
+      );
+      for (let i = containers.length - 1; i >= 0; i--) {
+        if (!seen.has(containers[i])) {
+          seen.add(containers[i]);
+          out.push(containers[i]);
         }
-      } catch {
-        // Ignore
       }
     }
     return out;
@@ -1797,24 +1967,33 @@
 
     const containers = findVisibleOverlayContainers();
     for (const container of containers) {
-      const items = queryAllVisible(fullSelectors, container);
+      const items = queryAllDeep(container, fullSelectors).filter(
+        (el) => isUsableElement(el) && !deepIsMarginMdOverlay(el)
+      );
       if (items.length > 0) return items;
     }
+
+    // Direct shadow-piercing scan for role-based menu/listbox options outside nav/MarginMD
+    const directOptions = queryAllDeep(document, roleSelectors).filter(
+      (el) => isUsableElement(el) && !deepIsInsideNavOrMarginMd(el)
+    );
+    if (directOptions.length > 0) return directOptions;
+
     return [];
   }
 
-  async function waitForOpenMenuItems(itemSelectorList, deadlineMs, maxWaitMs = 1500) {
+  async function waitForOpenMenuItems(itemSelectorList, deadlineMs, maxWaitMs = MODEL_MENU_WAIT_MS) {
     const end = Math.min(deadlineMs, Date.now() + maxWaitMs);
     while (Date.now() < end) {
-      const items = findOpenOverlayMenuItems(itemSelectorList);
+      const items = findOpenOverlayMenuItems(itemSelectorList, { includeButtons: true });
       if (items.length > 0) {
         const settle = Math.min(120, Math.max(0, end - Date.now()));
         if (settle > 0) await sleep(settle);
-        return findOpenOverlayMenuItems(itemSelectorList);
+        return findOpenOverlayMenuItems(itemSelectorList, { includeButtons: true });
       }
-      await sleep(70);
+      await sleep(75);
     }
-    return findOpenOverlayMenuItems(itemSelectorList);
+    return findOpenOverlayMenuItems(itemSelectorList, { includeButtons: true });
   }
 
   function findMatchingMenuItem(items, candidateLabels, { rejectXhigh = false } = {}) {
@@ -1925,7 +2104,7 @@
 
   function closeOpenOverlays({ force = false } = {}) {
     try {
-      const hasBackdrop = Array.from(document.querySelectorAll('.cdk-overlay-backdrop')).some((b) =>
+      const hasBackdrop = queryAllDeep(document, '.cdk-overlay-backdrop').some((b) =>
         isElementVisible(b)
       );
       if (!force && !hasBackdrop && findVisibleOverlayContainers().length === 0) {
@@ -1937,6 +2116,7 @@
         keyCode: 27,
         which: 27,
         bubbles: true,
+        composed: true,
         cancelable: true,
       });
       const escUp = new KeyboardEvent('keyup', {
@@ -1945,15 +2125,16 @@
         keyCode: 27,
         which: 27,
         bubbles: true,
+        composed: true,
         cancelable: true,
       });
-      const target = document.activeElement || document.body || document;
+      const target = deepActiveElement() || document.activeElement || document.body || document;
       target.dispatchEvent(escDown);
       target.dispatchEvent(escUp);
       document.dispatchEvent(escDown);
       document.dispatchEvent(escUp);
 
-      const backdrops = Array.from(document.querySelectorAll('.cdk-overlay-backdrop')).filter((b) =>
+      const backdrops = queryAllDeep(document, '.cdk-overlay-backdrop').filter((b) =>
         isElementVisible(b)
       );
       for (const backdrop of backdrops) {
@@ -1966,7 +2147,7 @@
           document.querySelector('main') ||
           document.querySelector('header') ||
           document.body;
-        if (safeBg && !safeBg.closest('.cdk-overlay-pane')) {
+        if (safeBg && !(safeBg.closest && safeBg.closest('.cdk-overlay-pane'))) {
           safeBg.dispatchEvent(
             new MouseEvent('mousedown', { bubbles: true, cancelable: true, clientX: 4, clientY: 4 })
           );
@@ -1985,9 +2166,10 @@
 
   function detectUpgradeModal() {
     try {
-      const dialogs = Array.from(
-        document.querySelectorAll('[role="dialog"], mat-dialog-container, .cdk-overlay-pane dialog')
-      ).filter((d) => isElementVisible(d));
+      const dialogs = queryAllDeep(
+        document,
+        '[role="dialog"], mat-dialog-container, .cdk-overlay-pane dialog'
+      ).filter((d) => isElementVisible(d) && !deepIsMarginMdOverlay(d));
       for (const dlg of dialogs) {
         const txt = (dlg.textContent || '').trim();
         if (/(upgrade|google ai ultra|google ai pro|subscribe|unlock|plan required)/i.test(txt)) {
@@ -2000,31 +2182,30 @@
     return '';
   }
 
-  async function waitForActiveLabelMatch(readFn, candidateLabels, opts = {}, deadlineMs = 0, maxWaitMs = 1200) {
+  async function waitForActiveLabelMatch(readFn, candidateLabels, opts = {}, deadlineMs = 0, maxWaitMs = 900) {
     const end = deadlineMs ? Math.min(deadlineMs, Date.now() + maxWaitMs) : Date.now() + maxWaitMs;
     while (Date.now() < end) {
       const cur = readFn();
-      if (doesLabelMatchAny(cur, candidateLabels, opts)) {
+      if (cur && doesLabelMatchAny(cur, candidateLabels, opts)) {
         return { matched: true, label: cur };
       }
-      await sleep(90);
+      await sleep(85);
     }
     const finalLabel = readFn();
     return {
-      matched: doesLabelMatchAny(finalLabel, candidateLabels, opts),
-      label: finalLabel,
+      matched: Boolean(finalLabel && doesLabelMatchAny(finalLabel, candidateLabels, opts)),
+      label: finalLabel || '',
     };
   }
 
-  function logModelSelectionWarning(reason, details) {
-    const menuOpts =
+  function recordModelSwitchFailure(reason, details) {
+    const seenOpts =
       Array.isArray(details.visibleMenuOptions) && details.visibleMenuOptions.length > 0
-        ? details.visibleMenuOptions.join(' | ')
-        : '(none)';
-    const composerBtns = summarizeVisibleComposerButtons();
-    const btnSummary = composerBtns.length > 0 ? composerBtns.join(' | ') : '(none)';
-    const msg = `Model/thinking fallback (${reason}) — req=${details.requestedModel || 'tab_default'}/${details.requestedThinking || 'none'}, active=${details.activeModel || 'unknown'}/${details.activeThinking || 'none'}, buttons=[${btnSummary}], menu=[${menuOpts}]. Continuing with active model.`;
-    recordDiagnosticWarning(msg);
+        ? details.visibleMenuOptions.join(', ')
+        : '';
+    const diag = `${reason} (req=${details.requestedModel || 'pc_default'}, active=${details.activeModel || 'unreadable'}, seen=[${seenOpts}])`;
+    lastError = diag.length > 320 ? `${diag.slice(0, 317)}...` : diag;
+    recordDiagnosticWarning(diag);
   }
 
   function summarizeVisibleMenuOptions(infos) {
@@ -2034,7 +2215,7 @@
     for (const info of infos) {
       const lbl = info.primaryLabel || info.ariaLabel || info.fullText;
       if (!lbl) continue;
-      const tag = info.isLockedOrDisabled ? `${lbl} [locked/disabled]` : lbl;
+      const tag = info.isLockedOrDisabled ? `${lbl} [disabled]` : lbl;
       if (!seen.has(tag)) {
         seen.add(tag);
         out.push(tag);
@@ -2043,17 +2224,62 @@
     return out;
   }
 
+  function buildTransparentModelReport({
+    rawRequestedModel,
+    normalizedRequestedModel,
+    detectedModel,
+    detectedThinking,
+    modelLabels,
+  }) {
+    const cleanDetectedModel = String(detectedModel || '').trim();
+    const cleanDetectedThinking = normalizeThinkingDisplay(detectedThinking);
+    const isAutoActive = /^auto$/i.test(cleanDetectedModel);
+    const reportedThinking = isAutoActive ? null : cleanDetectedThinking;
+
+    if (isPcDefaultModelKey(rawRequestedModel) || normalizedRequestedModel === 'pc_default') {
+      return {
+        actualModel: `${cleanDetectedModel || 'Unknown'} (PC default)`,
+        actualThinking: reportedThinking,
+      };
+    }
+
+    const requestedLabel = getCanonicalRequestedModelLabel(
+      normalizedRequestedModel,
+      rawRequestedModel
+    );
+    const candidates = getModelCandidateLabels(normalizedRequestedModel, modelLabels);
+
+    if (!cleanDetectedModel) {
+      return {
+        actualModel: `Unknown (requested ${requestedLabel})`,
+        actualThinking: reportedThinking,
+      };
+    }
+
+    if (doesLabelMatchAny(cleanDetectedModel, candidates)) {
+      return {
+        actualModel: cleanDetectedModel,
+        actualThinking: reportedThinking,
+      };
+    }
+
+    return {
+      actualModel: `${cleanDetectedModel} (fallback from ${requestedLabel})`,
+      actualThinking: reportedThinking,
+    };
+  }
+
   async function selectThinkingBounded(
     requestedThinking,
-    requestedModel,
+    activeModelLabel,
     selectors,
     thinkingLabels,
     deadlineMs,
     diagState
   ) {
-    const normModel = normalizeRequestedModelKey(requestedModel);
-    if (normModel === 'gemini_auto') {
-      return { actualThinking: 'Managed by Gemini', skipped: true };
+    // Never switch thinking when active model is Auto
+    if (/^auto$/i.test(String(activeModelLabel || '').trim())) {
+      return { actualThinking: null, skipped: true };
     }
 
     const normThink = normalizeRequestedThinkingKey(requestedThinking);
@@ -2065,123 +2291,74 @@
     const candidates = getThinkingCandidateLabels(normThink, thinkingLabels);
     const rejectXhigh = normThink === 'high';
 
-    if (doesLabelMatchAny(currentBefore, candidates, { rejectXhigh })) {
+    if (currentBefore && doesLabelMatchAny(currentBefore, candidates, { rejectXhigh })) {
       return { actualThinking: currentBefore, switched: false };
+    }
+
+    const thinkingBtn = findThinkingPickerButton(selectors);
+    const openOverlayItems = findOpenOverlayMenuItems(selectors && selectors.thinkingOptionItem, {
+      includeButtons: true,
+    });
+
+    // If gemini.google.com does not expose any thinking control, return null honestly (do not error or echo)
+    if (!thinkingBtn && openOverlayItems.length === 0) {
+      return { actualThinking: null, skipped: true };
     }
 
     const thinkingDeadline = Math.min(deadlineMs, Date.now() + THINKING_STEP_MAX_WAIT_MS);
 
-    while (Date.now() < thinkingDeadline) {
-      const hydratedThinking = readActiveThinkingLabel(selectors);
-      if (doesLabelMatchAny(hydratedThinking, candidates, { rejectXhigh })) {
-        return { actualThinking: hydratedThinking, switched: false };
-      }
-
-      const openOverlayItems = findOpenOverlayMenuItems(selectors && selectors.thinkingOptionItem, {
-        includeButtons: true,
+    if (openOverlayItems.length > 0) {
+      const { match, allInfos } = findMatchingMenuItem(openOverlayItems, candidates, {
+        rejectXhigh,
       });
-      if (openOverlayItems.length > 0) {
-        const { match, lockedMatch, allInfos } = findMatchingMenuItem(openOverlayItems, candidates, {
+      const optsList = summarizeVisibleMenuOptions(allInfos);
+      if (optsList.length > 0) diagState.visibleMenuOptions = optsList;
+
+      if (match) {
+        if (!match.isSelected) {
+          triggerSafeClick(match.el);
+          await sleep(Math.min(350, Math.max(0, thinkingDeadline - Date.now())));
+        }
+        closeOpenOverlays();
+        return {
+          actualThinking: readActiveThinkingLabel(selectors),
+          switched: !match.isSelected,
+        };
+      }
+    }
+
+    if (thinkingBtn) {
+      triggerSafeClick(thinkingBtn);
+      const menuItems = await waitForOpenMenuItems(
+        selectors && selectors.thinkingOptionItem,
+        thinkingDeadline,
+        Math.max(300, thinkingDeadline - Date.now())
+      );
+
+      if (menuItems.length > 0) {
+        const { match, allInfos } = findMatchingMenuItem(menuItems, candidates, {
           rejectXhigh,
         });
         const optsList = summarizeVisibleMenuOptions(allInfos);
         if (optsList.length > 0) diagState.visibleMenuOptions = optsList;
 
         if (match) {
-          if (match.isSelected) {
-            closeOpenOverlays();
-            return { actualThinking: match.primaryLabel || candidates[0], switched: false };
+          if (!match.isSelected) {
+            triggerSafeClick(match.el);
+            await sleep(Math.min(350, Math.max(0, thinkingDeadline - Date.now())));
           }
-          triggerSafeClick(match.el);
-          await sleep(Math.min(150, Math.max(0, thinkingDeadline - Date.now())));
           closeOpenOverlays();
           return {
-            actualThinking: readActiveThinkingLabel(selectors) || match.primaryLabel || candidates[0],
-            switched: true,
+            actualThinking: readActiveThinkingLabel(selectors),
+            switched: !match.isSelected,
           };
         }
-        if (lockedMatch) {
-          logModelSelectionWarning('thinking option locked/disabled', {
-            requestedModel: normModel,
-            requestedThinking: normThink,
-            activeModel: readActiveModelLabel(selectors),
-            activeThinking: hydratedThinking,
-            visibleMenuOptions: optsList,
-          });
-          closeOpenOverlays();
-          return { actualThinking: hydratedThinking, fallback: true };
-        }
       }
 
-      const thinkingBtn = findThinkingPickerButton(selectors);
-      if (thinkingBtn) {
-        const btnText = cleanLabel(
-          extractVisibleTextWithoutIcons(thinkingBtn) || thinkingBtn.getAttribute('aria-label') || '',
-          ''
-        );
-        if (doesLabelMatchAny(btnText, candidates, { rejectXhigh })) {
-          return { actualThinking: btnText, switched: false };
-        }
-
-        triggerSafeClick(thinkingBtn);
-        const menuItems = await waitForOpenMenuItems(
-          selectors && selectors.thinkingOptionItem,
-          thinkingDeadline,
-          Math.max(200, thinkingDeadline - Date.now())
-        );
-
-        if (menuItems.length > 0) {
-          const { match, lockedMatch, allInfos } = findMatchingMenuItem(menuItems, candidates, {
-            rejectXhigh,
-          });
-          const optsList = summarizeVisibleMenuOptions(allInfos);
-          if (optsList.length > 0) diagState.visibleMenuOptions = optsList;
-
-          if (match) {
-            if (!match.isSelected) {
-              triggerSafeClick(match.el);
-              await sleep(Math.min(150, Math.max(0, thinkingDeadline - Date.now())));
-            }
-            const verified = readActiveThinkingLabel(selectors) || match.primaryLabel || candidates[0];
-            closeOpenOverlays();
-            return { actualThinking: verified, switched: !match.isSelected };
-          }
-
-          logModelSelectionWarning(
-            lockedMatch ? 'thinking option locked/disabled' : 'thinking option not found in menu',
-            {
-              requestedModel: normModel,
-              requestedThinking: normThink,
-              activeModel: readActiveModelLabel(selectors),
-              activeThinking: hydratedThinking,
-              visibleMenuOptions: optsList,
-            }
-          );
-          closeOpenOverlays();
-          return { actualThinking: hydratedThinking, fallback: true };
-        }
-
-        const afterClick = readActiveThinkingLabel(selectors);
-        if (doesLabelMatchAny(afterClick, candidates, { rejectXhigh })) {
-          return { actualThinking: afterClick, switched: true };
-        }
-        closeOpenOverlays();
-        break;
-      }
-
-      await sleep(100);
+      closeOpenOverlays({ force: true });
     }
 
-    const finalThinking = readActiveThinkingLabel(selectors);
-    logModelSelectionWarning('thinking control absent or timed out', {
-      requestedModel: normModel,
-      requestedThinking: normThink,
-      activeModel: readActiveModelLabel(selectors),
-      activeThinking: finalThinking,
-      visibleMenuOptions: diagState.visibleMenuOptions,
-    });
-    closeOpenOverlays();
-    return { actualThinking: finalThinking, fallback: true };
+    return { actualThinking: readActiveThinkingLabel(selectors), fallback: true };
   }
 
   async function runModelAndThinkingSelection(
@@ -2195,43 +2372,25 @@
   ) {
     const requestedModel = normalizeRequestedModelKey(rawRequestedModel);
     const requestedThinking =
-      requestedModel === 'gemini_auto' ? '' : normalizeRequestedThinkingKey(rawRequestedThinking);
+      requestedModel === 'gemini_auto' || requestedModel === 'pc_default'
+        ? ''
+        : normalizeRequestedThinkingKey(rawRequestedThinking);
 
-    const activeModelBefore = readActiveModelLabel(selectors);
-    const activeThinkingBefore =
-      requestedModel === 'gemini_auto' ? 'Managed by Gemini' : readActiveThinkingLabel(selectors);
-
-    const wantsModelSwitch =
-      Boolean(requestedModel) &&
-      requestedModel !== 'tab_default' &&
-      requestedModel !== 'extension_default';
-
-    const modelCandidates = wantsModelSwitch
-      ? getModelCandidateLabels(requestedModel, modelLabels)
-      : [];
-    const modelAlreadyActive =
-      !wantsModelSwitch || doesLabelMatchAny(activeModelBefore, modelCandidates);
-
-    const thinkingCandidates = requestedThinking
-      ? getThinkingCandidateLabels(requestedThinking, thinkingLabels)
-      : [];
-    const rejectXhigh = requestedThinking === 'high';
-    const thinkingAlreadyActive =
-      !requestedThinking ||
-      doesLabelMatchAny(activeThinkingBefore, thinkingCandidates, { rejectXhigh });
-
-    if (modelAlreadyActive && thinkingAlreadyActive) {
+    // extension_default / pc_default / tab_default -> do NOT touch Gemini Web picker at all
+    if (requestedModel === 'pc_default') {
       return {
-        actualModel: activeModelBefore,
-        actualThinking: activeThinkingBefore,
+        detectedModel: readActiveModelLabel(selectors),
+        detectedThinking: readActiveThinkingLabel(selectors),
         switched: false,
       };
     }
 
-    let resolvedModel = activeModelBefore;
+    const modelCandidates = getModelCandidateLabels(requestedModel, modelLabels);
+    const activeModelBefore = readActiveModelLabel(selectors);
+    const modelAlreadyActive = doesLabelMatchAny(activeModelBefore, modelCandidates);
 
     if (!modelAlreadyActive) {
-      const pickerWaitEnd = Math.min(deadlineMs, Date.now() + 1200);
+      const pickerWaitEnd = Math.min(deadlineMs, Date.now() + 1000);
       let pickerBtn = findModelPickerButton(selectors);
       while (!pickerBtn && Date.now() < pickerWaitEnd) {
         await sleep(80);
@@ -2239,138 +2398,110 @@
       }
 
       const hydratedModel = readActiveModelLabel(selectors);
-      if (doesLabelMatchAny(hydratedModel, modelCandidates)) {
-        resolvedModel = hydratedModel;
-      } else if (!pickerBtn) {
-        logModelSelectionWarning('model picker button not found', {
-          requestedModel,
-          requestedThinking,
-          activeModel: hydratedModel,
-          activeThinking: activeThinkingBefore,
-          visibleMenuOptions: diagState.visibleMenuOptions,
-        });
-        closeOpenOverlays();
-        return {
-          actualModel: hydratedModel,
-          actualThinking: activeThinkingBefore,
-          fallback: true,
-        };
-      } else {
-        triggerSafeClick(pickerBtn);
-
-        const items = await waitForOpenMenuItems(
-          selectors && selectors.modelOptionItem,
-          deadlineMs,
-          1600
-        );
-
-        if (items.length === 0) {
-          logModelSelectionWarning('model menu did not open or no options visible', {
-            requestedModel,
-            requestedThinking,
-            activeModel: readActiveModelLabel(selectors),
-            activeThinking: activeThinkingBefore,
+      if (!doesLabelMatchAny(hydratedModel, modelCandidates)) {
+        if (!pickerBtn) {
+          recordModelSwitchFailure('Model picker button not found', {
+            requestedModel: getCanonicalRequestedModelLabel(requestedModel, rawRequestedModel),
+            activeModel: hydratedModel,
             visibleMenuOptions: [],
           });
-          closeOpenOverlays();
-          return {
-            actualModel: readActiveModelLabel(selectors),
-            actualThinking: activeThinkingBefore,
-            fallback: true,
-          };
-        }
+          closeOpenOverlays({ force: true });
+        } else {
+          // Click model trigger and wait up to 2.5s; retry trigger click once if no menu appears
+          let items = [];
+          for (let openAttempt = 0; openAttempt < 2; openAttempt++) {
+            triggerSafeClick(pickerBtn);
+            items = await waitForOpenMenuItems(
+              selectors && selectors.modelOptionItem,
+              deadlineMs,
+              openAttempt === 0 ? MODEL_MENU_WAIT_MS : Math.min(MODEL_MENU_WAIT_MS, 1800)
+            );
+            if (items.length > 0) break;
+            if (Date.now() >= deadlineMs - 500) break;
+            await sleep(150);
+          }
 
-        const { match, lockedMatch, allInfos } = findMatchingMenuItem(items, modelCandidates);
-        const optsList = summarizeVisibleMenuOptions(allInfos);
-        diagState.visibleMenuOptions = optsList;
-
-        if (!match) {
-          logModelSelectionWarning(
-            lockedMatch ? 'requested model is locked/disabled' : 'requested model not found in menu',
-            {
-              requestedModel,
-              requestedThinking,
+          if (items.length === 0) {
+            recordModelSwitchFailure('Model menu did not open', {
+              requestedModel: getCanonicalRequestedModelLabel(requestedModel, rawRequestedModel),
               activeModel: readActiveModelLabel(selectors),
-              activeThinking: activeThinkingBefore,
-              visibleMenuOptions: optsList,
+              visibleMenuOptions: [],
+            });
+            closeOpenOverlays({ force: true });
+          } else {
+            const { match, lockedMatch, allInfos } = findMatchingMenuItem(items, modelCandidates);
+            const optsList = summarizeVisibleMenuOptions(allInfos);
+            diagState.visibleMenuOptions = optsList;
+
+            if (!match) {
+              recordModelSwitchFailure(
+                lockedMatch
+                  ? 'Requested model is disabled/locked on plan'
+                  : 'Requested model not found in menu',
+                {
+                  requestedModel: getCanonicalRequestedModelLabel(requestedModel, rawRequestedModel),
+                  activeModel: readActiveModelLabel(selectors),
+                  visibleMenuOptions: optsList,
+                }
+              );
+              closeOpenOverlays({ force: true });
+            } else {
+              triggerSafeClick(match.el);
+              await sleep(Math.min(400, Math.max(0, deadlineMs - Date.now())));
+
+              const upgradePrompt = detectUpgradeModal();
+              if (upgradePrompt) {
+                recordModelSwitchFailure(`Upgrade modal appeared (${upgradePrompt.slice(0, 70)})`, {
+                  requestedModel: getCanonicalRequestedModelLabel(requestedModel, rawRequestedModel),
+                  activeModel: readActiveModelLabel(selectors),
+                  visibleMenuOptions: optsList,
+                });
+                closeOpenOverlays({ force: true });
+              } else {
+                const verification = await waitForActiveLabelMatch(
+                  () => readActiveModelLabel(selectors),
+                  modelCandidates,
+                  {},
+                  deadlineMs,
+                  700
+                );
+                if (!verification.matched) {
+                  recordModelSwitchFailure('Model switch did not take effect after click', {
+                    requestedModel: getCanonicalRequestedModelLabel(
+                      requestedModel,
+                      rawRequestedModel
+                    ),
+                    activeModel: verification.label,
+                    visibleMenuOptions: optsList,
+                  });
+                  closeOpenOverlays({ force: true });
+                }
+              }
             }
-          );
-          closeOpenOverlays();
-          return {
-            actualModel: readActiveModelLabel(selectors),
-            actualThinking: activeThinkingBefore,
-            fallback: true,
-          };
-        }
-
-        triggerSafeClick(match.el);
-        await sleep(Math.min(200, Math.max(0, deadlineMs - Date.now())));
-
-        const upgradePrompt = detectUpgradeModal();
-        if (upgradePrompt) {
-          logModelSelectionWarning(`upgrade modal appeared (${upgradePrompt.slice(0, 80)})`, {
-            requestedModel,
-            requestedThinking,
-            activeModel: readActiveModelLabel(selectors),
-            activeThinking: activeThinkingBefore,
-            visibleMenuOptions: optsList,
-          });
-          closeOpenOverlays();
-          return {
-            actualModel: readActiveModelLabel(selectors),
-            actualThinking: activeThinkingBefore,
-            fallback: true,
-          };
-        }
-
-        const verification = await waitForActiveLabelMatch(
-          () => readActiveModelLabel(selectors),
-          modelCandidates,
-          {},
-          deadlineMs,
-          1000
-        );
-        resolvedModel = verification.label || match.primaryLabel || hydratedModel;
-
-        if (!verification.matched) {
-          logModelSelectionWarning('model click did not update active pill within window', {
-            requestedModel,
-            requestedThinking,
-            activeModel: resolvedModel,
-            activeThinking: activeThinkingBefore,
-            visibleMenuOptions: optsList,
-          });
+          }
         }
       }
     }
 
-    if (requestedModel === 'gemini_auto' || !requestedThinking) {
-      closeOpenOverlays();
-      return {
-        actualModel: resolvedModel,
-        actualThinking:
-          requestedModel === 'gemini_auto'
-            ? 'Managed by Gemini'
-            : readActiveThinkingLabel(selectors),
-        switched: !modelAlreadyActive,
-      };
-    }
+    const activeAfterModel = readActiveModelLabel(selectors);
 
-    const thinkingRes = await selectThinkingBounded(
-      requestedThinking,
-      requestedModel,
-      selectors,
-      thinkingLabels,
-      deadlineMs,
-      diagState
-    );
+    // Only attempt thinking switching if a thinking control exists and active model is not Auto
+    if (requestedThinking && activeAfterModel && !/^auto$/i.test(activeAfterModel)) {
+      await selectThinkingBounded(
+        requestedThinking,
+        activeAfterModel,
+        selectors,
+        thinkingLabels,
+        deadlineMs,
+        diagState
+      );
+    }
 
     closeOpenOverlays();
     return {
-      actualModel: readActiveModelLabel(selectors) || resolvedModel,
-      actualThinking: thinkingRes.actualThinking,
-      switched: !modelAlreadyActive || Boolean(thinkingRes.switched),
-      fallback: Boolean(thinkingRes.fallback),
+      detectedModel: readActiveModelLabel(selectors),
+      detectedThinking: readActiveThinkingLabel(selectors),
+      switched: !modelAlreadyActive,
     };
   }
 
@@ -2388,25 +2519,22 @@
     const timeoutPromise = new Promise((resolve) => {
       timeoutId = setTimeout(() => {
         if (diagState.visibleMenuOptions.length === 0) {
-          const openItems = findOpenOverlayMenuItems(selectors && selectors.modelOptionItem);
+          const openItems = findOpenOverlayMenuItems(selectors && selectors.modelOptionItem, {
+            includeButtons: true,
+          });
           diagState.visibleMenuOptions = summarizeVisibleMenuOptions(
             openItems.map(extractMenuItemInfo)
           );
         }
-        logModelSelectionWarning(`hard timeout (${MODEL_SELECTION_HARD_TIMEOUT_MS}ms) exceeded`, {
+        recordModelSwitchFailure(`Model switch timed out (${MODEL_SELECTION_HARD_TIMEOUT_MS}ms)`, {
           requestedModel: rawRequestedModel,
-          requestedThinking: rawRequestedThinking,
           activeModel: readActiveModelLabel(selectors),
-          activeThinking: readActiveThinkingLabel(selectors),
           visibleMenuOptions: diagState.visibleMenuOptions,
         });
-        closeOpenOverlays();
+        closeOpenOverlays({ force: true });
         resolve({
-          actualModel: readActiveModelLabel(selectors),
-          actualThinking:
-            normalizeRequestedModelKey(rawRequestedModel) === 'gemini_auto'
-              ? 'Managed by Gemini'
-              : readActiveThinkingLabel(selectors),
+          detectedModel: readActiveModelLabel(selectors),
+          detectedThinking: readActiveThinkingLabel(selectors),
           fallback: true,
           timedOut: true,
         });
@@ -2414,7 +2542,7 @@
     });
 
     try {
-      const result = await Promise.race([
+      return await Promise.race([
         runModelAndThinkingSelection(
           rawRequestedModel,
           rawRequestedThinking,
@@ -2426,22 +2554,16 @@
         ),
         timeoutPromise,
       ]);
-      return result;
     } catch (err) {
-      logModelSelectionWarning(err instanceof Error ? err.message : 'unexpected error', {
+      recordModelSwitchFailure(err instanceof Error ? err.message : 'Unexpected model switch error', {
         requestedModel: rawRequestedModel,
-        requestedThinking: rawRequestedThinking,
         activeModel: readActiveModelLabel(selectors),
-        activeThinking: readActiveThinkingLabel(selectors),
         visibleMenuOptions: diagState.visibleMenuOptions,
       });
-      closeOpenOverlays();
+      closeOpenOverlays({ force: true });
       return {
-        actualModel: readActiveModelLabel(selectors),
-        actualThinking:
-          normalizeRequestedModelKey(rawRequestedModel) === 'gemini_auto'
-            ? 'Managed by Gemini'
-            : readActiveThinkingLabel(selectors),
+        detectedModel: readActiveModelLabel(selectors),
+        detectedThinking: readActiveThinkingLabel(selectors),
         fallback: true,
       };
     } finally {
@@ -3687,12 +3809,11 @@
     }
   }
 
-  const OPTIONAL_DIAGNOSTIC_COLUMNS = [
+  const DIAGNOSTIC_V2_COLUMNS = [
     'actual_model',
     'actual_thinking',
     'error_code',
     'error_detail',
-    'resolved_thinking',
   ];
 
   async function updateJob(jobId, patch) {
@@ -3700,11 +3821,14 @@
       ...patch,
       updated_at: new Date().toISOString(),
     };
-    try {
-      await supabaseRest(`bridge_jobs?id=eq.${encodeURIComponent(jobId)}`, {
+    const patchOnce = (payload) =>
+      supabaseRest(`bridge_jobs?id=eq.${encodeURIComponent(jobId)}`, {
         method: 'PATCH',
-        body: JSON.stringify(body),
+        body: JSON.stringify(payload),
       });
+
+    try {
+      await patchOnce(body);
     } catch (err) {
       if (
         err instanceof Error &&
@@ -3712,15 +3836,27 @@
           err.message
         )
       ) {
-        const legacyBody = { ...body };
-        for (const col of OPTIONAL_DIAGNOSTIC_COLUMNS) {
-          delete legacyBody[col];
+        // Tier 1 fallback: strip 20261216 diagnostic columns while keeping resolved_model & resolved_thinking
+        const tier1Body = { ...body };
+        for (const col of DIAGNOSTIC_V2_COLUMNS) {
+          delete tier1Body[col];
         }
-        await supabaseRest(`bridge_jobs?id=eq.${encodeURIComponent(jobId)}`, {
-          method: 'PATCH',
-          body: JSON.stringify(legacyBody),
-        });
-        return;
+        try {
+          await patchOnce(tier1Body);
+          return;
+        } catch (err2) {
+          if (
+            err2 instanceof Error &&
+            /column|schema cache|resolved_thinking/i.test(err2.message)
+          ) {
+            // Tier 2 fallback: keep resolved_model on very old schemas without resolved_thinking
+            const tier2Body = { ...tier1Body };
+            delete tier2Body.resolved_thinking;
+            await patchOnce(tier2Body);
+            return;
+          }
+          throw err2;
+        }
       }
       throw err;
     }
@@ -3730,19 +3866,28 @@
     jobId,
     prompt,
     attachmentUrl,
+    rawRequestedModel,
     requestedModel,
     requestedThinking,
   }) {
+    const buildCurrentReport = () =>
+      buildTransparentModelReport({
+        rawRequestedModel,
+        normalizedRequestedModel: requestedModel,
+        detectedModel: readActiveModelLabel(config.selectors),
+        detectedThinking: readActiveThinkingLabel(config.selectors),
+        modelLabels: config.modelLabels,
+      });
+
     if (jobId && submittedJobIds.has(jobId)) {
-      const activeModel = readActiveModelLabel(config.selectors);
-      const activeThinking = readActiveThinkingLabel(config.selectors);
+      const report = buildCurrentReport();
       return {
         ok: true,
         duplicateSkipped: true,
-        resolvedModel: activeModel,
-        actualModel: activeModel,
-        resolvedThinking: activeThinking,
-        actualThinking: activeThinking,
+        resolvedModel: report.actualModel,
+        actualModel: report.actualModel,
+        resolvedThinking: report.actualThinking,
+        actualThinking: report.actualThinking,
       };
     }
 
@@ -3750,20 +3895,21 @@
 
     const composer = await waitForComposer(config.selectors, 6000, 200);
     if (!composer) {
+      const report = buildCurrentReport();
       return {
         ok: false,
         errorCode: 'COMPOSER_NOT_FOUND',
         errorDetail:
           'Gemini prompt composer not found on this page. Ensure you are logged into gemini.google.com/app. ' +
           composerDiagnosticTail(),
-        actualModel: readActiveModelLabel(config.selectors),
-        actualThinking: readActiveThinkingLabel(config.selectors),
+        actualModel: report.actualModel,
+        actualThinking: report.actualThinking,
       };
     }
 
-    // 1. Model + thinking selection bounded by strict <=4s hard timeout (never fatal)
-    const selectionRes = await selectModelAndThinkingSafe(
-      requestedModel,
+    // 1. Model + thinking selection (never fatal; verifies after click & records seen=[...] on miss)
+    await selectModelAndThinkingSafe(
+      rawRequestedModel || requestedModel,
       requestedThinking,
       config.selectors,
       config.modelLabels,
@@ -3787,15 +3933,13 @@
       (composer.isConnected ? composer : null) ||
       (await findComposerByContainerFocusAsync());
     if (!activeComposer || !activeComposer.isConnected) {
+      const report = buildCurrentReport();
       return {
         ok: false,
         errorCode: 'COMPOSER_NOT_FOUND',
         errorDetail: 'Gemini prompt composer disappeared before prompt injection. ' + composerDiagnosticTail(),
-        actualModel: selectionRes.actualModel || readActiveModelLabel(config.selectors),
-        actualThinking:
-          selectionRes.actualThinking !== undefined
-            ? selectionRes.actualThinking
-            : readActiveThinkingLabel(config.selectors),
+        actualModel: report.actualModel,
+        actualThinking: report.actualThinking,
       };
     }
 
@@ -3807,6 +3951,7 @@
     // 4. Inject prompt text and verify composer was filled
     const injectRes = await injectPromptIntoComposer(activeComposer, prompt);
     if (!injectRes.ok) {
+      const report = buildCurrentReport();
       const truncated = injectRes.gotLen > 0;
       return {
         ok: false,
@@ -3814,14 +3959,22 @@
         errorDetail: truncated
           ? `Prompt truncated in composer (${injectRes.gotLen}/${injectRes.expectedLen} chars, stage=${injectRes.stage}); not sent.`
           : 'Unable to fill prompt text into the Gemini composer.',
-        actualModel: selectionRes.actualModel || readActiveModelLabel(config.selectors),
-        actualThinking:
-          selectionRes.actualThinking !== undefined
-            ? selectionRes.actualThinking
-            : readActiveThinkingLabel(config.selectors),
+        actualModel: report.actualModel,
+        actualThinking: report.actualThinking,
       };
     }
     await sleep(300);
+
+    // 5. Re-read detectedModel and detectedThinking right before clicking Send for honest reporting
+    const preSendDetectedModel = readActiveModelLabel(config.selectors);
+    const preSendDetectedThinking = readActiveThinkingLabel(config.selectors);
+    const preSendReport = buildTransparentModelReport({
+      rawRequestedModel,
+      normalizedRequestedModel: requestedModel,
+      detectedModel: preSendDetectedModel,
+      detectedThinking: preSendDetectedThinking,
+      modelLabels: config.modelLabels,
+    });
 
     let sent = false;
     const sendDeadline = Date.now() + 2000;
@@ -3863,29 +4016,22 @@
           errorDetail:
             'Gemini Send button could not be clicked and Enter did not submit the prompt. ' +
             composerDiagnosticTail(),
-          actualModel: selectionRes.actualModel || readActiveModelLabel(config.selectors),
-          actualThinking:
-            selectionRes.actualThinking !== undefined
-              ? selectionRes.actualThinking
-              : readActiveThinkingLabel(config.selectors),
+          actualModel: preSendReport.actualModel,
+          actualThinking: preSendReport.actualThinking,
         };
       }
     }
 
     if (jobId) submittedJobIds.add(jobId);
 
-    const finalActualModel = selectionRes.actualModel || readActiveModelLabel(config.selectors);
-    const finalActualThinking =
-      selectionRes.actualThinking !== undefined
-        ? selectionRes.actualThinking
-        : readActiveThinkingLabel(config.selectors);
-
     return {
       ok: true,
-      resolvedModel: finalActualModel,
-      actualModel: finalActualModel,
-      resolvedThinking: finalActualThinking,
-      actualThinking: finalActualThinking,
+      detectedModel: preSendDetectedModel,
+      detectedThinking: preSendDetectedThinking,
+      resolvedModel: preSendReport.actualModel,
+      actualModel: preSendReport.actualModel,
+      resolvedThinking: preSendReport.actualThinking,
+      actualThinking: preSendReport.actualThinking,
       initialCount,
       prevLastTextHash: quickHash(prevLastText),
       submittedAt: Date.now(),
@@ -3964,8 +4110,8 @@
     let pollTicks = 0;
     let actionsSeenAt = 0;
     let imageWaitStart = 0;
-    let lastObservedModel = currentActiveModel || 'Gemini Web';
-    let lastObservedThinking = currentActiveThinking || '';
+    let lastObservedModel = currentActiveModel || '';
+    let lastObservedThinking = currentActiveThinking || null;
 
     while (Date.now() < deadline) {
       await sleep(1000);
@@ -4118,7 +4264,8 @@
         return;
       }
 
-      const { requestedModel, requestedThinking } = resolveEffectiveJobModelAndThinking(claimed);
+      const { rawRequestedModel, requestedModel, requestedThinking } =
+        resolveEffectiveJobModelAndThinking(claimed);
       const attachmentUrl =
         claimed.image_url || claimed.attachment_url || claimed.image_data_url || '';
 
@@ -4126,6 +4273,7 @@
         jobId: job.id,
         prompt: claimed.prompt,
         attachmentUrl,
+        rawRequestedModel,
         requestedModel,
         requestedThinking,
       });
@@ -4176,26 +4324,12 @@
 
       if (result && result.ok && result.markdown) {
         completedJobIds.add(job.id);
-        const actualModel =
-          submitRes.actualModel ||
-          result.actualModel ||
-          result.resolvedModel ||
-          currentActiveModel ||
-          'Gemini Web';
-        const actualThinking =
-          requestedModel === 'gemini_auto'
-            ? 'Managed by Gemini'
-            : submitRes.actualThinking ||
-              result.actualThinking ||
-              result.resolvedThinking ||
-              (requestedThinking &&
-              requestedThinking !== 'tab_default' &&
-              requestedThinking !== 'extension_default'
-                ? requestedThinking
-                : '');
+        // Authoritatively report the pre-send verified model & thinking (never echo requested thinking)
+        const actualModel = submitRes.actualModel || 'Unknown';
+        const actualThinking = submitRes.actualThinking || null;
 
-        currentActiveModel = actualModel;
-        currentActiveThinking = actualThinking === 'Managed by Gemini' ? '' : actualThinking;
+        currentActiveModel = submitRes.detectedModel || readActiveModelLabel(config.selectors) || '';
+        currentActiveThinking = actualThinking || '';
 
         const finalMarkdown = await processAndUploadResponseImages({
           markdown: result.markdown,
@@ -4208,9 +4342,9 @@
           status: 'completed',
           response_markdown: finalMarkdown,
           resolved_model: actualModel,
-          resolved_thinking: actualThinking || null,
+          resolved_thinking: actualThinking,
           actual_model: actualModel,
-          actual_thinking: actualThinking || null,
+          actual_thinking: actualThinking,
           error_code: null,
           error_detail: null,
           error_message: null,
@@ -4225,10 +4359,8 @@
         const errCode = (result && result.errorCode) || 'NO_RESPONSE';
         const errDetail =
           (result && (result.errorDetail || result.error)) || 'Gemini Web did not return a response.';
-        const actualModel =
-          (result && result.actualModel) || submitRes.actualModel || currentActiveModel || null;
-        const actualThinking =
-          (result && result.actualThinking) || submitRes.actualThinking || null;
+        const actualModel = submitRes.actualModel || (result && result.actualModel) || null;
+        const actualThinking = submitRes.actualThinking || (result && result.actualThinking) || null;
         await updateJob(job.id, {
           status: 'failed',
           actual_model: actualModel,
@@ -4263,7 +4395,7 @@
       appendJobLog({
         jobId: job.id,
         status: 'failed',
-        requestedModel: job.requested_model || 'tab_default',
+        requestedModel: job.requested_model || 'pc_default',
         errorCode: 'RELAY_ERROR',
         error: errMsg,
       });
@@ -4331,13 +4463,13 @@
         text: `MarginMD Relay v${SCRIPT_VERSION} · ${currentJobSummary || 'Running job…'}`,
       };
     }
-    if (restConnected && !lastError) {
+    if (restConnected && !restError) {
       return { color: '#10b981', text: `MarginMD Relay v${SCRIPT_VERSION} · Connected` };
     }
-    if (restConnected && lastError) {
+    if (restConnected && restError) {
       return { color: '#f59e0b', text: `MarginMD Relay v${SCRIPT_VERSION} · Retrying…` };
     }
-    if (lastError) {
+    if (restError) {
       return { color: '#ef4444', text: `MarginMD Relay v${SCRIPT_VERSION} · Connection Error` };
     }
     return { color: '#f59e0b', text: `MarginMD Relay v${SCRIPT_VERSION} · Connecting…` };
@@ -4534,6 +4666,7 @@
       config = loadConfig();
       tokenHash = '';
       lastError = '';
+      restError = '';
       lastWarning = '';
       stopRelayLoops();
       updateStatusPill();
@@ -4552,6 +4685,7 @@
       setTabRelayActive(true);
       tokenHash = '';
       lastError = '';
+      restError = '';
       lastWarning = '';
       restConnected = false;
       consecutiveRestFailures = 0;

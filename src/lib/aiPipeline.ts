@@ -33,6 +33,7 @@ import {
   sortPresetsChronologically,
 } from './presets';
 import {
+  AUTO_CHAIN_AGENT_ID,
   inferModelCapabilities,
   makeApiAgentId,
   parseAgentId,
@@ -1480,6 +1481,8 @@ export interface ResolvedFailoverTarget {
   shortLabel: string;
   isRelay: boolean;
   relayModel?: NativeRelayModel;
+  relayModelChoice?: RelayModelChoice;
+  relayThinkingChoice?: ThinkingSelection | null;
   thinkingOverride?: ThinkingLevel;
   supportsVision: boolean;
   supportsWebSearch: boolean;
@@ -1501,15 +1504,38 @@ function resolveFailoverEntryToTarget(
 
   if (entry.slotKind === 'pc_relay' || entry.agentId === PC_RELAY_AGENT_ID) {
     if (!prefs.pcRelay.enabled || !prefs.pcRelay.pairingToken.trim()) return null;
-    const relayModel = entry.relayModel ?? prefs.pcRelay.defaultModelChoice;
+    const explicitEntryModel =
+      entry.relayModel && entry.relayModel !== 'gemini_auto' ? entry.relayModel : undefined;
+    const effectiveRelayChoice: RelayModelChoice = explicitEntryModel
+      ? explicitEntryModel
+      : prefs.pcRelay.overrideMode === 'extension_default' ||
+          prefs.pcRelay.overrideMode === 'tab_default'
+        ? prefs.pcRelay.overrideMode
+        : (prefs.activeRelayModel || prefs.pcRelay.defaultModelChoice);
+    const nativeModel: NativeRelayModel =
+      effectiveRelayChoice === 'extension_default' || effectiveRelayChoice === 'tab_default'
+        ? 'gemini_auto'
+        : effectiveRelayChoice;
+    const effectiveRelayThinking: ThinkingSelection | null =
+      effectiveRelayChoice === 'gemini_auto' ||
+      effectiveRelayChoice === 'extension_default' ||
+      effectiveRelayChoice === 'tab_default'
+        ? null
+        : (entry.thinking ?? prefs.pcRelay.defaultThinkingChoice ?? 'low');
     return {
       entryId: entry.id,
       agentId: PC_RELAY_AGENT_ID,
-      modelId: relayModel,
+      modelId: effectiveRelayChoice,
       label: entry.label || 'PC Relay (Gemini Web)',
-      shortLabel: formatShortTargetLabel({ isRelay: true, modelId: relayModel, relayModel }),
+      shortLabel: formatShortTargetLabel({
+        isRelay: true,
+        modelId: effectiveRelayChoice,
+        relayModel: nativeModel,
+      }),
       isRelay: true,
-      relayModel,
+      relayModel: nativeModel,
+      relayModelChoice: effectiveRelayChoice,
+      relayThinkingChoice: effectiveRelayThinking,
       thinkingOverride: entry.thinking,
       supportsVision: false,
       supportsWebSearch: true,
@@ -1980,18 +2006,11 @@ export async function dispatchAiPipeline(
     };
   };
 
-  const primaryResolved = resolveDirectAgent(primaryAgentId);
-  if (!primaryResolved) {
-    throw new AiPipelineError(
-      'Selected AI agent is not configured. Open Settings → APIs to choose a valid agent.',
-      'missing_key'
-    );
-  }
-
   const runSingleAttempt = async (
     target: ResolvedFailoverTarget,
     timeoutSec: number,
-    isFallbackHop = false
+    isFallbackHop = false,
+    isAutoChain = false
   ): Promise<SingleCallResult> => {
     const effectiveTimeoutSec = target.isRelay
       ? Math.max(30, Math.min(300, prefs.pcRelay.timeoutSeconds || 120))
@@ -2003,16 +2022,30 @@ export async function dispatchAiPipeline(
           throw new AiPipelineError('PC Remote Relay is unavailable.', 'relay_offline');
         }
         const compiledPrompt = `${systemInstruction}\n\n${turns.map((t) => t.text).join('\n\n')}`;
+        const hopRelayModel: RelayModelChoice | undefined = isFallbackHop
+          ? (target.relayModelChoice ??
+              target.relayModel ??
+              prefs.activeRelayModel ??
+              prefs.pcRelay.defaultModelChoice)
+          : relayRequestedModel;
+        const hopRelayThinking: ThinkingSelection | null | undefined = isFallbackHop
+          ? target.relayThinkingChoice !== undefined
+            ? target.relayThinkingChoice
+            : hopRelayModel &&
+                hopRelayModel !== 'gemini_auto' &&
+                hopRelayModel !== 'extension_default' &&
+                hopRelayModel !== 'tab_default'
+              ? (target.thinkingOverride ?? prefs.pcRelay.defaultThinkingChoice ?? 'low')
+              : null
+          : relayRequestedThinking;
         const relayRes = await executePcRelay(compiledPrompt, tCtrl.signal, {
-          requestedModel: isFallbackHop
-            ? (target.relayModel ?? 'gemini_auto')
-            : relayRequestedModel,
-          requestedThinking: isFallbackHop
-            ? (target.relayModel && target.relayModel !== 'gemini_auto'
-                ? (target.thinkingOverride ?? 'low')
-                : null)
-            : relayRequestedThinking,
-          routingMode: isFallbackHop ? 'failover:relay' : routingMode,
+          requestedModel: hopRelayModel,
+          requestedThinking: hopRelayThinking,
+          routingMode: isAutoChain
+            ? 'auto_chain:relay'
+            : isFallbackHop
+              ? 'failover:relay'
+              : routingMode,
         });
         recordSessionCall({ costTier: 'relay', estimatedCostUsd: 0 });
         return {
@@ -2067,6 +2100,98 @@ export async function dispatchAiPipeline(
       tCtrl.cleanup();
     }
   };
+
+  // --- Top-level Auto Chain mode: execute the configured Fallback Agent Chain from step #1 ---
+  if (primaryAgentId === AUTO_CHAIN_AGENT_ID) {
+    const chainEntries = fallback.entries ?? [];
+    const autoTrail: FailoverTrailStep[] = [];
+    const triedAgents = new Set<string>(skipAgentIds);
+    let lastChainError: AiPipelineError | null = null;
+    let firstFailureReason = '';
+    let firstAttempted: ResolvedFailoverTarget | null = null;
+    let hadRuntimeFailure = false;
+
+    for (const entry of chainEntries) {
+      const candidate = resolveFailoverEntryToTarget(entry, settings, requiresVision);
+      if (!candidate || triedAgents.has(candidate.agentId)) continue;
+
+      const pre = checkCandidatePreFlight(candidate, {
+        requiresVision,
+        useWebSearch,
+        skipFreeGeminiOnWebSearch: fallback.skipFreeGeminiOnWebSearch,
+        relayPresence,
+      });
+      if (!pre.eligible) {
+        if (pre.skipReason) {
+          autoTrail.push({ label: candidate.shortLabel, reason: pre.skipReason });
+        }
+        continue;
+      }
+
+      triedAgents.add(candidate.agentId);
+      if (!firstAttempted) firstAttempted = candidate;
+      if (hadRuntimeFailure && firstAttempted) {
+        onStatusNotice?.(
+          `${firstAttempted.shortLabel} (${firstFailureReason}) → Trying ${candidate.shortLabel}…`
+        );
+      } else {
+        onStatusNotice?.(`Auto Chain → ${candidate.shortLabel}…`);
+      }
+
+      try {
+        onActiveAgent?.(candidate.agentId);
+        const res = await runSingleAttempt(candidate, fallback.timeoutSeconds, true, true);
+        onStatusNotice?.(null);
+        const completedTrail: FailoverTrailStep[] = [
+          ...autoTrail,
+          { label: candidate.shortLabel, reason: 'ok' },
+        ];
+        return {
+          ...res,
+          fallbackTriggered: hadRuntimeFailure,
+          ...(hadRuntimeFailure
+            ? {
+                fallbackReason: firstFailureReason,
+                originalAgentId: firstAttempted?.agentId,
+                originalAgentLabel: firstAttempted?.label,
+              }
+            : {}),
+          ...(autoTrail.length > 0 ? { failoverTrail: completedTrail } : {}),
+        };
+      } catch (chainErr) {
+        if (chainErr instanceof AiPipelineError && chainErr.code === 'aborted') throw chainErr;
+        const hopErr =
+          chainErr instanceof AiPipelineError
+            ? chainErr
+            : new AiPipelineError(
+                chainErr instanceof Error ? chainErr.message : 'Auto Chain step failed',
+                'api_error'
+              );
+        const reason = formatFailoverBadgeReason(hopErr);
+        if (!firstFailureReason) firstFailureReason = reason;
+        hadRuntimeFailure = true;
+        autoTrail.push({ label: candidate.shortLabel, reason });
+        lastChainError = hopErr;
+      }
+    }
+
+    onStatusNotice?.(null);
+    throw (
+      lastChainError ??
+      new AiPipelineError(
+        'Auto Chain has no eligible enabled models right now. Configure an API key or enable steps in Settings → Fallback Agent Chain.',
+        'missing_key'
+      )
+    );
+  }
+
+  const primaryResolved = resolveDirectAgent(primaryAgentId);
+  if (!primaryResolved) {
+    throw new AiPipelineError(
+      'Selected AI agent is not configured. Open Settings → APIs to choose a valid agent.',
+      'missing_key'
+    );
+  }
 
   const trail: FailoverTrailStep[] = [];
   let lastError: AiPipelineError | null = null;
