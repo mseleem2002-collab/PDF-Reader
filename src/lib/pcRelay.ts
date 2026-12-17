@@ -643,7 +643,11 @@ export async function executePcRelayJob(params: {
             const md = (updated.response_markdown || '').trim();
             if (!md) {
               finish(() =>
-                reject(new AiPipelineError('PC Relay returned an empty reply.', 'api_error'))
+                reject(
+                  new AiPipelineError('PC Relay returned an empty reply.', 'api_error', {
+                    relayErrorCode: 'EMPTY_REPLY',
+                  })
+                )
               );
               return;
             }
@@ -680,7 +684,7 @@ export async function executePcRelayJob(params: {
             finish(() =>
               reject(
                 new AiPipelineError(displayMessage, mappedCode, {
-                  relayErrorCode: rawCode || null,
+                  relayErrorCode: rawCode || 'RELAY_FAILED',
                   errorDetail: detail,
                   actualModel,
                 })
@@ -710,7 +714,8 @@ export async function executePcRelayJob(params: {
             reject(
               new AiPipelineError(
                 `PC Relay timed out after ${effectiveTimeoutSec}s.`,
-                'timeout'
+                'timeout',
+                { relayErrorCode: 'TIMEOUT' }
               )
             )
           );

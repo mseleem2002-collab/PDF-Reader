@@ -968,12 +968,20 @@
     'rich-textarea, input-area-v2, .text-input-field, [data-placeholder]';
 
   function isEditableEl(el) {
-    return !!el && (el.isContentEditable === true || el.tagName === 'TEXTAREA' ||
-      (el.getAttribute && el.getAttribute('role') === 'textbox'));
+    return (
+      !!el &&
+      (el.isContentEditable === true ||
+        el.tagName === 'TEXTAREA' ||
+        (el.getAttribute && el.getAttribute('role') === 'textbox'))
+    );
   }
 
   function isEditableCandidate(el) {
     return isEditableEl(el) && isUsableElement(el) && !deepClosestForeign(el);
+  }
+
+  function isFocusedEditableEl(el) {
+    return !!el && (el.isContentEditable === true || el.tagName === 'TEXTAREA');
   }
 
   function deepActiveElement() {
@@ -982,7 +990,16 @@
     return a;
   }
 
-  function findComposerByContainerClick() {
+  function resolveEditableFromElement(el) {
+    if (!el || el === document.body || el === document.documentElement) return null;
+    if (isFocusedEditableEl(el) && !deepClosestForeign(el)) return el;
+    const inner = queryAllDeep(el, COMPOSER_CANDIDATE_SELECTOR).find(
+      (child) => isFocusedEditableEl(child) && !deepClosestForeign(child)
+    );
+    return inner || null;
+  }
+
+  async function findComposerByContainerFocusAsync() {
     const containers = queryAllDeep(document, COMPOSER_CONTAINER_SELECTOR).filter(
       (el) => isUsableElement(el) && !deepClosestForeign(el)
     );
@@ -993,15 +1010,19 @@
       } catch {
         // Ignore
       }
-      const active = deepActiveElement();
-      if (active && active !== document.body && isEditableCandidate(active)) return active;
+      await sleep(150);
+      const deepHit = resolveEditableFromElement(deepActiveElement());
+      if (deepHit) return deepHit;
+      const docHit = resolveEditableFromElement(document.activeElement);
+      if (docHit) return docHit;
     }
     return null;
   }
 
   function findComposerDeep(selectors) {
     const custom = splitSelectorList((selectors && selectors.composer) || '');
-    for (const sel of [...DEEP_COMPOSER_PRIORITY, ...custom]) {
+    const fallbackSels = splitSelectorList(COMPOSER_FALLBACK_SELECTORS);
+    for (const sel of [...DEEP_COMPOSER_PRIORITY, ...custom, ...fallbackSels]) {
       const hit = queryAllDeep(document, sel).find(
         (el) => isUsableElement(el) && !deepClosestForeign(el)
       );
@@ -1021,13 +1042,9 @@
       return COMPOSER_HINT_REGEX.test(hint);
     });
     if (hinted) return hinted;
-    const fallbackPool = queryAllDeep(
-      document,
-      COMPOSER_CANDIDATE_SELECTOR
-    ).filter((el) => isEditableCandidate(el));
     let best = null;
     let bestArea = -1;
-    for (const el of fallbackPool) {
+    for (const el of candidates) {
       const r = el.getBoundingClientRect();
       const area = r.width * r.height;
       if (area > bestArea) {
@@ -1035,14 +1052,21 @@
         bestArea = area;
       }
     }
-    return best || findComposerByContainerClick();
+    if (best) return best;
+    return resolveEditableFromElement(deepActiveElement()) || resolveEditableFromElement(document.activeElement);
   }
 
   async function waitForComposer(selectors, timeoutMs = 6000, intervalMs = 200) {
     const deadline = Date.now() + timeoutMs;
+    let triedContainerFocus = false;
     while (true) {
       const el = findComposerDeep(selectors);
       if (el) return el;
+      if (!triedContainerFocus) {
+        triedContainerFocus = true;
+        const focused = await findComposerByContainerFocusAsync();
+        if (focused) return focused;
+      }
       if (Date.now() >= deadline) return null;
       await sleep(intervalMs);
     }
@@ -1068,17 +1092,19 @@
   }
 
   function composerDiagnosticTail() {
-    let ce = 0;
-    let ta = 0;
+    let ceCount = 0;
+    let taCount = 0;
+    let richCount = 0;
     try {
-      ce = queryAllDeep(document, COMPOSER_CANDIDATE_SELECTOR).filter(
+      ceCount = queryAllDeep(document, COMPOSER_CANDIDATE_SELECTOR).filter(
         (el) => el.isContentEditable === true || el.getAttribute('role') === 'textbox'
       ).length;
-      ta = queryAllDeep(document, 'textarea').length;
+      taCount = queryAllDeep(document, 'textarea').length;
+      richCount = queryAllDeep(document, 'rich-textarea').length;
     } catch {
       // Ignore
     }
-    return `[path=${location.pathname} ce=${ce} ta=${ta} v=${SCRIPT_VERSION}]`;
+    return `[url=${location.href} hidden=${document.hidden} ce=${ceCount} ta=${taCount} rich=${richCount} v=${SCRIPT_VERSION}]`;
   }
 
   function queryFirst(selectorList, root = document) {
@@ -1169,14 +1195,6 @@
         'input-area-v2, .input-area-container, .input-area, .input-box-container, form'
       ) || document
     );
-  }
-
-  function findComposerElement(selectors) {
-    const combined = mergeSelectorLists(
-      selectors && selectors.composer,
-      COMPOSER_FALLBACK_SELECTORS
-    );
-    return queryFirstVisible(combined);
   }
 
   function findSendButton(selectors) {
@@ -2399,7 +2417,7 @@
         if (isTemporaryChatActive()) return true;
         await sleep(100);
       }
-      return isTemporaryChatActive() || Boolean(findComposerElement(selectors));
+      return isTemporaryChatActive() || Boolean(findComposerDeep(selectors));
     } catch {
       return false;
     }
@@ -2420,26 +2438,35 @@
       await sleep(Math.min(450, Math.max(0, deadlineMs - Date.now())));
       const composerDeadline = Math.min(deadlineMs, Date.now() + 1200);
       while (Date.now() < composerDeadline) {
-        if (findComposerElement(selectors)) return true;
+        if (findComposerDeep(selectors)) return true;
         await sleep(100);
       }
-      return Boolean(findComposerElement(selectors));
+      return Boolean(findComposerDeep(selectors));
     } catch {
       return false;
     }
   }
 
+  function isOnGeminiAppRoute() {
+    return location.pathname === '/app' || location.pathname.startsWith('/app/');
+  }
+
   async function recoverComposerAfterPartition(selectors) {
-    const end = Date.now() + 4000;
+    if (!isOnGeminiAppRoute()) {
+      location.assign('https://gemini.google.com/app');
+      return false; // page reload; next job starts fresh
+    }
+    const end = Date.now() + 2500;
     while (Date.now() < end) {
       if (findComposerDeep(selectors)) return true;
       await sleep(200);
     }
-    const onApp = location.pathname === '/app' || location.pathname.startsWith('/app/');
-    if (!onApp) {
+    if (!isOnGeminiAppRoute()) {
       location.assign('https://gemini.google.com/app');
-      return false; // page reload; next job starts fresh
+      return false;
     }
+    const focused = await findComposerByContainerFocusAsync();
+    if (focused) return true;
     const btn = findNewChatControl(selectors);
     if (btn) {
       try {
@@ -2467,12 +2494,18 @@
   async function prepareChatForPartitionModeInner() {
     const deadlineMs = Date.now() + PARTITION_SWITCH_TIMEOUT_MS;
     try {
+      // Before clicking Temporary Chat or New Chat, verify whether a valid composer is already present.
+      const hadComposerBefore = Boolean(findComposerDeep(config.selectors));
+      if (!hadComposerBefore && !isOnGeminiAppRoute()) {
+        return;
+      }
+
       if (config.partitionMode === 'temporary') {
         const hasResponses = getResponseWrappers(config.selectors).length > 0;
-        // If already in a fresh temporary chat with no prior turns, proceed immediately
-        if (isTemporaryChatActive() && !hasResponses) return;
+        // If already in a fresh temporary chat with no prior turns and a valid composer, proceed immediately
+        if (isTemporaryChatActive() && !hasResponses && hadComposerBefore) return;
 
-        // Try Temporary Chat directly first (works in both fresh and existing chats)
+        // Try Temporary Chat directly first (only clicks controls explicitly labeled "Temporary chat")
         const tempSwitched = await ensureTemporaryChat(config.selectors, deadlineMs);
         if (tempSwitched) {
           if (hasResponses && getResponseWrappers(config.selectors).length > 0 && Date.now() < deadlineMs) {
@@ -2493,7 +2526,7 @@
         }
 
         // Fallback 2: proceed directly in active chat if composer is present
-        if (findComposerElement(config.selectors)) {
+        if (findComposerDeep(config.selectors)) {
           recordDiagnosticWarning(
             'Partition switch: Temporary chat and New chat controls not clickable within 3s; continuing in active chat.'
           );
@@ -3477,7 +3510,10 @@
         : null;
     const prevLastText = prevLastBody ? extractResponseMarkdown(prevLastBody).markdown : '';
 
-    const activeComposer = findComposerDeep(config.selectors) || (composer.isConnected ? composer : null);
+    const activeComposer =
+      findComposerDeep(config.selectors) ||
+      (composer.isConnected ? composer : null) ||
+      (await findComposerByContainerFocusAsync());
     if (!activeComposer || !activeComposer.isConnected) {
       return {
         ok: false,

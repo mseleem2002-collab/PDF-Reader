@@ -1394,25 +1394,29 @@ async function readSseStream(
 
 function shouldTriggerFailover(
   err: AiPipelineError,
-  triggers: Record<FallbackTrigger, boolean>
+  triggers: Record<FallbackTrigger, boolean>,
+  isPrimaryRelay = false
 ): boolean {
   if (err.code === 'aborted') return false;
+  // Whenever Auto-Failover is enabled, EVERY PC Relay failure (DOM_SWITCH_FAILED,
+  // COMPOSER_NOT_FOUND, SEND_FAILED, PROMPT_FILL_FAILED, timeout, offline, etc.)
+  // must advance to the next model in the fallback chain instead of halting on the
+  // manual recovery card.
+  if (
+    isPrimaryRelay ||
+    err.code === 'model_unavailable' ||
+    err.code === 'dom_switch_failed' ||
+    err.code === 'relay_offline' ||
+    Boolean(err.relayErrorCode)
+  ) {
+    return true;
+  }
   // Special case: Gemini Free API rejected Google Search grounding -> fail over cleanly to web-capable entry
   if (err.limitSource === 'free_tier_grounding') return true;
   // Never fail over on 400 client parameter errors or missing key when user didn't configure key
   if (err.code === 'billing' || err.status === 400 || err.status === 402) {
     return false;
   }
-  // Structured PC Relay diagnostic failures (`bridge_jobs.error_code`)
-  if (
-    (err.code === 'model_unavailable' ||
-      err.code === 'dom_switch_failed' ||
-      Boolean(err.relayErrorCode)) &&
-    triggers.relay_error !== false
-  ) {
-    return true;
-  }
-  if (err.code === 'relay_offline' && triggers.relay_offline) return true;
   // Missing / unsupported / restricted model endpoint: always eligible (model is put on cooldown)
   if (err.status === 404 || err.code === 'not_found') return true;
   if (err.status === 503 && triggers.http_503) return true;
@@ -1431,7 +1435,7 @@ function shouldTriggerFailover(
 function formatFailoverBadgeReason(err: AiPipelineError): string {
   if (err.limitSource === 'free_tier_grounding') return 'No Free Search';
   if (err.relayErrorCode) {
-    const tag = err.errorDetail?.match(/\[path=[^\]]*\]\s*$/)?.[0];
+    const tag = err.errorDetail?.match(/\[(?:url|path)=[^\]]*\]\s*$/)?.[0];
     return tag ? `${err.relayErrorCode} ${tag}` : err.relayErrorCode;
   }
   if (err.status === 503) return '503';
@@ -2142,7 +2146,7 @@ export async function dispatchAiPipeline(
     lastError &&
     allowAutoFailover &&
     chainEntries.length > 0 &&
-    shouldTriggerFailover(lastError, fallback.triggers)
+    shouldTriggerFailover(lastError, fallback.triggers, primaryResolved.isRelay)
   ) {
     const primaryReason = trail[0]?.reason || formatFailoverBadgeReason(lastError);
     const triedAgents = new Set<string>([primaryAgentId, ...skipAgentIds]);
