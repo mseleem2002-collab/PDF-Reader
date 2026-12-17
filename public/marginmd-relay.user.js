@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         MarginMD PC Relay
 // @namespace    marginmd-relay
-// @version      1.0.7
+// @version      1.0.8
 // @description  Auto-updating PC Gemini Web Relay for MarginMD (GM_xmlhttpRequest REST heartbeat + REST job polling + hardened model/thinking picker + DOM-to-Markdown + Storage image upload).
 // NOTE: Always bump @version on every edit to this file so Tampermonkey auto-updates trigger!
 // @match        https://gemini.google.com/*
@@ -28,7 +28,7 @@
 (() => {
   'use strict';
 
-  const SCRIPT_VERSION = '1.0.7';
+  const SCRIPT_VERSION = '1.0.8';
   const CONFIG_STORAGE_KEY = 'marginmd_relay_config_v1';
   const JOB_LOG_STORAGE_KEY = 'marginmd_relay_job_log_v1';
   const PILL_POS_STORAGE_KEY = 'marginmd_relay_pill_pos_v1';
@@ -2796,14 +2796,72 @@
     return false;
   }
 
-  function isGenerating(selectors) {
+  const TRANSIENT_STATUS_RE =
+    /^(?:\W*)(searching(?: the web)?|searching for .{0,80}|thinking|show thinking|hide thinking|analy[sz]ing|generating(?: image)?|creating image|just a sec|loading|working on it|researching|browsing)\W*$/i;
+
+  function isTransientStatusText(text) {
+    const t = String(text || '').replace(/\s+/g, ' ').trim();
+    if (!t) return true;
+    if (t.length > 80) return false;
+    return TRANSIENT_STATUS_RE.test(t);
+  }
+
+  function isGenerating(selectors, wrapper) {
     const stopBtn = queryFirstVisible(selectors && selectors.stopButton);
     if (stopBtn) return true;
-    const streamingEl = document.querySelector(
-      '[data-is-streaming="true"], .response-streaming, mat-progress-bar[mode="indeterminate"], .stop-icon'
-    );
-    if (streamingEl && isElementVisible(streamingEl)) return true;
+    const GEN_SEL = [
+      'button[aria-label*="Stop" i]',
+      'mat-icon[fonticon="stop"]',
+      '.stop-icon',
+      'mat-progress-bar',
+      'mat-spinner',
+      'mat-progress-spinner',
+      '[aria-busy="true"]',
+      '[data-is-streaming="true"]',
+      '.response-streaming',
+      '.streaming-cursor',
+      '.typing-cursor',
+      '.thinking-indicator',
+      '.loading-indicator',
+    ].join(',');
+    try {
+      const inWrapper = wrapper ? queryAllDeep(wrapper, GEN_SEL) : [];
+      if (inWrapper.some((el) => isElementVisible(el))) return true;
+      const sendStop = queryAllDeep(document, 'button[aria-label*="Stop" i], mat-icon[fonticon="stop"], .stop-icon');
+      if (sendStop.some((el) => isElementVisible(el))) return true;
+      const bars = queryAllDeep(document, 'mat-progress-bar[mode="indeterminate"], mat-spinner, [data-is-streaming="true"], .response-streaming');
+      if (bars.some((el) => isElementVisible(el))) return true;
+    } catch {
+      // Ignore
+    }
     return false;
+  }
+
+  function hasPendingImages(wrapper) {
+    if (!wrapper) return false;
+    try {
+      const imgs = queryAllDeep(wrapper, 'generated-image img, single-image img, .image-container img, img');
+      for (const img of imgs) {
+        if (img.closest('model-thoughts') || img.closest('.thoughts-container')) continue;
+        if (!img.complete || img.naturalWidth === 0) {
+          const src = img.currentSrc || img.src || '';
+          if (src) return true;
+        }
+      }
+      const holders = queryAllDeep(wrapper, 'generated-image, single-image');
+      if (holders.length > 0 && imgs.length === 0) return true;
+    } catch {
+      // Ignore
+    }
+    return false;
+  }
+
+  function hasImageHolder(wrapper) {
+    try {
+      return queryAllDeep(wrapper, 'generated-image, single-image').length > 0;
+    } catch {
+      return false;
+    }
   }
 
   function detectGeminiRuntimeError(responseText = '') {
@@ -3849,7 +3907,7 @@
       }
     }
 
-    const generating = isGenerating(config.selectors);
+    const generating = isGenerating(config.selectors, targetWrapper);
     const activeModel = readActiveModelLabel(config.selectors);
     const activeThinking = readActiveThinkingLabel(config.selectors);
 
@@ -3876,11 +3934,16 @@
     });
     const hasActions = hasPostResponseActions(targetWrapper);
     const runtimeErr = !generating ? detectGeminiRuntimeError(md) : null;
+    const transient = isTransientStatusText(md.replace(/__MARGINMD_IMG_\d+__/g, ''));
+    const pendingImages = hasPendingImages(targetWrapper);
+    const hasImages = hasImageHolder(targetWrapper) || (rawImages && rawImages.length > 0);
 
     return {
       ok: true,
       hasNewResponse: true,
-      textLength: md.length,
+      isTransient: transient && !hasImages,
+      pendingImages,
+      textLength: transient && !hasImages ? 0 : md.length,
       snapshotHash: quickHash(md),
       isGenerating: generating,
       hasActionButtons: hasActions,
@@ -3888,7 +3951,7 @@
       actualModel: activeModel,
       resolvedThinking: activeThinking,
       actualThinking: activeThinking,
-      markdown: includeMarkdown ? md : undefined,
+      markdown: includeMarkdown && !(transient && !hasImages) ? md : undefined,
       images: includeMarkdown && includeImages ? rawImages : [],
       ...(runtimeErr || {}),
     };
@@ -3898,8 +3961,9 @@
     const deadline = Date.now() + timeoutMs;
     let lastSnapshotHash = '';
     let lastChangeAt = 0;
-    let hasGrown = false;
     let pollTicks = 0;
+    let actionsSeenAt = 0;
+    let imageWaitStart = 0;
     let lastObservedModel = currentActiveModel || 'Gemini Web';
     let lastObservedThinking = currentActiveThinking || '';
 
@@ -3941,7 +4005,6 @@
 
       if (!poll.hasNewResponse || poll.textLength === 0) continue;
 
-      hasGrown = true;
       if (poll.snapshotHash !== lastSnapshotHash) {
         lastSnapshotHash = poll.snapshotHash;
         lastChangeAt = Date.now();
@@ -3949,10 +4012,24 @@
       }
 
       const stableMs = Date.now() - lastChangeAt;
-      const fastComplete = !poll.isGenerating && poll.hasActionButtons && stableMs >= 1200;
-      const cleanStabilityComplete = !poll.isGenerating && stableMs >= 2800;
-      const fallbackStabilityComplete =
-        hasGrown && poll.textLength >= 10 && stableMs >= (poll.hasActionButtons ? 3000 : 6500);
+      if (poll.isGenerating) {
+        lastChangeAt = Date.now();
+        actionsSeenAt = 0;
+        imageWaitStart = 0;
+        continue;
+      }
+      if (poll.pendingImages) {
+        if (!imageWaitStart) imageWaitStart = Date.now();
+        if (Date.now() - imageWaitStart < 10000) continue;
+      }
+      if (poll.hasActionButtons) {
+        if (!actionsSeenAt) actionsSeenAt = Date.now();
+      } else {
+        actionsSeenAt = 0;
+      }
+      const fastComplete = poll.hasActionButtons && Date.now() - actionsSeenAt >= 800 && stableMs >= 800;
+      const cleanStabilityComplete = !poll.hasActionButtons && stableMs >= 6000;
+      const fallbackStabilityComplete = false;
 
       if (fastComplete || cleanStabilityComplete || fallbackStabilityComplete) {
         const finalPoll = snapshotGeminiResponse({

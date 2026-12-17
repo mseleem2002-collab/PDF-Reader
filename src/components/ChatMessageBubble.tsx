@@ -105,6 +105,14 @@ function formatTime(ts: number): string {
   }
 }
 
+const SAFE_URL_RE = /^(?:https?:|mailto:|tel:|blob:|data:image\/(?:png|jpe?g|gif|webp|avif);base64,)/i;
+function allowMarkdownUrl(url: string): string {
+  const u = (url || '').trim();
+  if (!u) return '';
+  if (/^(?:[#/.?]|[^:]*$)/.test(u)) return u;
+  return SAFE_URL_RE.test(u) ? u : '';
+}
+
 /**
  * Checks whether the final fenced code block in streaming markdown is still open so
  * Mermaid / SVG compilation is cleanly deferred until the closing ``` fence arrives.
@@ -390,6 +398,7 @@ const MemoizedMarkdownBody: React.FC<MemoizedMarkdownBodyProps> = React.memo(
         remarkPlugins={REMARK_PLUGINS}
         rehypePlugins={REHYPE_PLUGINS}
         components={markdownComponents}
+        urlTransform={allowMarkdownUrl}
       >
         {sanitizedText}
       </ReactMarkdown>
