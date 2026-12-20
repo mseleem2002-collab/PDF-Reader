@@ -26,6 +26,7 @@ import {
   Radio,
   RotateCcw,
   ScanText,
+  Search,
   Settings,
   Sparkles,
   SquareDashedMousePointer,
@@ -50,6 +51,7 @@ import { PdfViewer, type PdfViewerHandle } from './components/PdfViewer';
 import type { PreferencesSectionId } from './components/PreferencesHub';
 import { SettingsModal } from './components/SettingsModal';
 import { ThreadsSidebar } from './components/ThreadsSidebar';
+import { UnifiedSearchPanel } from './components/UnifiedSearchPanel';
 import {
   AiPipelineError,
   dispatchAiPipeline,
@@ -160,6 +162,15 @@ import {
   type PDFDocumentProxy,
 } from './lib/pdf';
 import {
+  createPdfTextSearchCache,
+  runProgressivePdfSearch,
+  searchAnnotationsInstant,
+  type PdfSearchMatch,
+  type PdfTextSearchCache,
+  type SearchScope,
+  type UnifiedSearchResult,
+} from './lib/pdfSearch';
+import {
   formatUserMessagePreview,
   getBuiltInPresetDefault,
   getPresetLabels,
@@ -196,9 +207,11 @@ import {
   threadHasBoxCropImage,
 } from './lib/storageManager';
 import { getSupabaseConfigStatus } from './lib/supabase';
+import { cleanPdfExcerptPreview } from './lib/textCleanup';
 import type {
   AppSettings,
   AutoSendMode,
+  BadgeConnectorBehavior,
   ChatMessage,
   ChatMessageVersion,
   ContextRadiusOption,
@@ -331,6 +344,39 @@ export function App() {
   const [hideAllHighlights, setHideAllHighlights] = useState(false);
   const [isEyeMenuOpen, setIsEyeMenuOpen] = useState(false);
   const [isToolsMenuOpen, setIsToolsMenuOpen] = useState(false);
+
+  // Unified Search (PDF / Annotations / Both)
+  const [isSearchOpen, setIsSearchOpen] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [searchScope, setSearchScope] = useState<SearchScope>('both');
+  const [pdfSearchState, setPdfSearchState] = useState<{
+    query: string;
+    fingerprint: string;
+    matches: PdfSearchMatch[];
+    scannedPages: number;
+    totalPages: number;
+    truncated: boolean;
+    isScanning: boolean;
+  }>({
+    query: '',
+    fingerprint: '',
+    matches: [],
+    scannedPages: 0,
+    totalPages: 0,
+    truncated: false,
+    isScanning: false,
+  });
+  const [activeSearchResultId, setActiveSearchResultId] = useState<string | null>(null);
+  const [focusMessageRequest, setFocusMessageRequest] = useState<{
+    threadId: string;
+    messageId: string;
+    query?: string;
+    nonce: number;
+  } | null>(null);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const pdfSearchCacheRef = useRef<PdfTextSearchCache | null>(null);
+  const lastIgnoredCmdFAtRef = useRef<number>(0);
+
   const [storedModes, setStoredModes] = useState<StudyMode[]>([]);
   const [storedPresets, setStoredPresets] = useState<StoredPresetConfig[]>([]);
   const [toast, setToast] = useState<AppToast | null>(null);
@@ -1222,6 +1268,9 @@ export function App() {
       const freshCache = createPdfContextCache();
       pdfOutlineRef.current = outline;
       pdfContextCacheRef.current = freshCache;
+      pdfSearchCacheRef.current = createPdfTextSearchCache(fingerprint);
+      setActiveSearchResultId(null);
+      setFocusMessageRequest(null);
 
       setPdfState({
         doc,
@@ -1926,6 +1975,208 @@ export function App() {
     },
     [clearUnread]
   );
+
+  // --- Unified Search (PDF / Annotations / Both) ---
+  const trimmedSearchQuery = searchQuery.trim();
+  const wantsPdfSearch =
+    isSearchOpen && Boolean(pdfState) && trimmedSearchQuery.length > 0 && searchScope !== 'annotations';
+
+  const annotationSearchMatches = useMemo(() => {
+    if (!isSearchOpen || !trimmedSearchQuery || searchScope === 'pdf') return [];
+    return searchAnnotationsInstant(threads, trimmedSearchQuery);
+  }, [isSearchOpen, trimmedSearchQuery, searchScope, threads]);
+
+  useEffect(() => {
+    if (!wantsPdfSearch || !pdfState) return;
+
+    const controller = new AbortController();
+    const fp = pdfState.fingerprint;
+    const totalPages = pdfState.numPages;
+
+    if (!pdfSearchCacheRef.current || pdfSearchCacheRef.current.fingerprint !== fp) {
+      pdfSearchCacheRef.current = createPdfTextSearchCache(fp);
+    }
+    const cache = pdfSearchCacheRef.current;
+
+    const debounceTimer = window.setTimeout(() => {
+      if (controller.signal.aborted) return;
+      setPdfSearchState({
+        query: trimmedSearchQuery,
+        fingerprint: fp,
+        matches: [],
+        scannedPages: 0,
+        totalPages,
+        truncated: false,
+        isScanning: true,
+      });
+
+      void runProgressivePdfSearch({
+        pdfDoc: pdfState.doc,
+        query: trimmedSearchQuery,
+        cache,
+        ocrTextByPage,
+        signal: controller.signal,
+        onProgress: (progress) => {
+          if (controller.signal.aborted) return;
+          setPdfSearchState({
+            query: trimmedSearchQuery,
+            fingerprint: fp,
+            matches: progress.matches,
+            scannedPages: progress.scannedPages,
+            totalPages: progress.totalPages,
+            truncated: progress.truncated,
+            isScanning: !progress.done,
+          });
+        },
+      });
+    }, 120);
+
+    return () => {
+      window.clearTimeout(debounceTimer);
+      controller.abort();
+    };
+  }, [wantsPdfSearch, pdfState, trimmedSearchQuery, ocrTextByPage]);
+
+  const effectivePdfSearchMatches = useMemo(() => {
+    if (
+      !wantsPdfSearch ||
+      !pdfState ||
+      pdfSearchState.query !== trimmedSearchQuery ||
+      pdfSearchState.fingerprint !== pdfState.fingerprint
+    ) {
+      return [];
+    }
+    return pdfSearchState.matches;
+  }, [wantsPdfSearch, pdfState, pdfSearchState, trimmedSearchQuery]);
+
+  const isPdfSearchScanning =
+    wantsPdfSearch &&
+    Boolean(pdfState) &&
+    (pdfSearchState.query !== trimmedSearchQuery ||
+      pdfSearchState.fingerprint !== pdfState?.fingerprint ||
+      pdfSearchState.isScanning);
+
+  const effectivePdfScannedPages =
+    pdfState &&
+    pdfSearchState.query === trimmedSearchQuery &&
+    pdfSearchState.fingerprint === pdfState.fingerprint
+      ? pdfSearchState.scannedPages
+      : 0;
+
+  const effectivePdfTruncated =
+    pdfState &&
+    pdfSearchState.query === trimmedSearchQuery &&
+    pdfSearchState.fingerprint === pdfState.fingerprint
+      ? pdfSearchState.truncated
+      : false;
+
+  const combinedSearchResults = useMemo<UnifiedSearchResult[]>(() => {
+    if (searchScope === 'pdf') return effectivePdfSearchMatches;
+    if (searchScope === 'annotations') return annotationSearchMatches;
+    return [...annotationSearchMatches, ...effectivePdfSearchMatches];
+  }, [searchScope, annotationSearchMatches, effectivePdfSearchMatches]);
+
+  const activePdfSearchMatch = useMemo<{
+    pageNumber: number;
+    matchIndexOnPage: number;
+  } | null>(() => {
+    if (!wantsPdfSearch || !activeSearchResultId) return null;
+    const found = effectivePdfSearchMatches.find((m) => m.id === activeSearchResultId);
+    if (!found) return null;
+    return { pageNumber: found.pageNumber, matchIndexOnPage: found.matchIndexOnPage };
+  }, [wantsPdfSearch, activeSearchResultId, effectivePdfSearchMatches]);
+
+  const handleSelectSearchResult = useCallback(
+    (result: UnifiedSearchResult) => {
+      setActiveSearchResultId(result.id);
+      if (result.kind === 'pdf') {
+        viewerRef.current?.scrollToPage(result.pageNumber);
+        return;
+      }
+
+      const target = threadsRef.current.find((t) => t.id === result.threadId) ?? result.thread;
+      clearUnread(target.id);
+      viewerRef.current?.scrollToHighlight(target);
+      setActiveThreadId(target.id);
+      setOverlappingThreadIds([]);
+      window.setTimeout(() => {
+        const anchor = viewerRef.current?.getAnchorForThread(target) ?? null;
+        setPopupAnchor(anchor);
+      }, 260);
+      if (result.messageId) {
+        setFocusMessageRequest({
+          threadId: target.id,
+          messageId: result.messageId,
+          query: searchQuery.trim(),
+          nonce: Date.now(),
+        });
+      }
+    },
+    [clearUnread, searchQuery]
+  );
+
+  const handleStepSearchResult = useCallback(
+    (delta: -1 | 1) => {
+      if (combinedSearchResults.length === 0) return;
+      const curIdx = activeSearchResultId
+        ? combinedSearchResults.findIndex((r) => r.id === activeSearchResultId)
+        : -1;
+      const nextIdx =
+        curIdx === -1
+          ? delta > 0
+            ? 0
+            : combinedSearchResults.length - 1
+          : (curIdx + delta + combinedSearchResults.length) % combinedSearchResults.length;
+      const target = combinedSearchResults[nextIdx];
+      if (target) {
+        handleSelectSearchResult(target);
+      }
+    },
+    [combinedSearchResults, activeSearchResultId, handleSelectSearchResult]
+  );
+
+  const handleCloseSearch = useCallback(() => {
+    setIsSearchOpen(false);
+    setActiveSearchResultId(null);
+  }, []);
+
+  // Global Cmd/Ctrl + F shortcut: opens Unified Search, safely ignoring first press inside other inputs
+  useEffect(() => {
+    if (!pdfState) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (!(e.metaKey || e.ctrlKey) || e.altKey || e.shiftKey) return;
+      if (e.key.toLowerCase() !== 'f') return;
+
+      const activeEl = document.activeElement as HTMLElement | null;
+      const isSearchInput = Boolean(activeEl && activeEl === searchInputRef.current);
+      const isOtherEditable =
+        Boolean(activeEl) &&
+        !isSearchInput &&
+        (activeEl!.tagName === 'INPUT' ||
+          activeEl!.tagName === 'TEXTAREA' ||
+          activeEl!.tagName === 'SELECT' ||
+          activeEl!.isContentEditable);
+
+      if (isOtherEditable) {
+        const now = Date.now();
+        if (now - lastIgnoredCmdFAtRef.current > 1600) {
+          lastIgnoredCmdFAtRef.current = now;
+          return;
+        }
+        lastIgnoredCmdFAtRef.current = 0;
+      }
+
+      e.preventDefault();
+      setIsSearchOpen(true);
+      requestAnimationFrame(() => {
+        searchInputRef.current?.focus();
+        searchInputRef.current?.select();
+      });
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [pdfState]);
 
   const handleCancelRequest = useCallback((threadId: string) => {
     const controller = activeControllersRef.current.get(threadId);
@@ -3881,7 +4132,7 @@ export function App() {
                           </span>
                         </div>
                         <p className="mt-0.5 truncate text-xs font-medium text-[var(--text-primary)]">
-                          “{req.excerpt}”
+                          “{cleanPdfExcerptPreview(req.excerpt)}”
                         </p>
                         <p className="truncate text-[10.5px] text-[var(--text-muted)]">
                           {formatUserMessagePreview(
@@ -4131,6 +4382,7 @@ export function App() {
       sideQuestions={activeSideQuestions}
       sideQuestionRequestStates={sqRequestStates}
       isRunningBoxVisionOcr={boxVisionBusyId === activeThread.id}
+      focusMessageRequest={focusMessageRequest}
       isDocked={isPopupDocked}
       sidebarWidth={sidebarWidth}
       onChangeSidebarWidth={setSidebarWidth}
@@ -4430,7 +4682,35 @@ export function App() {
                 </button>
               </div>
 
-              {/* Eye Visibility Menu (Highlights + Margin Badges quick toggles) */}
+              {/* Unified Search Toggle Button (PDF / Annotations / Both · Cmd/Ctrl+F) */}
+              <button
+                type="button"
+                id="toolbar-search-btn"
+                aria-expanded={isSearchOpen}
+                aria-label="Search PDF and annotations"
+                title="Search PDF & Annotations (Cmd/Ctrl+F)"
+                onClick={() => {
+                  setIsSearchOpen((prev) => {
+                    const next = !prev;
+                    if (next) {
+                      requestAnimationFrame(() => {
+                        searchInputRef.current?.focus();
+                        searchInputRef.current?.select();
+                      });
+                    }
+                    return next;
+                  });
+                }}
+                className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border px-2 py-1 text-xs font-medium transition-colors ${
+                  isSearchOpen
+                    ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
+                    : 'border-[var(--border-subtle)] bg-[var(--bg-subtle)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]'
+                }`}
+              >
+                <Search className="h-3.5 w-3.5 shrink-0" />
+              </button>
+
+              {/* Eye Visibility Menu (Highlights + Margin Badges + Connector Lines) */}
               {tbVis.showHighlightsToggle && (
                 <div className="relative shrink-0">
                   <button
@@ -4438,7 +4718,7 @@ export function App() {
                     id="toolbar-toggle-highlights-btn"
                     aria-expanded={isEyeMenuOpen}
                     onClick={() => setIsEyeMenuOpen((v) => !v)}
-                    title="Visibility: Highlights & Margin Badges"
+                    title="Visibility: Highlights, Margin Badges & Connector Lines"
                     className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border px-2 py-1 text-xs font-medium ${
                       hideAllHighlights || !settings.preferences.showThreadBadges
                         ? 'border-amber-500/50 bg-amber-500/15 text-amber-800 dark:text-amber-200'
@@ -4455,7 +4735,7 @@ export function App() {
                   {isEyeMenuOpen && (
                     <>
                       <div className="fixed inset-0 z-40" onClick={() => setIsEyeMenuOpen(false)} />
-                      <div className="animate-popup-in absolute top-full right-0 z-50 mt-1.5 w-52 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-1.5 shadow-xl text-xs">
+                      <div className="animate-popup-in absolute top-full right-0 z-50 mt-1.5 w-60 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-1.5 shadow-xl text-xs">
                         <label className="flex cursor-pointer items-center justify-between rounded-lg px-2.5 py-1.5 hover:bg-[var(--bg-subtle)]">
                           <span>Show highlights</span>
                           <input
@@ -4483,6 +4763,52 @@ export function App() {
                             className="accent-[#0f766e]"
                           />
                         </label>
+                        <div className="my-1 border-t border-[var(--border-subtle)]" />
+                        <div className="space-y-1.5 px-2 py-1">
+                          <span className="block text-[10.5px] font-semibold text-[var(--text-muted)]">
+                            Connector Lines
+                          </span>
+                          <div
+                            role="group"
+                            aria-label="Connector Lines"
+                            className="grid grid-cols-3 rounded-lg bg-[var(--bg-subtle)] p-0.5 text-[11px]"
+                          >
+                            {(
+                              [
+                                { id: 'hover_tap', label: 'Active only' },
+                                { id: 'off', label: 'Off' },
+                                { id: 'always', label: 'Always' },
+                              ] as ReadonlyArray<{ id: BadgeConnectorBehavior; label: string }>
+                            ).map((opt) => {
+                              const selected = settings.preferences.badgeConnector === opt.id;
+                              return (
+                                <button
+                                  key={opt.id}
+                                  type="button"
+                                  id={`eye-connector-${opt.id}`}
+                                  aria-pressed={selected}
+                                  onClick={() =>
+                                    setSettings((prev) => ({
+                                      ...prev,
+                                      preferences: {
+                                        ...prev.preferences,
+                                        badgeConnector: opt.id,
+                                        updatedAt: Date.now(),
+                                      },
+                                    }))
+                                  }
+                                  className={`rounded-md px-1.5 py-1 text-center font-medium transition-colors ${
+                                    selected
+                                      ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-xs'
+                                      : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                                  }`}
+                                >
+                                  {opt.label}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
                       </div>
                     </>
                   )}
@@ -4731,6 +5057,8 @@ export function App() {
               badgePrefs={pageBadgePrefs}
               selectionPrefs={pageSelectionPrefs}
               defaultPageSize={pdfState.defaultPageSize}
+              searchHighlightQuery={wantsPdfSearch ? trimmedSearchQuery : ''}
+              activeSearchMatch={activePdfSearchMatch}
               onCurrentPageChange={setCurrentPage}
               onContainerWidthChange={setContainerWidth}
               onPageTextDensityDetected={handlePageTextDensityDetected}
@@ -4738,6 +5066,31 @@ export function App() {
               onCreateBoxThread={handleCreateBoxThreadSync}
               onOpenThread={handleOpenThread}
               onNotify={showToast}
+            />
+
+            <UnifiedSearchPanel
+              isOpen={isSearchOpen}
+              query={searchQuery}
+              scope={searchScope}
+              inputRef={searchInputRef}
+              pdfMatches={effectivePdfSearchMatches}
+              annotationMatches={annotationSearchMatches}
+              activeResultId={activeSearchResultId}
+              isScanningPdf={isPdfSearchScanning}
+              scannedPages={effectivePdfScannedPages}
+              totalPages={pdfState.numPages}
+              pdfTruncated={effectivePdfTruncated}
+              onQueryChange={(next) => {
+                setSearchQuery(next);
+                setActiveSearchResultId(null);
+              }}
+              onScopeChange={(next) => {
+                setSearchScope(next);
+                setActiveSearchResultId(null);
+              }}
+              onSelectResult={handleSelectSearchResult}
+              onStepResult={handleStepSearchResult}
+              onClose={handleCloseSearch}
             />
 
             {/* Temporary ← Return pill after jumping to a PDF quote */}

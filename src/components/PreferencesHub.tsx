@@ -2533,7 +2533,7 @@ export const PreferencesHub: React.FC<PreferencesHubProps> = ({
                     </select>
                   </label>
                   <label className="space-y-1">
-                    <span className="block text-[10.5px] text-[var(--text-muted)]">Connector</span>
+                    <span className="block text-[10.5px] text-[var(--text-muted)]">Connector Lines</span>
                     <select
                       value={prefs.badgeConnector}
                       onChange={(e) =>
@@ -2541,9 +2541,9 @@ export const PreferencesHub: React.FC<PreferencesHubProps> = ({
                       }
                       className="w-full rounded border border-[var(--border-strong)] bg-[var(--bg-surface)] px-1.5 py-1 text-[11px]"
                     >
-                      <option value="hover_tap">On hover/tap</option>
-                      <option value="always">Always</option>
+                      <option value="hover_tap">Active only</option>
                       <option value="off">Off</option>
+                      <option value="always">Always</option>
                     </select>
                   </label>
                 </div>

@@ -18,6 +18,7 @@ import {
   type HighlightHierarchyNode,
 } from '../lib/hierarchy';
 import { formatUserMessagePreview } from '../lib/presets';
+import { cleanPdfExcerptPreview } from '../lib/textCleanup';
 import type { HighlightThread, ThreadRequestState } from '../types';
 
 interface ThreadsSidebarProps {
@@ -324,7 +325,7 @@ export const ThreadsSidebar: React.FC<ThreadsSidebarProps> = ({
                         </div>
                       ) : (
                         <p className="line-clamp-2 text-xs font-medium leading-snug text-[var(--text-primary)]">
-                          “{thread.selectedText || 'Text highlight'}”
+                          “{cleanPdfExcerptPreview(thread.selectedText) || 'Text highlight'}”
                         </p>
                       )}
 

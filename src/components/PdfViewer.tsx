@@ -50,6 +50,8 @@ interface PdfViewerProps {
   badgePrefs: PageBadgePreferences;
   selectionPrefs: PageSelectionPreferences;
   defaultPageSize: { width: number; height: number };
+  searchHighlightQuery?: string;
+  activeSearchMatch?: { pageNumber: number; matchIndexOnPage: number } | null;
   onCurrentPageChange: (page: number) => void;
   onContainerWidthChange: (width: number) => void;
   onPageTextDensityDetected?: (pageNumber: number, nonWhitespaceChars: number) => void;
@@ -116,6 +118,8 @@ export const PdfViewer = React.forwardRef<PdfViewerHandle, PdfViewerProps>(
       badgePrefs,
       selectionPrefs,
       defaultPageSize,
+      searchHighlightQuery = '',
+      activeSearchMatch = null,
       onCurrentPageChange,
       onContainerWidthChange,
       onPageTextDensityDetected,
@@ -488,6 +492,12 @@ export const PdfViewer = React.forwardRef<PdfViewerHandle, PdfViewerProps>(
                 badgePrefs={badgePrefs}
                 selectionPrefs={selectionPrefs}
                 viewportWidth={viewportWidth}
+                searchHighlightQuery={searchHighlightQuery}
+                activeSearchMatchIndexOnPage={
+                  activeSearchMatch && activeSearchMatch.pageNumber === pageNumber
+                    ? activeSearchMatch.matchIndexOnPage
+                    : null
+                }
                 onPageMeasured={handlePageMeasured}
                 onPageTextDensityDetected={onPageTextDensityDetected}
                 onOpenThread={onOpenThread}

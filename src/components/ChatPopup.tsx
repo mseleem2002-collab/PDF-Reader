@@ -64,6 +64,7 @@ import {
 import { captureQuoteAnchorContext, flashQuotedSpanInMessage } from '../lib/quoteJump';
 import { getActiveMessageVersion } from '../lib/smartRouter';
 import { threadHasBoxCropImage } from '../lib/storageManager';
+import { cleanPdfExcerptPreview } from '../lib/textCleanup';
 import { useThreadCropUrl } from '../lib/useThreadCropUrl';
 import { getActiveAgentId, getActiveModelId } from '../lib/settings';
 import type {
@@ -207,6 +208,12 @@ interface ChatPopupProps {
   sideQuestions: SideQuestionThread[];
   sideQuestionRequestStates: Record<string, ThreadRequestState>;
   isRunningBoxVisionOcr?: boolean;
+  focusMessageRequest?: {
+    threadId: string;
+    messageId: string;
+    query?: string;
+    nonce: number;
+  } | null;
   isDocked: boolean;
   sidebarWidth: number;
   onChangeSidebarWidth: (width: number) => void;
@@ -349,6 +356,7 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
   sideQuestions,
   sideQuestionRequestStates,
   isRunningBoxVisionOcr = false,
+  focusMessageRequest = null,
   isDocked,
   sidebarWidth,
   onChangeSidebarWidth,
@@ -1058,6 +1066,20 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
     [recordReturnPosition]
   );
 
+  // Jump to a specific message when navigated from Unified Search (Annotations / Both)
+  useEffect(() => {
+    if (!focusMessageRequest || focusMessageRequest.threadId !== thread.id) return;
+    const { messageId, query } = focusMessageRequest;
+    const timer = window.setTimeout(() => {
+      jumpToMessage(
+        messageId,
+        true,
+        query && query.trim().length >= 2 ? { text: query.trim() } : undefined
+      );
+    }, 60);
+    return () => window.clearTimeout(timer);
+  }, [focusMessageRequest, thread.id, jumpToMessage]);
+
   // Click-to-Jump handler for any quoted chat segment (user quote block, Addressing chip, or Side-Question header)
   const handleJumpToQuote = useCallback(
     (payload: QuoteJumpPayload) => {
@@ -1763,7 +1785,7 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
                     const rawLabel =
                       item.type === 'box'
                         ? `Region p.${item.pageNumber}`
-                        : item.selectedText || `Highlight p.${item.pageNumber}`;
+                        : cleanPdfExcerptPreview(item.selectedText) || `Highlight p.${item.pageNumber}`;
                     const label =
                       rawLabel.length > 22 ? `${rawLabel.slice(0, 22).trim()}…` : rawLabel;
                     return (
@@ -1899,7 +1921,7 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
                   )}
                   {!isPreviewExpanded && thread.selectedText && (
                     <span className="truncate font-normal text-[var(--text-muted)]">
-                      — “{thread.selectedText}”
+                      — “{cleanPdfExcerptPreview(thread.selectedText)}”
                     </span>
                   )}
                   {isPreviewExpanded ? (
@@ -1960,7 +1982,9 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
                       className="block w-full rounded-md border-l-2 bg-[var(--bg-subtle)] px-2.5 py-1.5 text-left text-xs leading-relaxed text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                       style={{ borderLeftColor: threadColor.accent }}
                     >
-                      <span className="line-clamp-4">“{thread.selectedText}”</span>
+                      <span className="line-clamp-4">
+                        “{cleanPdfExcerptPreview(thread.selectedText)}”
+                      </span>
                     </button>
                   )}
 

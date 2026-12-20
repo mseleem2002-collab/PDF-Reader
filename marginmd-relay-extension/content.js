@@ -26,6 +26,7 @@
 
   const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
   const submittedJobIds = new Set();
+  const lockedSendMetaByJobId = new Map();
 
   const RESPONSE_WRAPPER_FALLBACKS = [
     'model-response',
@@ -112,14 +113,14 @@
     '.mat-mdc-option',
   ].join(', ');
 
-  const MODEL_SELECTION_HARD_TIMEOUT_MS = 5000;
-  const THINKING_STEP_MAX_WAIT_MS = 1500;
+  const MODEL_SELECTION_HARD_TIMEOUT_MS = 7500;
+  const THINKING_STEP_MAX_WAIT_MS = 3500;
 
   const MODEL_ALIAS_MAP = {
-    gemini_auto: ['Auto', 'Gemini Auto', 'Gemini 4 Auto', 'Auto Smart'],
-    hydrogen: ['Hydrogen', 'Gemini 4 Hydrogen', 'Fast', 'Flash'],
-    neon: ['Neon', 'Gemini 4 Neon', 'Thinking'],
-    carbon: ['Carbon', 'Gemini 4 Carbon', 'Pro'],
+    gemini_auto: ['Auto', 'Adapts to your needs', 'Gemini Auto', 'Gemini 4 Auto', 'Auto Smart'],
+    hydrogen: ['Hydrogen', 'Everyday help', 'Gemini 4 Hydrogen', 'Fast', 'Flash'],
+    neon: ['Neon', 'Deeper analysis', 'Gemini 4 Neon', 'Thinking'],
+    carbon: ['Carbon', 'Code & complex work', 'Gemini 4 Carbon', 'Pro'],
   };
 
   const CANONICAL_MODEL_DISPLAY = {
@@ -136,14 +137,24 @@
     xhigh: ['XHigh', 'X-High', 'Extra High'],
   };
 
+  const CANONICAL_THINKING_DISPLAY = {
+    low: 'Low',
+    medium: 'Medium',
+    high: 'High',
+    xhigh: 'XHigh',
+  };
+
+  const THINKING_SUBMENU_TRIGGER_REGEX =
+    /\b(thinking\s+level|thinking\s+budget|reasoning\s+level)\b/i;
+
   const KNOWN_MODEL_BUTTON_REGEX =
     /\b(auto|hydrogen|neon|carbon|gemini\s*4|gemini\s*3|gemini\s*2|fast|thinking|pro|flash)\b/i;
 
   const ICON_LIGATURE_REGEX =
-    /\b(arrow_drop_down|expand_more|keyboard_arrow_down|keyboard_arrow_up|check|check_circle|chevron_right|chevron_left|lock|lock_outline|workspace_premium|auto_awesome|bolt|spark|sparkles|star|verified|info|help_outline|close)\b/gi;
+    /\b(arrow_drop_down|expand_more|keyboard_arrow_down|keyboard_arrow_up|check|check_circle|done|chevron_right|chevron_left|arrow_right|navigate_next|lock|lock_outline|workspace_premium|auto_awesome|bolt|spark|sparkles|star|verified|info|help_outline|close)\b/gi;
 
-  const LOCKED_TEXT_REGEX =
-    /\b(upgrade|ultra required|get ultra|subscribe|subscription required|locked|unavailable|not available|limit reached|try again later|pro only|ultra only)\b/i;
+  const EXPLICIT_UPGRADE_BADGE_REGEX =
+    /^(upgrade|get\s+ultra|get\s+pro|ultra\s+only|pro\s+only|locked|unavailable)$/i;
 
   const RATE_LIMIT_TEXT_REGEX =
     /(you(?:'|’)ve reached (?:your|the) (?:usage |message |model )?limit|reached your limit|usage limit|too many requests|quota exceeded|limit resets|temporarily unavailable due to high demand|try again (?:later|in \d+))/i;
@@ -540,6 +551,59 @@
     return candidateLabels.some((cand) => doesLabelMatchDesired(actualLabel, cand, opts));
   }
 
+  function hasExplicitUpgradeOrLockBadge(item) {
+    if (!item) return false;
+    try {
+      const badgeEl = item.querySelector(
+        '[data-test-id*="upgrade"], [data-test-id*="locked"], .upgrade-badge, .pro-badge, .ultra-badge, .locked-badge, mat-icon[data-mat-icon-name="lock"], mat-icon[fonticon="lock"], mat-icon[data-mat-icon-name="lock_outline"], mat-icon[fonticon="lock_outline"]'
+      );
+      if (badgeEl && isElementVisible(badgeEl)) return true;
+
+      const smallTags = item.querySelectorAll('.badge, .chip, .pill, [class*="badge"], [class*="upgrade"]');
+      for (const el of smallTags) {
+        if (!isElementVisible(el)) continue;
+        const txt = cleanLabel(extractVisibleTextWithoutIcons(el), '');
+        if (txt && EXPLICIT_UPGRADE_BADGE_REGEX.test(txt)) {
+          return true;
+        }
+      }
+    } catch {
+      // Ignore
+    }
+    return false;
+  }
+
+  function hasVisibleCheckmarkIcon(item) {
+    if (!item) return false;
+    try {
+      const icons = item.querySelectorAll('mat-icon, [data-mat-icon-name], [fonticon], .check-icon, .checkmark');
+      for (const icon of icons) {
+        if (!isElementVisible(icon)) continue;
+        const name = (
+          icon.getAttribute('data-mat-icon-name') ||
+          icon.getAttribute('fonticon') ||
+          icon.textContent ||
+          ''
+        )
+          .trim()
+          .toLowerCase();
+        if (
+          name === 'check' ||
+          name === 'check_circle' ||
+          name === 'done' ||
+          name === 'radio_button_checked' ||
+          icon.classList.contains('check-icon') ||
+          icon.classList.contains('checkmark')
+        ) {
+          return true;
+        }
+      }
+    } catch {
+      // Ignore
+    }
+    return false;
+  }
+
   function extractMenuItemInfo(item) {
     const ariaLabel = cleanLabel(item.getAttribute('aria-label') || '', '');
     const dataTestId = String(
@@ -548,54 +612,43 @@
         ''
     ).trim();
 
-    const titleSelectors = [
-      '.mode-title',
-      '.title',
-      '.label',
-      '.option-title',
-      '[data-test-id*="title"]',
-      '[data-test-id*="name"]',
-      '[data-test-id*="label"]',
-      'h3',
-      'h4',
-      'strong',
-      '.mat-mdc-menu-item-text > span:first-child',
-      '.mat-mdc-menu-item-text > div:first-child',
-    ];
-
-    let primaryLabel = '';
-    for (const sel of titleSelectors) {
-      try {
-        const sub = item.querySelector(sel);
-        if (sub && isElementVisible(sub)) {
-          const candidate = cleanLabel(extractVisibleTextWithoutIcons(sub), '');
-          if (candidate && candidate.length <= 36) {
-            primaryLabel = candidate;
-            break;
-          }
-        }
-      } catch {
-        // Ignore
-      }
-    }
-
     const rawInnerText = (item.innerText || extractVisibleTextWithoutIcons(item) || '').trim();
     const lines = rawInnerText
       .split(/\r?\n/)
       .map((l) => cleanLabel(l, ''))
       .filter(Boolean);
 
-    if (!primaryLabel && lines.length > 0) {
-      primaryLabel = lines[0];
-    }
-    if (!primaryLabel) {
-      primaryLabel = ariaLabel;
+    // If innerText collapsed multiple text nodes into a single line, also inspect direct text-bearing children
+    if (lines.length <= 1) {
+      try {
+        const subBlocks = Array.from(
+          item.querySelectorAll('span, div, p, h1, h2, h3, h4, strong')
+        ).filter((el) => {
+          if (!isElementVisible(el)) return false;
+          if (el.closest('mat-icon, svg, [aria-hidden="true"]')) return false;
+          return el.children.length === 0;
+        });
+        const extraLines = [];
+        for (const el of subBlocks) {
+          const txt = cleanLabel(el.textContent || '', '');
+          if (txt && !extraLines.some((x) => x.toLowerCase() === txt.toLowerCase())) {
+            extraLines.push(txt);
+          }
+        }
+        if (extraLines.length > lines.length) {
+          lines.length = 0;
+          lines.push(...extraLines);
+        }
+      } catch {
+        // Ignore
+      }
     }
 
-    const fullText = lines.join(' ') || ariaLabel;
+    const primaryLabel = lines[0] || ariaLabel;
+    const fullText = lines.join(' ') || cleanLabel(extractVisibleTextWithoutIcons(item), '') || ariaLabel;
 
-    // Judge locked/disabled status ONLY from disabled, aria-disabled="true", disabled classes,
-    // and the option's primary title / aria-label (NEVER from long subtitle descriptions).
+    // Judge locked/disabled status ONLY via disabled / aria-disabled="true" / explicit upgrade badge
+    // (NEVER from subtitle prose).
     const hasDisabledAttr =
       Boolean(item.disabled) ||
       item.getAttribute('aria-disabled') === 'true' ||
@@ -603,25 +656,31 @@
       item.classList.contains('disabled') ||
       Boolean(item.closest('[aria-disabled="true"]'));
 
-    const hasLockedTitle =
-      LOCKED_TEXT_REGEX.test(primaryLabel) || LOCKED_TEXT_REGEX.test(ariaLabel);
-    const isLockedOrDisabled = hasDisabledAttr || hasLockedTitle;
+    const isLockedOrDisabled = hasDisabledAttr || hasExplicitUpgradeOrLockBadge(item);
 
     const isSelected =
       item.getAttribute('aria-checked') === 'true' ||
       item.getAttribute('aria-selected') === 'true' ||
       item.getAttribute('aria-pressed') === 'true' ||
       item.classList.contains('mat-mdc-option-active') ||
-      item.classList.contains('selected');
+      item.classList.contains('selected') ||
+      item.classList.contains('is-selected') ||
+      hasVisibleCheckmarkIcon(item);
+
+    const isThinkingSubmenuItem =
+      THINKING_SUBMENU_TRIGGER_REGEX.test(fullText) ||
+      THINKING_SUBMENU_TRIGGER_REGEX.test(ariaLabel);
 
     return {
       el: item,
       primaryLabel,
+      lines,
       ariaLabel,
       dataTestId,
       fullText,
       isLockedOrDisabled,
       isSelected,
+      isThinkingSubmenuItem,
     };
   }
 
@@ -646,6 +705,35 @@
     return out;
   }
 
+  function findVisibleOverlayPanels() {
+    const panelSelectors = [
+      '.cdk-overlay-pane [role="menu"]',
+      '.cdk-overlay-pane [role="listbox"]',
+      '.cdk-overlay-pane .mat-mdc-menu-panel',
+      '[role="menu"]',
+      '[role="listbox"]',
+      '.mat-mdc-menu-panel',
+    ];
+    const out = [];
+    const seen = new Set();
+    for (const sel of panelSelectors) {
+      try {
+        const panels = Array.from(document.querySelectorAll(sel)).filter((c) =>
+          isElementVisible(c)
+        );
+        for (let i = panels.length - 1; i >= 0; i--) {
+          if (!seen.has(panels[i])) {
+            seen.add(panels[i]);
+            out.push(panels[i]);
+          }
+        }
+      } catch {
+        // Ignore
+      }
+    }
+    return out;
+  }
+
   function findOpenOverlayMenuItems(itemSelectorList, { includeButtons = true } = {}) {
     const roleSelectors = mergeSelectorLists(itemSelectorList, OVERLAY_OPTION_FALLBACK_SELECTORS);
     const fullSelectors = includeButtons ? mergeSelectorLists(roleSelectors, 'button') : roleSelectors;
@@ -657,6 +745,92 @@
       if (items.length > 0) return items;
     }
     return [];
+  }
+
+  function findThinkingSubmenuItems(itemSelectorList, excludeContainer = null) {
+    const roleSelectors = mergeSelectorLists(itemSelectorList, OVERLAY_OPTION_FALLBACK_SELECTORS);
+    const fullSelectors = mergeSelectorLists(roleSelectors, 'button');
+    const panels = findVisibleOverlayPanels();
+
+    // Check newest/topmost visible menu panels first for thinking-level options
+    for (const panel of panels) {
+      if (excludeContainer && (panel === excludeContainer || excludeContainer.contains(panel))) {
+        continue;
+      }
+      const items = queryAllVisible(fullSelectors, panel);
+      if (items.length === 0) continue;
+      let thinkingHits = 0;
+      for (const el of items) {
+        const info = extractMenuItemInfo(el);
+        if (info.isThinkingSubmenuItem) continue;
+        if (normalizeThinkingDisplay(info.fullText) || normalizeThinkingDisplay(info.ariaLabel)) {
+          thinkingHits += 1;
+        }
+      }
+      if (thinkingHits >= 2) {
+        return items;
+      }
+    }
+
+    // Fallback: inspect all visible overlay containers in case the submenu replaced the panel inline
+    const containers = findVisibleOverlayContainers();
+    for (const container of containers) {
+      const items = queryAllVisible(fullSelectors, container);
+      if (items.length === 0) continue;
+      let thinkingHits = 0;
+      for (const el of items) {
+        const info = extractMenuItemInfo(el);
+        if (info.isThinkingSubmenuItem) continue;
+        if (normalizeThinkingDisplay(info.fullText) || normalizeThinkingDisplay(info.ariaLabel)) {
+          thinkingHits += 1;
+        }
+      }
+      if (thinkingHits >= 2) {
+        return items;
+      }
+    }
+
+    return [];
+  }
+
+  function detectSelectedThinkingInItems(items) {
+    if (!Array.isArray(items) || items.length === 0) return null;
+    const infos = items.map(extractMenuItemInfo).filter((info) => {
+      if (info.isThinkingSubmenuItem) return false;
+      return Boolean(
+        normalizeThinkingDisplay(info.fullText) || normalizeThinkingDisplay(info.ariaLabel)
+      );
+    });
+    if (infos.length === 0) return null;
+
+    // 1. Direct aria-checked / aria-selected / checkmark icon detection
+    const explicitlySelected = infos.find((info) => info.isSelected);
+    if (explicitlySelected) {
+      const display =
+        normalizeThinkingDisplay(explicitlySelected.fullText) ||
+        normalizeThinkingDisplay(explicitlySelected.ariaLabel);
+      if (display) return { info: explicitlySelected, display };
+    }
+
+    // 2. Sibling icon/svg presence diff: if exactly one thinking option renders a visible icon/svg
+    if (infos.length >= 2) {
+      const withVisibleIcon = infos.filter((info) => {
+        try {
+          const icons = Array.from(info.el.querySelectorAll('mat-icon, svg'));
+          return icons.some((icon) => isElementVisible(icon));
+        } catch {
+          return false;
+        }
+      });
+      if (withVisibleIcon.length === 1) {
+        const display =
+          normalizeThinkingDisplay(withVisibleIcon[0].fullText) ||
+          normalizeThinkingDisplay(withVisibleIcon[0].ariaLabel);
+        if (display) return { info: withVisibleIcon[0], display };
+      }
+    }
+
+    return null;
   }
 
   async function waitForOpenMenuItems(itemSelectorList, deadlineMs, maxWaitMs = 1500) {
@@ -674,51 +848,78 @@
     return findOpenOverlayMenuItems(itemSelectorList);
   }
 
-  function findMatchingMenuItem(items, candidateLabels, { rejectXhigh = false } = {}) {
-    const infos = items.map(extractMenuItemInfo);
+  async function waitForThinkingSubmenuItems(
+    itemSelectorList,
+    excludeContainer,
+    deadlineMs,
+    maxWaitMs = 900
+  ) {
+    const end = Math.min(deadlineMs, Date.now() + maxWaitMs);
+    while (Date.now() < end) {
+      const items = findThinkingSubmenuItems(itemSelectorList, excludeContainer);
+      if (items.length > 0) {
+        const settle = Math.min(100, Math.max(0, end - Date.now()));
+        if (settle > 0) await sleep(settle);
+        return findThinkingSubmenuItems(itemSelectorList, excludeContainer);
+      }
+      await sleep(60);
+    }
+    return findThinkingSubmenuItems(itemSelectorList, excludeContainer);
+  }
+
+  function findMatchingMenuItem(
+    items,
+    candidateLabels,
+    { rejectXhigh = false, excludeThinkingSubmenu = false } = {}
+  ) {
+    const rawInfos = items.map(extractMenuItemInfo);
+    const infos = excludeThinkingSubmenu
+      ? rawInfos.filter((info) => !info.isThinkingSubmenuItem)
+      : rawInfos;
     const unlocked = infos.filter((info) => !info.isLockedOrDisabled);
     const isSafe = (text) => !(rejectXhigh && /\b(xhigh|x-high|extra\s+high)\b/i.test(text));
 
     const searchList = (list) => {
-      // 1. Exact primary visible label match across candidates in priority order
+      // 1. Exact match on ANY line (handles line 1 description + line 2 model name, e.g. "Everyday help" / "Hydrogen")
       for (const cand of candidateLabels) {
         const cleanDesired = cleanLabel(cand, '').toLowerCase();
         if (!cleanDesired) continue;
-        const exact = list.find((info) => {
-          const p = info.primaryLabel.toLowerCase();
-          return (
-            isSafe(p) &&
-            (p === cleanDesired || p === `gemini ${cleanDesired}` || p === `gemini 4 ${cleanDesired}`)
-          );
-        });
+        const exact = list.find((info) =>
+          info.lines.some((line) => {
+            const l = line.toLowerCase();
+            return (
+              isSafe(l) &&
+              (l === cleanDesired || l === `gemini ${cleanDesired}` || l === `gemini 4 ${cleanDesired}`)
+            );
+          })
+        );
         if (exact) return exact;
       }
 
-      // 2. Word-boundary match on primary visible label ONLY
+      // 2. Word-boundary match on ANY line
       for (const cand of candidateLabels) {
         const cleanDesired = cleanLabel(cand, '').toLowerCase();
         if (!cleanDesired) continue;
         const wordRegex = new RegExp(`\\b${escapeRegex(cleanDesired)}\\b`, 'i');
-        const wordMatch = list.find((info) => {
-          const p = info.primaryLabel.toLowerCase();
-          return isSafe(p) && wordRegex.test(p);
-        });
+        const wordMatch = list.find((info) =>
+          info.lines.some((line) => {
+            const l = line.toLowerCase();
+            return isSafe(l) && wordRegex.test(l);
+          })
+        );
         if (wordMatch) return wordMatch;
       }
 
-      // 3. Leading text prefix match (e.g. "Hydrogen Fast everyday help" when title wasn't split into separate element)
+      // 3. Word-boundary match against full item text across all lines
       for (const cand of candidateLabels) {
         const cleanDesired = cleanLabel(cand, '').toLowerCase();
         if (!cleanDesired) continue;
-        const prefixRegex = new RegExp(
-          `^(?:gemini(?:\\s+\\d+)?\\s+)?${escapeRegex(cleanDesired)}(?:\\b|\\s|$)`,
-          'i'
-        );
-        const prefixMatch = list.find((info) => {
+        const wordRegex = new RegExp(`\\b${escapeRegex(cleanDesired)}\\b`, 'i');
+        const fullMatch = list.find((info) => {
           const f = info.fullText.toLowerCase();
-          return Boolean(f) && isSafe(f.slice(0, 32)) && prefixRegex.test(f);
+          return Boolean(f) && isSafe(f) && wordRegex.test(f);
         });
-        if (prefixMatch) return prefixMatch;
+        if (fullMatch) return fullMatch;
       }
 
       // 4. Exact or word-boundary match on aria-label
@@ -752,7 +953,48 @@
     const match = searchList(unlocked);
     const lockedMatch = match ? null : searchList(infos.filter((i) => i.isLockedOrDisabled));
 
-    return { match, lockedMatch, allInfos: infos };
+    return { match, lockedMatch, allInfos: rawInfos };
+  }
+
+  function triggerHover(el) {
+    if (!el || !el.isConnected) return;
+    let clientX = 0;
+    let clientY = 0;
+    try {
+      const rect = el.getBoundingClientRect();
+      clientX = rect.left + rect.width / 2;
+      clientY = rect.top + rect.height / 2;
+    } catch {
+      // Ignore
+    }
+    const pointerOpts = {
+      bubbles: true,
+      cancelable: true,
+      composed: true,
+      view: window,
+      clientX,
+      clientY,
+      pointerId: 1,
+      pointerType: 'mouse',
+      isPrimary: true,
+    };
+    const mouseOpts = {
+      bubbles: true,
+      cancelable: true,
+      composed: true,
+      view: window,
+      clientX,
+      clientY,
+    };
+    try {
+      el.dispatchEvent(new PointerEvent('pointerenter', { ...pointerOpts, bubbles: false }));
+      el.dispatchEvent(new PointerEvent('pointerover', pointerOpts));
+      el.dispatchEvent(new MouseEvent('mouseenter', { ...mouseOpts, bubbles: false }));
+      el.dispatchEvent(new MouseEvent('mouseover', mouseOpts));
+      el.dispatchEvent(new MouseEvent('mousemove', mouseOpts));
+    } catch {
+      // Ignore
+    }
   }
 
   function triggerSafeClick(el) {
@@ -942,7 +1184,10 @@
     const out = [];
     const seen = new Set();
     for (const info of infos) {
-      const lbl = info.primaryLabel || info.ariaLabel || info.fullText;
+      const lbl =
+        Array.isArray(info.lines) && info.lines.length > 0
+          ? info.lines.join(' / ')
+          : info.primaryLabel || info.ariaLabel || info.fullText;
       if (!lbl) continue;
       const tag = info.isLockedOrDisabled ? `${lbl} [locked]` : lbl;
       if (!seen.has(tag)) {
@@ -953,10 +1198,18 @@
     return out;
   }
 
+  function isAutoModelLabel(rawLabel) {
+    const clean = cleanLabel(rawLabel, '');
+    if (!clean) return false;
+    return doesLabelMatchAny(clean, MODEL_ALIAS_MAP.gemini_auto);
+  }
+
   function buildHonestModelReport(requestedModel, rawActualModel, rawActualThinking, modelLabels) {
     const normReq = normalizeRequestedModelKey(requestedModel);
     const cleanActual = cleanLabel(rawActualModel, '');
-    const verifiedThinking = normalizeThinkingDisplay(rawActualThinking) || null;
+    const actualIsAuto = isAutoModelLabel(cleanActual);
+    // Strict rule: When Auto ran, NEVER report a thinking level (never "Auto (Low)")
+    const verifiedThinking = actualIsAuto ? null : normalizeThinkingDisplay(rawActualThinking) || null;
 
     let reportedModel;
     if (normReq === 'pc_default') {
@@ -1016,9 +1269,85 @@
   }
 
   /**
-   * Two-step thinking selection capped at ~1.5s (and bounded by overall deadline):
-   * - Never runs when active model is Auto or when no separate thinking control exists.
-   * - Verifies the new thinking label afterward; returns empty string when no separate picker exists.
+   * Ensures the model dropdown is open and returns its `Thinking level >` submenu item if present.
+   */
+  async function ensureModelMenuOpenAndFindThinkingItem(selectors, deadlineMs) {
+    const findInCurrentOverlay = () => {
+      const items = findOpenOverlayMenuItems(selectors && selectors.modelOptionItem);
+      const infos = items.map(extractMenuItemInfo);
+      const thinkingItem = infos.find((info) => info.isThinkingSubmenuItem && !info.isLockedOrDisabled);
+      const lockedThinkingItem = thinkingItem
+        ? null
+        : infos.find((info) => info.isThinkingSubmenuItem && info.isLockedOrDisabled);
+      return { items, infos, thinkingItem, lockedThinkingItem };
+    };
+
+    let current = findInCurrentOverlay();
+    if (current.thinkingItem || current.lockedThinkingItem) {
+      return current;
+    }
+
+    // Re-open the model menu via the composer trigger
+    closeOpenOverlays();
+    await sleep(Math.min(80, Math.max(0, deadlineMs - Date.now())));
+
+    const pickerBtn = findModelPickerButton(selectors);
+    if (!pickerBtn) {
+      return { items: [], infos: [], thinkingItem: null, lockedThinkingItem: null, noTrigger: true };
+    }
+
+    triggerSafeClick(pickerBtn);
+    const items = await waitForOpenMenuItems(
+      selectors && selectors.modelOptionItem,
+      deadlineMs,
+      Math.min(1100, Math.max(250, deadlineMs - Date.now()))
+    );
+    const infos = items.map(extractMenuItemInfo);
+    const thinkingItem = infos.find((info) => info.isThinkingSubmenuItem && !info.isLockedOrDisabled);
+    const lockedThinkingItem = thinkingItem
+      ? null
+      : infos.find((info) => info.isThinkingSubmenuItem && info.isLockedOrDisabled);
+    return { items, infos, thinkingItem, lockedThinkingItem };
+  }
+
+  /**
+   * Opens the nested `Thinking level >` submenu via hover then click fallback and returns its items.
+   */
+  async function openNestedThinkingSubmenu(thinkingItemInfo, selectors, deadlineMs) {
+    if (!thinkingItemInfo || !thinkingItemInfo.el) return [];
+    const parentPanel =
+      thinkingItemInfo.el.closest('[role="menu"], [role="listbox"], .mat-mdc-menu-panel') || null;
+
+    // 1. Hover first (Angular Material nested mat-menu triggers open on mouseenter/pointerover)
+    triggerHover(thinkingItemInfo.el);
+    let subItems = await waitForThinkingSubmenuItems(
+      selectors && selectors.thinkingOptionItem,
+      parentPanel,
+      deadlineMs,
+      Math.min(300, Math.max(120, deadlineMs - Date.now()))
+    );
+    if (subItems.length > 0) return subItems;
+
+    // 2. Click fallback (required when submenu trigger opens on click or touch)
+    if (thinkingItemInfo.el.isConnected) {
+      triggerSafeClick(thinkingItemInfo.el);
+      subItems = await waitForThinkingSubmenuItems(
+        selectors && selectors.thinkingOptionItem,
+        parentPanel,
+        deadlineMs,
+        Math.min(900, Math.max(200, deadlineMs - Date.now()))
+      );
+    }
+    return subItems;
+  }
+
+  /**
+   * Thinking selection supporting BOTH:
+   *  (A) Live Gemini Web nested `Thinking level >` submenu inside the model dropdown
+   *  (B) Legacy/standalone thinking picker button on the composer (if present)
+   *
+   * Strictly skips thinking selection and returns `actualThinking: null` whenever Auto is active.
+   * Never echoes the requested thinking level if switching failed or could not be verified.
    */
   async function selectThinkingBounded(
     requestedThinking,
@@ -1030,95 +1359,287 @@
   ) {
     const normModel = normalizeRequestedModelKey(requestedModel);
     const activeModelNow = readActiveModelLabel(selectors);
-    if (
-      normModel === 'gemini_auto' ||
-      doesLabelMatchAny(activeModelNow, MODEL_ALIAS_MAP.gemini_auto)
-    ) {
-      return { actualThinking: '', skipped: true };
+    if (normModel === 'gemini_auto' || isAutoModelLabel(activeModelNow)) {
+      return { actualThinking: null, skipped: true };
     }
 
     const normThink = normalizeRequestedThinkingKey(requestedThinking);
-    const currentBefore = readActiveThinkingLabel(selectors);
+    const currentStandalone = readActiveThinkingLabel(selectors);
     if (!normThink) {
-      return { actualThinking: currentBefore, skipped: true };
+      return { actualThinking: currentStandalone || null, skipped: true };
     }
 
     const candidates = getThinkingCandidateLabels(normThink, thinkingLabels);
+    const canonicalDisplay = CANONICAL_THINKING_DISPLAY[normThink] || candidates[0] || '';
     const rejectXhigh = normThink === 'high';
 
-    if (doesLabelMatchAny(currentBefore, candidates, { rejectXhigh })) {
-      return { actualThinking: currentBefore, switched: false };
-    }
-
-    // Only switch if a separate thinking control genuinely exists on the page
-    const thinkingBtn = findThinkingPickerButton(selectors);
-    if (!thinkingBtn) {
-      return { actualThinking: currentBefore, skipped: true };
+    if (doesLabelMatchAny(currentStandalone, candidates, { rejectXhigh })) {
+      return { actualThinking: currentStandalone, switched: false, verified: true };
     }
 
     const thinkingDeadline = Math.min(deadlineMs, Date.now() + THINKING_STEP_MAX_WAIT_MS);
-    const btnText = normalizeThinkingDisplay(
-      extractVisibleTextWithoutIcons(thinkingBtn) || thinkingBtn.getAttribute('aria-label') || ''
-    );
-    if (doesLabelMatchAny(btnText, candidates, { rejectXhigh })) {
-      return { actualThinking: btnText, switched: false };
-    }
 
-    triggerSafeClick(thinkingBtn);
-    const menuItems = await waitForOpenMenuItems(
-      selectors && selectors.thinkingOptionItem,
-      thinkingDeadline,
-      Math.max(250, thinkingDeadline - Date.now())
-    );
+    // Path A: Standalone thinking button (only if genuinely present on the composer)
+    const thinkingBtn = findThinkingPickerButton(selectors);
+    if (thinkingBtn) {
+      const btnText = normalizeThinkingDisplay(
+        extractVisibleTextWithoutIcons(thinkingBtn) || thinkingBtn.getAttribute('aria-label') || ''
+      );
+      if (doesLabelMatchAny(btnText, candidates, { rejectXhigh })) {
+        return { actualThinking: btnText, switched: false, verified: true };
+      }
 
-    if (menuItems.length > 0) {
-      const { match, lockedMatch, allInfos } = findMatchingMenuItem(menuItems, candidates, {
-        rejectXhigh,
-      });
-      const optsList = summarizeVisibleMenuOptions(allInfos);
-      if (optsList.length > 0) diagState.visibleMenuOptions = optsList;
+      triggerSafeClick(thinkingBtn);
+      const menuItems = await waitForOpenMenuItems(
+        selectors && selectors.thinkingOptionItem,
+        thinkingDeadline,
+        Math.max(250, thinkingDeadline - Date.now())
+      );
 
-      if (match) {
-        if (!match.isSelected) {
-          triggerSafeClick(match.el);
-          await sleep(Math.min(150, Math.max(0, thinkingDeadline - Date.now())));
+      if (menuItems.length > 0) {
+        const { match, lockedMatch, allInfos } = findMatchingMenuItem(menuItems, candidates, {
+          rejectXhigh,
+        });
+        const optsList = summarizeVisibleMenuOptions(allInfos);
+        if (optsList.length > 0) diagState.visibleMenuOptions = optsList;
+
+        if (match) {
+          if (!match.isSelected) {
+            triggerSafeClick(match.el);
+            await sleep(Math.min(200, Math.max(0, thinkingDeadline - Date.now())));
+          }
+          const verification = await waitForActiveLabelMatch(
+            () => readActiveThinkingLabel(selectors),
+            candidates,
+            { rejectXhigh },
+            thinkingDeadline,
+            700
+          );
+          closeOpenOverlays();
+          return {
+            actualThinking: verification.matched
+              ? verification.label
+              : readActiveThinkingLabel(selectors) || null,
+            switched: verification.matched && !match.isSelected,
+            verified: verification.matched,
+            fallback: !verification.matched,
+          };
         }
-        const verification = await waitForActiveLabelMatch(
-          () => readActiveThinkingLabel(selectors),
-          candidates,
-          { rejectXhigh },
-          thinkingDeadline,
-          700
+
+        const detected = detectSelectedThinkingInItems(menuItems);
+        logModelSelectionWarning(
+          lockedMatch ? 'thinking option locked/disabled' : 'thinking option not found',
+          {
+            requestedModel: normModel,
+            requestedThinking: normThink,
+            activeModel: readActiveModelLabel(selectors),
+            activeThinking: detected?.display || currentStandalone || 'none',
+            visibleMenuOptions: optsList,
+          },
+          diagState
         );
         closeOpenOverlays();
         return {
-          actualThinking: verification.matched ? verification.label : readActiveThinkingLabel(selectors),
-          switched: verification.matched && !match.isSelected,
+          actualThinking: detected?.display || readActiveThinkingLabel(selectors) || null,
+          fallback: true,
         };
       }
 
+      const afterClick = readActiveThinkingLabel(selectors);
+      closeOpenOverlays();
+      if (doesLabelMatchAny(afterClick, candidates, { rejectXhigh })) {
+        return { actualThinking: afterClick, switched: true, verified: true };
+      }
+      return { actualThinking: afterClick || null, fallback: true };
+    }
+
+    // Path B: Nested `Thinking level >` submenu inside the model dropdown
+    const menuState = await ensureModelMenuOpenAndFindThinkingItem(selectors, thinkingDeadline);
+    if (!menuState.thinkingItem) {
+      const optsList = summarizeVisibleMenuOptions(menuState.infos);
+      if (optsList.length > 0) diagState.visibleMenuOptions = optsList;
       logModelSelectionWarning(
-        lockedMatch ? 'thinking option locked/disabled' : 'thinking option not found',
+        menuState.lockedThinkingItem
+          ? 'Thinking level submenu item locked/disabled'
+          : menuState.noTrigger
+            ? 'model picker trigger missing for Thinking level submenu'
+            : 'Thinking level submenu item not found in model menu',
         {
           requestedModel: normModel,
           requestedThinking: normThink,
           activeModel: readActiveModelLabel(selectors),
-          activeThinking: currentBefore,
+          activeThinking: 'none',
           visibleMenuOptions: optsList,
         },
         diagState
       );
       closeOpenOverlays();
-      return { actualThinking: readActiveThinkingLabel(selectors), fallback: true };
+      return { actualThinking: null, fallback: true };
     }
 
-    // Clicked thinking pill but no overlay appeared — check if it toggled directly
-    const afterClick = readActiveThinkingLabel(selectors);
-    closeOpenOverlays();
-    if (doesLabelMatchAny(afterClick, candidates, { rejectXhigh })) {
-      return { actualThinking: afterClick, switched: true };
+    // Check if the `Thinking level` parent item already displays the currently active level
+    const parentDisplayedThinking = normalizeThinkingDisplay(menuState.thinkingItem.fullText);
+
+    const submenuItems = await openNestedThinkingSubmenu(
+      menuState.thinkingItem,
+      selectors,
+      thinkingDeadline
+    );
+
+    if (submenuItems.length === 0) {
+      logModelSelectionWarning(
+        'Thinking level submenu did not open',
+        {
+          requestedModel: normModel,
+          requestedThinking: normThink,
+          activeModel: readActiveModelLabel(selectors),
+          activeThinking: parentDisplayedThinking || 'none',
+          visibleMenuOptions: summarizeVisibleMenuOptions(menuState.infos),
+        },
+        diagState
+      );
+      closeOpenOverlays();
+      return { actualThinking: parentDisplayedThinking || null, fallback: true };
     }
-    return { actualThinking: afterClick, fallback: true };
+
+    const { match, lockedMatch, allInfos } = findMatchingMenuItem(submenuItems, candidates, {
+      rejectXhigh,
+    });
+    const subOptsList = summarizeVisibleMenuOptions(allInfos);
+    if (subOptsList.length > 0) diagState.visibleMenuOptions = subOptsList;
+
+    const selectedBeforeClick = detectSelectedThinkingInItems(submenuItems);
+
+    if (!match) {
+      logModelSelectionWarning(
+        lockedMatch ? 'thinking submenu option locked/disabled' : 'thinking submenu option not found',
+        {
+          requestedModel: normModel,
+          requestedThinking: normThink,
+          activeModel: readActiveModelLabel(selectors),
+          activeThinking: selectedBeforeClick?.display || parentDisplayedThinking || 'none',
+          visibleMenuOptions: subOptsList,
+        },
+        diagState
+      );
+      closeOpenOverlays();
+      return {
+        actualThinking: selectedBeforeClick?.display || parentDisplayedThinking || null,
+        fallback: true,
+      };
+    }
+
+    const matchedDisplay =
+      normalizeThinkingDisplay(match.fullText) ||
+      normalizeThinkingDisplay(match.ariaLabel) ||
+      canonicalDisplay;
+
+    // Already selected & verified via aria-checked / checkmark icon
+    if (
+      match.isSelected ||
+      (selectedBeforeClick &&
+        doesLabelMatchAny(selectedBeforeClick.display, candidates, { rejectXhigh }))
+    ) {
+      closeOpenOverlays();
+      return {
+        actualThinking: selectedBeforeClick?.display || matchedDisplay,
+        switched: false,
+        verified: true,
+      };
+    }
+
+    // Click the requested thinking level option
+    triggerSafeClick(match.el);
+    await sleep(Math.min(250, Math.max(0, thinkingDeadline - Date.now())));
+
+    const upgradePrompt = detectUpgradeModal();
+    if (upgradePrompt) {
+      logModelSelectionWarning(
+        `thinking level upgrade modal (${upgradePrompt.slice(0, 60)})`,
+        {
+          requestedModel: normModel,
+          requestedThinking: normThink,
+          activeModel: readActiveModelLabel(selectors),
+          activeThinking: selectedBeforeClick?.display || 'none',
+          visibleMenuOptions: subOptsList,
+        },
+        diagState
+      );
+      closeOpenOverlays();
+      return { actualThinking: selectedBeforeClick?.display || null, fallback: true };
+    }
+
+    // Verification 1: Check standalone label (in case picking thinking surfaced a composer pill)
+    const afterPill = readActiveThinkingLabel(selectors);
+    if (doesLabelMatchAny(afterPill, candidates, { rejectXhigh })) {
+      closeOpenOverlays();
+      return { actualThinking: afterPill, switched: true, verified: true };
+    }
+
+    // Verification 2: If submenu is still open, inspect aria-checked / checkmark icon directly
+    const stillOpenSubItems = findThinkingSubmenuItems(selectors && selectors.thinkingOptionItem);
+    if (stillOpenSubItems.length > 0) {
+      const stillSelected = detectSelectedThinkingInItems(stillOpenSubItems);
+      closeOpenOverlays();
+      if (stillSelected && doesLabelMatchAny(stillSelected.display, candidates, { rejectXhigh })) {
+        return { actualThinking: stillSelected.display, switched: true, verified: true };
+      }
+      if (stillSelected) {
+        logModelSelectionWarning(
+          `thinking submenu stayed on ${stillSelected.display}`,
+          {
+            requestedModel: normModel,
+            requestedThinking: normThink,
+            activeModel: readActiveModelLabel(selectors),
+            activeThinking: stillSelected.display,
+            visibleMenuOptions: subOptsList,
+          },
+          diagState
+        );
+        return { actualThinking: stillSelected.display, fallback: true };
+      }
+      return { actualThinking: null, fallback: true };
+    }
+
+    // Verification 3: Menu closed on click (standard Angular Material behavior) — quick re-open check
+    if (Date.now() + 350 < thinkingDeadline) {
+      const verifyMenu = await ensureModelMenuOpenAndFindThinkingItem(selectors, thinkingDeadline);
+      if (verifyMenu.thinkingItem) {
+        const verifiedParent = normalizeThinkingDisplay(verifyMenu.thinkingItem.fullText);
+        if (verifiedParent && doesLabelMatchAny(verifiedParent, candidates, { rejectXhigh })) {
+          closeOpenOverlays();
+          return { actualThinking: verifiedParent, switched: true, verified: true };
+        }
+        const verifySubItems = await openNestedThinkingSubmenu(
+          verifyMenu.thinkingItem,
+          selectors,
+          thinkingDeadline
+        );
+        const verifiedSelected = detectSelectedThinkingInItems(verifySubItems);
+        closeOpenOverlays();
+        if (verifiedSelected) {
+          if (doesLabelMatchAny(verifiedSelected.display, candidates, { rejectXhigh })) {
+            return { actualThinking: verifiedSelected.display, switched: true, verified: true };
+          }
+          logModelSelectionWarning(
+            `thinking verification found ${verifiedSelected.display} instead of ${canonicalDisplay}`,
+            {
+              requestedModel: normModel,
+              requestedThinking: normThink,
+              activeModel: readActiveModelLabel(selectors),
+              activeThinking: verifiedSelected.display,
+              visibleMenuOptions: subOptsList,
+            },
+            diagState
+          );
+          return { actualThinking: verifiedSelected.display, fallback: true };
+        }
+      }
+    }
+
+    closeOpenOverlays();
+    // If re-open verification could not detect any checked indicator at all, report null rather than echoing unverified level
+    return { actualThinking: null, fallback: true };
   }
 
   /**
@@ -1162,7 +1683,7 @@
     if (modelAlreadyActive && thinkingAlreadyActive) {
       return {
         actualModel: activeModelBefore,
-        actualThinking: activeThinkingBefore,
+        actualThinking: isAutoModelLabel(activeModelBefore) ? null : activeThinkingBefore || null,
         switched: false,
       };
     }
@@ -1196,7 +1717,7 @@
         closeOpenOverlays();
         return {
           actualModel: hydratedModel,
-          actualThinking: activeThinkingBefore,
+          actualThinking: isAutoModelLabel(hydratedModel) ? null : activeThinkingBefore || null,
           fallback: true,
         };
       } else {
@@ -1221,14 +1742,17 @@
             diagState
           );
           closeOpenOverlays();
+          const fallbackModel = readActiveModelLabel(selectors);
           return {
-            actualModel: readActiveModelLabel(selectors),
-            actualThinking: activeThinkingBefore,
+            actualModel: fallbackModel,
+            actualThinking: isAutoModelLabel(fallbackModel) ? null : activeThinkingBefore || null,
             fallback: true,
           };
         }
 
-        const { match, lockedMatch, allInfos } = findMatchingMenuItem(items, modelCandidates);
+        const { match, lockedMatch, allInfos } = findMatchingMenuItem(items, modelCandidates, {
+          excludeThinkingSubmenu: true,
+        });
         const optsList = summarizeVisibleMenuOptions(allInfos);
         diagState.visibleMenuOptions = optsList;
 
@@ -1245,15 +1769,17 @@
             diagState
           );
           closeOpenOverlays();
+          const fallbackModel = readActiveModelLabel(selectors);
           return {
-            actualModel: readActiveModelLabel(selectors),
-            actualThinking: activeThinkingBefore,
+            actualModel: fallbackModel,
+            actualThinking: isAutoModelLabel(fallbackModel) ? null : activeThinkingBefore || null,
             fallback: true,
           };
         }
 
         triggerSafeClick(match.el);
-        await sleep(Math.min(200, Math.max(0, deadlineMs - Date.now())));
+        // Wait ~300ms for Gemini's composer trigger label to reflect the newly clicked model
+        await sleep(Math.min(300, Math.max(0, deadlineMs - Date.now())));
 
         const upgradePrompt = detectUpgradeModal();
         if (upgradePrompt) {
@@ -1269,9 +1795,10 @@
             diagState
           );
           closeOpenOverlays();
+          const fallbackModel = readActiveModelLabel(selectors);
           return {
-            actualModel: readActiveModelLabel(selectors),
-            actualThinking: activeThinkingBefore,
+            actualModel: fallbackModel,
+            actualThinking: isAutoModelLabel(fallbackModel) ? null : activeThinkingBefore || null,
             fallback: true,
           };
         }
@@ -1301,12 +1828,20 @@
       }
     }
 
-    // Step 2: Optional thinking selection (only if separate thinking picker exists and model != Auto)
-    if (requestedModel === 'gemini_auto' || !requestedThinking) {
+    const activeModelAfterPick = readActiveModelLabel(selectors) || resolvedModel;
+
+    // Step 2: Optional thinking selection (NEVER run when Auto is active or no explicit thinking requested)
+    if (
+      requestedModel === 'gemini_auto' ||
+      isAutoModelLabel(activeModelAfterPick) ||
+      !requestedThinking
+    ) {
       closeOpenOverlays();
       return {
-        actualModel: readActiveModelLabel(selectors) || resolvedModel,
-        actualThinking: readActiveThinkingLabel(selectors),
+        actualModel: activeModelAfterPick,
+        actualThinking: isAutoModelLabel(activeModelAfterPick)
+          ? null
+          : readActiveThinkingLabel(selectors) || null,
         switched: !modelAlreadyActive,
       };
     }
@@ -1321,9 +1856,10 @@
     );
 
     closeOpenOverlays();
+    const finalModel = readActiveModelLabel(selectors) || activeModelAfterPick;
     return {
-      actualModel: readActiveModelLabel(selectors) || resolvedModel,
-      actualThinking: thinkingRes.actualThinking,
+      actualModel: finalModel,
+      actualThinking: isAutoModelLabel(finalModel) ? null : thinkingRes.actualThinking || null,
       switched: !modelAlreadyActive || Boolean(thinkingRes.switched),
       fallback: Boolean(thinkingRes.fallback),
     };
@@ -2327,6 +2863,20 @@
     thinkingLabels,
   }) {
     if (jobId && submittedJobIds.has(jobId)) {
+      const locked = lockedSendMetaByJobId.get(jobId);
+      if (locked) {
+        return {
+          ok: true,
+          duplicateSkipped: true,
+          sendTimeModel: locked.sendTimeModel,
+          sendTimeThinking: locked.sendTimeThinking,
+          reportedModel: locked.sendTimeModel,
+          reportedThinking: locked.sendTimeThinking,
+          rawActualModel: locked.rawActualModel,
+          actualModel: locked.sendTimeModel,
+          actualThinking: locked.sendTimeThinking,
+        };
+      }
       const report = buildHonestModelReport(
         requestedModel,
         readActiveModelLabel(selectors),
@@ -2336,6 +2886,8 @@
       return {
         ok: true,
         duplicateSkipped: true,
+        sendTimeModel: report.reportedModel,
+        sendTimeThinking: report.reportedThinking,
         reportedModel: report.reportedModel,
         reportedThinking: report.reportedThinking,
         rawActualModel: report.rawActualModel,
@@ -2365,6 +2917,8 @@
           'Gemini prompt composer not found in the bound Relay tab. Open a Gemini chat or check selectors in Advanced.',
         error:
           'Gemini prompt composer not found in the bound Relay tab. Open a Gemini chat or check selectors in Advanced.',
+        sendTimeModel: report.reportedModel,
+        sendTimeThinking: report.reportedThinking,
         reportedModel: report.reportedModel,
         reportedThinking: report.reportedThinking,
         actualModel: report.reportedModel,
@@ -2376,7 +2930,7 @@
     //    because opening a new/temporary chat asynchronously resets Gemini back to Auto.
     await waitForComposerAndPickerStable(selectors, 1800);
 
-    // 4. Select model & optional thinking (non-fatal, bounded by 5s hard timeout)
+    // 4. Select model & optional thinking (non-fatal, bounded by hard timeout)
     let selectionRes = await selectModelAndThinkingSafe(
       requestedModel,
       requestedThinking,
@@ -2402,10 +2956,14 @@
     const activeComposer = queryFirstVisible(selectors && selectors.composer) || initialComposer;
     const injectRes = await injectAndVerifyPrompt(activeComposer, prompt);
     if (!injectRes.ok) {
+      const preErrModel = readActiveModelLabel(selectors) || selectionRes.actualModel || '';
+      const preErrThinking = isAutoModelLabel(preErrModel)
+        ? null
+        : readActiveThinkingLabel(selectors) || selectionRes.actualThinking || null;
       const report = buildHonestModelReport(
         requestedModel,
-        readActiveModelLabel(selectors),
-        readActiveThinkingLabel(selectors),
+        preErrModel,
+        preErrThinking,
         modelLabels
       );
       return {
@@ -2413,6 +2971,8 @@
         errorCode: 'INJECT_TRUNCATED',
         errorDetail: `Prompt verification failed after injection (${injectRes.gotLen}/${injectRes.expectedLen} chars, stage=${injectRes.stage}); aborted before send.`,
         error: `Prompt verification failed after injection (${injectRes.gotLen}/${injectRes.expectedLen} chars, stage=${injectRes.stage}); aborted before send.`,
+        sendTimeModel: report.reportedModel,
+        sendTimeThinking: report.reportedThinking,
         reportedModel: report.reportedModel,
         reportedThinking: report.reportedThinking,
         actualModel: report.reportedModel,
@@ -2438,12 +2998,37 @@
       }
     }
 
-    // 8. Re-read actual active model & thinking right before clicking Send for 100% honest reporting
-    const preSendModel = readActiveModelLabel(selectors);
-    const preSendThinking = readActiveThinkingLabel(selectors);
-    const report = buildHonestModelReport(requestedModel, preSendModel, preSendThinking, modelLabels);
+    // 8. LOCK sendTimeModel & sendTimeThinking immediately before clicking Send.
+    //    On Temporary Chats, Gemini resets the composer pill back to Auto the instant generation
+    //    finishes — so these send-time values are authoritative for the entire job lifecycle.
+    const sendTimeRawModel = readActiveModelLabel(selectors) || selectionRes.actualModel || '';
+    const sendTimeIsAuto = isAutoModelLabel(sendTimeRawModel);
+    const sendTimeRawThinking = sendTimeIsAuto
+      ? null
+      : normalizeThinkingDisplay(readActiveThinkingLabel(selectors)) ||
+        normalizeThinkingDisplay(selectionRes.actualThinking) ||
+        null;
+    const report = buildHonestModelReport(
+      requestedModel,
+      sendTimeRawModel,
+      sendTimeRawThinking,
+      modelLabels
+    );
+    const sendTimeModel = report.reportedModel;
+    const sendTimeThinking = report.reportedThinking;
 
-    if (jobId) submittedJobIds.add(jobId);
+    if (jobId) {
+      submittedJobIds.add(jobId);
+      lockedSendMetaByJobId.set(jobId, {
+        sendTimeModel,
+        sendTimeThinking,
+        rawActualModel: report.rawActualModel,
+      });
+      if (lockedSendMetaByJobId.size > 100) {
+        const oldestKey = lockedSendMetaByJobId.keys().next().value;
+        if (oldestKey) lockedSendMetaByJobId.delete(oldestKey);
+      }
+    }
 
     // 9. Click Send button (with Enter key fallback)
     let sent = false;
@@ -2491,22 +3076,26 @@
         errorCode: 'SEND_FAILED',
         errorDetail: 'Could not click Send or submit via Enter in Gemini Web composer.',
         error: 'Could not click Send or submit via Enter in Gemini Web composer.',
-        reportedModel: report.reportedModel,
-        reportedThinking: report.reportedThinking,
-        actualModel: report.reportedModel,
-        actualThinking: report.reportedThinking,
+        sendTimeModel,
+        sendTimeThinking,
+        reportedModel: sendTimeModel,
+        reportedThinking: sendTimeThinking,
+        actualModel: sendTimeModel,
+        actualThinking: sendTimeThinking,
       };
     }
 
     return {
       ok: true,
-      reportedModel: report.reportedModel,
-      reportedThinking: report.reportedThinking,
+      sendTimeModel,
+      sendTimeThinking,
+      reportedModel: sendTimeModel,
+      reportedThinking: sendTimeThinking,
       rawActualModel: report.rawActualModel,
-      resolvedModel: report.reportedModel,
-      actualModel: report.reportedModel,
-      resolvedThinking: report.reportedThinking,
-      actualThinking: report.reportedThinking,
+      resolvedModel: sendTimeModel,
+      actualModel: sendTimeModel,
+      resolvedThinking: sendTimeThinking,
+      actualThinking: sendTimeThinking,
       switchDiag,
       initialCount,
       prevLastTextHash: quickHash(prevLastText),
@@ -2515,6 +3104,7 @@
   }
 
   async function pollGeminiResponse({
+    jobId,
     selectors,
     initialCount,
     prevLastTextHash,
@@ -2536,8 +3126,13 @@
     }
 
     const generating = isGenerating(selectors);
-    const activeModel = readActiveModelLabel(selectors);
-    const activeThinking = readActiveThinkingLabel(selectors);
+    const locked = jobId ? lockedSendMetaByJobId.get(jobId) : null;
+    const lockedModel = locked ? locked.sendTimeModel : readActiveModelLabel(selectors);
+    const lockedThinking = locked
+      ? locked.sendTimeThinking
+      : isAutoModelLabel(lockedModel)
+        ? null
+        : readActiveThinkingLabel(selectors) || null;
 
     if (!targetWrapper) {
       const runtimeErr = detectGeminiRuntimeError('');
@@ -2551,10 +3146,10 @@
         hasPendingImages: false,
         hasImages: false,
         hasActionButtons: false,
-        resolvedModel: activeModel,
-        actualModel: activeModel,
-        resolvedThinking: activeThinking,
-        actualThinking: activeThinking,
+        resolvedModel: lockedModel,
+        actualModel: lockedModel,
+        resolvedThinking: lockedThinking,
+        actualThinking: lockedThinking,
         ...(runtimeErr || {}),
       };
     }
@@ -2598,10 +3193,10 @@
       hasPendingImages: imgState.hasPendingImages,
       hasImages: imgState.hasLoadedImages || imgState.hasPendingImages,
       hasActionButtons: hasActions,
-      resolvedModel: activeModel,
-      actualModel: activeModel,
-      resolvedThinking: activeThinking,
-      actualThinking: activeThinking,
+      resolvedModel: lockedModel,
+      actualModel: lockedModel,
+      resolvedThinking: lockedThinking,
+      actualThinking: lockedThinking,
       markdown: includeMarkdown ? fullMd : undefined,
       images: capturedImages,
       ...(runtimeErr || {}),

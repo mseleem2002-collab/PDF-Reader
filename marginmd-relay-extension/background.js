@@ -1167,15 +1167,26 @@ async function processAndEmbedResponseImages({ markdown, images }) {
   return output.trim();
 }
 
-async function waitForGeminiCompletion({ tabId, jobId, initialCount, prevLastTextHash, timeoutMs }) {
+async function waitForGeminiCompletion({
+  tabId,
+  jobId,
+  initialCount,
+  prevLastTextHash,
+  timeoutMs,
+  lockedSendTimeModel = '',
+  lockedSendTimeThinking = null,
+}) {
   const deadline = Date.now() + timeoutMs;
   let lastSnapshotHash = '';
   let lastChangeAt = 0;
   let actionButtonsSince = 0;
   let pendingImageSince = 0;
   let pollTicks = 0;
-  let lastObservedModel = currentActiveModel || '';
-  let lastObservedThinking = currentActiveThinking || '';
+  const hasLockedModel = Boolean(lockedSendTimeModel);
+  const authoritativeModel = lockedSendTimeModel || currentActiveModel || '';
+  const authoritativeThinking = hasLockedModel
+    ? lockedSendTimeThinking
+    : currentActiveThinking || null;
 
   const IMAGE_LOAD_MAX_WAIT_MS = 10_000;
 
@@ -1206,12 +1217,6 @@ async function waitForGeminiCompletion({ tabId, jobId, initialCount, prevLastTex
     }
 
     if (!poll || !poll.ok) continue;
-    if (poll.actualModel) {
-      lastObservedModel = poll.actualModel;
-    }
-    if (typeof poll.actualThinking === 'string' && poll.actualThinking) {
-      lastObservedThinking = poll.actualThinking;
-    }
 
     // Abort cleanly on detected Gemini Web rate-limit banner/response
     if (poll.errorCode === 'RATE_LIMIT') {
@@ -1220,8 +1225,8 @@ async function waitForGeminiCompletion({ tabId, jobId, initialCount, prevLastTex
         errorCode: 'RATE_LIMIT',
         errorDetail: poll.errorDetail || 'Gemini Web reported a usage/rate limit.',
         error: poll.errorDetail || 'Gemini Web reported a usage/rate limit.',
-        actualModel: lastObservedModel,
-        actualThinking: lastObservedThinking,
+        actualModel: authoritativeModel,
+        actualThinking: authoritativeThinking,
       };
     }
 
@@ -1291,8 +1296,8 @@ async function waitForGeminiCompletion({ tabId, jobId, initialCount, prevLastTex
           errorCode: 'RATE_LIMIT',
           errorDetail: finalPoll.errorDetail || 'Gemini Web reported a usage/rate limit.',
           error: finalPoll.errorDetail || 'Gemini Web reported a usage/rate limit.',
-          actualModel: finalPoll.actualModel || lastObservedModel,
-          actualThinking: finalPoll.actualThinking || lastObservedThinking,
+          actualModel: authoritativeModel,
+          actualThinking: authoritativeThinking,
         };
       }
       if (
@@ -1305,8 +1310,8 @@ async function waitForGeminiCompletion({ tabId, jobId, initialCount, prevLastTex
           ok: true,
           markdown: finalPoll.markdown || '',
           images: Array.isArray(finalPoll.images) ? finalPoll.images : [],
-          actualModel: finalPoll.actualModel || lastObservedModel,
-          actualThinking: finalPoll.actualThinking || lastObservedThinking,
+          actualModel: authoritativeModel,
+          actualThinking: authoritativeThinking,
         };
       }
     }
@@ -1335,8 +1340,8 @@ async function waitForGeminiCompletion({ tabId, jobId, initialCount, prevLastTex
         ok: true,
         markdown: finalPoll.markdown || '',
         images: Array.isArray(finalPoll.images) ? finalPoll.images : [],
-        actualModel: finalPoll.actualModel || lastObservedModel,
-        actualThinking: finalPoll.actualThinking || lastObservedThinking,
+        actualModel: authoritativeModel,
+        actualThinking: authoritativeThinking,
       };
     }
   } catch {
@@ -1349,8 +1354,8 @@ async function waitForGeminiCompletion({ tabId, jobId, initialCount, prevLastTex
     errorCode: 'TIMEOUT',
     errorDetail: timeoutDetail,
     error: timeoutDetail,
-    actualModel: lastObservedModel,
-    actualThinking: lastObservedThinking,
+    actualModel: authoritativeModel,
+    actualThinking: authoritativeThinking,
   };
 }
 
@@ -1444,9 +1449,19 @@ async function handleBridgeJob(job) {
         (submitRes && (submitRes.errorDetail || submitRes.error)) ||
         'Failed submitting prompt to Gemini Web.';
       const reportedModel =
-        (submitRes && (submitRes.reportedModel || submitRes.actualModel)) || null;
-      const reportedThinking =
-        (submitRes && (submitRes.reportedThinking || submitRes.actualThinking)) || null;
+        (submitRes &&
+          (submitRes.sendTimeModel || submitRes.reportedModel || submitRes.actualModel)) ||
+        null;
+      const reportedIsAuto = Boolean(reportedModel && /^auto\b/i.test(String(reportedModel).trim()));
+      const reportedThinking = reportedIsAuto
+        ? null
+        : (submitRes &&
+            (submitRes.sendTimeThinking !== undefined
+              ? submitRes.sendTimeThinking
+              : submitRes.reportedThinking !== undefined
+                ? submitRes.reportedThinking
+                : submitRes.actualThinking)) ||
+          null;
       stopJobHeartbeat();
       await updateJob(job.id, {
         status: 'failed',
@@ -1468,6 +1483,26 @@ async function handleBridgeJob(job) {
       return;
     }
 
+    // Lock authoritative send-time model & thinking immediately upon submission (Temporary Chats
+    // reset Gemini Web's composer pill back to Auto as soon as generation finishes).
+    const sendTimeModel =
+      submitRes.sendTimeModel || submitRes.reportedModel || submitRes.actualModel || 'Unknown';
+    const sendTimeIsAuto = /^auto\b/i.test(String(sendTimeModel || '').trim());
+    const sendTimeThinking = sendTimeIsAuto
+      ? null
+      : (submitRes.sendTimeThinking !== undefined
+          ? submitRes.sendTimeThinking
+          : submitRes.reportedThinking !== undefined
+            ? submitRes.reportedThinking
+            : submitRes.actualThinking) || null;
+
+    if (submitRes.rawActualModel) {
+      currentActiveModel = submitRes.rawActualModel;
+    } else if (sendTimeModel && sendTimeModel !== 'Unknown') {
+      currentActiveModel = sendTimeModel;
+    }
+    currentActiveThinking = sendTimeThinking || '';
+
     // Track per-thread rotation counter for `notebook` and `bound_rotate` modes
     if (config.partitionMode === 'notebook' || config.partitionMode === 'bound_rotate') {
       await persistConfigPatch({ threadJobCount: (config.threadJobCount || 0) + 1 });
@@ -1480,6 +1515,8 @@ async function handleBridgeJob(job) {
       initialCount: submitRes.initialCount || 0,
       prevLastTextHash: submitRes.prevLastTextHash || '',
       timeoutMs,
+      lockedSendTimeModel: sendTimeModel,
+      lockedSendTimeThinking: sendTimeThinking,
     });
 
     if (result.cancelled) {
@@ -1500,22 +1537,9 @@ async function handleBridgeJob(job) {
         images: result.images || [],
       });
 
-      const reportedModel =
-        submitRes.reportedModel ||
-        submitRes.actualModel ||
-        result.actualModel ||
-        'Unknown';
-      const reportedThinking =
-        submitRes.reportedThinking !== undefined
-          ? submitRes.reportedThinking
-          : submitRes.actualThinking || null;
-
-      if (submitRes.rawActualModel) {
-        currentActiveModel = submitRes.rawActualModel;
-      } else if (result.actualModel) {
-        currentActiveModel = result.actualModel;
-      }
-      currentActiveThinking = reportedThinking || '';
+      // Authoritative send-time model & thinking (never overwritten by post-completion snapshots)
+      const reportedModel = sendTimeModel;
+      const reportedThinking = sendTimeThinking;
 
       // Save updated dedicated chat URL in `bound_rotate` mode
       if (config.partitionMode === 'bound_rotate') {
@@ -1534,9 +1558,9 @@ async function handleBridgeJob(job) {
         status: 'completed',
         response_markdown: finalMarkdown,
         resolved_model: reportedModel,
-        resolved_thinking: reportedThinking || null,
+        resolved_thinking: reportedThinking,
         actual_model: reportedModel,
-        actual_thinking: reportedThinking || null,
+        actual_thinking: reportedThinking,
         error_code: null,
         error_detail: null,
         error_message: null,
@@ -1552,15 +1576,8 @@ async function handleBridgeJob(job) {
       const errCode = (result && result.errorCode) || 'TIMEOUT';
       const errDetail =
         (result && (result.errorDetail || result.error)) || 'Gemini Web did not return a response.';
-      const reportedModel =
-        submitRes.reportedModel ||
-        (result && result.actualModel) ||
-        submitRes.actualModel ||
-        null;
-      const reportedThinking =
-        submitRes.reportedThinking !== undefined
-          ? submitRes.reportedThinking
-          : (result && result.actualThinking) || submitRes.actualThinking || null;
+      const reportedModel = sendTimeModel || null;
+      const reportedThinking = sendTimeThinking;
       stopJobHeartbeat();
       await updateJob(job.id, {
         status: 'failed',

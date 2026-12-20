@@ -16,6 +16,7 @@ import {
   pdfjsLib,
   cropCanvasRegion,
   getThreadBoundingBox,
+  normalizeAndMergeClientRects,
   type PDFDocumentProxy,
 } from '../lib/pdf';
 import {
@@ -106,6 +107,8 @@ interface PdfPageProps {
   badgePrefs: PageBadgePreferences;
   selectionPrefs: PageSelectionPreferences;
   viewportWidth?: number;
+  searchHighlightQuery?: string;
+  activeSearchMatchIndexOnPage?: number | null;
   onPageMeasured: (pageNumber: number, width: number, height: number) => void;
   onPageTextDensityDetected?: (pageNumber: number, nonWhitespaceChars: number) => void;
   onOpenThread: (
@@ -430,6 +433,7 @@ const HighlightOverlaysLayer: React.FC<HighlightOverlaysLayerProps> = React.memo
             badgeLayout.length > 0 && (
               <svg
                 aria-hidden="true"
+                data-connector-mode={badgePrefs.badgeConnector}
                 width={displayWidth + 44}
                 height={displayHeight}
                 className="pointer-events-none absolute top-0 left-0 overflow-visible"
@@ -442,19 +446,27 @@ const HighlightOverlaysLayer: React.FC<HighlightOverlaysLayerProps> = React.memo
                   if (!showLine) return null;
                   const node = pageHierarchy.get(item.thread.id);
                   const color = node?.color ?? getDepthColorToken(node?.depth ?? 0);
-                  const endX = isEdgePin ? displayWidth - 22 : displayWidth + 4;
+                  const startX = Math.min(item.highlightRightPx, displayWidth - 2);
+                  const startY = item.highlightAnchorYPx;
+                  const endX = isEdgePin ? displayWidth - 24 : displayWidth + 4;
                   const endY = item.badgeTopPx + badgeHeightPx / 2;
+                  // Skip degenerate zero-length connectors when highlight already touches the badge
+                  if (endX - startX < 4 && Math.abs(endY - startY) < 4) return null;
+                  const ctrlOffset = Math.max(8, Math.min(28, Math.abs(endX - startX) * 0.45));
+                  const c1x = endX >= startX ? startX + ctrlOffset : startX - ctrlOffset;
+                  const c2x = endX >= startX ? endX - ctrlOffset : endX + ctrlOffset;
+                  const isEmphasized = isHovered || isActive;
                   return (
                     <path
                       key={`conn-${item.thread.id}`}
-                      d={`M ${item.highlightRightPx} ${item.highlightAnchorYPx} C ${
-                        item.highlightRightPx + 18
-                      } ${item.highlightAnchorYPx}, ${endX - 18} ${endY}, ${endX} ${endY}`}
+                      data-connector-thread={item.thread.id}
+                      d={`M ${startX} ${startY} C ${c1x} ${startY}, ${c2x} ${endY}, ${endX} ${endY}`}
                       fill="none"
                       stroke={color.accent}
-                      strokeWidth={isHovered || isActive ? 1.6 : 1.1}
-                      strokeDasharray={isHovered || isActive ? undefined : '3 2'}
-                      opacity={isHovered || isActive ? 0.85 : 0.45}
+                      strokeLinecap="round"
+                      strokeWidth={isEmphasized ? 1.35 : 1}
+                      strokeDasharray={isEmphasized ? undefined : '3 3'}
+                      opacity={isEmphasized ? 0.52 : 0.3}
                     />
                   );
                 })}
@@ -610,6 +622,8 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
     badgePrefs,
     selectionPrefs,
     viewportWidth = 900,
+    searchHighlightQuery = '',
+    activeSearchMatchIndexOnPage = null,
     onPageMeasured,
     onPageTextDensityDetected,
     onOpenThread,
@@ -622,6 +636,7 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
     const canvasRef = useRef<HTMLCanvasElement | null>(null);
     const textLayerRef = useRef<HTMLDivElement | null>(null);
     const swipePreviewRef = useRef<HTMLDivElement | null>(null);
+    const activeSearchMarkRef = useRef<HTMLDivElement | null>(null);
 
     const wordBoxesRef = useRef<PageWordBox[]>([]);
     const wordGeometryRef = useRef<WordGeometry[]>([]);
@@ -636,6 +651,10 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
     const textBoxPreviewRafRef = useRef<number>(0);
 
     const [isRendered, setIsRendered] = useState(false);
+    const [textLayerRenderTick, setTextLayerRenderTick] = useState(0);
+    const [searchMatchBoxes, setSearchMatchBoxes] = useState<
+      Array<{ matchIndex: number; rects: NormalizedRect[] }>
+    >([]);
     const [draftBox, setDraftBox] = useState<DraftBox | null>(null);
     const [textBoxDraft, setTextBoxDraft] = useState<DraftBox | null>(null);
     const [tapAnchor, setTapAnchor] = useState<TapAnchorState | null>(null);
@@ -813,6 +832,7 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
           });
           await textLayerInstance.render();
           if (cancelled) return;
+          setTextLayerRenderTick((t) => t + 1);
 
           if (
             (selectionModeRef.current === 'swipe' ||
@@ -873,6 +893,109 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
         }
       };
     }, [pdfDoc, pageNumber, scale, isVisible, mountTextLayer, onPageTextDensityDetected, ocrPage]);
+
+    // 2a. Compute non-mutating overlay rects for Unified Search matches on the visible text layer
+    useEffect(() => {
+      const trimmed = searchHighlightQuery.trim().replace(/\s+/g, ' ').toLowerCase();
+      if (!trimmed || !isVisible || !mountTextLayer) {
+        return;
+      }
+
+      const textDiv = textLayerRef.current;
+      const pageEl = containerRef.current;
+      if (!textDiv || !pageEl) {
+        return;
+      }
+
+      const frameId = requestAnimationFrame(() => {
+        const pageRect = pageEl.getBoundingClientRect();
+        if (pageRect.width <= 0 || pageRect.height <= 0) return;
+
+        const chars: string[] = [];
+        const nodes: Array<Text | null> = [];
+        const offsets: number[] = [];
+
+        const walker = document.createTreeWalker(textDiv, NodeFilter.SHOW_TEXT);
+        let currentNode = walker.nextNode() as Text | null;
+        while (currentNode) {
+          const val = currentNode.nodeValue || '';
+          if (val.length > 0) {
+            const firstCharIsWs = /^\s/.test(val.replace(/\u00a0/g, ' '));
+            if (chars.length > 0 && chars[chars.length - 1] !== ' ' && !firstCharIsWs) {
+              chars.push(' ');
+              nodes.push(null);
+              offsets.push(-1);
+            }
+            for (let i = 0; i < val.length; i++) {
+              const rawCh = val[i];
+              const ch = rawCh === '\u00a0' ? ' ' : rawCh;
+              if (/\s/.test(ch)) {
+                if (chars.length > 0 && chars[chars.length - 1] !== ' ') {
+                  chars.push(' ');
+                  nodes.push(currentNode);
+                  offsets.push(i);
+                }
+              } else {
+                chars.push(ch.toLowerCase());
+                nodes.push(currentNode);
+                offsets.push(i);
+              }
+            }
+          }
+          currentNode = walker.nextNode() as Text | null;
+        }
+
+        const haystack = chars.join('');
+        if (!haystack) {
+          setSearchMatchBoxes([]);
+          return;
+        }
+
+        const boxes: Array<{ matchIndex: number; rects: NormalizedRect[] }> = [];
+        let cursor = 0;
+        let matchIdx = 0;
+        while (cursor <= haystack.length - trimmed.length && matchIdx < 40) {
+          const found = haystack.indexOf(trimmed, cursor);
+          if (found === -1) break;
+          let sIdx = found;
+          let eIdx = found + trimmed.length - 1;
+          while (sIdx <= eIdx && !nodes[sIdx]) sIdx += 1;
+          while (eIdx >= sIdx && !nodes[eIdx]) eIdx -= 1;
+
+          if (sIdx <= eIdx && nodes[sIdx] && nodes[eIdx]) {
+            try {
+              const range = document.createRange();
+              range.setStart(nodes[sIdx]!, offsets[sIdx]);
+              range.setEnd(nodes[eIdx]!, offsets[eIdx] + 1);
+              const rects = normalizeAndMergeClientRects(range.getClientRects(), pageRect);
+              if (rects.length > 0) {
+                boxes.push({ matchIndex: matchIdx, rects });
+              }
+            } catch {
+              // Ignore range errors on detached nodes
+            }
+          }
+          matchIdx += 1;
+          cursor = found + Math.max(1, trimmed.length);
+        }
+
+        setSearchMatchBoxes(boxes);
+      });
+
+      return () => cancelAnimationFrame(frameId);
+    }, [searchHighlightQuery, textLayerRenderTick, scale, isVisible, mountTextLayer]);
+
+    // Smoothly scroll the active search match into view when navigating to a PDF result
+    useEffect(() => {
+      if (activeSearchMatchIndexOnPage === null || activeSearchMatchIndexOnPage === undefined) return;
+      if (searchMatchBoxes.length === 0) return;
+      const el = activeSearchMarkRef.current;
+      if (!el) return;
+      const rect = el.getBoundingClientRect();
+      if (rect.top < 76 || rect.bottom > window.innerHeight - 40) {
+        el.scrollIntoView({ block: 'center', behavior: 'smooth' });
+      }
+    }, [activeSearchMatchIndexOnPage, searchMatchBoxes]);
 
     // 2b. Sync OCR word boxes & WordGeometry into Swipe engine when an OCR page is active
     useEffect(() => {
@@ -2069,6 +2192,43 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
           data-swipe-preview-page={pageNumber}
           className="pointer-events-none absolute inset-0 z-[24]"
         />
+
+        {/* Unified Search Match Highlight Overlay (pointer-events-none, non-mutating) */}
+        {searchHighlightQuery.trim().length > 0 &&
+          isVisible &&
+          mountTextLayer &&
+          searchMatchBoxes.length > 0 && (
+            <div
+              aria-hidden="true"
+              data-pdf-search-highlights={pageNumber}
+              className="pointer-events-none absolute inset-0 z-[26]"
+            >
+              {searchMatchBoxes.map((entry) => {
+                const isActiveMatch =
+                  activeSearchMatchIndexOnPage !== null &&
+                  activeSearchMatchIndexOnPage !== undefined &&
+                  entry.matchIndex === activeSearchMatchIndexOnPage;
+                return entry.rects.map((r, rIdx) => (
+                  <div
+                    key={`sm-${entry.matchIndex}-${rIdx}`}
+                    ref={isActiveMatch && rIdx === 0 ? activeSearchMarkRef : undefined}
+                    data-search-match-active={isActiveMatch ? 'true' : undefined}
+                    className={`pointer-events-none absolute rounded-[2px] transition-colors duration-150 ${
+                      isActiveMatch
+                        ? 'bg-orange-400/55 ring-2 ring-orange-600 dark:bg-orange-400/50 dark:ring-orange-300'
+                        : 'bg-amber-300/45 ring-1 ring-amber-500/45 dark:bg-amber-400/35'
+                    }`}
+                    style={{
+                      left: `${r.x * 100}%`,
+                      top: `${r.y * 100}%`,
+                      width: `${Math.max(0.3, r.width * 100)}%`,
+                      height: `${Math.max(0.5, r.height * 100)}%`,
+                    }}
+                  />
+                ));
+              })}
+            </div>
+          )}
 
         {/* Tap-Start -> Tap-End Anchor Indicator & Dismissible Hint Pill */}
         {activeTapAnchor && (
