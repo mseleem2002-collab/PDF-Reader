@@ -786,10 +786,33 @@ export async function mergeIncomingThread(incoming: HighlightThread): Promise<{
     const hiddenChangedLocally = resolvedHidden !== localHidden;
     const hiddenChangedRemotely = resolvedHidden !== incomingHidden;
 
+    const localExtraAreas = Array.isArray(existing.extraAreas) ? existing.extraAreas : [];
+    const incomingExtraAreas = Array.isArray(incoming.extraAreas) ? incoming.extraAreas : [];
+    const resolvedExtraAreas = incomingIsNewer ? incomingExtraAreas : localExtraAreas;
+    const localExtraKey = JSON.stringify(localExtraAreas.map((a) => `${a.id}:${a.cropImageUrl ?? ''}`));
+    const incomingExtraKey = JSON.stringify(incomingExtraAreas.map((a) => `${a.id}:${a.cropImageUrl ?? ''}`));
+    const resolvedExtraKey = JSON.stringify(resolvedExtraAreas.map((a) => `${a.id}:${a.cropImageUrl ?? ''}`));
+    const extraAreasChangedLocally = resolvedExtraKey !== localExtraKey;
+    const extraAreasChangedRemotely = resolvedExtraKey !== incomingExtraKey;
+
+    const resolvedSelectedText = incomingIsNewer
+      ? incoming.selectedText || existing.selectedText || ''
+      : existing.selectedText || incoming.selectedText || '';
+    const resolvedBaseSelectedText =
+      (incomingIsNewer ? incoming.baseSelectedText : existing.baseSelectedText) ??
+      existing.baseSelectedText ??
+      incoming.baseSelectedText;
+
     const mergedCropUrl = existing.cropImageUrl || incoming.cropImageUrl || null;
     const mergedThread: HighlightThread = {
       ...existing,
-      selectedText: existing.selectedText || incoming.selectedText || '',
+      selectedText: resolvedSelectedText,
+      ...(resolvedBaseSelectedText !== undefined
+        ? { baseSelectedText: resolvedBaseSelectedText }
+        : {}),
+      ...(resolvedExtraAreas.length > 0
+        ? { extraAreas: resolvedExtraAreas }
+        : { extraAreas: undefined }),
       cropDataUrl: existing.cropDataUrl || incoming.cropDataUrl || null,
       cropImageId: existing.cropImageId || incoming.cropImageId || null,
       cropImageUrl: mergedCropUrl,
@@ -806,6 +829,8 @@ export async function mergeIncomingThread(incoming: HighlightThread): Promise<{
       messagesChanged ||
       incomingAddedDeletes ||
       hiddenChangedLocally ||
+      extraAreasChangedLocally ||
+      resolvedSelectedText !== existing.selectedText ||
       newerUpdatedAt > existing.updatedAt ||
       (!existing.cropDataUrl && Boolean(incoming.cropDataUrl)) ||
       (!existing.cropImageUrl && Boolean(incoming.cropImageUrl)) ||
@@ -822,6 +847,8 @@ export async function mergeIncomingThread(incoming: HighlightThread): Promise<{
       localHasExtraMsgs ||
       localHasExtraDeletes ||
       hiddenChangedRemotely ||
+      extraAreasChangedRemotely ||
+      resolvedSelectedText !== (incoming.selectedText || '') ||
       existing.updatedAt > (incoming.updatedAt || 0) ||
       (!incoming.cropImageUrl && Boolean(existing.cropImageUrl)) ||
       (!incoming.cropDataUrl && !incoming.cropImageUrl && Boolean(existing.cropDataUrl));

@@ -63,7 +63,10 @@ import {
 } from '../lib/presets';
 import { captureQuoteAnchorContext, flashQuotedSpanInMessage } from '../lib/quoteJump';
 import { getActiveMessageVersion } from '../lib/smartRouter';
-import { threadHasBoxCropImage } from '../lib/storageManager';
+import {
+  resolveExtraAreaCropDisplayUrl,
+  threadHasBoxCropImage,
+} from '../lib/storageManager';
 import { cleanPdfExcerptPreview } from '../lib/textCleanup';
 import { useThreadCropUrl } from '../lib/useThreadCropUrl';
 import { getActiveAgentId, getActiveModelId } from '../lib/settings';
@@ -72,6 +75,7 @@ import type {
   AutoSendMode,
   ChatMessage,
   ContextRadiusOption,
+  HighlightExtraArea,
   HighlightThread,
   NativeRelayModel,
   NativeRelayThinking,
@@ -101,6 +105,37 @@ const TOP_SAFE_PAD = 64;
 const MIN_SIDEBAR_WIDTH = 340;
 const DEFAULT_SIDEBAR_WIDTH = 460;
 const LEGACY_MODE_FILTER_KEY = '__legacy_unspecified__';
+
+const ExtraAreaBoxThumbnail: React.FC<{
+  area: HighlightExtraArea;
+  onClickImage?: (url: string) => void;
+}> = ({ area, onClickImage }) => {
+  const [url, setUrl] = useState<string | null>(area.imageDataUrl ?? null);
+  useEffect(() => {
+    let active = true;
+    void resolveExtraAreaCropDisplayUrl(area).then((resolved) => {
+      if (active) setUrl(resolved);
+    });
+    return () => {
+      active = false;
+    };
+  }, [area]);
+
+  if (!url) return null;
+  return (
+    <div className="relative overflow-hidden rounded-lg border border-[var(--border-subtle)] bg-white">
+      <img
+        src={url}
+        alt={`Appended boxed region on page ${area.page}`}
+        className="max-h-28 w-full cursor-zoom-in object-contain"
+        onClick={() => onClickImage?.(url)}
+      />
+      <span className="pointer-events-none absolute right-1.5 bottom-1 rounded bg-black/65 px-1.5 py-0.5 font-mono-code text-[9px] font-medium text-white">
+        p.{area.page} · Box
+      </span>
+    </div>
+  );
+};
 
 interface ReplyTextSelection {
   text: string;
@@ -198,6 +233,13 @@ interface ChatPopupProps {
   contextPreview: ThreadContextSnapshot | null;
   contextOverride?: ContextRadiusOption | null;
   onChangeContextOverride?: (next: ContextRadiusOption | null) => void;
+  showAiContextOnPage?: boolean;
+  onToggleAiContextOnPage?: () => void;
+  isAppendTarget?: boolean;
+  onStartAppendArea?: (threadId: string) => void;
+  onCancelAppendArea?: () => void;
+  onRemoveExtraArea?: (threadId: string, areaId: string) => void;
+  onJumpToPage?: (pageNumber: number) => void;
   anchor: AnchorBox | null;
   settings: AppSettings;
   modes: StudyMode[];
@@ -346,6 +388,13 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
   contextPreview,
   contextOverride = null,
   onChangeContextOverride,
+  showAiContextOnPage = false,
+  onToggleAiContextOnPage,
+  isAppendTarget = false,
+  onStartAppendArea,
+  onCancelAppendArea,
+  onRemoveExtraArea,
+  onJumpToPage,
   anchor,
   settings,
   modes,
@@ -413,6 +462,7 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
   const [isAutoSendMenuOpen, setIsAutoSendMenuOpen] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [lightboxOpen, setLightboxOpen] = useState(false);
+  const [lightboxImageUrl, setLightboxImageUrl] = useState<string | null>(null);
   const [isResizing, setIsResizing] = useState(false);
   const [deliveredMessageId, setDeliveredMessageId] = useState<string | null>(null);
   const [jumpHighlightId, setJumpHighlightId] = useState<string | null>(null);
@@ -1911,6 +1961,14 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
                   <span className="shrink-0">
                     {thread.type === 'box' ? 'Captured Region' : 'Excerpt'}
                   </span>
+                  {Array.isArray(thread.extraAreas) && thread.extraAreas.length > 0 && (
+                    <span
+                      data-excerpt-extra-count="true"
+                      className="shrink-0 rounded-full bg-[var(--bg-subtle)] px-1.5 py-0.2 font-mono-code text-[9.5px] font-semibold text-[var(--text-secondary)] ring-1 ring-[var(--border-subtle)]"
+                    >
+                      +{thread.extraAreas.length}
+                    </span>
+                  )}
                   {contextOverride && !isPreviewExpanded && (
                     <span
                       data-excerpt-override-pill="true"
@@ -1930,6 +1988,55 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
                     <ChevronDown className="ml-auto h-3.5 w-3.5 shrink-0" />
                   )}
                 </button>
+
+                {/* Feature 4: + Add area button */}
+                {onStartAppendArea && (
+                  <button
+                    type="button"
+                    id="excerpt-add-area-btn"
+                    aria-pressed={isAppendTarget}
+                    onClick={() => {
+                      if (isAppendTarget) onCancelAppendArea?.();
+                      else onStartAppendArea(thread.id);
+                    }}
+                    title={
+                      isAppendTarget
+                        ? 'Cancel adding area to this highlight'
+                        : 'Append another text selection or box region to this highlight'
+                    }
+                    className={`inline-flex shrink-0 items-center gap-0.5 rounded-md border px-1.5 py-0.5 text-[10px] font-medium transition-colors ${
+                      isAppendTarget
+                        ? 'border-[#0f766e] bg-[#0f766e] text-white shadow-xs'
+                        : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--accent)] hover:text-[var(--accent)]'
+                    }`}
+                  >
+                    <Plus className="h-2.5 w-2.5" />
+                    <span>{isAppendTarget ? 'Adding…' : 'Add area'}</span>
+                  </button>
+                )}
+
+                {/* Feature 2: 1-Tap AI Context Visualization toggle pill */}
+                {onToggleAiContextOnPage && (
+                  <button
+                    type="button"
+                    id="excerpt-ai-context-toggle"
+                    aria-pressed={showAiContextOnPage}
+                    onClick={onToggleAiContextOnPage}
+                    title={
+                      showAiContextOnPage
+                        ? 'Hide AI surrounding context shading on PDF page'
+                        : 'Shade AI surrounding context area on PDF page'
+                    }
+                    className={`inline-flex shrink-0 items-center gap-0.5 rounded-md border px-1.5 py-0.5 text-[10px] font-medium transition-colors ${
+                      showAiContextOnPage
+                        ? 'border-blue-500/60 bg-blue-500/15 text-blue-700 dark:border-blue-400/60 dark:bg-blue-400/20 dark:text-blue-200'
+                        : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-blue-500/50 hover:text-blue-600 dark:hover:text-blue-300'
+                    }`}
+                  >
+                    <Layers className="h-2.5 w-2.5" />
+                    <span className="hidden sm:inline">AI Context</span>
+                  </button>
+                )}
 
                 {/* Manual Force Vision OCR action on Box highlights */}
                 {thread.type === 'box' && hasBoxCrop && onForceBoxVisionOcr && (
@@ -1962,6 +2069,49 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
                 )}
               </div>
 
+              {/* Compact Appended Areas Chips (always visible when extraAreas exist, with 1-tap remove ×) */}
+              {Array.isArray(thread.extraAreas) && thread.extraAreas.length > 0 && (
+                <div
+                  data-excerpt-extra-areas="true"
+                  className="flex flex-wrap items-center gap-1 border-t border-[var(--border-subtle)]/70 px-3 py-1"
+                >
+                  <span className="text-[9.5px] font-semibold tracking-wide text-[var(--text-muted)] uppercase">
+                    Added:
+                  </span>
+                  {thread.extraAreas.map((area) => (
+                    <span
+                      key={area.id}
+                      data-extra-area-chip={area.id}
+                      className="inline-flex items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] py-0.5 pr-1 pl-2 text-[10px] font-medium text-[var(--text-secondary)]"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => onJumpToPage?.(area.page)}
+                        title={
+                          area.text
+                            ? `Jump to page ${area.page}: "${area.text.slice(0, 80)}"`
+                            : `Jump to page ${area.page}`
+                        }
+                        className="hover:text-[var(--accent)]"
+                      >
+                        p.{area.page} · {area.kind === 'box' ? 'Box' : 'Text'}
+                      </button>
+                      {onRemoveExtraArea && (
+                        <button
+                          type="button"
+                          aria-label={`Remove appended area on page ${area.page}`}
+                          title="Remove this appended area"
+                          onClick={() => onRemoveExtraArea(thread.id, area.id)}
+                          className="inline-flex h-3.5 w-3.5 items-center justify-center rounded-full text-[var(--text-muted)] hover:bg-red-500/15 hover:text-red-600"
+                        >
+                          <X className="h-2.5 w-2.5" />
+                        </button>
+                      )}
+                    </span>
+                  ))}
+                </div>
+              )}
+
               {isPreviewExpanded && (
                 <div className="space-y-2 px-3 pb-2.5">
                   {resolvedCropUrl && (
@@ -1970,10 +2120,30 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
                         src={resolvedCropUrl ?? undefined}
                         alt="Cropped PDF region"
                         className="max-h-36 w-full cursor-zoom-in object-contain"
-                        onClick={() => setLightboxOpen(true)}
+                        onClick={() => {
+                          setLightboxImageUrl(resolvedCropUrl);
+                          setLightboxOpen(true);
+                        }}
                       />
                     </div>
                   )}
+                  {Array.isArray(thread.extraAreas) &&
+                    thread.extraAreas.some((a) => a.kind === 'box') && (
+                      <div className="grid grid-cols-2 gap-1.5">
+                        {thread.extraAreas
+                          .filter((a) => a.kind === 'box')
+                          .map((area) => (
+                            <ExtraAreaBoxThumbnail
+                              key={area.id}
+                              area={area}
+                              onClickImage={(url) => {
+                                setLightboxImageUrl(url);
+                                setLightboxOpen(true);
+                              }}
+                            />
+                          ))}
+                      </div>
+                    )}
                   {thread.selectedText && (
                     <button
                       type="button"
@@ -1982,7 +2152,7 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
                       className="block w-full rounded-md border-l-2 bg-[var(--bg-subtle)] px-2.5 py-1.5 text-left text-xs leading-relaxed text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                       style={{ borderLeftColor: threadColor.accent }}
                     >
-                      <span className="line-clamp-4">
+                      <span className="line-clamp-4 whitespace-pre-line">
                         “{cleanPdfExcerptPreview(thread.selectedText)}”
                       </span>
                     </button>
@@ -2989,10 +3159,13 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
       )}
 
       {/* Optional Lightbox for Cropped Region Image */}
-      {lightboxOpen && resolvedCropUrl && (
+      {lightboxOpen && (lightboxImageUrl || resolvedCropUrl) && (
         <div
           className="fixed inset-0 z-[70] flex items-center justify-center bg-black/75 p-4"
-          onClick={() => setLightboxOpen(false)}
+          onClick={() => {
+            setLightboxOpen(false);
+            setLightboxImageUrl(null);
+          }}
         >
           <div
             className="relative max-h-[90vh] max-w-[90vw] overflow-hidden rounded-xl bg-white p-2 shadow-xl"
@@ -3000,14 +3173,17 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
           >
             <button
               type="button"
-              onClick={() => setLightboxOpen(false)}
+              onClick={() => {
+                setLightboxOpen(false);
+                setLightboxImageUrl(null);
+              }}
               className="absolute top-3 right-3 rounded-full bg-black/70 p-1.5 text-white hover:bg-black"
               aria-label="Close expanded preview"
             >
               <X className="h-4 w-4" />
             </button>
             <img
-              src={resolvedCropUrl ?? undefined}
+              src={(lightboxImageUrl || resolvedCropUrl) ?? undefined}
               alt="Expanded cropped PDF region"
               className="max-h-[85vh] max-w-[85vw] object-contain"
             />

@@ -1,18 +1,21 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Loader2, MessageSquare, Sparkles } from 'lucide-react';
 import { computeMarginBadgeLayout } from '../lib/badgeLayout';
-import { detectTouchDevice } from '../lib/device';
 import {
   computeHighlightHierarchy,
-  getDepthColorToken,
+  getThreadBoxRectsOnPage,
+  getThreadRectsOnPage,
+  getThreadTextRectsOnPage,
   mergeSameLineRects,
   pointHitsThread,
   rectsIntersect,
+  resolveHighlightLevelStyle,
   sortOverlappingThreadsForSwitcher,
   threadsOverlap,
   type HighlightHierarchyNode,
 } from '../lib/hierarchy';
 import {
+  computePdfRenderOutputScale,
   pdfjsLib,
   cropCanvasRegion,
   getCachedPageLinkAnnotations,
@@ -53,9 +56,12 @@ import type {
   BadgePlacement,
   BadgeSize,
   BadgeStyle,
+  HighlightPaletteSettings,
   HighlightThread,
   NormalizedRect,
   PdfReadingFilter,
+  PdfRenderSharpness,
+  PencilOnlyModes,
   SelectionMode,
   StoredOcrPage,
   SwipeInputMode,
@@ -100,6 +106,11 @@ interface PdfPageProps {
   mountTextLayer: boolean;
   selectionMode: SelectionMode;
   swipeInputMode: SwipeInputMode;
+  pencilOnlyModes: PencilOnlyModes;
+  pdfRenderSharpness?: PdfRenderSharpness;
+  highlightPalette?: HighlightPaletteSettings;
+  globalHierarchyMap?: Map<string, HighlightHierarchyNode>;
+  aiContextRects?: readonly NormalizedRect[];
   threads: HighlightThread[];
   activeThreadId: string | null;
   pulsingThreadId?: string | null;
@@ -208,10 +219,97 @@ function renderSwipePreviewIntoElement(
   }
 }
 
+/**
+ * Live AI Context Shading Layer rendered strictly UNDERNEATH highlight fills (`pointer-events: none`).
+ * Uses a calm cool blue-slate wash plus a crisp thin left-edge bar per contiguous vertical block
+ * so it never collides visually with yellow/colored or nested highlights.
+ */
+const AiContextOverlayLayer: React.FC<{
+  pageNumber: number;
+  rects?: readonly NormalizedRect[];
+  displayWidth: number;
+  displayHeight: number;
+  pdfReadingFilter: PdfReadingFilter;
+}> = React.memo(({ pageNumber, rects, displayWidth, displayHeight, pdfReadingFilter }) => {
+  const blocks = useMemo(() => {
+    if (!rects || rects.length === 0) return [];
+    const sorted = [...rects].sort((a, b) => (Math.abs(a.y - b.y) > 0.002 ? a.y - b.y : a.x - b.x));
+    const grouped: Array<{ minX: number; minY: number; maxY: number }> = [];
+    for (const r of sorted) {
+      const prev = grouped[grouped.length - 1];
+      if (prev && r.y - prev.maxY <= 0.035 && Math.abs(r.x - prev.minX) <= 0.25) {
+        prev.minX = Math.min(prev.minX, r.x);
+        prev.maxY = Math.max(prev.maxY, r.y + r.height);
+      } else {
+        grouped.push({ minX: r.x, minY: r.y, maxY: r.y + r.height });
+      }
+    }
+    return grouped;
+  }, [rects]);
+
+  if (!rects || rects.length === 0) return null;
+  const isSmartDark = pdfReadingFilter === 'smart_dark';
+  const blendMode: React.CSSProperties['mixBlendMode'] = isSmartDark ? 'screen' : 'multiply';
+
+  return (
+    <svg
+      aria-hidden="true"
+      data-pdf-ai-context-svg={pageNumber}
+      width={displayWidth}
+      height={displayHeight}
+      viewBox={`0 0 ${displayWidth} ${displayHeight}`}
+      className="pointer-events-none absolute top-0 left-0 overflow-visible"
+    >
+      {/* Calm cool blue-slate wash (single composited group -> zero double-darkened seams) */}
+      <g
+        opacity={isSmartDark ? 0.2 : 0.12}
+        style={{ mixBlendMode: blendMode }}
+      >
+        {rects.map((r, idx) => (
+          <rect
+            key={`ctx-r-${idx}`}
+            x={Math.max(0, r.x * displayWidth - 1.5)}
+            y={Math.max(0, r.y * displayHeight - 1)}
+            width={Math.max(2, r.width * displayWidth + 3)}
+            height={Math.max(2, r.height * displayHeight + 2)}
+            rx={2}
+            ry={2}
+            fill={isSmartDark ? '#60a5fa' : '#475569'}
+          />
+        ))}
+      </g>
+
+      {/* Crisp thin left-edge indicator bar per contiguous context block */}
+      <g opacity={isSmartDark ? 0.72 : 0.58}>
+        {blocks.map((b, idx) => {
+          const barX = Math.max(1, b.minX * displayWidth - 5);
+          const barY = Math.max(0, b.minY * displayHeight - 1);
+          const barH = Math.max(6, (b.maxY - b.minY) * displayHeight + 2);
+          return (
+            <rect
+              key={`ctx-bar-${idx}`}
+              x={barX}
+              y={barY}
+              width={2.25}
+              height={barH}
+              rx={1.125}
+              fill={isSmartDark ? '#60a5fa' : '#3b82f6'}
+            />
+          );
+        })}
+      </g>
+    </svg>
+  );
+});
+
+AiContextOverlayLayer.displayName = 'AiContextOverlayLayer';
+
 interface HighlightOverlaysLayerProps {
   pageNumber: number;
   sortedForRender: HighlightThread[];
   pageHierarchy: Map<string, HighlightHierarchyNode>;
+  globalHierarchyMap?: Map<string, HighlightHierarchyNode>;
+  highlightPalette?: HighlightPaletteSettings;
   overlappingIds: Set<string>;
   activeThreadId: string | null;
   pulsingThreadId?: string | null;
@@ -228,7 +326,7 @@ interface HighlightOverlaysLayerProps {
 interface PreparedSvgHighlight {
   thread: HighlightThread;
   depth: number;
-  color: ReturnType<typeof getDepthColorToken>;
+  style: ReturnType<typeof resolveHighlightLevelStyle>;
   mergedRects: NormalizedRect[];
   punchOutRects: NormalizedRect[];
   maskId: string | null;
@@ -236,12 +334,12 @@ interface PreparedSvgHighlight {
 
 /**
  * Memoized non-stacking SVG highlight & right-margin docked badge overlay layer.
- * - Renders each PDF text highlight inside a single `<g>` with group-level opacity (~0.24–0.30)
- *   and `mix-blend-mode: multiply` (or `screen` on smart-dark inverted pages) so overlapping
- *   multi-line rects never produce darker horizontal seams.
+ * - Renders each PDF text highlight (primary + appended areas on this page) inside a single `<g>`
+ *   using the shared `resolveHighlightLevelStyle` helper (matching Settings Model Piece 1:1).
  * - Merges overlapping/adjacent same-line rects before rendering.
  * - Computes SVG `<mask>` punch-outs on parent/lower highlights for any overlapping child/higher
  *   highlights so nested colors never blend into mud.
+ * - Renders optional crisp `L1–L3` Nested Accent (`underline`, `border`, or `ring`).
  * - Strict `pointer-events: none` on highlight shapes so native selection & innermost-child tap hit-testing
  *   work accurately without interference.
  */
@@ -250,6 +348,8 @@ const HighlightOverlaysLayer: React.FC<HighlightOverlaysLayerProps> = React.memo
     pageNumber,
     sortedForRender,
     pageHierarchy,
+    globalHierarchyMap,
+    highlightPalette,
     overlappingIds,
     activeThreadId,
     pulsingThreadId,
@@ -264,10 +364,29 @@ const HighlightOverlaysLayer: React.FC<HighlightOverlaysLayerProps> = React.memo
   }) => {
     const [hoveredThreadId, setHoveredThreadId] = useState<string | null>(null);
 
+    const resolveThreadDepth = useCallback(
+      (thread: HighlightThread): number => {
+        if (thread.pageNumber !== pageNumber) {
+          return globalHierarchyMap?.get(thread.id)?.depth ?? 0;
+        }
+        return (
+          pageHierarchy.get(thread.id)?.depth ??
+          globalHierarchyMap?.get(thread.id)?.depth ??
+          0
+        );
+      },
+      [pageNumber, pageHierarchy, globalHierarchyMap]
+    );
+
+    const primaryPageThreads = useMemo(
+      () => sortedForRender.filter((t) => t.pageNumber === pageNumber),
+      [sortedForRender, pageNumber]
+    );
+
     const badgeLayout = useMemo(() => {
-      if (!badgePrefs.showThreadBadges || sortedForRender.length === 0) return [];
+      if (!badgePrefs.showThreadBadges || primaryPageThreads.length === 0) return [];
       return computeMarginBadgeLayout({
-        threads: sortedForRender,
+        threads: primaryPageThreads,
         pageWidthPx: displayWidth,
         pageHeightPx: displayHeight,
         badgeSize: badgePrefs.badgeSize,
@@ -275,7 +394,7 @@ const HighlightOverlaysLayer: React.FC<HighlightOverlaysLayerProps> = React.memo
     }, [
       badgePrefs.showThreadBadges,
       badgePrefs.badgeSize,
-      sortedForRender,
+      primaryPageThreads,
       displayWidth,
       displayHeight,
     ]);
@@ -285,14 +404,15 @@ const HighlightOverlaysLayer: React.FC<HighlightOverlaysLayerProps> = React.memo
       if (sortedForRender.length === 0) return [];
 
       const textItems = sortedForRender
-        .filter((t) => t.type === 'text' && t.rects.length > 0)
         .map((thread) => {
-          const node = pageHierarchy.get(thread.id);
-          const depth = node?.depth ?? 0;
-          const color = node?.color ?? getDepthColorToken(depth);
-          const mergedRects = mergeSameLineRects(thread.rects);
-          return { thread, depth, color, mergedRects };
-        });
+          const rawTextRects = getThreadTextRectsOnPage(thread, pageNumber);
+          if (rawTextRects.length === 0) return null;
+          const depth = resolveThreadDepth(thread);
+          const style = resolveHighlightLevelStyle(depth, highlightPalette);
+          const mergedRects = mergeSameLineRects(rawTextRects);
+          return { thread, depth, style, mergedRects };
+        })
+        .filter((x): x is NonNullable<typeof x> => Boolean(x));
 
       return textItems.map((item, idx) => {
         const punchOutRects: NormalizedRect[] = [];
@@ -314,12 +434,18 @@ const HighlightOverlaysLayer: React.FC<HighlightOverlaysLayerProps> = React.memo
           maskId,
         };
       });
-    }, [sortedForRender, pageHierarchy, pageNumber]);
+    }, [sortedForRender, pageNumber, resolveThreadDepth, highlightPalette]);
 
-    const boxThreads = useMemo(
-      () => sortedForRender.filter((t) => t.type === 'box' && Boolean(t.box)),
-      [sortedForRender]
-    );
+    const boxEntries = useMemo(() => {
+      const list: Array<{ thread: HighlightThread; box: NormalizedRect; key: string }> = [];
+      for (const thread of sortedForRender) {
+        const boxes = getThreadBoxRectsOnPage(thread, pageNumber);
+        for (let i = 0; i < boxes.length; i++) {
+          list.push({ thread, box: boxes[i], key: `${thread.id}-box-${i}` });
+        }
+      }
+      return list;
+    }, [sortedForRender, pageNumber]);
 
     if (sortedForRender.length === 0) return null;
 
@@ -374,21 +500,18 @@ const HighlightOverlaysLayer: React.FC<HighlightOverlaysLayerProps> = React.memo
               })}
             </defs>
 
-            {/* Group-composited highlight fill layers (zero seam stacking, zero muddy nested overlap, no per-rect borders) */}
+            {/* Group-composited highlight fill layers (zero seam stacking, zero muddy nested overlap) */}
             {preparedTextHighlights.map((item) => {
-              const { thread, depth, color, mergedRects, maskId } = item;
+              const { thread, depth, style, mergedRects, maskId } = item;
+              const { color } = style;
               const isActive = thread.id === activeThreadId;
               const isHovered = thread.id === hoveredThreadId;
               const isPulsing = thread.id === pulsingThreadId;
               const isOverlapping = overlappingIds.has(thread.id);
               const isPending = pendingThreadIds.has(thread.id);
-              const activeOpacity = Math.min(
-                0.42,
-                Number((color.groupOpacity + 0.13).toFixed(2))
-              );
               const groupOpacity =
                 isActive || isHovered || isPulsing
-                  ? Math.max(color.groupOpacity, activeOpacity)
+                  ? color.activeGroupOpacity
                   : color.groupOpacity;
               const cornerRadius = depth >= 1 ? 2.5 : 2;
 
@@ -426,6 +549,79 @@ const HighlightOverlaysLayer: React.FC<HighlightOverlaysLayerProps> = React.memo
                 </g>
               );
             })}
+
+            {/* Optional Crisp Nested Accent Strokes for L1–L3 (rendered above fills, matching Model Piece 1:1) */}
+            {preparedTextHighlights.map((item) => {
+              const { thread, depth, style, mergedRects } = item;
+              if (!style.showNestedAccent) return null;
+              const { color, nestedAccent } = style;
+              const strokeW = Math.max(1.25, Number((1.5 * nestedAccent.borderContrast).toFixed(2)));
+              return (
+                <g
+                  key={`accent-${thread.id}`}
+                  data-nested-accent={nestedAccent.style}
+                  data-highlight-depth={depth}
+                  pointerEvents="none"
+                >
+                  {mergedRects.map((r, idx) => {
+                    const x = r.x * displayWidth;
+                    const y = r.y * displayHeight;
+                    const w = Math.max(1, r.width * displayWidth);
+                    const h = Math.max(1, r.height * displayHeight);
+
+                    if (nestedAccent.style === 'underline') {
+                      const lineY = y + h - Math.max(0.75, strokeW * 0.45);
+                      return (
+                        <line
+                          key={`${thread.id}-acc-${idx}`}
+                          x1={x + 1}
+                          y1={lineY}
+                          x2={x + w - 1}
+                          y2={lineY}
+                          stroke={color.accent}
+                          strokeWidth={strokeW}
+                          strokeLinecap="round"
+                          opacity={0.88}
+                        />
+                      );
+                    }
+                    if (nestedAccent.style === 'border') {
+                      return (
+                        <rect
+                          key={`${thread.id}-acc-${idx}`}
+                          x={x}
+                          y={y}
+                          width={w}
+                          height={h}
+                          rx={2.5}
+                          ry={2.5}
+                          fill="none"
+                          stroke={color.accent}
+                          strokeWidth={Math.max(1, strokeW * 0.75)}
+                          opacity={0.82}
+                        />
+                      );
+                    }
+                    // 'ring'
+                    return (
+                      <rect
+                        key={`${thread.id}-acc-${idx}`}
+                        x={x - 1}
+                        y={y - 1}
+                        width={w + 2}
+                        height={h + 2}
+                        rx={3.5}
+                        ry={3.5}
+                        fill="none"
+                        stroke={color.accent}
+                        strokeWidth={Math.max(1.25, strokeW * 0.85)}
+                        opacity={0.78}
+                      />
+                    );
+                  })}
+                </g>
+              );
+            })}
           </svg>
         )}
 
@@ -448,8 +644,8 @@ const HighlightOverlaysLayer: React.FC<HighlightOverlaysLayerProps> = React.memo
                   const showLine =
                     badgePrefs.badgeConnector === 'always' || isActive || isHovered;
                   if (!showLine) return null;
-                  const node = pageHierarchy.get(item.thread.id);
-                  const color = node?.color ?? getDepthColorToken(node?.depth ?? 0);
+                  const depth = resolveThreadDepth(item.thread);
+                  const { color } = resolveHighlightLevelStyle(depth, highlightPalette);
                   const startX = Math.min(item.highlightRightPx, displayWidth - 2);
                   const startY = item.highlightAnchorYPx;
                   const endX = isEdgePin ? displayWidth - 24 : displayWidth + 4;
@@ -477,21 +673,19 @@ const HighlightOverlaysLayer: React.FC<HighlightOverlaysLayerProps> = React.memo
               </svg>
             )}
 
-          {/* Box Region Highlights (strictly pointer-events-none) */}
-          {boxThreads.map((thread) => {
-            if (!thread.box) return null;
+          {/* Box Region Highlights — primary + appended boxes (strictly pointer-events-none) */}
+          {boxEntries.map(({ thread, box, key }) => {
             const isActive = thread.id === activeThreadId;
             const isHovered = thread.id === hoveredThreadId;
             const isPulsing = thread.id === pulsingThreadId;
             const isOverlapping = overlappingIds.has(thread.id);
             const isPending = pendingThreadIds.has(thread.id);
-            const node = pageHierarchy.get(thread.id);
-            const depth = node?.depth ?? 0;
-            const color = node?.color ?? getDepthColorToken(depth);
+            const depth = resolveThreadDepth(thread);
+            const { color } = resolveHighlightLevelStyle(depth, highlightPalette);
 
             return (
               <div
-                key={thread.id}
+                key={key}
                 data-thread-id={thread.id}
                 data-highlight-depth={depth}
                 data-highlight-color={color.name}
@@ -501,10 +695,10 @@ const HighlightOverlaysLayer: React.FC<HighlightOverlaysLayerProps> = React.memo
                   isPending ? 'animate-highlight-pulse' : ''
                 } ${isPulsing ? 'animate-pdf-jump-pulse' : ''}`}
                 style={{
-                  left: `${thread.box.x * 100}%`,
-                  top: `${thread.box.y * 100}%`,
-                  width: `${thread.box.width * 100}%`,
-                  height: `${thread.box.height * 100}%`,
+                  left: `${box.x * 100}%`,
+                  top: `${box.y * 100}%`,
+                  width: `${box.width * 100}%`,
+                  height: `${box.height * 100}%`,
                   backgroundColor: isActive || isHovered ? color.boxActiveFill : color.boxFill,
                   borderColor: color.accent,
                   borderStyle: isActive || isHovered || depth >= 1 ? 'solid' : 'dashed',
@@ -521,9 +715,8 @@ const HighlightOverlaysLayer: React.FC<HighlightOverlaysLayerProps> = React.memo
               const isActive = thread.id === activeThreadId;
               const isPending = pendingThreadIds.has(thread.id);
               const isUnread = unreadThreadIds.has(thread.id);
-              const node = pageHierarchy.get(thread.id);
-              const depth = node?.depth ?? 0;
-              const color = node?.color ?? getDepthColorToken(depth);
+              const depth = resolveThreadDepth(thread);
+              const { color } = resolveHighlightLevelStyle(depth, highlightPalette);
               const msgCount = thread.messages.length;
               const isMinimalDot = badgePrefs.badgeStyle === 'dot';
               const isStandardSize = badgePrefs.badgeSize === 'standard';
@@ -616,6 +809,11 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
     mountTextLayer,
     selectionMode,
     swipeInputMode,
+    pencilOnlyModes,
+    pdfRenderSharpness = 'sharp',
+    highlightPalette,
+    globalHierarchyMap,
+    aiContextRects,
     threads,
     activeThreadId,
     pulsingThreadId,
@@ -700,15 +898,17 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
       };
     }, []);
 
-    const displayWidth = Math.max(1, Math.round(baseWidth * scale));
-    const displayHeight = Math.max(1, Math.round(baseHeight * scale));
+    const displayWidth = Math.max(1, Math.floor(baseWidth * scale));
+    const displayHeight = Math.max(1, Math.floor(baseHeight * scale));
+
+    const activeRenderTaskRef = useRef<{ cancel: () => void; promise: Promise<void> } | null>(null);
 
     const { pageHierarchy, sortedForRender, overlappingIds } = useMemo(() => {
-      const hierarchy = computeHighlightHierarchy(threads);
+      const hierarchy = computeHighlightHierarchy(threads, pageNumber);
       const overlapSet = new Set<string>();
       for (let i = 0; i < threads.length; i++) {
         for (let j = i + 1; j < threads.length; j++) {
-          if (threadsOverlap(threads[i], threads[j])) {
+          if (threadsOverlap(threads[i], threads[j], pageNumber)) {
             overlapSet.add(threads[i].id);
             overlapSet.add(threads[j].id);
           }
@@ -730,17 +930,25 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
         sortedForRender: ordered,
         overlappingIds: overlapSet,
       };
-    }, [threads]);
+    }, [threads, pageNumber]);
 
     useEffect(() => {
       registerPageElement(pageNumber, containerRef.current);
       return () => registerPageElement(pageNumber, null);
     }, [pageNumber, registerPageElement]);
 
-    // 1. Render PDF canvas cleanly, canceling stale off-screen render tasks immediately
+    // 1. Render HiDPI/Retina PDF canvas cleanly, canceling any in-flight render task immediately
     useEffect(() => {
       const canvas = canvasRef.current;
       if (!isVisible) {
+        if (activeRenderTaskRef.current) {
+          try {
+            activeRenderTaskRef.current.cancel();
+          } catch {
+            // ignore
+          }
+          activeRenderTaskRef.current = null;
+        }
         if (canvas) {
           canvas.width = 0;
           canvas.height = 0;
@@ -753,6 +961,15 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
 
       async function renderCanvas() {
         try {
+          if (activeRenderTaskRef.current) {
+            try {
+              activeRenderTaskRef.current.cancel();
+            } catch {
+              // ignore
+            }
+            activeRenderTaskRef.current = null;
+          }
+
           const page = await pdfDoc.getPage(pageNumber);
           if (cancelled) return;
 
@@ -768,8 +985,12 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
           const currentCanvas = canvasRef.current;
           if (!currentCanvas || cancelled) return;
 
-          const maxDpr = detectTouchDevice() ? 1.5 : 2;
-          const outputScale = Math.min(window.devicePixelRatio || 1, maxDpr);
+          const outputScale = computePdfRenderOutputScale(
+            viewport.width,
+            viewport.height,
+            pdfRenderSharpness,
+            window.devicePixelRatio || 1
+          );
           currentCanvas.width = Math.floor(viewport.width * outputScale);
           currentCanvas.height = Math.floor(viewport.height * outputScale);
           currentCanvas.style.width = `${Math.floor(viewport.width)}px`;
@@ -783,8 +1004,12 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
             viewport,
             transform,
           });
+          activeRenderTaskRef.current = renderTask;
 
           await renderTask.promise;
+          if (activeRenderTaskRef.current === renderTask) {
+            activeRenderTaskRef.current = null;
+          }
           if (cancelled) return;
           setIsRendered(true);
         } catch (err: unknown) {
@@ -808,13 +1033,25 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
           } catch {
             // ignore
           }
+          if (activeRenderTaskRef.current === renderTask) {
+            activeRenderTaskRef.current = null;
+          }
         }
         if (canvas) {
           canvas.width = 0;
           canvas.height = 0;
         }
       };
-    }, [pdfDoc, pageNumber, scale, isVisible, baseWidth, baseHeight, onPageMeasured]);
+    }, [
+      pdfDoc,
+      pageNumber,
+      scale,
+      pdfRenderSharpness,
+      isVisible,
+      baseWidth,
+      baseHeight,
+      onPageMeasured,
+    ]);
 
     const selectionModeRef = useRef(selectionMode);
     useEffect(() => {
@@ -1103,23 +1340,75 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
       return () => window.removeEventListener('keydown', onKeyDown);
     }, [activeTapAnchor]);
 
-    // 3. iPadOS Safari non-passive touch listeners for Pencil-only Swipe, Smart 1-finger Swipe, Text Box, and Box mode
+    const isTextPencilLocked = selectionMode === 'text' && Boolean(pencilOnlyModes.text);
+    const isPenOnlySwipe =
+      selectionMode === 'swipe' && (Boolean(pencilOnlyModes.swipe) || swipeInputMode === 'pen-only');
+    const isTouchAndPenSwipe = selectionMode === 'swipe' && !isPenOnlySwipe;
+    const isPenOnlyBox = selectionMode === 'box' && Boolean(pencilOnlyModes.box);
+
+    const lastTextInputKindRef = useRef<'mouse' | 'pen' | 'touch'>('mouse');
+
+    // 3. iPadOS Safari Per-Mode Apple Pencil Lock & non-passive touch listeners for Text, Swipe, Text Box, and Box modes
     useEffect(() => {
       const el = containerRef.current;
       if (!el) return;
 
-      const isPenOnlySwipe = selectionMode === 'swipe' && swipeInputMode === 'pen-only';
       const isSmartTouchSwipe =
-        selectionMode === 'swipe' &&
-        swipeInputMode === 'touch-and-pen' &&
-        selectionPrefs.smartWordPaintSwipe;
+        isTouchAndPenSwipe && selectionPrefs.smartWordPaintSwipe;
       const isBoxMode = selectionMode === 'box';
       const isTextBoxMode = selectionMode === 'textbox';
 
-      if (!isPenOnlySwipe && !isSmartTouchSwipe && !isBoxMode && !isTextBoxMode) return;
+      // Ensure stale finger-block class is cleared whenever Text Pencil Lock is OFF
+      if (!isTextPencilLocked) {
+        el.classList.remove('text-finger-blocked');
+      }
+
+      if (
+        !isTextPencilLocked &&
+        !isPenOnlySwipe &&
+        !isSmartTouchSwipe &&
+        !isBoxMode &&
+        !isTextBoxMode
+      ) {
+        return;
+      }
+
+      const onPointerDownCapture = (e: PointerEvent) => {
+        if (!isTextPencilLocked) return;
+        if (e.pointerType === 'pen') {
+          lastTextInputKindRef.current = 'pen';
+          el.classList.remove('text-finger-blocked');
+        } else if (e.pointerType === 'mouse') {
+          lastTextInputKindRef.current = 'mouse';
+          el.classList.remove('text-finger-blocked');
+        } else if (e.pointerType === 'touch') {
+          lastTextInputKindRef.current = 'touch';
+          el.classList.add('text-finger-blocked');
+        }
+      };
+
+      const onSelectStart = (e: Event) => {
+        if (isTextPencilLocked && lastTextInputKindRef.current === 'touch') {
+          e.preventDefault();
+        }
+      };
 
       const onTouchStart = (e: TouchEvent) => {
-        if (isPenOnlySwipe && (hasStylusTouch(e.touches) || hasStylusTouch(e.changedTouches))) {
+        const isStylus = hasStylusTouch(e.touches) || hasStylusTouch(e.changedTouches);
+        if (isTextPencilLocked) {
+          if (isStylus) {
+            lastTextInputKindRef.current = 'pen';
+            el.classList.remove('text-finger-blocked');
+          } else {
+            lastTextInputKindRef.current = 'touch';
+            el.classList.add('text-finger-blocked');
+          }
+          // Never preventDefault on finger touch in Text mode so native scrolling/pinch-zoom work smoothly
+          return;
+        }
+
+        if ((isPenOnlySwipe || isPenOnlyBox) && isStylus) {
+          // Only intercept Apple Pencil drags; finger touches pass straight through to native scrolling & links
           e.preventDefault();
         } else if (isSmartTouchSwipe && e.touches.length >= 2) {
           // Two-finger pan / pinch-to-zoom: immediately yield active single-finger swipe
@@ -1148,8 +1437,12 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
       };
 
       const onTouchMove = (e: TouchEvent) => {
-        if (isPenOnlySwipe) {
-          if (hasStylusTouch(e.touches) || hasStylusTouch(e.changedTouches)) {
+        const isStylus = hasStylusTouch(e.touches) || hasStylusTouch(e.changedTouches);
+        if (isTextPencilLocked) {
+          return;
+        }
+        if (isPenOnlySwipe || isPenOnlyBox) {
+          if (isStylus) {
             e.preventDefault();
           }
         } else if (isSmartTouchSwipe) {
@@ -1162,18 +1455,30 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
             // Lock 1-finger drag to Text Box marquee while letting 2-finger pan/pinch pass through
             e.preventDefault();
           }
-        } else if (isBoxMode && boxDraggingRef.current) {
+        } else if (isBoxMode && !isPenOnlyBox && boxDraggingRef.current) {
           e.preventDefault();
         }
       };
 
-      el.addEventListener('touchstart', onTouchStart, { passive: false });
+      el.addEventListener('pointerdown', onPointerDownCapture, { capture: true, passive: true });
+      el.addEventListener('selectstart', onSelectStart);
+      el.addEventListener('touchstart', onTouchStart, { passive: false, capture: true });
       el.addEventListener('touchmove', onTouchMove, { passive: false });
       return () => {
-        el.removeEventListener('touchstart', onTouchStart);
+        el.removeEventListener('pointerdown', onPointerDownCapture, { capture: true });
+        el.removeEventListener('selectstart', onSelectStart);
+        el.removeEventListener('touchstart', onTouchStart, { capture: true });
         el.removeEventListener('touchmove', onTouchMove);
+        el.classList.remove('text-finger-blocked');
       };
-    }, [selectionMode, swipeInputMode, selectionPrefs.smartWordPaintSwipe]);
+    }, [
+      selectionMode,
+      isTextPencilLocked,
+      isPenOnlySwipe,
+      isTouchAndPenSwipe,
+      isPenOnlyBox,
+      selectionPrefs.smartWordPaintSwipe,
+    ]);
 
     const computeAnchorFromNormalized = useCallback((rect: NormalizedRect): AnchorBox => {
       const pageEl = containerRef.current;
@@ -1208,7 +1513,7 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
         const tolX = 4 / pr.width;
         const tolY = 4 / pr.height;
 
-        const matches = threads.filter((t) => pointHitsThread(t, nx, ny, tolX, tolY));
+        const matches = threads.filter((t) => pointHitsThread(t, nx, ny, tolX, tolY, pageNumber));
         if (matches.length === 0) return false;
 
         matches.sort((a, b) => {
@@ -1222,14 +1527,15 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
         });
 
         const primary = matches[0];
-        const bbox = getThreadBoundingBox(primary.rects, primary.box);
+        const rectsOnPage = getThreadRectsOnPage(primary, pageNumber);
+        const bbox = getThreadBoundingBox(rectsOnPage, null);
         if (!bbox) return false;
 
         const orderedForSwitcher = sortOverlappingThreadsForSwitcher(matches, pageHierarchy);
         onOpenThread(primary, computeAnchorFromNormalized(bbox), orderedForSwitcher);
         return true;
       },
-      [threads, pageHierarchy, onOpenThread, computeAnchorFromNormalized]
+      [threads, pageNumber, pageHierarchy, onOpenThread, computeAnchorFromNormalized]
     );
 
     const findLinkAtClientPoint = useCallback(
@@ -1292,8 +1598,9 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
 
     const handlePageClick = useCallback(
       (e: React.MouseEvent<HTMLDivElement>) => {
-        if (selectionMode === 'box' || selectionMode === 'textbox') return;
-        if (selectionMode === 'swipe' && swipeInputMode === 'touch-and-pen') return;
+        if (selectionMode === 'textbox') return;
+        if (selectionMode === 'box' && !isPenOnlyBox) return;
+        if (isTouchAndPenSwipe) return;
         if (performance.now() - lastSwipeEndAtRef.current < 260) return;
         if (performance.now() - lastLinkFollowAtRef.current < 320) return;
         if (threads.length === 0) return;
@@ -1308,7 +1615,13 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
 
         openExistingHighlightAtClientPoint(e.clientX, e.clientY);
       },
-      [selectionMode, swipeInputMode, threads.length, openExistingHighlightAtClientPoint]
+      [
+        selectionMode,
+        isPenOnlyBox,
+        isTouchAndPenSwipe,
+        threads.length,
+        openExistingHighlightAtClientPoint,
+      ]
     );
 
     const handleBadgeClick = useCallback(
@@ -1318,10 +1631,13 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
           return;
         }
         e.stopPropagation();
-        const bbox = getThreadBoundingBox(thread.rects, thread.box);
+        const rectsOnPage = getThreadRectsOnPage(thread, pageNumber);
+        const bbox = getThreadBoundingBox(rectsOnPage, thread.box);
         if (!bbox) return;
 
-        const overlapping = threads.filter((t) => t.id === thread.id || threadsOverlap(thread, t));
+        const overlapping = threads.filter(
+          (t) => t.id === thread.id || threadsOverlap(thread, t, pageNumber)
+        );
         const orderedForSwitcher = sortOverlappingThreadsForSwitcher(overlapping, pageHierarchy);
 
         onOpenThread(
@@ -1330,7 +1646,7 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
           orderedForSwitcher.length > 1 ? orderedForSwitcher : undefined
         );
       },
-      [threads, pageHierarchy, onOpenThread, computeAnchorFromNormalized]
+      [threads, pageNumber, pageHierarchy, onOpenThread, computeAnchorFromNormalized]
     );
 
     // --- 60fps Column-Aware Word-Snapping Swipe Engine ---
@@ -1389,14 +1705,13 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
     const shouldAcceptSwipePointer = useCallback(
       (pointerType: string): boolean => {
         if (selectionMode !== 'swipe') return false;
-        if (swipeInputMode === 'touch-and-pen') {
+        if (!isPenOnlySwipe) {
           return pointerType === 'touch' || pointerType === 'pen' || pointerType === 'mouse';
         }
-        if (pointerType === 'pen') return true;
-        if (pointerType === 'mouse' && !detectTouchDevice()) return true;
-        return false;
+        // Windows PC safeguard: when Pencil-locked, block finger 'touch' while ALWAYS allowing 'pen' and 'mouse'
+        return pointerType === 'pen' || pointerType === 'mouse';
       },
-      [selectionMode, swipeInputMode]
+      [selectionMode, isPenOnlySwipe]
     );
 
     const flushSwipePreviewFrame = useCallback(() => {
@@ -1874,6 +2189,8 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
     const handleBoxPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
       if (selectionMode !== 'box') return;
       if (e.pointerType === 'mouse' && e.button !== 0) return;
+      // Per-Mode Apple Pencil Lock for Box mode: block finger touch, always allow Apple Pencil ('pen') & 'mouse'
+      if (isPenOnlyBox && e.pointerType === 'touch') return;
       const el = containerRef.current;
       if (!el) return;
       e.preventDefault();
@@ -2200,9 +2517,8 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
       }
     };
 
-    const isPenOnlySwipe = selectionMode === 'swipe' && swipeInputMode === 'pen-only';
-    const isTouchAndPenSwipe = selectionMode === 'swipe' && swipeInputMode === 'touch-and-pen';
-    const linksInteractive = selectionMode !== 'box' && selectionMode !== 'textbox';
+    const linksInteractive =
+      (selectionMode !== 'box' || isPenOnlyBox) && selectionMode !== 'textbox';
     const hoveredLink = useMemo(
       () => (hoveredLinkId ? pageLinks.find((l) => l.id === hoveredLinkId) ?? null : null),
       [hoveredLinkId, pageLinks]
@@ -2214,6 +2530,8 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
       }
       if (!linksInteractive || pageLinks.length === 0) return;
       if (selectionMode === 'swipe' && e.pointerType === 'pen') return;
+      // In Pencil-locked Box mode, only finger touches ('touch') follow links; pen & mouse draw boxes
+      if (isPenOnlyBox && e.pointerType !== 'touch') return;
       if (isTouchAndPenSwipe) return; // handled in handleSwipePointerUp for touch-and-pen swipe
       if (e.pointerType === 'mouse' && e.button !== 0) return;
       const target = e.target as HTMLElement | null;
@@ -2230,7 +2548,7 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
       if (isPenOnlySwipe) {
         handleSwipePointerMove(e);
       }
-      if (!linksInteractive || pageLinks.length === 0) {
+      if (!linksInteractive || isPenOnlyBox || pageLinks.length === 0) {
         if (hoveredLinkId !== null) setHoveredLinkId(null);
         return;
       }
@@ -2250,6 +2568,7 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
       if (!start || start.pointerId !== e.pointerId) return;
       if (!linksInteractive || pageLinks.length === 0) return;
       if (selectionMode === 'swipe' && e.pointerType === 'pen') return;
+      if (isPenOnlyBox && e.pointerType !== 'touch') return;
       if (isTouchAndPenSwipe) return;
 
       const travel = Math.hypot(e.clientX - start.x, e.clientY - start.y);
@@ -2305,8 +2624,11 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
           width: `${displayWidth}px`,
           height: `${displayHeight}px`,
           contain: 'layout style',
-          touchAction: isPenOnlySwipe ? 'pan-x pan-y pinch-zoom' : undefined,
-          cursor: linksInteractive && hoveredLink ? 'pointer' : undefined,
+          touchAction:
+            isPenOnlySwipe || isPenOnlyBox || isTextPencilLocked
+              ? 'pan-x pan-y pinch-zoom'
+              : undefined,
+          cursor: linksInteractive && !isPenOnlyBox && hoveredLink ? 'pointer' : undefined,
         }}
       >
         {/* Subtle page placeholder before render */}
@@ -2323,11 +2645,22 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
           style={{ width: `${displayWidth}px`, height: `${displayHeight}px` }}
         />
 
+        {/* Live AI Context Visualization Layer (strictly UNDERNEATH highlight fills, pointer-events: none) */}
+        <AiContextOverlayLayer
+          pageNumber={pageNumber}
+          rects={aiContextRects}
+          displayWidth={displayWidth}
+          displayHeight={displayHeight}
+          pdfReadingFilter={pdfReadingFilter}
+        />
+
         {/* Saved Highlights (non-stacking SVG blended directly onto canvas), Boxes & Right-Margin Docked Badges */}
         <HighlightOverlaysLayer
           pageNumber={pageNumber}
           sortedForRender={sortedForRender}
           pageHierarchy={pageHierarchy}
+          globalHierarchyMap={globalHierarchyMap}
+          highlightPalette={highlightPalette}
           overlappingIds={overlappingIds}
           activeThreadId={activeThreadId}
           pulsingThreadId={pulsingThreadId}
@@ -2555,6 +2888,7 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
         {selectionMode === 'box' && (
           <div
             data-box-capture-page={pageNumber}
+            data-box-pencil-locked={isPenOnlyBox ? 'true' : undefined}
             onPointerDown={handleBoxPointerDown}
             onPointerMove={handleBoxPointerMove}
             onPointerUp={handleBoxPointerUp}
@@ -2563,7 +2897,15 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
               draftBoxRef.current = null;
               setDraftBox(null);
             }}
-            className="absolute inset-0 z-[35] cursor-crosshair touch-none select-none"
+            className={`absolute inset-0 z-[35] cursor-crosshair select-none ${
+              isPenOnlyBox ? '' : 'touch-none'
+            }`}
+            style={{
+              touchAction: isPenOnlyBox ? 'pan-x pan-y pinch-zoom' : 'none',
+              WebkitTouchCallout: 'none',
+              WebkitUserSelect: 'none',
+              userSelect: 'none',
+            }}
           >
             {draftBox && (
               <div

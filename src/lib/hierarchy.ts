@@ -1,4 +1,9 @@
-import type { HighlightPaletteSettings, HighlightThread, NormalizedRect } from '../types';
+import type {
+  HighlightPaletteSettings,
+  HighlightThread,
+  NestedAccentStyle,
+  NormalizedRect,
+} from '../types';
 
 export interface DepthColorToken {
   level: number;
@@ -8,7 +13,7 @@ export interface DepthColorToken {
   activeFill: string;
   /** Solid opaque fill used inside single-group SVG highlight rendering */
   solidFill: string;
-  /** Group-level opacity applied once per highlight <g> (~0.24–0.30) */
+  /** Group-level opacity applied once per highlight <g> (0.10–0.75) */
   groupOpacity: number;
   /** Slightly elevated group-level opacity when active or hovered */
   activeGroupOpacity: number;
@@ -17,6 +22,38 @@ export interface DepthColorToken {
   boxFill: string;
   boxActiveFill: string;
 }
+
+export interface NestedAccentConfig {
+  enabled: boolean;
+  style: NestedAccentStyle;
+  borderContrast: number;
+}
+
+export interface ResolvedHighlightStyle {
+  depth: number;
+  color: DepthColorToken;
+  nestedAccent: NestedAccentConfig;
+  showNestedAccent: boolean;
+}
+
+export interface CuratedHighlightSwatch {
+  name: string;
+  hex: string;
+}
+
+export const CURATED_HIGHLIGHT_SWATCHES: readonly CuratedHighlightSwatch[] = [
+  { name: 'Warm Amber', hex: '#d97706' },
+  { name: 'Butter Yellow', hex: '#eab308' },
+  { name: 'Sky Blue', hex: '#0284c7' },
+  { name: 'Clinical Teal', hex: '#0d9488' },
+  { name: 'Soft Rose', hex: '#db2777' },
+  { name: 'Coral Red', hex: '#e11d48' },
+  { name: 'Emerald', hex: '#059669' },
+  { name: 'Sage Mint', hex: '#16a34a' },
+  { name: 'Violet', hex: '#7c3aed' },
+  { name: 'Indigo', hex: '#4f46e5' },
+  { name: 'Slate', hex: '#475569' },
+];
 
 function hexToRgb(hex: string): { r: number; g: number; b: number } {
   const clean = hex.replace('#', '').trim();
@@ -48,7 +85,7 @@ const DEFAULT_VIVID_FILL_MAP: Record<string, string> = {
   '#059669': '#34d399',
 };
 
-function buildTokenFromHex(
+export function buildTokenFromHex(
   level: number,
   name: string,
   hex: string,
@@ -58,8 +95,8 @@ function buildTokenFromHex(
   const normalizedHex = hex.trim().toLowerCase();
   const solidFill = DEFAULT_VIVID_FILL_MAP[normalizedHex] ?? hex;
   const { r, g, b } = hexToRgb(solidFill);
-  const clampedOp = Math.max(0.14, Math.min(0.55, baseOpacity));
-  const activeOp = Math.min(0.62, clampedOp + 0.13);
+  const clampedOp = Math.max(0.1, Math.min(0.75, baseOpacity));
+  const activeOp = Math.min(0.84, clampedOp + 0.13);
   return {
     level,
     name,
@@ -71,7 +108,7 @@ function buildTokenFromHex(
     activeGroupOpacity: Number(activeOp.toFixed(2)),
     accent: hex,
     softBg: `rgba(${r}, ${g}, ${b}, 0.14)`,
-    boxFill: `rgba(${r}, ${g}, ${b}, ${Math.max(0.1, clampedOp * 0.56).toFixed(2)})`,
+    boxFill: `rgba(${r}, ${g}, ${b}, ${Math.max(0.08, clampedOp * 0.56).toFixed(2)})`,
     boxActiveFill: `rgba(${r}, ${g}, ${b}, ${clampedOp.toFixed(2)})`,
   };
 }
@@ -81,83 +118,114 @@ function buildTokenFromHex(
  * Level 0: Amber | Level 1: Sky Blue | Level 2: Rose | Level 3: Emerald
  */
 export const DEPTH_COLOR_PALETTE: readonly DepthColorToken[] = [
-  {
-    level: 0,
-    name: 'Amber',
-    semanticLabel: 'Key Fact',
-    fill: 'rgba(245, 158, 11, 0.27)',
-    activeFill: 'rgba(245, 158, 11, 0.40)',
-    solidFill: '#f59e0b',
-    groupOpacity: 0.27,
-    activeGroupOpacity: 0.4,
-    accent: '#d97706',
-    softBg: 'rgba(217, 119, 6, 0.14)',
-    boxFill: 'rgba(245, 158, 11, 0.15)',
-    boxActiveFill: 'rgba(245, 158, 11, 0.27)',
-  },
-  {
-    level: 1,
-    name: 'Sky Blue',
-    semanticLabel: 'Mechanism',
-    fill: 'rgba(56, 189, 248, 0.27)',
-    activeFill: 'rgba(56, 189, 248, 0.40)',
-    solidFill: '#38bdf8',
-    groupOpacity: 0.27,
-    activeGroupOpacity: 0.4,
-    accent: '#0284c7',
-    softBg: 'rgba(2, 132, 199, 0.14)',
-    boxFill: 'rgba(56, 189, 248, 0.15)',
-    boxActiveFill: 'rgba(56, 189, 248, 0.27)',
-  },
-  {
-    level: 2,
-    name: 'Rose',
-    semanticLabel: 'Side Effect',
-    fill: 'rgba(244, 114, 182, 0.27)',
-    activeFill: 'rgba(244, 114, 182, 0.40)',
-    solidFill: '#f472b6',
-    groupOpacity: 0.27,
-    activeGroupOpacity: 0.4,
-    accent: '#db2777',
-    softBg: 'rgba(219, 39, 119, 0.14)',
-    boxFill: 'rgba(244, 114, 182, 0.15)',
-    boxActiveFill: 'rgba(244, 114, 182, 0.27)',
-  },
-  {
-    level: 3,
-    name: 'Emerald',
-    semanticLabel: 'Exam Trap',
-    fill: 'rgba(52, 211, 153, 0.27)',
-    activeFill: 'rgba(52, 211, 153, 0.40)',
-    solidFill: '#34d399',
-    groupOpacity: 0.27,
-    activeGroupOpacity: 0.4,
-    accent: '#059669',
-    softBg: 'rgba(5, 150, 105, 0.14)',
-    boxFill: 'rgba(52, 211, 153, 0.15)',
-    boxActiveFill: 'rgba(52, 211, 153, 0.27)',
-  },
+  buildTokenFromHex(0, 'Amber', '#d97706', 'Key Fact', 0.27),
+  buildTokenFromHex(1, 'Sky Blue', '#0284c7', 'Mechanism', 0.3),
+  buildTokenFromHex(2, 'Rose', '#db2777', 'Side Effect', 0.32),
+  buildTokenFromHex(3, 'Emerald', '#059669', 'Exam Trap', 0.34),
 ] as const;
 
 let activePaletteTokens: readonly DepthColorToken[] = DEPTH_COLOR_PALETTE;
 let activeDefaultOffset = 0;
+let activeNestedAccent: NestedAccentConfig = {
+  enabled: false,
+  style: 'underline',
+  borderContrast: 1,
+};
+
+export function resolvePaletteTokens(
+  palette?: HighlightPaletteSettings
+): {
+  tokens: readonly DepthColorToken[];
+  defaultOffset: number;
+  nestedAccent: NestedAccentConfig;
+} {
+  if (!palette || !Array.isArray(palette.colors) || palette.colors.length === 0) {
+    return {
+      tokens: DEPTH_COLOR_PALETTE,
+      defaultOffset: 0,
+      nestedAccent: { enabled: false, style: 'underline', borderContrast: 1 },
+    };
+  }
+  const defaultOffset = Math.max(
+    0,
+    Math.min(palette.colors.length - 1, palette.defaultColorIndex || 0)
+  );
+  const fallbackOp =
+    typeof palette.nestedOpacity === 'number' && Number.isFinite(palette.nestedOpacity)
+      ? palette.nestedOpacity
+      : 0.27;
+  const tokens = palette.colors.map((c, idx) =>
+    buildTokenFromHex(
+      idx,
+      c.name || `Level ${idx}`,
+      c.hex || '#d97706',
+      c.semanticLabel,
+      typeof c.opacity === 'number' && Number.isFinite(c.opacity) ? c.opacity : fallbackOp
+    )
+  );
+  const style: NestedAccentStyle =
+    palette.nestedAccentStyle === 'border' ||
+    palette.nestedAccentStyle === 'ring' ||
+    palette.nestedAccentStyle === 'underline'
+      ? palette.nestedAccentStyle
+      : 'underline';
+  const borderContrast =
+    typeof palette.borderContrast === 'number' && Number.isFinite(palette.borderContrast)
+      ? Math.max(0.5, Math.min(2, palette.borderContrast))
+      : 1;
+  return {
+    tokens,
+    defaultOffset,
+    nestedAccent: {
+      enabled: Boolean(palette.nestedAccentEnabled),
+      style,
+      borderContrast,
+    },
+  };
+}
 
 export function setActiveHighlightPalette(palette?: HighlightPaletteSettings): void {
-  if (!palette || !Array.isArray(palette.colors) || palette.colors.length === 0) {
-    activePaletteTokens = DEPTH_COLOR_PALETTE;
-    activeDefaultOffset = 0;
-    return;
-  }
-  activeDefaultOffset = Math.max(0, Math.min(palette.colors.length - 1, palette.defaultColorIndex || 0));
-  activePaletteTokens = palette.colors.map((c, idx) =>
-    buildTokenFromHex(idx, c.name || `Color ${idx + 1}`, c.hex || '#d97706', c.semanticLabel, palette.nestedOpacity)
-  );
+  const resolved = resolvePaletteTokens(palette);
+  activePaletteTokens = resolved.tokens;
+  activeDefaultOffset = resolved.defaultOffset;
+  activeNestedAccent = resolved.nestedAccent;
+}
+
+export function getActiveNestedAccentConfig(): NestedAccentConfig {
+  return activeNestedAccent;
 }
 
 export function getDepthColorToken(depth: number): DepthColorToken {
   const len = activePaletteTokens.length;
   const idx = (((Math.floor(depth) + activeDefaultOffset) % len) + len) % len;
   return activePaletteTokens[idx];
+}
+
+/**
+ * Single shared resolver used by BOTH the live PDF highlight renderer and the Settings
+ * "Model Piece" preview so colors, per-level opacities, and L1–L3 nested accents match 1:1.
+ */
+export function resolveHighlightLevelStyle(
+  depth: number,
+  palette?: HighlightPaletteSettings
+): ResolvedHighlightStyle {
+  if (palette) {
+    const { tokens, defaultOffset, nestedAccent } = resolvePaletteTokens(palette);
+    const len = tokens.length;
+    const idx = (((Math.floor(depth) + defaultOffset) % len) + len) % len;
+    return {
+      depth,
+      color: tokens[idx],
+      nestedAccent,
+      showNestedAccent: nestedAccent.enabled && depth >= 1,
+    };
+  }
+  return {
+    depth,
+    color: getDepthColorToken(depth),
+    nestedAccent: activeNestedAccent,
+    showNestedAccent: activeNestedAccent.enabled && depth >= 1,
+  };
 }
 
 export interface HighlightHierarchyNode {
@@ -169,9 +237,70 @@ export interface HighlightHierarchyNode {
   color: DepthColorToken;
 }
 
+/**
+ * Returns all text rects belonging to `thread` on `pageNumber` (primary + appended text extraAreas).
+ */
+export function getThreadTextRectsOnPage(
+  thread: HighlightThread,
+  pageNumber: number
+): NormalizedRect[] {
+  const out: NormalizedRect[] = [];
+  if (thread.pageNumber === pageNumber && thread.type === 'text' && thread.rects.length > 0) {
+    out.push(...thread.rects);
+  }
+  if (Array.isArray(thread.extraAreas)) {
+    for (const area of thread.extraAreas) {
+      if (area.page === pageNumber && area.kind === 'text' && area.rects.length > 0) {
+        out.push(...area.rects);
+      }
+    }
+  }
+  return out;
+}
+
+/**
+ * Returns all box rects belonging to `thread` on `pageNumber` (primary box + appended box extraAreas).
+ */
+export function getThreadBoxRectsOnPage(
+  thread: HighlightThread,
+  pageNumber: number
+): NormalizedRect[] {
+  const out: NormalizedRect[] = [];
+  if (thread.pageNumber === pageNumber && thread.type === 'box' && thread.box) {
+    out.push(thread.box);
+  }
+  if (Array.isArray(thread.extraAreas)) {
+    for (const area of thread.extraAreas) {
+      if (area.page === pageNumber && area.kind === 'box') {
+        const b = area.box ?? area.rects[0];
+        if (b) out.push(b);
+      }
+    }
+  }
+  return out;
+}
+
+/**
+ * Returns all normalized rects (text + box) belonging to `thread` on a specific page.
+ */
+export function getThreadRectsOnPage(
+  thread: HighlightThread,
+  pageNumber: number
+): NormalizedRect[] {
+  return [
+    ...getThreadTextRectsOnPage(thread, pageNumber),
+    ...getThreadBoxRectsOnPage(thread, pageNumber),
+  ];
+}
+
+export function threadTouchesPage(thread: HighlightThread, pageNumber: number): boolean {
+  if (thread.pageNumber === pageNumber) return true;
+  if (!Array.isArray(thread.extraAreas) || thread.extraAreas.length === 0) return false;
+  return thread.extraAreas.some((a) => a.page === pageNumber);
+}
+
 export function getThreadRects(thread: HighlightThread): NormalizedRect[] {
-  if (thread.type === 'box' && thread.box) return [thread.box];
-  return thread.rects;
+  return getThreadRectsOnPage(thread, thread.pageNumber);
 }
 
 /**
@@ -246,8 +375,12 @@ export function computeOverlapArea(rectsA: NormalizedRect[], rectsB: NormalizedR
   return computeUnionArea(intersections);
 }
 
-export function computeThreadArea(thread: HighlightThread): number {
-  const area = computeUnionArea(getThreadRects(thread));
+export function computeThreadArea(thread: HighlightThread, pageNumber?: number): number {
+  const rects =
+    typeof pageNumber === 'number'
+      ? getThreadRectsOnPage(thread, pageNumber)
+      : getThreadRects(thread);
+  const area = computeUnionArea(rects);
   return Math.max(1e-7, area);
 }
 
@@ -260,9 +393,13 @@ export function rectsIntersect(a: NormalizedRect, b: NormalizedRect): boolean {
   );
 }
 
-export function threadsOverlap(a: HighlightThread, b: HighlightThread): boolean {
-  const ra = getThreadRects(a);
-  const rb = getThreadRects(b);
+export function threadsOverlap(
+  a: HighlightThread,
+  b: HighlightThread,
+  pageNumber?: number
+): boolean {
+  const ra = typeof pageNumber === 'number' ? getThreadRectsOnPage(a, pageNumber) : getThreadRects(a);
+  const rb = typeof pageNumber === 'number' ? getThreadRectsOnPage(b, pageNumber) : getThreadRects(b);
   for (const r1 of ra) {
     for (const r2 of rb) {
       if (rectsIntersect(r1, r2)) return true;
@@ -276,9 +413,14 @@ export function pointHitsThread(
   nx: number,
   ny: number,
   tolX: number,
-  tolY: number
+  tolY: number,
+  pageNumber?: number
 ): boolean {
-  for (const r of getThreadRects(thread)) {
+  const rects =
+    typeof pageNumber === 'number'
+      ? getThreadRectsOnPage(thread, pageNumber)
+      : getThreadRects(thread);
+  for (const r of rects) {
     if (
       nx >= r.x - tolX &&
       nx <= r.x + r.width + tolX &&
@@ -301,16 +443,23 @@ export function pointHitsThread(
  * 3. depth(B) = parent ? depth(parent) + 1 : 0.
  */
 export function computeHighlightHierarchy(
-  threadsOnPage: HighlightThread[]
+  threadsOnPage: HighlightThread[],
+  pageNumber?: number
 ): Map<string, HighlightHierarchyNode> {
   const result = new Map<string, HighlightHierarchyNode>();
   if (threadsOnPage.length === 0) return result;
 
-  const entries = threadsOnPage.map((thread) => ({
-    thread,
-    rects: getThreadRects(thread),
-    area: computeThreadArea(thread),
-  }));
+  const entries = threadsOnPage.map((thread) => {
+    const rects =
+      typeof pageNumber === 'number'
+        ? getThreadRectsOnPage(thread, pageNumber)
+        : getThreadRects(thread);
+    return {
+      thread,
+      rects,
+      area: Math.max(1e-7, computeUnionArea(rects)),
+    };
+  });
 
   entries.sort((a, b) => {
     const areaDiff = b.area - a.area;
@@ -373,8 +522,8 @@ export function computeHierarchyForAllPages(
     if (list) list.push(t);
     else byPage.set(t.pageNumber, [t]);
   }
-  for (const pageThreads of byPage.values()) {
-    const pageMap = computeHighlightHierarchy(pageThreads);
+  for (const [pageNum, pageThreads] of byPage.entries()) {
+    const pageMap = computeHighlightHierarchy(pageThreads, pageNum);
     for (const [id, node] of pageMap.entries()) {
       combined.set(id, node);
     }

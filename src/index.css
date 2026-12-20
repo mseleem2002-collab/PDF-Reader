@@ -178,6 +178,16 @@ header,
   -webkit-touch-callout: none !important;
 }
 
+/* Per-Mode Apple Pencil Lock for Text mode: block finger selection while allowing Apple Pencil & desktop mouse */
+.text-finger-blocked .textLayer,
+.text-finger-blocked .textLayer :is(span, br),
+.text-finger-blocked .ocr-text-layer,
+.text-finger-blocked .ocr-text-layer span {
+  -webkit-user-select: none !important;
+  user-select: none !important;
+  -webkit-touch-callout: none !important;
+}
+
 /* Readable Markdown typography inside chat replies */
 .chat-markdown {
   font-size: 0.90625rem;

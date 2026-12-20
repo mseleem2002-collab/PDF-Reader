@@ -39,6 +39,7 @@ import {
   getDefaultLimitsSettings,
   getDefaultOcrSettings,
   getDefaultPcRelaySettings,
+  getDefaultPencilOnlyModes,
   getDefaultPipelineSettings,
   getDefaultPreferences,
   getDefaultPromptWrapper,
@@ -65,6 +66,8 @@ import type {
   NativeRelayThinking,
   OcrLanguagePack,
   PdfReadingFilter,
+  PdfRenderSharpness,
+  PencilOnlyModes,
   PreferencesConfig,
   ReasoningPreference,
   RelayModelChoice,
@@ -77,7 +80,6 @@ import type {
   SmartRouterTier,
   StoredPresetConfig,
   StudyMode,
-  SwipeInputMode,
   SwipeSnapSensitivity,
   TemperatureMode,
   ThinkingLevel,
@@ -85,6 +87,7 @@ import type {
   BridgeJobRetentionHours,
 } from '../types';
 import { CloudSyncPanel, type CloudSyncPanelProps } from './CloudSyncModal';
+import { HighlightPaletteEditor } from './HighlightPaletteEditor';
 import { LimitsDashboard } from './LimitsDashboard';
 import { RouterAndLadderEditor } from './RouterAndLadderEditor';
 import { StorageDashboard } from './StorageDashboard';
@@ -196,7 +199,7 @@ const SECTIONS: SectionMeta[] = [
   {
     id: 'pdf_layout',
     label: 'PDF, Highlights & Layout',
-    keywords: 'palette hex color semantic label reading filter warm dimmed dark split sidebar left right zoom toolbar badges gutter connector swipe pencil snap column containment spaces auto open ipad touch word paint tap range double tap block text stabilization box native extraction ocr',
+    keywords: 'palette hex color opacity nested accent model preview semantic label sharpness retina hidpi ultra balanced ai context shading reading filter warm dimmed dark split sidebar left right zoom toolbar badges gutter connector swipe apple pencil lock text box snap column containment spaces auto open ipad touch word paint tap range double tap block text stabilization box native extraction ocr',
     icon: <BookOpen className="h-3.5 w-3.5" />,
   },
   {
@@ -357,28 +360,37 @@ export const PreferencesHub: React.FC<PreferencesHubProps> = ({
         });
         break;
       case 'pdf_layout':
-        updatePrefs({
-          palette: getDefaultHighlightPalette(),
-          pdfReadingFilter: def.pdfReadingFilter,
-          defaultSplitWidth: def.defaultSplitWidth,
-          sidebarPosition: def.sidebarPosition,
-          defaultZoomMode: def.defaultZoomMode,
-          modePersistence: def.modePersistence,
-          toolbarVisibility: def.toolbarVisibility,
-          showThreadBadges: def.showThreadBadges,
-          badgePlacement: def.badgePlacement,
-          badgeSize: def.badgeSize,
-          badgeStyle: def.badgeStyle,
-          badgeConnector: def.badgeConnector,
-          defaultSelectionTool: def.defaultSelectionTool,
-          swipeSnapSensitivity: def.swipeSnapSensitivity,
-          tableColumnContainment: def.tableColumnContainment,
-          normalizeSelectionSpaces: def.normalizeSelectionSpaces,
-          autoOpenSidebarOnHighlight: def.autoOpenSidebarOnHighlight,
-          smartWordPaintSwipe: def.smartWordPaintSwipe,
-          tapRangeAndDoubleTapBlock: def.tapRangeAndDoubleTapBlock,
-          ipadNativeTextStabilization: def.ipadNativeTextStabilization,
-          boxNativeTextExtraction: def.boxNativeTextExtraction,
+        onUpdateSettings({
+          ...settings,
+          swipeInputMode: 'touch-and-pen',
+          preferences: {
+            ...prefs,
+            palette: getDefaultHighlightPalette(),
+            pdfRenderSharpness: def.pdfRenderSharpness,
+            showAiContextOnPage: def.showAiContextOnPage,
+            pencilOnlyModes: getDefaultPencilOnlyModes('touch-and-pen'),
+            pdfReadingFilter: def.pdfReadingFilter,
+            defaultSplitWidth: def.defaultSplitWidth,
+            sidebarPosition: def.sidebarPosition,
+            defaultZoomMode: def.defaultZoomMode,
+            modePersistence: def.modePersistence,
+            toolbarVisibility: def.toolbarVisibility,
+            showThreadBadges: def.showThreadBadges,
+            badgePlacement: def.badgePlacement,
+            badgeSize: def.badgeSize,
+            badgeStyle: def.badgeStyle,
+            badgeConnector: def.badgeConnector,
+            defaultSelectionTool: def.defaultSelectionTool,
+            swipeSnapSensitivity: def.swipeSnapSensitivity,
+            tableColumnContainment: def.tableColumnContainment,
+            normalizeSelectionSpaces: def.normalizeSelectionSpaces,
+            autoOpenSidebarOnHighlight: def.autoOpenSidebarOnHighlight,
+            smartWordPaintSwipe: def.smartWordPaintSwipe,
+            tapRangeAndDoubleTapBlock: def.tapRangeAndDoubleTapBlock,
+            ipadNativeTextStabilization: def.ipadNativeTextStabilization,
+            boxNativeTextExtraction: def.boxNativeTextExtraction,
+            updatedAt: Date.now(),
+          },
         });
         break;
       case 'ocr':
@@ -2321,92 +2333,110 @@ export const PreferencesHub: React.FC<PreferencesHubProps> = ({
             <div className="space-y-4">
               {renderSectionHeader(
                 'PDF, Reading Comfort, Highlights & Layout',
-                'Customize highlight palette, independent PDF canvas filter, workspace layout, margin badges, and selection workflow.',
+                'Customize highlight palette, Retina PDF sharpness, independent PDF canvas filter, per-mode Apple Pencil locks, and layout.',
                 'pdf_layout'
               )}
 
-              {/* Highlight Palette */}
-              <div className="space-y-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)] p-3">
-                <p className="text-xs font-semibold text-[var(--text-primary)]">
-                  Highlight Palette &amp; Semantic Labels
-                </p>
-                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                  {prefs.palette.colors.map((c, idx) => (
-                    <div
-                      key={idx}
-                      className="flex items-center gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1.5 text-xs"
-                    >
-                      <input
-                        type="color"
-                        value={c.hex}
-                        onChange={(e) => {
-                          const next = [...prefs.palette.colors];
-                          next[idx] = { ...next[idx], hex: e.target.value };
-                          updatePrefs({ palette: { ...prefs.palette, colors: next } });
-                        }}
-                        className="h-6 w-7 cursor-pointer rounded border-0 bg-transparent"
-                      />
-                      <input
-                        type="text"
-                        value={c.semanticLabel}
-                        onChange={(e) => {
-                          const next = [...prefs.palette.colors];
-                          next[idx] = { ...next[idx], semanticLabel: e.target.value };
-                          updatePrefs({ palette: { ...prefs.palette, colors: next } });
-                        }}
-                        placeholder={`Level ${idx} label`}
-                        className="min-w-0 flex-1 bg-transparent text-xs text-[var(--text-primary)] focus:outline-none"
-                      />
-                      <label className="flex shrink-0 items-center gap-1 text-[10px] text-[var(--text-muted)]">
-                        <input
-                          type="radio"
-                          name="default-highlight-color"
-                          checked={prefs.palette.defaultColorIndex === idx}
-                          onChange={() =>
-                            updatePrefs({
-                              palette: { ...prefs.palette, defaultColorIndex: idx },
-                            })
-                          }
-                          className="accent-[#0f766e]"
-                        />
-                        Default
-                      </label>
+              {/* Feature 3: Highlight & Nested Highlight Palette + Sticky Live Model Piece Preview */}
+              <HighlightPaletteEditor
+                palette={prefs.palette}
+                onChange={(palette) => updatePrefs({ palette })}
+              />
+
+              {/* Feature 1: Crisp Retina PDF Rendering Quality + Feature 2: AI Context Shading */}
+              <div className="space-y-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)] p-3 text-xs">
+                <div className="space-y-1.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <p className="font-semibold text-[var(--text-primary)]">
+                        PDF Render Sharpness
+                      </p>
+                      <p className="text-[11px] text-[var(--text-muted)]">
+                        Controls HiDPI/Retina canvas supersampling with an iPad Safari-safe pixel ceiling.
+                      </p>
                     </div>
-                  ))}
+                  </div>
+                  <div
+                    role="radiogroup"
+                    aria-label="PDF Render Sharpness"
+                    className="grid grid-cols-1 gap-1.5 sm:grid-cols-3"
+                  >
+                    {(
+                      [
+                        {
+                          id: 'balanced',
+                          label: 'Balanced',
+                          detail: 'Up to 1.5× · 6 MP cap (lowest memory)',
+                        },
+                        {
+                          id: 'sharp',
+                          label: 'Sharp (Retina)',
+                          detail: '2–2.5× · 12 MP cap (iPad default)',
+                        },
+                        {
+                          id: 'ultra',
+                          label: 'Ultra',
+                          detail: '2.5–3× · 15 MP cap (maximum crispness)',
+                        },
+                      ] as ReadonlyArray<{
+                        id: PdfRenderSharpness;
+                        label: string;
+                        detail: string;
+                      }>
+                    ).map((opt) => {
+                      const active = prefs.pdfRenderSharpness === opt.id;
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          id={`pref-pdf-sharpness-${opt.id}`}
+                          role="radio"
+                          aria-checked={active}
+                          onClick={() => updatePrefs({ pdfRenderSharpness: opt.id })}
+                          className={`rounded-lg border px-2.5 py-2 text-left transition-colors ${
+                            active
+                              ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
+                              : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]'
+                          }`}
+                        >
+                          <p className="font-semibold">{opt.label}</p>
+                          <p className="mt-0.5 text-[10px] opacity-80">{opt.detail}</p>
+                        </button>
+                      );
+                    })}
+                  </div>
                 </div>
-                <div className="grid grid-cols-1 gap-3 pt-1 sm:grid-cols-2">
-                  <label className="space-y-1 text-[11px] text-[var(--text-secondary)]">
-                    <span>Nested Highlight Opacity ({Math.round(prefs.palette.nestedOpacity * 100)}%)</span>
-                    <input
-                      type="range"
-                      min={0.14}
-                      max={0.55}
-                      step={0.02}
-                      value={prefs.palette.nestedOpacity}
-                      onChange={(e) =>
-                        updatePrefs({
-                          palette: { ...prefs.palette, nestedOpacity: Number(e.target.value) },
-                        })
-                      }
-                      className="w-full accent-[#0f766e]"
+
+                <div className="flex items-start justify-between gap-3 border-t border-[var(--border-subtle)] pt-2.5">
+                  <div className="min-w-0 flex-1">
+                    <p className="font-medium text-[var(--text-primary)]">
+                      Show AI context shading on book
+                    </p>
+                    <p className="mt-0.5 text-[10.5px] leading-snug text-[var(--text-muted)]">
+                      Shades the exact surrounding text window sent to AI underneath the active highlight (also 1-tap toggleable in the Eye menu and Excerpt header).
+                    </p>
+                  </div>
+                  <button
+                    id="pref-toggle-ai-context-on-page"
+                    type="button"
+                    role="switch"
+                    aria-checked={prefs.showAiContextOnPage}
+                    aria-label="Show AI context shading on book"
+                    onClick={() =>
+                      updatePrefs({ showAiContextOnPage: !prefs.showAiContextOnPage })
+                    }
+                    className={`relative mt-0.5 inline-flex h-5 w-11 shrink-0 items-center rounded-full border transition-colors ${
+                      prefs.showAiContextOnPage
+                        ? 'border-[#0f766e] bg-[#0f766e]'
+                        : 'border-[var(--border-strong)] bg-[var(--bg-surface)]'
+                    }`}
+                  >
+                    <span
+                      className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow-xs transition-transform ${
+                        prefs.showAiContextOnPage ? 'translate-x-6' : 'translate-x-0.5'
+                      }`}
                     />
-                  </label>
-                  <label className="space-y-1 text-[11px] text-[var(--text-secondary)]">
-                    <span>Border Contrast ({prefs.palette.borderContrast.toFixed(1)}×)</span>
-                    <input
-                      type="range"
-                      min={0.5}
-                      max={2}
-                      step={0.5}
-                      value={prefs.palette.borderContrast}
-                      onChange={(e) =>
-                        updatePrefs({
-                          palette: { ...prefs.palette, borderContrast: Number(e.target.value) },
-                        })
-                      }
-                      className="w-full accent-[#0f766e]"
-                    />
-                  </label>
+                  </button>
                 </div>
               </div>
 
@@ -2478,6 +2508,95 @@ export const PreferencesHub: React.FC<PreferencesHubProps> = ({
                     <option value="global">Global default across PDFs</option>
                   </select>
                 </label>
+              </div>
+
+              {/* Feature 5: Per-Mode Apple Pencil Lock */}
+              <div
+                id="pdf-pencil-lock-card"
+                className="space-y-2.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)] p-3 text-xs"
+              >
+                <div>
+                  <p className="font-semibold text-[var(--text-primary)]">
+                    Per-Mode Apple Pencil Lock
+                  </p>
+                  <p className="text-[11px] text-[var(--text-muted)]">
+                    Finger scrolls &amp; taps links; Apple Pencil &amp; desktop mouse highlight.
+                  </p>
+                </div>
+
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                  {(
+                    [
+                      {
+                        key: 'text',
+                        label: 'Text mode',
+                        desc: 'Blocks finger text selection while scrolling',
+                      },
+                      {
+                        key: 'swipe',
+                        label: 'Swipe mode',
+                        desc: 'Finger scrolls natively; Pencil swipes',
+                      },
+                      {
+                        key: 'box',
+                        label: 'Box mode',
+                        desc: 'Finger scrolls natively; Pencil draws box',
+                      },
+                    ] as ReadonlyArray<{
+                      key: keyof PencilOnlyModes;
+                      label: string;
+                      desc: string;
+                    }>
+                  ).map((item) => {
+                    const checked = Boolean(prefs.pencilOnlyModes?.[item.key]);
+                    return (
+                      <div
+                        key={item.key}
+                        className="flex items-start justify-between gap-2.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-2"
+                      >
+                        <div className="min-w-0 flex-1">
+                          <p className="font-medium text-[var(--text-primary)]">{item.label}</p>
+                          <p className="mt-0.5 text-[10px] leading-snug text-[var(--text-muted)]">
+                            {item.desc}
+                          </p>
+                        </div>
+                        <button
+                          id={`pref-pencil-lock-${item.key}`}
+                          type="button"
+                          role="switch"
+                          aria-checked={checked}
+                          aria-label={`Apple Pencil lock for ${item.label}`}
+                          onClick={() => {
+                            const nextModes: PencilOnlyModes = {
+                              ...prefs.pencilOnlyModes,
+                              [item.key]: !checked,
+                            };
+                            onUpdateSettings({
+                              ...settings,
+                              swipeInputMode: nextModes.swipe ? 'pen-only' : 'touch-and-pen',
+                              preferences: {
+                                ...prefs,
+                                pencilOnlyModes: nextModes,
+                                updatedAt: Date.now(),
+                              },
+                            });
+                          }}
+                          className={`relative mt-0.5 inline-flex h-5 w-10 shrink-0 items-center rounded-full border transition-colors ${
+                            checked
+                              ? 'border-[#0f766e] bg-[#0f766e]'
+                              : 'border-[var(--border-strong)] bg-[var(--bg-subtle)]'
+                          }`}
+                        >
+                          <span
+                            className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow-xs transition-transform ${
+                              checked ? 'translate-x-5' : 'translate-x-0.5'
+                            }`}
+                          />
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
               </div>
 
               {/* Margin Badges */}
@@ -2640,7 +2759,7 @@ export const PreferencesHub: React.FC<PreferencesHubProps> = ({
                 <p className="font-semibold text-[var(--text-primary)]">
                   Selection, Swipe Ergonomics &amp; Highlight Automation
                 </p>
-                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
                   <label className="space-y-1">
                     <span className="block text-[10.5px] text-[var(--text-muted)]">Default Tool</span>
                     <select
@@ -2654,22 +2773,6 @@ export const PreferencesHub: React.FC<PreferencesHubProps> = ({
                       <option value="swipe">Swipe</option>
                       <option value="textbox">Text Box</option>
                       <option value="box">Box</option>
-                    </select>
-                  </label>
-                  <label className="space-y-1">
-                    <span className="block text-[10.5px] text-[var(--text-muted)]">Swipe Input</span>
-                    <select
-                      value={settings.swipeInputMode}
-                      onChange={(e) =>
-                        onUpdateSettings({
-                          ...settings,
-                          swipeInputMode: e.target.value as SwipeInputMode,
-                        })
-                      }
-                      className="w-full rounded border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2 py-1 text-[11px]"
-                    >
-                      <option value="touch-and-pen">Finger + Pencil</option>
-                      <option value="pen-only">Pencil only</option>
                     </select>
                   </label>
                   <label className="space-y-1">

@@ -7,14 +7,18 @@ import type {
   GeminiModelInfo,
   HighlightPaletteSettings,
   LimitsSettings,
+  NestedAccentStyle,
   OcrSettings,
   PcRelaySettings,
+  PdfRenderSharpness,
+  PencilOnlyModes,
   PipelineSettings,
   PreferencesConfig,
   PromptWrapperConfig,
   ProviderConfig,
   ProviderKind,
   SmartRouterSettings,
+  SwipeInputMode,
   UnifiedAgentOption,
 } from '../types';
 import { clampContextMaxChars } from './context';
@@ -330,14 +334,26 @@ export function getDefaultPcRelaySettings(): PcRelaySettings {
 export function getDefaultHighlightPalette(): HighlightPaletteSettings {
   return {
     colors: [
-      { name: 'Amber', semanticLabel: 'Key Fact', hex: '#d97706' },
-      { name: 'Sky Blue', semanticLabel: 'Mechanism', hex: '#0284c7' },
-      { name: 'Rose', semanticLabel: 'Side Effect', hex: '#db2777' },
-      { name: 'Emerald', semanticLabel: 'Exam Trap', hex: '#059669' },
+      { name: 'Amber', semanticLabel: 'Key Fact', hex: '#d97706', opacity: 0.27 },
+      { name: 'Sky Blue', semanticLabel: 'Mechanism', hex: '#0284c7', opacity: 0.3 },
+      { name: 'Rose', semanticLabel: 'Side Effect', hex: '#db2777', opacity: 0.32 },
+      { name: 'Emerald', semanticLabel: 'Exam Trap', hex: '#059669', opacity: 0.34 },
     ],
     defaultColorIndex: 0,
     nestedOpacity: 0.27,
     borderContrast: 1,
+    nestedAccentEnabled: true,
+    nestedAccentStyle: 'underline',
+  };
+}
+
+export function getDefaultPencilOnlyModes(
+  legacySwipeInputMode?: SwipeInputMode
+): PencilOnlyModes {
+  return {
+    text: false,
+    swipe: legacySwipeInputMode === 'pen-only',
+    box: false,
   };
 }
 
@@ -410,7 +426,8 @@ export function parseAgentId(agentId: string):
 export function getDefaultPreferences(
   legacyApiKey = '',
   legacyModel = 'gemini-4-hydrogen',
-  legacyModels: GeminiModelInfo[] = DEFAULT_MODELS
+  legacyModels: GeminiModelInfo[] = DEFAULT_MODELS,
+  legacySwipeInputMode?: SwipeInputMode
 ): PreferencesConfig {
   const cleanModel = legacyModel.trim().replace(/^models\//, '') || 'gemini-4-hydrogen';
   const defaultAgentId = makeApiAgentId('gemini-default', cleanModel);
@@ -447,6 +464,9 @@ export function getDefaultPreferences(
     completionToast: true,
     completionChime: false,
     palette: getDefaultHighlightPalette(),
+    pdfRenderSharpness: 'sharp',
+    showAiContextOnPage: false,
+    pencilOnlyModes: getDefaultPencilOnlyModes(legacySwipeInputMode),
     pdfReadingFilter: 'original',
     defaultSplitWidth: 460,
     sidebarPosition: 'right',
@@ -723,14 +743,15 @@ export function mergePreferencesWithDefaults(
   rawInput: Partial<PreferencesConfig> | undefined,
   legacyApiKey: string,
   legacyModelInput: string,
-  legacyModels: GeminiModelInfo[]
+  legacyModels: GeminiModelInfo[],
+  legacySwipeInputMode?: SwipeInputMode
 ): PreferencesConfig {
   const legacyModel = sanitizeLegacyGeminiIds(legacyModelInput);
   const raw: Partial<PreferencesConfig> | undefined =
     rawInput && typeof rawInput === 'object'
       ? (JSON.parse(sanitizeLegacyGeminiIds(JSON.stringify(rawInput))) as Partial<PreferencesConfig>)
       : rawInput;
-  const def = getDefaultPreferences(legacyApiKey, legacyModel, legacyModels);
+  const def = getDefaultPreferences(legacyApiKey, legacyModel, legacyModels, legacySwipeInputMode);
   if (!raw || typeof raw !== 'object') return def;
 
   let providers: ProviderConfig[] =
@@ -968,13 +989,74 @@ export function mergePreferencesWithDefaults(
     },
   };
 
+  const legacyNestedOp =
+    typeof raw.palette?.nestedOpacity === 'number' && Number.isFinite(raw.palette.nestedOpacity)
+      ? Math.max(0.1, Math.min(0.75, raw.palette.nestedOpacity))
+      : def.palette.nestedOpacity;
+
+  const rawColors =
+    Array.isArray(raw.palette?.colors) && raw.palette.colors.length >= 4
+      ? raw.palette.colors
+      : def.palette.colors;
+
+  const normalizedColors = rawColors.map((c, idx) => {
+    const fallbackColor = def.palette.colors[idx % def.palette.colors.length];
+    const rawOp = typeof c?.opacity === 'number' && Number.isFinite(c.opacity) ? c.opacity : undefined;
+    const clampedOp =
+      rawOp !== undefined
+        ? Math.max(0.1, Math.min(0.75, rawOp))
+        : legacyNestedOp;
+    return {
+      name: typeof c?.name === 'string' && c.name.trim() ? c.name.trim() : fallbackColor.name,
+      semanticLabel:
+        typeof c?.semanticLabel === 'string' ? c.semanticLabel : fallbackColor.semanticLabel,
+      hex: typeof c?.hex === 'string' && c.hex.trim() ? c.hex.trim() : fallbackColor.hex,
+      opacity: Number(clampedOp.toFixed(2)),
+    };
+  });
+
+  const rawAccentStyle = raw.palette?.nestedAccentStyle;
+  const nestedAccentStyle: NestedAccentStyle =
+    rawAccentStyle === 'underline' || rawAccentStyle === 'border' || rawAccentStyle === 'ring'
+      ? rawAccentStyle
+      : (def.palette.nestedAccentStyle ?? 'underline');
+
   const palette: HighlightPaletteSettings = {
     ...def.palette,
     ...(raw.palette ?? {}),
-    colors:
-      Array.isArray(raw.palette?.colors) && raw.palette.colors.length >= 4
-        ? raw.palette.colors
-        : def.palette.colors,
+    colors: normalizedColors,
+    nestedOpacity: Number(legacyNestedOp.toFixed(2)),
+    nestedAccentEnabled:
+      typeof raw.palette?.nestedAccentEnabled === 'boolean'
+        ? raw.palette.nestedAccentEnabled
+        : false,
+    nestedAccentStyle,
+  };
+
+  const rawSharpness = raw.pdfRenderSharpness;
+  const pdfRenderSharpness: PdfRenderSharpness =
+    rawSharpness === 'balanced' || rawSharpness === 'sharp' || rawSharpness === 'ultra'
+      ? rawSharpness
+      : def.pdfRenderSharpness;
+
+  const showAiContextOnPage =
+    typeof raw.showAiContextOnPage === 'boolean'
+      ? raw.showAiContextOnPage
+      : def.showAiContextOnPage;
+
+  const pencilOnlyModes: PencilOnlyModes = {
+    text:
+      typeof raw.pencilOnlyModes?.text === 'boolean'
+        ? raw.pencilOnlyModes.text
+        : def.pencilOnlyModes.text,
+    swipe:
+      typeof raw.pencilOnlyModes?.swipe === 'boolean'
+        ? raw.pencilOnlyModes.swipe
+        : def.pencilOnlyModes.swipe,
+    box:
+      typeof raw.pencilOnlyModes?.box === 'boolean'
+        ? raw.pencilOnlyModes.box
+        : def.pencilOnlyModes.box,
   };
 
   const toolbarVisibility = {
@@ -1075,6 +1157,9 @@ export function mergePreferencesWithDefaults(
     pcRelay,
     externalBridge,
     palette,
+    pdfRenderSharpness,
+    showAiContextOnPage,
+    pencilOnlyModes,
     toolbarVisibility,
     smartWordPaintSwipe:
       typeof raw.smartWordPaintSwipe === 'boolean'
@@ -1126,8 +1211,14 @@ export function loadSettings(): AppSettings {
       parsed.preferences,
       apiKey,
       selectedModel,
-      availableModels
+      availableModels,
+      validSwipeInput
     );
+
+    // Keep legacy swipeInputMode aligned with per-mode pencilOnlyModes.swipe
+    const syncedSwipeInput: SwipeInputMode = preferences.pencilOnlyModes.swipe
+      ? 'pen-only'
+      : 'touch-and-pen';
 
     // Sync legacy apiKey from gemini-default provider if present
     const defaultGemini = preferences.providers.find((p) => p.id === 'gemini-default');
@@ -1150,7 +1241,7 @@ export function loadSettings(): AppSettings {
       briefMode: Boolean(parsed.briefMode),
       theme: parsed.theme === 'dark' || parsed.theme === 'light' ? parsed.theme : defaults.theme,
       autoSendOnNewHighlight: validAutoSend,
-      swipeInputMode: validSwipeInput,
+      swipeInputMode: syncedSwipeInput,
       preferences,
     };
   } catch {

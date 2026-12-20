@@ -22,6 +22,8 @@ interface StoredSelectionRange {
 
 interface SelectionActionBarProps {
   selectionMode: SelectionMode;
+  textPencilLocked?: boolean;
+  isAppendMode?: boolean;
   normalizeSpaces?: boolean;
   stabilizeTextSelection?: boolean;
   scrollContainerRef: React.RefObject<HTMLDivElement | null>;
@@ -34,15 +36,18 @@ interface SelectionActionBarProps {
 }
 
 /**
- * Isolated child component owning the Text-mode "Ask AI" action trigger (desktop floating pill
+ * Isolated child component owning the Text-mode "Ask AI" / "Add area" action trigger (desktop floating pill
  * or iPadOS/touch fixed bottom bar).
  * - Supports both native PDF.js `.textLayer` AND invisible `.ocr-text-layer` selections.
  * - Normalizes missing whitespace across punctuation/span boundaries when enabled.
  * - Prevents premature selection clearing on touch/lift in Text mode on iPad Safari.
+ * - When `textPencilLocked` is ON, ignores finger-originated touch selections while always allowing Apple Pencil & mouse.
  */
 export const SelectionActionBar: React.FC<SelectionActionBarProps> = React.memo(
   ({
     selectionMode,
+    textPencilLocked = false,
+    isAppendMode = false,
     normalizeSpaces = true,
     stabilizeTextSelection = true,
     scrollContainerRef,
@@ -59,6 +64,7 @@ export const SelectionActionBar: React.FC<SelectionActionBarProps> = React.memo(
     const storedRangeRef = useRef<StoredSelectionRange | null>(null);
     const interactingRef = useRef(false);
     const isTouchRef = useRef(isTouchDevice);
+    const lastInputKindRef = useRef<'mouse' | 'pen' | 'touch'>('mouse');
     const debounceTimerRef = useRef<number | null>(null);
     const lastValidSelectionAtRef = useRef<number>(0);
 
@@ -106,9 +112,46 @@ export const SelectionActionBar: React.FC<SelectionActionBarProps> = React.memo(
       };
     }, []);
 
+    // Track initiating input source inside the PDF scroll container for Text-mode Pencil Lock
+    useEffect(() => {
+      if (selectionMode !== 'text') return;
+      const container = scrollContainerRef.current;
+      if (!container) return;
+
+      const onPointerDownCapture = (e: PointerEvent) => {
+        if (e.pointerType === 'pen') lastInputKindRef.current = 'pen';
+        else if (e.pointerType === 'mouse') lastInputKindRef.current = 'mouse';
+        else if (e.pointerType === 'touch') lastInputKindRef.current = 'touch';
+      };
+
+      const onTouchStartCapture = (e: TouchEvent) => {
+        let isStylus = false;
+        for (let i = 0; i < e.touches.length; i++) {
+          const t = e.touches[i] as Touch & { touchType?: string };
+          if (t.touchType === 'stylus') {
+            isStylus = true;
+            break;
+          }
+        }
+        lastInputKindRef.current = isStylus ? 'pen' : 'touch';
+      };
+
+      container.addEventListener('pointerdown', onPointerDownCapture, { capture: true, passive: true });
+      container.addEventListener('touchstart', onTouchStartCapture, { capture: true, passive: true });
+      return () => {
+        container.removeEventListener('pointerdown', onPointerDownCapture, { capture: true });
+        container.removeEventListener('touchstart', onTouchStartCapture, { capture: true });
+      };
+    }, [selectionMode, scrollContainerRef]);
+
     const evaluateLightSelection = useCallback(() => {
       if (selectionMode !== 'text') return;
       if (interactingRef.current) return;
+
+      if (textPencilLocked && lastInputKindRef.current === 'touch') {
+        clearSelectionState();
+        return;
+      }
 
       const sel = window.getSelection();
       if (!sel || sel.isCollapsed || sel.rangeCount === 0) {
@@ -212,7 +255,7 @@ export const SelectionActionBar: React.FC<SelectionActionBarProps> = React.memo(
         }
         return { pageNumber, previewText, buttonX, buttonY };
       });
-    }, [selectionMode, normalizeSpaces, clearSelectionState]);
+    }, [selectionMode, textPencilLocked, normalizeSpaces, clearSelectionState]);
 
     useEffect(() => {
       if (selectionMode !== 'text') {
@@ -355,7 +398,7 @@ export const SelectionActionBar: React.FC<SelectionActionBarProps> = React.memo(
           }}
         >
           <Sparkles className="h-3.5 w-3.5" />
-          <span>Ask AI</span>
+          <span>{isAppendMode ? 'Add area' : 'Ask AI'}</span>
         </button>
       );
     }
@@ -391,7 +434,7 @@ export const SelectionActionBar: React.FC<SelectionActionBarProps> = React.memo(
             “{preview.previewText}”
           </p>
           <p className="text-[10px] text-[var(--text-muted)]">
-            Page {preview.pageNumber} · Selection ready
+            Page {preview.pageNumber} · {isAppendMode ? 'Ready to append to highlight' : 'Selection ready'}
           </p>
         </div>
 
@@ -412,7 +455,7 @@ export const SelectionActionBar: React.FC<SelectionActionBarProps> = React.memo(
           className="inline-flex shrink-0 items-center gap-1.5 rounded-xl bg-[#0f766e] px-3.5 py-2.5 text-xs font-semibold text-white shadow-xs transition-colors hover:bg-[#0d645d] active:scale-[0.98]"
         >
           <Sparkles className="h-3.5 w-3.5" />
-          <span>Ask AI</span>
+          <span>{isAppendMode ? 'Add area' : 'Ask AI'}</span>
         </button>
 
         <button

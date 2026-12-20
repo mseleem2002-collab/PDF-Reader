@@ -454,19 +454,28 @@ export function buildDynamicContextBlock(
   thread: HighlightThread,
   studyContext: ResolvedStudyContext,
   sideQuestionContext?: { quotedText: string; parentReplyExcerpt: string },
-  resolvedCropDataUrl?: string | null
+  resolvedCropDataUrl?: string | null,
+  extraCropImages?: Array<{ label: string; dataUrl: string }>
 ): { text: string; images: Array<{ label: string; dataUrl: string }> } {
   const sections: string[] = [];
   const images: Array<{ label: string; dataUrl: string }> = [];
 
+  const spannedPages = Array.from(
+    new Set([thread.pageNumber, ...(thread.extraAreas ?? []).map((a) => a.page)])
+  ).sort((a, b) => a - b);
+  const pageLabel =
+    spannedPages.length > 1
+      ? `Pages ${spannedPages.join(', ')}`
+      : `Page ${thread.pageNumber}`;
+
   const targetLines: string[] = ['### 1. SELECTED TARGET'];
   if (thread.selectedText.trim()) {
     targetLines.push(
-      `Highlighted text on Page ${thread.pageNumber}:\n"""\n${thread.selectedText.trim()}\n"""`
+      `Highlighted text on ${pageLabel}:\n"""\n${thread.selectedText.trim()}\n"""`
     );
-  } else if (thread.type === 'box') {
+  } else if (thread.type === 'box' || (extraCropImages && extraCropImages.length > 0)) {
     targetLines.push(
-      `The reader selected a specific diagram/table/region on Page ${thread.pageNumber} (attached as an image).`
+      `The reader selected a specific diagram/table/region on ${pageLabel} (attached as image(s)).`
     );
   }
   sections.push(targetLines.join('\n'));
@@ -528,6 +537,13 @@ export function buildDynamicContextBlock(
       label: 'Image — Specific highlighted/boxed area the user is asking about:',
       dataUrl: effectiveCropDataUrl,
     });
+  }
+  if (Array.isArray(extraCropImages)) {
+    for (const img of extraCropImages) {
+      if (img?.dataUrl && img.dataUrl.startsWith('data:')) {
+        images.push(img);
+      }
+    }
   }
 
   return { text: sections.join('\n\n'), images };
@@ -615,13 +631,15 @@ function assembleConversationTurns(params: {
   briefInstruction?: string;
   sideQuestionContext?: { quotedText: string; parentReplyExcerpt: string };
   resolvedCropDataUrl?: string | null;
+  extraCropImages?: Array<{ label: string; dataUrl: string }>;
   presetsInSystemPrompt?: boolean;
 }): UnifiedConversationTurn[] {
   const { text: contextText, images } = buildDynamicContextBlock(
     params.thread,
     params.studyContext,
     params.sideQuestionContext,
-    params.resolvedCropDataUrl
+    params.resolvedCropDataUrl,
+    params.extraCropImages
   );
 
   // When presets are already placed cleanly in the static system instruction prefix for cache hits,
@@ -1911,6 +1929,7 @@ export interface DispatchPipelineParams {
   useWebSearch: boolean;
   requiresVision?: boolean;
   resolvedCropDataUrl?: string | null;
+  extraCropImages?: Array<{ label: string; dataUrl: string }>;
   disableFallback?: boolean;
   relayPresence?: RelayPresenceStatus;
   skipAgentIds?: readonly string[];
@@ -1968,6 +1987,7 @@ export async function dispatchAiPipeline(
     useWebSearch,
     requiresVision = false,
     resolvedCropDataUrl,
+    extraCropImages,
     disableFallback = false,
     relayPresence,
     skipAgentIds = [],
@@ -2005,6 +2025,7 @@ export async function dispatchAiPipeline(
     briefInstruction: pipeline.briefInstruction,
     sideQuestionContext,
     resolvedCropDataUrl,
+    extraCropImages,
     presetsInSystemPrompt: Boolean(presets && presets.length > 0),
   });
 

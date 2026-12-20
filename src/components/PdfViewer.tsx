@@ -9,11 +9,16 @@ import React, {
 } from 'react';
 import { ArrowLeft, X } from 'lucide-react';
 import { detectTouchDevice } from '../lib/device';
+import type { HighlightHierarchyNode } from '../lib/hierarchy';
 import { getThreadBoundingBox, type PDFDocumentProxy } from '../lib/pdf';
 import type {
+  AiContextPageGeometry,
+  HighlightPaletteSettings,
   HighlightThread,
   NormalizedRect,
   PdfReadingFilter,
+  PdfRenderSharpness,
+  PencilOnlyModes,
   SelectionMode,
   StoredOcrPage,
   SwipeInputMode,
@@ -41,6 +46,13 @@ interface PdfViewerProps {
   initialPage?: number;
   selectionMode: SelectionMode;
   swipeInputMode: SwipeInputMode;
+  pencilOnlyModes: PencilOnlyModes;
+  pdfRenderSharpness?: PdfRenderSharpness;
+  highlightPalette?: HighlightPaletteSettings;
+  hierarchyMap?: Map<string, HighlightHierarchyNode>;
+  aiContextGeometry?: readonly AiContextPageGeometry[];
+  showAiContextOnPage?: boolean;
+  isAppendMode?: boolean;
   threads: HighlightThread[];
   hideAllHighlights: boolean;
   activeThreadId: string | null;
@@ -109,6 +121,13 @@ export const PdfViewer = React.forwardRef<PdfViewerHandle, PdfViewerProps>(
       initialPage = 1,
       selectionMode,
       swipeInputMode,
+      pencilOnlyModes,
+      pdfRenderSharpness = 'sharp',
+      highlightPalette,
+      hierarchyMap,
+      aiContextGeometry,
+      showAiContextOnPage = false,
+      isAppendMode = false,
       threads,
       hideAllHighlights,
       activeThreadId,
@@ -158,11 +177,11 @@ export const PdfViewer = React.forwardRef<PdfViewerHandle, PdfViewerProps>(
       const tops = new Float64Array(numPages);
       const heights = new Float64Array(numPages);
       let cursor = SCROLL_TOP_PADDING;
-      const defaultH = Math.max(1, Math.round(defaultPageSize.height * scale));
+      const defaultH = Math.max(1, Math.floor(defaultPageSize.height * scale));
 
       for (let i = 0; i < numPages; i++) {
         const measured = pageSizes.get(i + 1);
-        const h = measured ? Math.max(1, Math.round(measured.height * scale)) : defaultH;
+        const h = measured ? Math.max(1, Math.floor(measured.height * scale)) : defaultH;
         tops[i] = cursor;
         heights[i] = h;
         cursor += h + PAGE_MARGIN_BOTTOM;
@@ -241,12 +260,33 @@ export const PdfViewer = React.forwardRef<PdfViewerHandle, PdfViewerProps>(
       if (hideAllHighlights) return map;
       for (const t of threads) {
         if (t.isHidden) continue;
-        const list = map.get(t.pageNumber);
-        if (list) list.push(t);
-        else map.set(t.pageNumber, [t]);
+        const touchedPages = new Set<number>([t.pageNumber]);
+        if (Array.isArray(t.extraAreas)) {
+          for (const area of t.extraAreas) {
+            if (typeof area.page === 'number' && area.page >= 1) {
+              touchedPages.add(area.page);
+            }
+          }
+        }
+        for (const p of touchedPages) {
+          const list = map.get(p);
+          if (list) list.push(t);
+          else map.set(p, [t]);
+        }
       }
       return map;
     }, [threads, hideAllHighlights]);
+
+    const aiContextRectsByPage = useMemo(() => {
+      const map = new Map<number, NormalizedRect[]>();
+      if (!showAiContextOnPage || !activeThreadId || !aiContextGeometry) return map;
+      for (const entry of aiContextGeometry) {
+        if (entry.rects.length > 0) {
+          map.set(entry.page, entry.rects);
+        }
+      }
+      return map;
+    }, [showAiContextOnPage, activeThreadId, aiContextGeometry]);
 
     const registerPageElement = useCallback((pageNumber: number, el: HTMLDivElement | null) => {
       if (el) {
@@ -514,6 +554,11 @@ export const PdfViewer = React.forwardRef<PdfViewerHandle, PdfViewerProps>(
                   mountTextLayer={Math.abs(pageNumber - activePage) <= 1}
                   selectionMode={selectionMode}
                   swipeInputMode={swipeInputMode}
+                  pencilOnlyModes={pencilOnlyModes}
+                  pdfRenderSharpness={pdfRenderSharpness}
+                  highlightPalette={highlightPalette}
+                  globalHierarchyMap={hierarchyMap}
+                  aiContextRects={aiContextRectsByPage.get(pageNumber)}
                   threads={threadsByPage.get(pageNumber) ?? EMPTY_THREADS}
                   activeThreadId={activeThreadId}
                   pulsingThreadId={pulsingThreadId}
@@ -553,6 +598,8 @@ export const PdfViewer = React.forwardRef<PdfViewerHandle, PdfViewerProps>(
 
           <SelectionActionBar
             selectionMode={selectionMode}
+            textPencilLocked={Boolean(pencilOnlyModes.text)}
+            isAppendMode={isAppendMode}
             normalizeSpaces={selectionPrefs.normalizeSelectionSpaces}
             stabilizeTextSelection={selectionPrefs.ipadNativeTextStabilization}
             scrollContainerRef={scrollContainerRef}

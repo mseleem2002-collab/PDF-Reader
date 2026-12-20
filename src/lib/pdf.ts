@@ -1,11 +1,88 @@
 import * as pdfjsLib from 'pdfjs-dist/legacy/build/pdf.mjs';
 import type { PDFDocumentProxy } from 'pdfjs-dist/legacy/build/pdf.mjs';
 import { WorkerMessageHandler } from './pdfEngine';
-import type { NormalizedRect } from '../types';
+import type { HighlightThread, NormalizedRect, PdfRenderSharpness } from '../types';
 import { MAX_PAGE_CONTEXT_CHARS } from './gemini';
 
 export { pdfjsLib };
 export type { PDFDocumentProxy };
+
+/**
+ * Computes HiDPI/Retina PDF.js canvas outputScale with an iPad Safari-safe pixel-area cap.
+ */
+export function computePdfRenderOutputScale(
+  viewportWidth: number,
+  viewportHeight: number,
+  sharpness: PdfRenderSharpness = 'sharp',
+  devicePixelRatio = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1
+): number {
+  const dpr = Math.max(1, Number.isFinite(devicePixelRatio) ? devicePixelRatio : 1);
+  let targetScale: number;
+  let maxPixels: number;
+
+  if (sharpness === 'balanced') {
+    targetScale = Math.min(dpr, 1.5);
+    maxPixels = 6_000_000;
+  } else if (sharpness === 'ultra') {
+    targetScale = Math.min(Math.max(dpr, 2.5), 3);
+    maxPixels = 15_000_000;
+  } else {
+    // 'sharp' (default): Retina crispness safely below iPad Safari's ~16.7 MP canvas limit
+    targetScale = Math.min(Math.max(dpr, 2), 2.5);
+    maxPixels = 12_000_000;
+  }
+
+  const area = Math.max(1, viewportWidth * viewportHeight);
+  const capped = Math.min(targetScale, Math.sqrt(maxPixels / area));
+  return Math.max(0.5, capped);
+}
+
+/**
+ * Rebuilds the combined excerpt text for a highlight thread across its primary area and any
+ * appended `extraAreas`, adding clean `[p.X]` page markers when spanning multiple pages.
+ */
+export function buildCombinedThreadExcerpt(
+  thread: Pick<HighlightThread, 'pageNumber' | 'type' | 'selectedText' | 'baseSelectedText' | 'extraAreas'>
+): string {
+  const areas = Array.isArray(thread.extraAreas) ? thread.extraAreas : [];
+  const baseText = (thread.baseSelectedText ?? thread.selectedText ?? '').trim();
+  if (areas.length === 0) {
+    return baseText;
+  }
+
+  const spansMultiplePages = areas.some((a) => a.page !== thread.pageNumber);
+  const segments: string[] = [];
+
+  if (baseText) {
+    segments.push(spansMultiplePages ? `[p.${thread.pageNumber}] ${baseText}` : baseText);
+  } else if (thread.type === 'box' && spansMultiplePages) {
+    segments.push(`[p.${thread.pageNumber}] [Boxed region]`);
+  }
+
+  let lastPage = thread.pageNumber;
+  for (const area of areas) {
+    const areaText = (area.text ?? '').trim();
+    if (!areaText) {
+      if (area.kind === 'box') {
+        segments.push(
+          spansMultiplePages || area.page !== lastPage
+            ? `[p.${area.page}] [Appended boxed region]`
+            : '[Appended boxed region]'
+        );
+        lastPage = area.page;
+      }
+      continue;
+    }
+    if (spansMultiplePages && area.page !== lastPage) {
+      segments.push(`[p.${area.page}] ${areaText}`);
+    } else {
+      segments.push(areaText);
+    }
+    lastPage = area.page;
+  }
+
+  return segments.join('\n\n').trim();
+}
 
 /**
  * Registers the statically bundled PDF.js legacy WorkerMessageHandler on

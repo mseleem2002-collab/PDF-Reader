@@ -1,5 +1,7 @@
 import type {
+  AiContextPageGeometry,
   ContextRadiusOption,
+  HighlightExtraArea,
   HighlightThread,
   NormalizedRect,
   OutlineEntry,
@@ -7,6 +9,7 @@ import type {
   ThreadContextSnapshot,
   TopicSource,
 } from '../types';
+import { mergeSameLineRects } from './hierarchy';
 import { getThreadBoundingBox, pdfjsLib, type PDFDocumentProxy } from './pdf';
 
 export const PREV_PAGE_HEAD_CHARS = 1000;
@@ -128,12 +131,16 @@ interface NormalizedTextItem {
   height: number;
   fontSize: number;
   isBold: boolean;
+  /** Exact character span inside PageLayoutData.plainText */
+  plainStart: number;
+  plainEnd: number;
 }
 
 interface PageLayoutData {
   pageNumber: number;
   plainText: string;
   items: NormalizedTextItem[];
+  isOcrTextOverride?: boolean;
 }
 
 export interface PdfContextCache {
@@ -217,6 +224,69 @@ export async function extractPdfOutline(pdfDoc: PDFDocumentProxy): Promise<Outli
 }
 
 /**
+ * Normalizes raw page chunks (`[ \t]+\n -> \n`, `\n{3,} -> \n\n`, `.trim()`) while maintaining
+ * an exact raw-index -> plainText-index map so any slice of `plainText` maps directly back
+ * to its PDF text-item geometry.
+ */
+function normalizeRawPageTextWithMap(raw: string): { plainText: string; rawToPlain: Int32Array } {
+  const n = raw.length;
+  const rawToPlain = new Int32Array(n + 1);
+  const outChars: string[] = [];
+
+  let i = 0;
+  let consecutiveNewlines = 0;
+  while (i < n) {
+    const ch = raw[i];
+    if (ch === ' ' || ch === '\t') {
+      // Skip spaces/tabs immediately before a newline
+      let j = i;
+      while (j < n && (raw[j] === ' ' || raw[j] === '\t')) j++;
+      if (j < n && raw[j] === '\n') {
+        for (let k = i; k < j; k++) rawToPlain[k] = outChars.length;
+        i = j;
+        continue;
+      }
+    }
+    if (ch === '\n') {
+      consecutiveNewlines++;
+      if (consecutiveNewlines <= 2) {
+        rawToPlain[i] = outChars.length;
+        outChars.push('\n');
+      } else {
+        rawToPlain[i] = outChars.length;
+      }
+      i++;
+      continue;
+    }
+    consecutiveNewlines = 0;
+    rawToPlain[i] = outChars.length;
+    outChars.push(ch);
+    i++;
+  }
+  rawToPlain[n] = outChars.length;
+
+  // Apply equivalent of .trim() and adjust rawToPlain offsets cleanly
+  let trimStart = 0;
+  while (trimStart < outChars.length && /\s/.test(outChars[trimStart])) {
+    trimStart++;
+  }
+  let trimEnd = outChars.length;
+  while (trimEnd > trimStart && /\s/.test(outChars[trimEnd - 1])) {
+    trimEnd--;
+  }
+
+  const trimmedLen = Math.max(0, trimEnd - trimStart);
+  for (let k = 0; k <= n; k++) {
+    rawToPlain[k] = Math.max(0, Math.min(trimmedLen, rawToPlain[k] - trimStart));
+  }
+
+  return {
+    plainText: outChars.slice(trimStart, trimEnd).join(''),
+    rawToPlain,
+  };
+}
+
+/**
  * Extracts normalized (0..1 top-left) text items + readable plain text for a single PDF page.
  * Cached per loaded PDF for fast repeated lookups.
  */
@@ -233,8 +303,16 @@ async function getPageLayout(
   const textContent = await page.getTextContent();
 
   const items: NormalizedTextItem[] = [];
+  const rawSpans: Array<{ rawStart: number; rawEnd: number }> = [];
   const chunks: string[] = [];
+  let rawLen = 0;
   let lastRawY: number | null = null;
+
+  const pushChunk = (s: string) => {
+    if (!s) return;
+    chunks.push(s);
+    rawLen += s.length;
+  };
 
   const styles = textContent.styles ?? {};
 
@@ -245,16 +323,18 @@ async function getPageLayout(
     const rawY = rawTransform[5];
 
     if (lastRawY !== null && Math.abs(rawY - lastRawY) > 5) {
-      chunks.push('\n');
+      pushChunk('\n');
     } else if (chunks.length > 0 && str && !str.startsWith(' ')) {
       const prev = chunks[chunks.length - 1];
       if (prev && !prev.endsWith('\n') && !prev.endsWith(' ')) {
-        chunks.push(' ');
+        pushChunk(' ');
       }
     }
-    chunks.push(str);
+    const itemRawStart = rawLen;
+    pushChunk(str);
+    const itemRawEnd = rawLen;
     if ('hasEOL' in rawItem && rawItem.hasEOL) {
-      chunks.push('\n');
+      pushChunk('\n');
     }
     lastRawY = rawY;
 
@@ -275,6 +355,7 @@ async function getPageLayout(
     const fontFamily = styles[fontName]?.fontFamily || '';
     const isBold = /bold|black|heavy|demi|semi/i.test(`${fontName} ${fontFamily}`);
 
+    rawSpans.push({ rawStart: itemRawStart, rawEnd: itemRawEnd });
     items.push({
       str,
       hasEOL: Boolean('hasEOL' in rawItem && rawItem.hasEOL),
@@ -284,14 +365,17 @@ async function getPageLayout(
       height: clamp01(fontSize / Math.max(1, viewport.height)),
       fontSize,
       isBold,
+      plainStart: 0,
+      plainEnd: 0,
     });
   }
 
-  const plainText = chunks
-    .join('')
-    .replace(/[ \t]+\n/g, '\n')
-    .replace(/\n{3,}/g, '\n\n')
-    .trim();
+  const { plainText, rawToPlain } = normalizeRawPageTextWithMap(chunks.join(''));
+  for (let idx = 0; idx < items.length; idx++) {
+    const sp = rawSpans[idx];
+    items[idx].plainStart = rawToPlain[sp.rawStart] ?? 0;
+    items[idx].plainEnd = rawToPlain[sp.rawEnd] ?? items[idx].plainStart;
+  }
 
   const layout: PageLayoutData = { pageNumber, plainText, items };
   cache.layouts.set(pageNumber, layout);
@@ -304,6 +388,7 @@ interface VisualLine {
   x: number;
   maxFontSize: number;
   isBold: boolean;
+  items: NormalizedTextItem[];
 }
 
 function groupItemsIntoLines(items: NormalizedTextItem[]): VisualLine[] {
@@ -353,6 +438,7 @@ function groupItemsIntoLines(items: NormalizedTextItem[]): VisualLine[] {
         x: ln.items[0]?.x ?? 0,
         maxFontSize,
         isBold: boldCount >= Math.ceil(ln.items.length / 2),
+        items: ln.items,
       };
     })
     .filter((ln) => ln.text.length > 0)
@@ -657,17 +743,54 @@ function snapEndToCleanBoundary(
   return target;
 }
 
+function trimHeadAtBoundaryWithRange(
+  raw: string,
+  maxChars: number
+): { text: string; start: number; end: number } {
+  const leadMatch = /^\s*/.exec(raw);
+  const leadOffset = leadMatch ? leadMatch[0].length : 0;
+  const trimmed = raw.trim();
+  if (!trimmed || maxChars <= 0) return { text: '', start: leadOffset, end: leadOffset };
+  if (trimmed.length <= maxChars) {
+    return { text: trimmed, start: leadOffset, end: leadOffset + trimmed.length };
+  }
+  const floor = Math.max(0, Math.floor(maxChars * 0.68));
+  const ceiling = Math.min(trimmed.length, Math.round(maxChars * 1.06));
+  const end = snapEndToCleanBoundary(trimmed, maxChars, floor, ceiling);
+  const sliced = trimmed.slice(0, end).trimEnd();
+  return { text: sliced, start: leadOffset, end: leadOffset + sliced.length };
+}
+
+function trimTailAtBoundaryWithRange(
+  raw: string,
+  maxChars: number
+): { text: string; start: number; end: number } {
+  const leadMatch = /^\s*/.exec(raw);
+  const leadOffset = leadMatch ? leadMatch[0].length : 0;
+  const trimmed = raw.trim();
+  if (!trimmed || maxChars <= 0) return { text: '', start: leadOffset, end: leadOffset };
+  if (trimmed.length <= maxChars) {
+    return { text: trimmed, start: leadOffset, end: leadOffset + trimmed.length };
+  }
+  const targetStart = Math.max(0, trimmed.length - maxChars);
+  const floor = Math.max(0, targetStart - Math.round(maxChars * 0.06));
+  const ceiling = Math.min(trimmed.length, targetStart + Math.floor(maxChars * 0.32));
+  const start = snapStartToCleanBoundary(trimmed, targetStart, floor, ceiling);
+  const afterStart = trimmed.slice(start);
+  const innerLead = /^\s*/.exec(afterStart)?.[0].length ?? 0;
+  const finalText = afterStart.trimStart();
+  return {
+    text: finalText,
+    start: leadOffset + start + innerLead,
+    end: leadOffset + trimmed.length,
+  };
+}
+
 /**
  * Trims text from the start (keeping the head) to fit cleanly within `maxChars` on a paragraph/sentence/word boundary.
  */
 export function trimHeadAtBoundary(raw: string, maxChars: number): string {
-  const trimmed = raw.trim();
-  if (!trimmed || maxChars <= 0) return '';
-  if (trimmed.length <= maxChars) return trimmed;
-  const floor = Math.max(0, Math.floor(maxChars * 0.68));
-  const ceiling = Math.min(trimmed.length, Math.round(maxChars * 1.06));
-  const end = snapEndToCleanBoundary(trimmed, maxChars, floor, ceiling);
-  return trimmed.slice(0, end).trimEnd();
+  return trimHeadAtBoundaryWithRange(raw, maxChars).text;
 }
 
 /**
@@ -675,14 +798,30 @@ export function trimHeadAtBoundary(raw: string, maxChars: number): string {
  * on a paragraph/sentence/word boundary.
  */
 export function trimTailAtBoundary(raw: string, maxChars: number): string {
-  const trimmed = raw.trim();
-  if (!trimmed || maxChars <= 0) return '';
-  if (trimmed.length <= maxChars) return trimmed;
-  const targetStart = Math.max(0, trimmed.length - maxChars);
-  const floor = Math.max(0, targetStart - Math.round(maxChars * 0.06));
-  const ceiling = Math.min(trimmed.length, targetStart + Math.floor(maxChars * 0.32));
-  const start = snapStartToCleanBoundary(trimmed, targetStart, floor, ceiling);
-  return trimmed.slice(start).trimStart();
+  return trimTailAtBoundaryWithRange(raw, maxChars).text;
+}
+
+function itemsToMergedContextRects(items: readonly NormalizedTextItem[]): NormalizedRect[] {
+  if (items.length === 0) return [];
+  const rawRects: NormalizedRect[] = items
+    .filter((it) => it.width > 1e-4 && it.height > 1e-4)
+    .map((it) => ({
+      x: clamp01(it.x),
+      y: clamp01(it.y),
+      width: clamp01(it.width),
+      height: clamp01(it.height),
+    }));
+  return mergeSameLineRects(rawRects);
+}
+
+function collectRectsForPlainTextRange(
+  layout: PageLayoutData,
+  startIdx: number,
+  endIdx: number
+): NormalizedRect[] {
+  if (layout.isOcrTextOverride || layout.items.length === 0 || endIdx <= startIdx) return [];
+  const matched = layout.items.filter((it) => it.plainEnd > startIdx && it.plainStart < endIdx);
+  return itemsToMergedContextRects(matched);
 }
 
 function extractSpatialRegionText(
@@ -691,8 +830,8 @@ function extractSpatialRegionText(
   verticalMargin: number,
   horizontalMargin: number,
   maxChars: number
-): string {
-  if (maxChars <= 0) return '';
+): { text: string; rects: NormalizedRect[] } {
+  if (maxChars <= 0) return { text: '', rects: [] };
   const yMin = clamp01(region.y - verticalMargin);
   const yMax = clamp01(region.y + region.height + verticalMargin);
 
@@ -709,51 +848,79 @@ function extractSpatialRegionText(
     return ix2 >= xMin && ix1 <= xMax && iy2 >= yMin && iy1 <= yMax;
   });
 
-  if (inRegion.length === 0) return '';
+  if (inRegion.length === 0) return { text: '', rects: [] };
 
   const lines = groupItemsIntoLines(inRegion);
-  const joined = lines
-    .map((l) => l.text)
-    .join('\n')
-    .replace(/\n{3,}/g, '\n\n')
-    .trim();
+  const lineSpans: Array<{ line: VisualLine; start: number; end: number }> = [];
+  let cursor = 0;
+  for (let i = 0; i < lines.length; i++) {
+    if (i > 0) cursor += 1; // '\n'
+    const start = cursor;
+    cursor += lines[i].text.length;
+    lineSpans.push({ line: lines[i], start, end: cursor });
+  }
+  const joined = lines.map((l) => l.text).join('\n').trim();
+  const trimmed = trimHeadAtBoundaryWithRange(joined, maxChars);
+  if (!trimmed.text) return { text: '', rects: [] };
 
-  return trimHeadAtBoundary(joined, maxChars);
+  const matchedItems: NormalizedTextItem[] = [];
+  for (const sp of lineSpans) {
+    if (sp.end > trimmed.start && sp.start < trimmed.end) {
+      matchedItems.push(...sp.line.items);
+    }
+  }
+  return {
+    text: trimmed.text,
+    rects: itemsToMergedContextRects(matchedItems),
+  };
+}
+
+interface AreaContextInput {
+  kind: 'text' | 'box';
+  text: string;
+  rects: NormalizedRect[];
+  box: NormalizedRect | null;
 }
 
 /**
- * Layer 2: Extracts immediate surrounding paragraph/table/bullet context around either a Text Highlight
- * or a Box / Region crop, respecting the user's configured extent and max-character cap and snapping
- * cleanly to sentence or paragraph boundaries.
+ * Extracts immediate surrounding paragraph/table/bullet context around a target text/box area
+ * on a single page, returning BOTH the bounded context text AND the exact matched PDF text-item
+ * geometry rects (merged cleanly per line).
  */
-function extractImmediateSurroundingContext(
-  thread: HighlightThread,
+function extractImmediateContextForArea(
+  area: AreaContextInput,
   layout: PageLayoutData,
-  contextRadius: ContextRadiusOption = 'standard',
-  currentPageBudgetChars: number
-): { text: string; source: 'text-match' | 'spatial' | 'box-region' | 'none' } {
-  if (contextRadius === 'highlight_only' || currentPageBudgetChars <= 0) {
-    return { text: '', source: 'none' };
+  contextRadius: ContextRadiusOption,
+  budgetChars: number
+): {
+  text: string;
+  source: 'text-match' | 'spatial' | 'box-region' | 'none';
+  rects: NormalizedRect[];
+} {
+  if (contextRadius === 'highlight_only' || budgetChars <= 0) {
+    return { text: '', source: 'none', rects: [] };
   }
 
   const verticalMargin = contextRadius === 'tight' ? 0.1 : contextRadius === 'wide' ? 0.36 : 0.22;
   const horizontalMargin = contextRadius === 'tight' ? 0.1 : 0.16;
 
   // Box / Region mode: use spatial neighborhood around normalized box
-  if (thread.type === 'box' && thread.box) {
-    const text = extractSpatialRegionText(
+  if (area.kind === 'box' && area.box) {
+    const res = extractSpatialRegionText(
       layout.items,
-      thread.box,
+      area.box,
       verticalMargin,
       horizontalMargin,
-      currentPageBudgetChars
+      budgetChars
     );
-    return text ? { text, source: 'box-region' } : { text: '', source: 'none' };
+    return res.text
+      ? { text: res.text, source: 'box-region', rects: res.rects }
+      : { text: '', source: 'none', rects: [] };
   }
 
   // Text Highlight mode: match highlighted snippet in current page text
   const rawText = layout.plainText;
-  const needle = normalizeNeedle(thread.selectedText);
+  const needle = normalizeNeedle(area.text);
 
   if (rawText && needle.length >= 3) {
     const { norm, toOrig } = buildNormalizedIndex(rawText);
@@ -778,7 +945,7 @@ function extractImmediateSurroundingContext(
       const highlightLen = origEnd - origStart;
 
       // Distribute surrounding budget symmetrically around the highlight, redistributing edge slack
-      const surroundingPool = Math.max(120, currentPageBudgetChars - highlightLen);
+      const surroundingPool = Math.max(120, budgetChars - highlightLen);
       let beforeTarget = Math.floor(surroundingPool * 0.5);
       let afterTarget = surroundingPool - beforeTarget;
 
@@ -817,26 +984,113 @@ function extractImmediateSurroundingContext(
 
       const excerpt = rawText.slice(sliceStart, sliceEnd).trim();
       if (excerpt) {
-        return { text: excerpt, source: 'text-match' };
+        const rects = collectRectsForPlainTextRange(layout, sliceStart, sliceEnd);
+        return { text: excerpt, source: 'text-match', rects };
       }
     }
   }
 
-  const bbox = getThreadBoundingBox(thread.rects, thread.box);
+  const bbox = getThreadBoundingBox(area.rects, area.box);
   if (bbox && layout.items.length > 0) {
     const spatial = extractSpatialRegionText(
       layout.items,
       bbox,
       verticalMargin,
       horizontalMargin,
-      currentPageBudgetChars
+      budgetChars
     );
-    if (spatial) {
-      return { text: spatial, source: 'spatial' };
+    if (spatial.text) {
+      return { text: spatial.text, source: 'spatial', rects: spatial.rects };
     }
   }
 
-  return { text: '', source: 'none' };
+  return { text: '', source: 'none', rects: [] };
+}
+
+/**
+ * Layer 2: Extracts immediate surrounding paragraph/table/bullet context around either a Text Highlight
+ * or a Box / Region crop (plus any same-page appended extraAreas), respecting the user's configured
+ * extent and max-character cap and snapping cleanly to sentence or paragraph boundaries.
+ */
+function extractImmediateSurroundingContext(
+  thread: HighlightThread,
+  layout: PageLayoutData,
+  contextRadius: ContextRadiusOption = 'standard',
+  currentPageBudgetChars: number
+): {
+  text: string;
+  source: 'text-match' | 'spatial' | 'box-region' | 'none';
+  rects: NormalizedRect[];
+} {
+  if (contextRadius === 'highlight_only' || currentPageBudgetChars <= 0) {
+    return { text: '', source: 'none', rects: [] };
+  }
+
+  const samePageExtras = (thread.extraAreas ?? []).filter((a) => a.page === layout.pageNumber);
+  const primaryText = (thread.baseSelectedText ?? thread.selectedText ?? '').trim();
+
+  if (samePageExtras.length === 0) {
+    return extractImmediateContextForArea(
+      {
+        kind: thread.type,
+        text: primaryText,
+        rects: thread.rects,
+        box: thread.box,
+      },
+      layout,
+      contextRadius,
+      currentPageBudgetChars
+    );
+  }
+
+  // Primary area + appended same-page areas: share budget cleanly and deduplicate overlapping excerpts
+  const areaInputs: AreaContextInput[] = [
+    {
+      kind: thread.type,
+      text: primaryText,
+      rects: thread.rects,
+      box: thread.box,
+    },
+    ...samePageExtras.map((a) => ({
+      kind: a.kind,
+      text: (a.text ?? '').trim(),
+      rects: a.rects,
+      box: a.box ?? (a.kind === 'box' ? (a.rects[0] ?? null) : null),
+    })),
+  ];
+
+  const perAreaBudget = Math.max(
+    240,
+    Math.floor(currentPageBudgetChars / Math.max(1, Math.min(areaInputs.length, 3)))
+  );
+  const textBlocks: string[] = [];
+  const allRects: NormalizedRect[] = [];
+  let primarySource: 'text-match' | 'spatial' | 'box-region' | 'none' = 'none';
+  let remaining = currentPageBudgetChars;
+
+  for (let i = 0; i < areaInputs.length && remaining > 80; i++) {
+    const budget = i === 0 ? Math.min(remaining, Math.max(perAreaBudget, Math.round(currentPageBudgetChars * 0.6))) : Math.min(remaining, perAreaBudget);
+    const res = extractImmediateContextForArea(areaInputs[i], layout, contextRadius, budget);
+    if (res.text) {
+      if (primarySource === 'none') primarySource = res.source;
+      const normRes = normalizeNeedle(res.text);
+      const alreadyCovered = textBlocks.some((existing) => {
+        const normExisting = normalizeNeedle(existing);
+        return normExisting.includes(normRes) || (normRes.length > 40 && normExisting.includes(normRes.slice(0, 40)) && normExisting.includes(normRes.slice(-40)));
+      });
+      if (!alreadyCovered) {
+        textBlocks.push(res.text);
+        remaining = Math.max(0, remaining - res.text.length);
+      }
+      allRects.push(...res.rects);
+    }
+  }
+
+  return {
+    text: textBlocks.join('\n\n[…]\n\n').trim(),
+    source: primarySource,
+    rects: mergeSameLineRects(allRects),
+  };
 }
 
 /**
@@ -888,6 +1142,20 @@ function formatPageRangeLabel(startPage: number, endPage: number): string {
   return startPage === endPage ? `p. ${startPage}` : `pp. ${startPage}–${endPage}`;
 }
 
+function addPageGeometry(
+  map: Map<number, NormalizedRect[]>,
+  page: number,
+  rects: readonly NormalizedRect[]
+): void {
+  if (rects.length === 0) return;
+  const existing = map.get(page);
+  if (existing) {
+    existing.push(...rects);
+  } else {
+    map.set(page, [...rects]);
+  }
+}
+
 /**
  * Builds the study context respecting the user's configured PDF Context Window extent & max-char cap:
  * - `highlight_only`: 0 surrounding context (highlight + topic only).
@@ -895,6 +1163,9 @@ function formatPageRangeLabel(startPage: number, endPage: number): string {
  * - `standard` (`Balanced — Current Page`): strictly capped to the current page (~1,500–2,000 chars default)
  *   so unrelated topics on adjacent pages never bleed in.
  * - `wide` (`Wide — Multi-Page`): ±1 adjacent page lead-in/continuation (~4,000–6,000 chars default).
+ *
+ * Single source of truth: returns BOTH the exact surrounding context text AND the matched PDF
+ * text-item geometry (`contextGeometry`) merged cleanly per line for live on-page visualization.
  */
 export async function buildStudyContext(params: {
   pdfDoc: PDFDocumentProxy;
@@ -929,34 +1200,65 @@ export async function buildStudyContext(params: {
   const prevPageNum = includeAdjacentPages && pageNumber > 1 ? pageNumber - 1 : null;
   const nextPageNum = includeAdjacentPages && pageNumber < pdfDoc.numPages ? pageNumber + 1 : null;
 
-  const [rawCurrLayout, prevLayout, nextLayout, detectedHeading] = await Promise.all([
-    getPageLayout(pdfDoc, pageNumber, cache),
-    prevPageNum ? getPageLayout(pdfDoc, prevPageNum, cache).catch(() => null) : Promise.resolve(null),
-    nextPageNum ? getPageLayout(pdfDoc, nextPageNum, cache).catch(() => null) : Promise.resolve(null),
-    pinnedTopic?.trim()
-      ? Promise.resolve({ topic: pinnedTopic.trim(), source: 'pinned' as TopicSource })
-      : detectLessonHeading(pdfDoc, pageNumber, outline, pdfName, cache),
-  ]);
+  // Collect any distinct continuation pages from appended `extraAreas` (capped to 3 extra pages)
+  const extraPageNumbers = Array.from(
+    new Set(
+      (thread.extraAreas ?? [])
+        .map((a) => Math.max(1, Math.min(pdfDoc.numPages, a.page)))
+        .filter((p) => p !== pageNumber)
+    )
+  )
+    .sort((a, b) => a - b)
+    .slice(0, 3);
+
+  const [rawCurrLayout, prevLayout, nextLayout, detectedHeading, extraPageLayouts] =
+    await Promise.all([
+      getPageLayout(pdfDoc, pageNumber, cache),
+      prevPageNum ? getPageLayout(pdfDoc, prevPageNum, cache).catch(() => null) : Promise.resolve(null),
+      nextPageNum ? getPageLayout(pdfDoc, nextPageNum, cache).catch(() => null) : Promise.resolve(null),
+      pinnedTopic?.trim()
+        ? Promise.resolve({ topic: pinnedTopic.trim(), source: 'pinned' as TopicSource })
+        : detectLessonHeading(pdfDoc, pageNumber, outline, pdfName, cache),
+      extraPageNumbers.length > 0
+        ? Promise.all(
+            extraPageNumbers.map((p) =>
+              getPageLayout(pdfDoc, p, cache).catch(() => null)
+            )
+          )
+        : Promise.resolve([]),
+    ]);
 
   const ocrCurr = ocrTextByPage?.get(pageNumber)?.trim();
   const currLayout: PageLayoutData = ocrCurr
-    ? { ...rawCurrLayout, plainText: ocrCurr }
+    ? { ...rawCurrLayout, plainText: ocrCurr, isOcrTextOverride: true }
     : rawCurrLayout;
 
-  let surrounding: { text: string; source: 'text-match' | 'spatial' | 'box-region' | 'none' } = {
+  const geometryByPage = new Map<number, NormalizedRect[]>();
+
+  let surrounding: {
+    text: string;
+    source: 'text-match' | 'spatial' | 'box-region' | 'none';
+    rects: NormalizedRect[];
+  } = {
     text: '',
     source: 'none',
+    rects: [],
   };
   let previousPageExcerpt = '';
   let currentPageText = '';
   let nextPageExcerpt = '';
 
   if (contextRadius !== 'highlight_only' && effectiveMaxChars > 0) {
+    // Reserve modest share if appended areas span additional pages
+    const hasExtraPages = extraPageNumbers.length > 0;
+    const extraPagesReserve = hasExtraPages ? Math.min(900, Math.round(effectiveMaxChars * 0.3)) : 0;
+    const primaryTotalBudget = Math.max(200, effectiveMaxChars - extraPagesReserve);
+
     if (includeAdjacentPages) {
-      const prevPlain =
-        (prevPageNum && ocrTextByPage?.get(prevPageNum)) || prevLayout?.plainText || '';
-      const nextPlain =
-        (nextPageNum && ocrTextByPage?.get(nextPageNum)) || nextLayout?.plainText || '';
+      const prevOcr = prevPageNum ? ocrTextByPage?.get(prevPageNum)?.trim() : undefined;
+      const nextOcr = nextPageNum ? ocrTextByPage?.get(nextPageNum)?.trim() : undefined;
+      const prevPlain = prevOcr || prevLayout?.plainText || '';
+      const nextPlain = nextOcr || nextLayout?.plainText || '';
 
       const hasPrev = Boolean(prevPlain.trim());
       const hasNext = Boolean(nextPlain.trim());
@@ -966,26 +1268,49 @@ export async function buildStudyContext(params: {
       const nextRatio = hasNext ? (hasPrev ? 0.2 : 0.3) : 0;
       const currRatio = 1 - prevRatio - nextRatio;
 
-      const currBudget = Math.round(effectiveMaxChars * currRatio);
+      const currBudget = Math.round(primaryTotalBudget * currRatio);
       surrounding = extractImmediateSurroundingContext(thread, currLayout, contextRadius, currBudget);
+      addPageGeometry(geometryByPage, pageNumber, surrounding.rects);
 
       if (!surrounding.text && currLayout.plainText.trim()) {
-        currentPageText = trimHeadAtBoundary(currLayout.plainText, currBudget);
+        const trimmed = trimHeadAtBoundaryWithRange(currLayout.plainText, currBudget);
+        currentPageText = trimmed.text;
+        addPageGeometry(
+          geometryByPage,
+          pageNumber,
+          collectRectsForPlainTextRange(currLayout, trimmed.start, trimmed.end)
+        );
       }
 
       const usedCurr = surrounding.text.length + currentPageText.length;
-      const remainingPool = Math.max(0, effectiveMaxChars - usedCurr);
+      const remainingPool = Math.max(0, primaryTotalBudget - usedCurr);
 
-      if (hasPrev && remainingPool > 120) {
+      if (hasPrev && remainingPool > 120 && prevPageNum) {
         const prevBudget = hasNext
           ? Math.round(remainingPool * (prevRatio / (prevRatio + nextRatio)))
           : remainingPool;
-        previousPageExcerpt = trimTailAtBoundary(prevPlain, prevBudget);
+        const prevRes = trimTailAtBoundaryWithRange(prevPlain, prevBudget);
+        previousPageExcerpt = prevRes.text;
+        if (!prevOcr && prevLayout) {
+          addPageGeometry(
+            geometryByPage,
+            prevPageNum,
+            collectRectsForPlainTextRange(prevLayout, prevRes.start, prevRes.end)
+          );
+        }
       }
 
       const remainingAfterPrev = Math.max(0, remainingPool - previousPageExcerpt.length);
-      if (hasNext && remainingAfterPrev > 120) {
-        nextPageExcerpt = trimHeadAtBoundary(nextPlain, remainingAfterPrev);
+      if (hasNext && remainingAfterPrev > 120 && nextPageNum) {
+        const nextRes = trimHeadAtBoundaryWithRange(nextPlain, remainingAfterPrev);
+        nextPageExcerpt = nextRes.text;
+        if (!nextOcr && nextLayout) {
+          addPageGeometry(
+            geometryByPage,
+            nextPageNum,
+            collectRectsForPlainTextRange(nextLayout, nextRes.start, nextRes.end)
+          );
+        }
       }
     } else {
       // Strictly current page only (`tight` and `Balanced — Current Page`)
@@ -993,17 +1318,81 @@ export async function buildStudyContext(params: {
         thread,
         currLayout,
         contextRadius,
-        effectiveMaxChars
+        primaryTotalBudget
       );
+      addPageGeometry(geometryByPage, pageNumber, surrounding.rects);
+
       // Fallback to cleanly trimmed current-page text only if highlight wasn't located spatially/textually
       if (!surrounding.text && currLayout.plainText.trim()) {
-        currentPageText = trimHeadAtBoundary(currLayout.plainText, effectiveMaxChars);
+        const trimmed = trimHeadAtBoundaryWithRange(currLayout.plainText, primaryTotalBudget);
+        currentPageText = trimmed.text;
+        addPageGeometry(
+          geometryByPage,
+          pageNumber,
+          collectRectsForPlainTextRange(currLayout, trimmed.start, trimmed.end)
+        );
+      }
+    }
+
+    // Also include bounded surrounding context around appended `extraAreas` on continuation pages
+    if (extraPageNumbers.length > 0 && extraPagesReserve > 80) {
+      const perExtraPageBudget = Math.max(180, Math.floor(extraPagesReserve / extraPageNumbers.length));
+      const extraContextSegments: string[] = [];
+
+      for (let i = 0; i < extraPageNumbers.length; i++) {
+        const extraPage = extraPageNumbers[i];
+        const rawExtraLayout = extraPageLayouts[i];
+        if (!rawExtraLayout) continue;
+        const ocrExtra = ocrTextByPage?.get(extraPage)?.trim();
+        const extraLayout: PageLayoutData = ocrExtra
+          ? { ...rawExtraLayout, plainText: ocrExtra, isOcrTextOverride: true }
+          : rawExtraLayout;
+
+        const areasOnExtraPage: HighlightExtraArea[] = (thread.extraAreas ?? []).filter(
+          (a) => a.page === extraPage
+        );
+        const firstArea = areasOnExtraPage[0];
+        if (!firstArea) continue;
+        const combinedExtraRects = areasOnExtraPage.flatMap((a) =>
+          a.kind === 'box' && a.box ? [a.box] : a.rects
+        );
+        const combinedExtraText = areasOnExtraPage
+          .map((a) => (a.text ?? '').trim())
+          .filter(Boolean)
+          .join(' ');
+        const res = extractImmediateContextForArea(
+          {
+            kind: combinedExtraText ? 'text' : firstArea.kind,
+            text: combinedExtraText,
+            rects: combinedExtraRects,
+            box: firstArea.kind === 'box' ? (firstArea.box ?? firstArea.rects[0] ?? null) : null,
+          },
+          extraLayout,
+          contextRadius,
+          perExtraPageBudget
+        );
+        if (res.text) {
+          extraContextSegments.push(`[Appended area context — Page ${extraPage}]:\n${res.text}`);
+          addPageGeometry(geometryByPage, extraPage, res.rects);
+        }
+      }
+
+      if (extraContextSegments.length > 0) {
+        surrounding = {
+          ...surrounding,
+          text: [surrounding.text, ...extraContextSegments].filter(Boolean).join('\n\n'),
+        };
       }
     }
   }
 
-  const pageRangeStart = previousPageExcerpt && prevPageNum ? prevPageNum : pageNumber;
-  const pageRangeEnd = nextPageExcerpt && nextPageNum ? nextPageNum : pageNumber;
+  const spannedPages = [pageNumber, ...extraPageNumbers];
+  const minSpanned = Math.min(...spannedPages);
+  const maxSpanned = Math.max(...spannedPages);
+  const pageRangeStart =
+    previousPageExcerpt && prevPageNum ? Math.min(prevPageNum, minSpanned) : minSpanned;
+  const pageRangeEnd =
+    nextPageExcerpt && nextPageNum ? Math.max(nextPageNum, maxSpanned) : maxSpanned;
   const pageRangeLabel = formatPageRangeLabel(pageRangeStart, pageRangeEnd);
 
   const isSparsePage = currLayout.plainText.trim().length < SPARSE_PAGE_TEXT_THRESHOLD;
@@ -1032,6 +1421,14 @@ export async function buildStudyContext(params: {
     summaryBadge = `${stopMeta.shortLabel} · ${pageRangeLabel}`;
   }
 
+  const contextGeometry: AiContextPageGeometry[] = Array.from(geometryByPage.entries())
+    .sort((a, b) => a[0] - b[0])
+    .map(([page, rects]) => ({
+      page,
+      rects: mergeSameLineRects(rects),
+    }))
+    .filter((entry) => entry.rects.length > 0);
+
   return {
     pdfName,
     pageNumber,
@@ -1052,6 +1449,7 @@ export async function buildStudyContext(params: {
     contextMaxChars: effectiveMaxChars,
     contextChars,
     estimatedTokens,
+    contextGeometry,
   };
 }
 
@@ -1067,12 +1465,13 @@ export function toThreadContextSnapshot(ctx: ResolvedStudyContext): ThreadContex
     contextMaxChars: ctx.contextMaxChars,
     contextChars: ctx.contextChars,
     estimatedTokens: ctx.estimatedTokens,
+    contextGeometry: ctx.contextGeometry,
   };
 }
 
 /**
  * Storage-protected context snapshot persisted on `HighlightThread` rows in IndexedDB & Supabase:
- * retains ONLY topic/page/budget metadata and omits multi-page raw `surroundingContext` text.
+ * retains ONLY topic/page/budget metadata and omits multi-page raw `surroundingContext` text & geometry.
  */
 export function toPersistedThreadContextSnapshot(
   ctx: ResolvedStudyContext | ThreadContextSnapshot

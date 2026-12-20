@@ -196,6 +196,7 @@ const IMAGES_BUCKET = 'relay-images';
  */
 export async function uploadBoxCropToCloud(params: {
   threadId: string;
+  storageId?: string;
   blob: Blob;
   mimeType?: string;
 }): Promise<{ publicUrl: string; storagePath: string } | null> {
@@ -205,7 +206,7 @@ export async function uploadBoxCropToCloud(params: {
 
   const mime = params.mimeType || params.blob.type || 'image/webp';
   const ext = mime.includes('webp') ? 'webp' : mime.includes('png') ? 'png' : 'jpg';
-  const safeId = params.threadId.replace(/[^a-zA-Z0-9._-]/g, '_');
+  const safeId = (params.storageId || params.threadId).replace(/[^a-zA-Z0-9._-]/g, '_');
   const storagePath = `${auth.userId}/box-crops/${safeId}.${ext}`;
 
   try {
@@ -223,16 +224,23 @@ export async function uploadBoxCropToCloud(params: {
 }
 
 /**
- * Strips multi-page raw `surroundingContext` and offloaded base64 `cropDataUrl` before persisting
- * a `HighlightThread` JSON row into Supabase `highlight_threads`.
+ * Strips multi-page raw `surroundingContext` and offloaded base64 `cropDataUrl` / `extraAreas[].imageDataUrl`
+ * before persisting a `HighlightThread` JSON row into Supabase `highlight_threads`.
  */
 function sanitizeThreadForCloudPayload(thread: HighlightThread): HighlightThread {
   const cleanContext = thread.contextSnapshot
-    ? { ...thread.contextSnapshot, surroundingContext: '' }
+    ? { ...thread.contextSnapshot, surroundingContext: '', contextGeometry: undefined }
+    : undefined;
+  const cleanExtraAreas = Array.isArray(thread.extraAreas)
+    ? thread.extraAreas.map((area) => ({
+        ...area,
+        imageDataUrl: area.cropImageUrl ? null : (area.imageDataUrl ?? null),
+      }))
     : undefined;
   return {
     ...thread,
     cropDataUrl: thread.cropImageUrl ? null : thread.cropDataUrl,
+    ...(cleanExtraAreas && cleanExtraAreas.length > 0 ? { extraAreas: cleanExtraAreas } : {}),
     ...(cleanContext ? { contextSnapshot: cleanContext } : {}),
   };
 }
@@ -255,7 +263,7 @@ function toRemoteThreadRow(userId: string, thread: HighlightThread): RemoteThrea
 
 /**
  * Best-effort background upsert of a single highlight thread to Supabase.
- * Automatically offloads local Box crop binary blobs (or legacy inline data URLs) to Supabase Storage
+ * Automatically offloads local Box crop binary blobs (primary and appended extraAreas) to Supabase Storage
  * so large base64 strings are never saved inside `highlight_threads.payload`.
  */
 export async function pushThreadToCloud(thread: HighlightThread): Promise<void> {
@@ -265,6 +273,8 @@ export async function pushThreadToCloud(thread: HighlightThread): Promise<void> 
 
   try {
     let threadToPush = thread;
+    let threadMutated = false;
+
     if (thread.type === 'box' && !thread.cropImageUrl) {
       let blobToUpload: Blob | null = null;
       let mimeType = 'image/webp';
@@ -290,11 +300,12 @@ export async function pushThreadToCloud(thread: HighlightThread): Promise<void> 
         });
         if (uploaded) {
           threadToPush = {
-            ...thread,
+            ...threadToPush,
             cropImageId: thread.cropImageId || thread.id,
             cropImageUrl: uploaded.publicUrl,
             cropDataUrl: null,
           };
+          threadMutated = true;
           await saveStoredImage({
             id: threadToPush.cropImageId!,
             pdfFingerprint: thread.pdfFingerprint,
@@ -307,9 +318,69 @@ export async function pushThreadToCloud(thread: HighlightThread): Promise<void> 
             createdAt: thread.createdAt,
             updatedAt: Date.now(),
           });
-          await saveThread(threadToPush);
         }
       }
+    }
+
+    if (Array.isArray(threadToPush.extraAreas) && threadToPush.extraAreas.length > 0) {
+      let areasChanged = false;
+      const updatedAreas = await Promise.all(
+        threadToPush.extraAreas.map(async (area) => {
+          if (area.kind !== 'box' || area.cropImageUrl) return area;
+          let blobToUpload: Blob | null = null;
+          let mimeType = 'image/webp';
+          if (area.cropImageId) {
+            const localImg = await getStoredImage(area.cropImageId);
+            if (localImg?.blob) {
+              blobToUpload = localImg.blob;
+              mimeType = localImg.mimeType;
+            }
+          } else if (area.imageDataUrl && area.imageDataUrl.startsWith('data:')) {
+            const converted = dataUrlToBlob(area.imageDataUrl);
+            if (converted) {
+              blobToUpload = converted.blob;
+              mimeType = converted.mimeType;
+            }
+          }
+          if (!blobToUpload) return area;
+          const storageId = `${thread.id}_${area.id}`;
+          const uploaded = await uploadBoxCropToCloud({
+            threadId: thread.id,
+            storageId,
+            blob: blobToUpload,
+            mimeType,
+          });
+          if (!uploaded) return area;
+          areasChanged = true;
+          const imgId = area.cropImageId || `crop_${storageId}`;
+          await saveStoredImage({
+            id: imgId,
+            pdfFingerprint: thread.pdfFingerprint,
+            threadId: thread.id,
+            mimeType,
+            sizeBytes: blobToUpload.size,
+            blob: blobToUpload,
+            remoteUrl: uploaded.publicUrl,
+            storagePath: uploaded.storagePath,
+            createdAt: area.createdAt || thread.createdAt,
+            updatedAt: Date.now(),
+          });
+          return {
+            ...area,
+            cropImageId: imgId,
+            cropImageUrl: uploaded.publicUrl,
+            imageDataUrl: null,
+          };
+        })
+      );
+      if (areasChanged) {
+        threadToPush = { ...threadToPush, extraAreas: updatedAreas };
+        threadMutated = true;
+      }
+    }
+
+    if (threadMutated) {
+      await saveThread(threadToPush);
     }
 
     await supabase

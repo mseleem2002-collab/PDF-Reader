@@ -1,4 +1,4 @@
-import type { HighlightThread, StoredImageRecord } from '../types';
+import type { HighlightExtraArea, HighlightThread, StoredImageRecord } from '../types';
 import {
   getCloudStorageEstimate,
   pushThreadToCloud,
@@ -45,6 +45,7 @@ export function revokeCachedImageObjectUrls(): void {
  */
 export async function offloadBoxCropImage(params: {
   threadId: string;
+  areaId?: string;
   pdfFingerprint: string;
   cropDataUrl: string;
 }): Promise<{
@@ -62,7 +63,8 @@ export async function offloadBoxCropImage(params: {
   }
 
   const now = Date.now();
-  const imageId = `crop_${params.threadId}`;
+  const storageId = params.areaId ? `${params.threadId}_${params.areaId}` : params.threadId;
+  const imageId = `crop_${storageId}`;
   const record: StoredImageRecord = {
     id: imageId,
     pdfFingerprint: params.pdfFingerprint,
@@ -95,6 +97,7 @@ export async function offloadBoxCropImage(params: {
   try {
     const uploaded = await uploadBoxCropToCloud({
       threadId: params.threadId,
+      storageId,
       blob: converted.blob,
       mimeType: converted.mimeType,
     });
@@ -144,6 +147,37 @@ export async function resolveThreadCropDisplayUrl(
 }
 
 /**
+ * Resolves a displayable URL for an appended box area crop.
+ */
+export async function resolveExtraAreaCropDisplayUrl(
+  area: Pick<HighlightExtraArea, 'cropImageId' | 'cropImageUrl' | 'imageDataUrl'>
+): Promise<string | null> {
+  return resolveThreadCropDisplayUrl({
+    cropImageId: area.cropImageId ?? null,
+    cropImageUrl: area.cropImageUrl ?? null,
+    cropDataUrl: area.imageDataUrl ?? null,
+  });
+}
+
+export async function removeLocalStoredCropImage(cropImageId?: string | null): Promise<void> {
+  if (!cropImageId) return;
+  const cached = objectUrlCache.get(cropImageId);
+  if (cached) {
+    try {
+      URL.revokeObjectURL(cached);
+    } catch {
+      // ignore
+    }
+    objectUrlCache.delete(cropImageId);
+  }
+  try {
+    await deleteStoredImage(cropImageId);
+  } catch {
+    // ignore
+  }
+}
+
+/**
  * Resolves a transient `data:` URL ONLY at Direct API / Vision OCR inference time
  * without persisting base64 strings inside thread JSON rows.
  */
@@ -177,10 +211,48 @@ export async function resolveThreadCropDataUrlForApi(
   return null;
 }
 
+/**
+ * Resolves transient `data:` URLs for any appended `box` areas on a thread at Direct API inference time.
+ */
+export async function resolveExtraAreaCropDataUrlsForApi(
+  thread: Pick<HighlightThread, 'extraAreas'>
+): Promise<Array<{ label: string; dataUrl: string }>> {
+  const areas = Array.isArray(thread.extraAreas) ? thread.extraAreas : [];
+  const boxAreas = areas.filter(
+    (a) => a.kind === 'box' && Boolean(a.cropImageId || a.cropImageUrl || a.imageDataUrl)
+  );
+  if (boxAreas.length === 0) return [];
+  const resolved = await Promise.all(
+    boxAreas.map(async (area, idx) => {
+      const dataUrl = await resolveThreadCropDataUrlForApi({
+        cropImageId: area.cropImageId ?? null,
+        cropImageUrl: area.cropImageUrl ?? null,
+        cropDataUrl: area.imageDataUrl ?? null,
+      });
+      if (!dataUrl || !dataUrl.startsWith('data:')) return null;
+      return {
+        label: `Image — Appended boxed area ${idx + 1} (Page ${area.page}):`,
+        dataUrl,
+      };
+    })
+  );
+  return resolved.filter((item): item is { label: string; dataUrl: string } => Boolean(item));
+}
+
 export function threadHasBoxCropImage(
   thread: Pick<HighlightThread, 'cropDataUrl' | 'cropImageId' | 'cropImageUrl'>
 ): boolean {
   return Boolean(thread.cropImageId || thread.cropImageUrl || thread.cropDataUrl);
+}
+
+export function threadHasAnyBoxCropImage(
+  thread: Pick<HighlightThread, 'cropDataUrl' | 'cropImageId' | 'cropImageUrl' | 'extraAreas'>
+): boolean {
+  if (threadHasBoxCropImage(thread)) return true;
+  if (!Array.isArray(thread.extraAreas)) return false;
+  return thread.extraAreas.some(
+    (a) => a.kind === 'box' && Boolean(a.cropImageId || a.cropImageUrl || a.imageDataUrl)
+  );
 }
 
 export interface StorageBreakdown {

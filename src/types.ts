@@ -113,6 +113,11 @@ export type HighlightType = 'text' | 'box';
 
 export type TopicSource = 'pinned' | 'outline' | 'heading' | 'fallback';
 
+export interface AiContextPageGeometry {
+  page: number;
+  rects: NormalizedRect[];
+}
+
 export interface ThreadContextSnapshot {
   topic: string;
   topicSource: TopicSource;
@@ -124,6 +129,8 @@ export interface ThreadContextSnapshot {
   contextMaxChars?: number;
   contextChars?: number;
   estimatedTokens?: number;
+  /** Transient per-page normalized rects matching the exact surrounding context (never persisted to DB) */
+  contextGeometry?: AiContextPageGeometry[];
 }
 
 export interface OutlineEntry {
@@ -152,6 +159,8 @@ export interface ResolvedStudyContext {
   contextMaxChars: number;
   contextChars: number;
   estimatedTokens: number;
+  /** Exact per-page normalized rects of the surrounding context text sent to AI */
+  contextGeometry: AiContextPageGeometry[];
 }
 
 export interface StoredImageRecord {
@@ -167,6 +176,22 @@ export interface StoredImageRecord {
   updatedAt: number;
 }
 
+export interface HighlightExtraArea {
+  id: string;
+  page: number;
+  kind: 'text' | 'box';
+  rects: NormalizedRect[];
+  box?: NormalizedRect | null;
+  text?: string;
+  /** Inline data URL fallback when IndexedDB/Storage is unavailable */
+  imageDataUrl?: string | null;
+  /** Key into local IndexedDB `images` binary Blob store */
+  cropImageId?: string | null;
+  /** Offloaded Supabase Storage URL for compressed Box crop */
+  cropImageUrl?: string | null;
+  createdAt?: number;
+}
+
 export interface HighlightThread {
   id: string;
   pdfFingerprint: string;
@@ -176,6 +201,10 @@ export interface HighlightThread {
   rects: NormalizedRect[];
   box: NormalizedRect | null;
   selectedText: string;
+  /** Original base excerpt before any appended extraAreas (allows clean removal of individual extra areas) */
+  baseSelectedText?: string;
+  /** Optional appended text or box areas extending this highlight (may span multiple pages) */
+  extraAreas?: HighlightExtraArea[];
   /** Legacy inline data URL (new Box crops offload binary Blobs to IndexedDB `images` + Supabase Storage) */
   cropDataUrl: string | null;
   /** Key into local IndexedDB `images` binary Blob store */
@@ -595,6 +624,17 @@ export interface HighlightColorConfig {
   name: string;
   semanticLabel: string;
   hex: string;
+  /** Per-level fill opacity (0.10..0.75); falls back to palette.nestedOpacity for legacy configs */
+  opacity?: number;
+}
+
+export type PdfRenderSharpness = 'balanced' | 'sharp' | 'ultra';
+export type NestedAccentStyle = 'underline' | 'border' | 'ring';
+
+export interface PencilOnlyModes {
+  text: boolean;
+  swipe: boolean;
+  box: boolean;
 }
 
 export type PdfReadingFilter = 'original' | 'soft_warm' | 'dimmed' | 'smart_dark';
@@ -613,6 +653,9 @@ export interface HighlightPaletteSettings {
   defaultColorIndex: number;
   nestedOpacity: number;
   borderContrast: number;
+  /** Optional Nested Accent for L1–L3 so nested highlights stand out cleanly over L0 */
+  nestedAccentEnabled?: boolean;
+  nestedAccentStyle?: NestedAccentStyle;
 }
 
 export interface ToolbarVisibilitySettings {
@@ -664,6 +707,9 @@ export interface PreferencesConfig {
 
   /** Section 9: PDF, Reading Comfort, Highlights & Layout */
   palette: HighlightPaletteSettings;
+  pdfRenderSharpness: PdfRenderSharpness;
+  showAiContextOnPage: boolean;
+  pencilOnlyModes: PencilOnlyModes;
   pdfReadingFilter: PdfReadingFilter;
   defaultSplitWidth: number;
   sidebarPosition: 'right' | 'left';

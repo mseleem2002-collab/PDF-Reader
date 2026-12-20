@@ -156,6 +156,7 @@ import {
   subscribeRelayPresence,
 } from './lib/pcRelay';
 import {
+  buildCombinedThreadExcerpt,
   generateId,
   loadPdfDocument,
   pdfjsLib,
@@ -204,7 +205,10 @@ import {
 } from './lib/smartRouter';
 import {
   offloadBoxCropImage,
+  removeLocalStoredCropImage,
+  resolveExtraAreaCropDataUrlsForApi,
   resolveThreadCropDataUrlForApi,
+  threadHasAnyBoxCropImage,
   threadHasBoxCropImage,
 } from './lib/storageManager';
 import { getSupabaseConfigStatus } from './lib/supabase';
@@ -216,12 +220,14 @@ import type {
   ChatMessage,
   ChatMessageVersion,
   ContextRadiusOption,
+  HighlightExtraArea,
   HighlightThread,
   ImportSummary,
   NativeRelayModel,
   NativeRelayThinking,
   NormalizedRect,
   OutlineEntry,
+  PencilOnlyModes,
   PreferencesConfig,
   RelayPresenceStatus,
   SavedPdfSummary,
@@ -233,7 +239,6 @@ import type {
   StoredOcrPage,
   StoredPresetConfig,
   StudyMode,
-  SwipeInputMode,
   ThinkingLevel,
   ThinkingSelection,
   ThreadContextSnapshot,
@@ -330,6 +335,7 @@ export function App() {
 
   const [threads, setThreads] = useState<HighlightThread[]>([]);
   const [activeThreadId, setActiveThreadId] = useState<string | null>(null);
+  const [appendTargetThreadId, setAppendTargetThreadId] = useState<string | null>(null);
   const [overlappingThreadIds, setOverlappingThreadIds] = useState<string[]>([]);
   const [popupAnchor, setPopupAnchor] = useState<AnchorBox | null>(null);
   const [isPopupDocked, setIsPopupDocked] = useState<boolean>(() => loadChatLayoutPref().isDocked);
@@ -469,6 +475,7 @@ export function App() {
   const deletedThreadIdsRef = useRef<Set<string>>(new Set());
   const threadsRef = useRef<HighlightThread[]>(threads);
   const activeThreadIdRef = useRef<string | null>(activeThreadId);
+  const appendTargetThreadIdRef = useRef<string | null>(appendTargetThreadId);
   const pdfStateRef = useRef<LoadedPdfState | null>(pdfState);
   const settingsRef = useRef<AppSettings>(settings);
   const ocrPagesMapRef = useRef<Map<number, StoredOcrPage>>(ocrPagesMap);
@@ -481,6 +488,22 @@ export function App() {
   useEffect(() => {
     activeThreadIdRef.current = activeThreadId;
   }, [activeThreadId]);
+
+  useEffect(() => {
+    appendTargetThreadIdRef.current = appendTargetThreadId;
+  }, [appendTargetThreadId]);
+
+  useEffect(() => {
+    if (!appendTargetThreadId) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setAppendTargetThreadId(null);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [appendTargetThreadId]);
 
   useEffect(() => {
     pdfStateRef.current = pdfState;
@@ -1038,6 +1061,7 @@ export function App() {
             });
             return {
               ...prev,
+              swipeInputMode: mergedPrefs.pencilOnlyModes.swipe ? 'pen-only' : 'touch-and-pen',
               preferences: { ...mergedPrefs, providers: restoredProviders },
             };
           });
@@ -1272,6 +1296,7 @@ export function App() {
       pdfSearchCacheRef.current = createPdfTextSearchCache(fingerprint);
       setActiveSearchResultId(null);
       setFocusMessageRequest(null);
+      setAppendTargetThreadId(null);
 
       setPdfState({
         doc,
@@ -1784,6 +1809,128 @@ export function App() {
     (threadId: string, userText: string, useWebSearch: boolean, options?: SendMessageOptions) => void
   >(() => {});
 
+  const handleAppendAreaToThread = useCallback(
+    async (
+      targetId: string,
+      areaInput:
+        | {
+            kind: 'text';
+            pageNumber: number;
+            selectedText: string;
+            rects: NormalizedRect[];
+          }
+        | {
+            kind: 'box';
+            pageNumber: number;
+            box: NormalizedRect;
+            cropDataUrl: string;
+            nativeBoxText?: string;
+          }
+    ): Promise<boolean> => {
+      const target = threadsRef.current.find((t) => t.id === targetId);
+      if (!target) {
+        setAppendTargetThreadId(null);
+        return false;
+      }
+      const now = Date.now();
+      const areaId = generateId();
+      const baseSelectedText = target.baseSelectedText ?? target.selectedText;
+
+      let newArea: HighlightExtraArea;
+      if (areaInput.kind === 'box') {
+        const cleanNative = areaInput.nativeBoxText?.trim() || '';
+        const offloaded = await offloadBoxCropImage({
+          threadId: target.id,
+          areaId,
+          pdfFingerprint: target.pdfFingerprint,
+          cropDataUrl: areaInput.cropDataUrl,
+        });
+        newArea = {
+          id: areaId,
+          page: areaInput.pageNumber,
+          kind: 'box',
+          rects: [areaInput.box],
+          ...(cleanNative ? { text: cleanNative } : {}),
+          imageDataUrl: offloaded.fallbackInlineDataUrl,
+          cropImageId: offloaded.cropImageId,
+          cropImageUrl: offloaded.cropImageUrl,
+        };
+      } else {
+        newArea = {
+          id: areaId,
+          page: areaInput.pageNumber,
+          kind: 'text',
+          rects: areaInput.rects,
+          text: areaInput.selectedText,
+        };
+      }
+
+      const nextExtraAreas = [...(target.extraAreas ?? []), newArea];
+      const draft: HighlightThread = {
+        ...target,
+        baseSelectedText,
+        extraAreas: nextExtraAreas,
+        updatedAt: now,
+      };
+      const updated: HighlightThread = {
+        ...draft,
+        selectedText: buildCombinedThreadExcerpt(draft),
+      };
+
+      threadsRef.current = threadsRef.current.map((t) => (t.id === target.id ? updated : t));
+      setThreads((prev) => prev.map((t) => (t.id === target.id ? updated : t)));
+      setActiveThreadId(target.id);
+      setAppendTargetThreadId(null);
+
+      await dbSaveThread(updated);
+      void pushThreadToCloud(updated);
+      void refreshSavedPdfs();
+
+      showToast('Area added', {
+        actionLabel: '+ Add another',
+        onAction: () => setAppendTargetThreadId(target.id),
+        durationMs: 5500,
+      });
+      return true;
+    },
+    [refreshSavedPdfs, showToast]
+  );
+
+  const handleRemoveExtraArea = useCallback(
+    async (threadId: string, areaId: string) => {
+      const target = threadsRef.current.find((t) => t.id === threadId);
+      if (!target || !target.extraAreas || target.extraAreas.length === 0) return;
+
+      const removed = target.extraAreas.find((a) => a.id === areaId);
+      if (!removed) return;
+
+      const remaining = target.extraAreas.filter((a) => a.id !== areaId);
+      const baseSelectedText = target.baseSelectedText ?? target.selectedText;
+      const draft: HighlightThread = {
+        ...target,
+        baseSelectedText: remaining.length > 0 ? baseSelectedText : undefined,
+        extraAreas: remaining.length > 0 ? remaining : undefined,
+        selectedText: remaining.length === 0 ? baseSelectedText : target.selectedText,
+        updatedAt: Date.now(),
+      };
+      const updated: HighlightThread = {
+        ...draft,
+        selectedText:
+          remaining.length > 0 ? buildCombinedThreadExcerpt(draft) : baseSelectedText,
+      };
+
+      threadsRef.current = threadsRef.current.map((t) => (t.id === threadId ? updated : t));
+      setThreads((prev) => prev.map((t) => (t.id === threadId ? updated : t)));
+      if (removed.cropImageId) {
+        void removeLocalStoredCropImage(removed.cropImageId);
+      }
+      await dbSaveThread(updated);
+      void pushThreadToCloud(updated);
+      showToast('Removed appended area.');
+    },
+    [showToast]
+  );
+
   const handleCreateTextThread = useCallback(
     async (
       pageNumber: number,
@@ -1792,6 +1939,16 @@ export function App() {
       anchor: AnchorBox
     ) => {
       if (!pdfState) return;
+      const appendId = appendTargetThreadIdRef.current;
+      if (appendId) {
+        const handled = await handleAppendAreaToThread(appendId, {
+          kind: 'text',
+          pageNumber,
+          selectedText,
+          rects,
+        });
+        if (handled) return;
+      }
       const now = Date.now();
       const newThread: HighlightThread = {
         id: generateId(),
@@ -1824,7 +1981,13 @@ export function App() {
         });
       }
     },
-    [pdfState, refreshSavedPdfs, settings.autoSendOnNewHighlight, settings.preferences.defaultWebSearch]
+    [
+      pdfState,
+      handleAppendAreaToThread,
+      refreshSavedPdfs,
+      settings.autoSendOnNewHighlight,
+      settings.preferences.defaultWebSearch,
+    ]
   );
 
   const handleCreateBoxThread = useCallback(
@@ -1836,6 +1999,17 @@ export function App() {
       nativeBoxText?: string
     ) => {
       if (!pdfState) return;
+      const appendId = appendTargetThreadIdRef.current;
+      if (appendId) {
+        const handled = await handleAppendAreaToThread(appendId, {
+          kind: 'box',
+          pageNumber,
+          box,
+          cropDataUrl,
+          nativeBoxText,
+        });
+        if (handled) return;
+      }
       const now = Date.now();
       const threadId = generateId();
       const cleanNative = nativeBoxText?.trim() || '';
@@ -1891,6 +2065,7 @@ export function App() {
     },
     [
       pdfState,
+      handleAppendAreaToThread,
       refreshSavedPdfs,
       settings.autoSendOnNewHighlight,
       settings.preferences.defaultWebSearch,
@@ -2224,6 +2399,9 @@ export function App() {
         setOverlappingThreadIds([]);
         setPopupAnchor(null);
       }
+      if (appendTargetThreadIdRef.current === threadId) {
+        setAppendTargetThreadId(null);
+      }
       await dbDeleteThread(threadId);
       void softDeleteThreadInCloud(threadId);
       void refreshSavedPdfs();
@@ -2396,7 +2574,10 @@ export function App() {
     : null;
 
   useEffect(() => {
-    if (!pdfState || !activeThread) return;
+    if (!pdfState || !activeThread) {
+      setActiveContextPreview(null);
+      return;
+    }
     let cancelled = false;
     const { contextRadius, contextMaxChars } = resolveThreadContextBudget(
       activeThread.id,
@@ -2713,7 +2894,7 @@ export function App() {
             void pushThreadToCloud(threadWithUserMsg);
           }
 
-          const [studyContext, resolvedCropDataUrl] = await Promise.all([
+          const [studyContext, resolvedCropDataUrl, extraCropImages] = await Promise.all([
             buildStudyContext({
               pdfDoc: currentPdf.doc,
               pdfName: currentPdf.name,
@@ -2729,6 +2910,9 @@ export function App() {
             threadHasBoxCropImage(threadWithUserMsg)
               ? resolveThreadCropDataUrlForApi(threadWithUserMsg)
               : Promise.resolve(null),
+            threadHasAnyBoxCropImage(threadWithUserMsg)
+              ? resolveExtraAreaCropDataUrlsForApi(threadWithUserMsg)
+              : Promise.resolve([]),
           ]);
 
           const liveSnapshot = toThreadContextSnapshot(studyContext);
@@ -2792,7 +2976,9 @@ export function App() {
             selectedText: threadWithUserMsg.selectedText,
             userText: effectivePromptText,
             presets: effectivePresets,
-            hasImage: Boolean(resolvedCropDataUrl || studyContext.usedFullPageFallback),
+            hasImage: Boolean(
+              resolvedCropDataUrl || extraCropImages.length > 0 || studyContext.usedFullPageFallback
+            ),
             threadDepth: historyForAi.length,
           });
 
@@ -2849,8 +3035,11 @@ export function App() {
             relayRequestedThinking: routePlan.requestedRelayThinking,
             routingMode: routePlan.routingMode,
             useWebSearch,
-            requiresVision: Boolean(resolvedCropDataUrl || studyContext.usedFullPageFallback),
+            requiresVision: Boolean(
+              resolvedCropDataUrl || extraCropImages.length > 0 || studyContext.usedFullPageFallback
+            ),
             resolvedCropDataUrl,
+            extraCropImages,
             disableFallback: options?.disableFallback,
             relayPresence: relayPresenceRef.current,
             skipAgentIds: options?.skipAgentIds,
@@ -3824,17 +4013,45 @@ export function App() {
     [presets, showToast]
   );
 
-  const handleChangeSwipeInputMode = useCallback(
-    (mode: SwipeInputMode) => {
-      setSettings((prev) => ({ ...prev, swipeInputMode: mode }));
+  const handleTogglePencilLock = useCallback(
+    (mode: keyof PencilOnlyModes, forceValue?: boolean) => {
+      const label = mode === 'text' ? 'Text' : mode === 'swipe' ? 'Swipe' : 'Box';
+      const currentLocked = settingsRef.current.preferences.pencilOnlyModes[mode];
+      const nextLocked = typeof forceValue === 'boolean' ? forceValue : !currentLocked;
+      setSettings((prev) => {
+        const nextModes: PencilOnlyModes = {
+          ...prev.preferences.pencilOnlyModes,
+          [mode]: nextLocked,
+        };
+        return {
+          ...prev,
+          swipeInputMode: nextModes.swipe ? 'pen-only' : 'touch-and-pen',
+          preferences: {
+            ...prev.preferences,
+            pencilOnlyModes: nextModes,
+            updatedAt: Date.now(),
+          },
+        };
+      });
       showToast(
-        mode === 'pen-only'
-          ? 'Swipe mode: Apple Pencil only (finger scrolls natively)'
-          : 'Swipe mode: Finger + Apple Pencil'
+        nextLocked
+          ? `${label} mode: Apple Pencil locked (finger scrolls & taps links)`
+          : `${label} mode: Finger + Apple Pencil`
       );
     },
     [showToast]
   );
+
+  const handleToggleAiContextOnPage = useCallback(() => {
+    setSettings((prev) => ({
+      ...prev,
+      preferences: {
+        ...prev.preferences,
+        showAiContextOnPage: !prev.preferences.showAiContextOnPage,
+        updatedAt: Date.now(),
+      },
+    }));
+  }, []);
 
   const handleExportBackup = useCallback(async () => {
     const json = await exportAllThreadsJson();
@@ -4177,19 +4394,24 @@ export function App() {
   };
 
   const renderSwipeInputToggle = (variant: 'inline' | 'subbar') => {
-    if (!pdfState || selectionMode !== 'swipe') return null;
-    const isPenOnly = settings.swipeInputMode === 'pen-only';
+    if (!pdfState) return null;
+    if (selectionMode !== 'text' && selectionMode !== 'swipe' && selectionMode !== 'box') {
+      return null;
+    }
+    const modeKey: keyof PencilOnlyModes = selectionMode;
+    const isPenOnly = settings.preferences.pencilOnlyModes[modeKey];
+    const modeLabel = modeKey === 'text' ? 'Text' : modeKey === 'swipe' ? 'Swipe' : 'Box';
     return (
       <div
         id={variant === 'inline' ? 'swipe-input-mode-toggle' : 'swipe-input-mode-subbar-toggle'}
         role="group"
-        aria-label="Swipe input source"
+        aria-label={`${modeLabel} input source`}
         className="flex shrink-0 items-center rounded-lg border border-amber-500/35 bg-[var(--bg-subtle)] p-0.5"
       >
         <button
           type="button"
           aria-pressed={!isPenOnly}
-          onClick={() => handleChangeSwipeInputMode('touch-and-pen')}
+          onClick={() => handleTogglePencilLock(modeKey, false)}
           className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md px-1.5 py-0.5 text-[11px] font-medium ${
             !isPenOnly
               ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-xs'
@@ -4201,7 +4423,7 @@ export function App() {
         <button
           type="button"
           aria-pressed={isPenOnly}
-          onClick={() => handleChangeSwipeInputMode('pen-only')}
+          onClick={() => handleTogglePencilLock(modeKey, true)}
           className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md px-1.5 py-0.5 text-[11px] font-medium ${
             isPenOnly
               ? 'bg-[#0f766e] text-white shadow-xs'
@@ -4209,7 +4431,7 @@ export function App() {
           }`}
         >
           <PenTool className="h-3 w-3 shrink-0" />
-          <span>Pencil only</span>
+          <span>{modeLabel}: Pencil only</span>
         </button>
       </div>
     );
@@ -4412,8 +4634,16 @@ export function App() {
         setActiveThreadId(threadId);
       }}
       onJumpToPdfHighlight={handleJumpToPdfHighlight}
+      onJumpToPage={(pageNumber) => viewerRef.current?.scrollToPage(pageNumber)}
+      showAiContextOnPage={settings.preferences.showAiContextOnPage}
+      onToggleAiContextOnPage={handleToggleAiContextOnPage}
+      isAppendTarget={appendTargetThreadId === activeThread.id}
+      onStartAppendArea={(threadId) => setAppendTargetThreadId(threadId)}
+      onCancelAppendArea={() => setAppendTargetThreadId(null)}
+      onRemoveExtraArea={(threadId, areaId) => void handleRemoveExtraArea(threadId, areaId)}
       onClose={() => {
         setActiveThreadId(null);
+        setAppendTargetThreadId(null);
         setOverlappingThreadIds([]);
         setPopupAnchor(null);
       }}
@@ -4637,40 +4867,109 @@ export function App() {
                 </div>
               )}
 
-              {/* Selection Mode Toggle: Text vs Swipe vs Text Box vs Box */}
+              {/* Selection Mode Toggle: Text vs Swipe vs Text Box vs Box (with 1-tap Per-Mode Apple Pencil Locks) */}
               <div
                 role="group"
                 aria-label="Selection Mode"
-                className="flex shrink-0 items-center rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)] p-0.5"
+                className="flex shrink-0 items-center gap-0.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)] p-0.5"
               >
-                <button
-                  type="button"
-                  id="mode-text-btn"
-                  aria-pressed={selectionMode === 'text'}
-                  onClick={() => setSelectionMode('text')}
-                  className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md px-2 py-1 text-xs font-medium ${
+                {/* Text mode + 1-tap Pencil lock */}
+                <div
+                  className={`inline-flex shrink-0 items-center rounded-md ${
                     selectionMode === 'text'
                       ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-xs'
                       : 'text-[var(--text-secondary)]'
                   }`}
                 >
-                  <Type className="h-3.5 w-3.5 shrink-0" />
-                  <span className="hidden lg:inline">Text</span>
-                </button>
-                <button
-                  type="button"
-                  id="mode-swipe-btn"
-                  aria-pressed={selectionMode === 'swipe'}
-                  onClick={() => setSelectionMode('swipe')}
-                  className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md px-2 py-1 text-xs font-medium ${
+                  <button
+                    type="button"
+                    id="mode-text-btn"
+                    aria-pressed={selectionMode === 'text'}
+                    onClick={() => setSelectionMode('text')}
+                    title={
+                      settings.preferences.pencilOnlyModes.text
+                        ? 'Text mode (Apple Pencil locked: finger scrolls & taps links)'
+                        : 'Text selection mode'
+                    }
+                    className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-l-md py-1 pl-2 pr-1 text-xs font-medium"
+                  >
+                    <Type className="h-3.5 w-3.5 shrink-0" />
+                    <span className="hidden lg:inline">Text</span>
+                  </button>
+                  <button
+                    type="button"
+                    id="mode-pencil-lock-text"
+                    aria-pressed={settings.preferences.pencilOnlyModes.text}
+                    aria-label={
+                      settings.preferences.pencilOnlyModes.text
+                        ? 'Unlock Text mode from Apple Pencil only'
+                        : 'Lock Text mode to Apple Pencil only'
+                    }
+                    title={
+                      settings.preferences.pencilOnlyModes.text
+                        ? 'Text locked to Apple Pencil (finger scrolls & taps links) · Click to unlock'
+                        : 'Lock Text mode to Apple Pencil (finger scrolls natively)'
+                    }
+                    onClick={() => handleTogglePencilLock('text')}
+                    className={`mr-0.5 inline-flex shrink-0 items-center justify-center rounded px-1 py-0.5 transition-colors ${
+                      settings.preferences.pencilOnlyModes.text
+                        ? 'bg-[#0f766e] text-white'
+                        : 'text-[var(--text-muted)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]'
+                    }`}
+                  >
+                    <PenTool className="h-2.5 w-2.5 shrink-0" />
+                  </button>
+                </div>
+
+                {/* Swipe mode + 1-tap Pencil lock */}
+                <div
+                  className={`inline-flex shrink-0 items-center rounded-md ${
                     selectionMode === 'swipe'
                       ? 'bg-amber-500/20 text-amber-800 shadow-xs ring-1 ring-amber-500/40 dark:bg-amber-400/20 dark:text-amber-200'
                       : 'text-[var(--text-secondary)]'
                   }`}
                 >
-                  <Highlighter className="h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
-                  <span className="hidden lg:inline">Swipe</span>
-                </button>
+                  <button
+                    type="button"
+                    id="mode-swipe-btn"
+                    aria-pressed={selectionMode === 'swipe'}
+                    onClick={() => setSelectionMode('swipe')}
+                    title={
+                      settings.preferences.pencilOnlyModes.swipe
+                        ? 'Swipe mode (Apple Pencil locked: finger scrolls & taps links)'
+                        : 'Swipe highlight mode'
+                    }
+                    className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-l-md py-1 pl-2 pr-1 text-xs font-medium"
+                  >
+                    <Highlighter className="h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
+                    <span className="hidden lg:inline">Swipe</span>
+                  </button>
+                  <button
+                    type="button"
+                    id="mode-pencil-lock-swipe"
+                    aria-pressed={settings.preferences.pencilOnlyModes.swipe}
+                    aria-label={
+                      settings.preferences.pencilOnlyModes.swipe
+                        ? 'Unlock Swipe mode from Apple Pencil only'
+                        : 'Lock Swipe mode to Apple Pencil only'
+                    }
+                    title={
+                      settings.preferences.pencilOnlyModes.swipe
+                        ? 'Swipe locked to Apple Pencil (finger scrolls & taps links) · Click to unlock'
+                        : 'Lock Swipe mode to Apple Pencil (finger scrolls natively)'
+                    }
+                    onClick={() => handleTogglePencilLock('swipe')}
+                    className={`mr-0.5 inline-flex shrink-0 items-center justify-center rounded px-1 py-0.5 transition-colors ${
+                      settings.preferences.pencilOnlyModes.swipe
+                        ? 'bg-[#0f766e] text-white'
+                        : 'text-[var(--text-muted)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]'
+                    }`}
+                  >
+                    <PenTool className="h-2.5 w-2.5 shrink-0" />
+                  </button>
+                </div>
+
+                {/* Text Box mode */}
                 <button
                   type="button"
                   id="mode-textbox-btn"
@@ -4686,20 +4985,58 @@ export function App() {
                   <ScanText className="h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
                   <span className="hidden lg:inline">Text Box</span>
                 </button>
-                <button
-                  type="button"
-                  id="mode-box-btn"
-                  aria-pressed={selectionMode === 'box'}
-                  onClick={() => setSelectionMode('box')}
-                  className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md px-2 py-1 text-xs font-medium ${
+
+                {/* Box mode + 1-tap Pencil lock */}
+                <div
+                  className={`inline-flex shrink-0 items-center rounded-md ${
                     selectionMode === 'box'
                       ? 'bg-[#0f766e] text-white shadow-xs'
                       : 'text-[var(--text-secondary)]'
                   }`}
                 >
-                  <SquareDashedMousePointer className="h-3.5 w-3.5 shrink-0" />
-                  <span className="hidden lg:inline">Box</span>
-                </button>
+                  <button
+                    type="button"
+                    id="mode-box-btn"
+                    aria-pressed={selectionMode === 'box'}
+                    onClick={() => setSelectionMode('box')}
+                    title={
+                      settings.preferences.pencilOnlyModes.box
+                        ? 'Box mode (Apple Pencil locked: finger scrolls & taps links)'
+                        : 'Box region capture mode'
+                    }
+                    className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-l-md py-1 pl-2 pr-1 text-xs font-medium"
+                  >
+                    <SquareDashedMousePointer className="h-3.5 w-3.5 shrink-0" />
+                    <span className="hidden lg:inline">Box</span>
+                  </button>
+                  <button
+                    type="button"
+                    id="mode-pencil-lock-box"
+                    aria-pressed={settings.preferences.pencilOnlyModes.box}
+                    aria-label={
+                      settings.preferences.pencilOnlyModes.box
+                        ? 'Unlock Box mode from Apple Pencil only'
+                        : 'Lock Box mode to Apple Pencil only'
+                    }
+                    title={
+                      settings.preferences.pencilOnlyModes.box
+                        ? 'Box locked to Apple Pencil (finger scrolls & taps links) · Click to unlock'
+                        : 'Lock Box mode to Apple Pencil (finger scrolls natively)'
+                    }
+                    onClick={() => handleTogglePencilLock('box')}
+                    className={`mr-0.5 inline-flex shrink-0 items-center justify-center rounded px-1 py-0.5 transition-colors ${
+                      settings.preferences.pencilOnlyModes.box
+                        ? selectionMode === 'box'
+                          ? 'bg-white/25 text-white ring-1 ring-white/50'
+                          : 'bg-[#0f766e] text-white'
+                        : selectionMode === 'box'
+                          ? 'text-white/70 hover:bg-white/15 hover:text-white'
+                          : 'text-[var(--text-muted)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]'
+                    }`}
+                  >
+                    <PenTool className="h-2.5 w-2.5 shrink-0" />
+                  </button>
+                </div>
               </div>
 
               {/* Unified Search Toggle Button (PDF / Annotations / Both · Cmd/Ctrl+F) */}
@@ -4730,7 +5067,7 @@ export function App() {
                 <Search className="h-3.5 w-3.5 shrink-0" />
               </button>
 
-              {/* Eye Visibility Menu (Highlights + Margin Badges + Connector Lines) */}
+              {/* Eye Visibility Menu (Highlights + Margin Badges + AI Context Shading + Connector Lines) */}
               {tbVis.showHighlightsToggle && (
                 <div className="relative shrink-0">
                   <button
@@ -4738,11 +5075,13 @@ export function App() {
                     id="toolbar-toggle-highlights-btn"
                     aria-expanded={isEyeMenuOpen}
                     onClick={() => setIsEyeMenuOpen((v) => !v)}
-                    title="Visibility: Highlights, Margin Badges & Connector Lines"
+                    title="Visibility: Highlights, Margin Badges, AI Context Shading & Connector Lines"
                     className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border px-2 py-1 text-xs font-medium ${
                       hideAllHighlights || !settings.preferences.showThreadBadges
                         ? 'border-amber-500/50 bg-amber-500/15 text-amber-800 dark:text-amber-200'
-                        : 'border-[var(--border-subtle)] bg-[var(--bg-subtle)] text-[var(--text-secondary)]'
+                        : settings.preferences.showAiContextOnPage
+                          ? 'border-sky-500/50 bg-sky-500/12 text-sky-700 dark:text-sky-300'
+                          : 'border-[var(--border-subtle)] bg-[var(--bg-subtle)] text-[var(--text-secondary)]'
                     }`}
                   >
                     {hideAllHighlights ? (
@@ -4780,6 +5119,22 @@ export function App() {
                                 },
                               }))
                             }
+                            className="accent-[#0f766e]"
+                          />
+                        </label>
+                        <label
+                          htmlFor="eye-ai-context-shading-toggle"
+                          className="flex cursor-pointer items-center justify-between rounded-lg px-2.5 py-1.5 hover:bg-[var(--bg-subtle)]"
+                        >
+                          <span className="inline-flex items-center gap-1.5">
+                            <span className="inline-block h-2 w-2 rounded-full bg-sky-500/80" />
+                            <span>AI context shading</span>
+                          </span>
+                          <input
+                            id="eye-ai-context-shading-toggle"
+                            type="checkbox"
+                            checked={settings.preferences.showAiContextOnPage}
+                            onChange={handleToggleAiContextOnPage}
                             className="accent-[#0f766e]"
                           />
                         </label>
@@ -5059,6 +5414,76 @@ export function App() {
 
         {pdfState ? (
           <div className="relative flex min-w-0 flex-1 flex-col overflow-hidden">
+            {/* Slim Floating Append Mode Banner (+ Add area) */}
+            {appendTargetThreadId && (
+              <div className="pointer-events-none absolute top-3 right-3 left-3 z-40 flex justify-center">
+                <div
+                  id="append-area-banner"
+                  role="status"
+                  aria-live="polite"
+                  className="pointer-events-auto animate-popup-in flex flex-wrap items-center justify-center gap-2 rounded-full border border-[#0f766e]/40 bg-[var(--bg-surface)]/95 px-3 py-1.5 text-xs shadow-lg backdrop-blur-md"
+                >
+                  <span className="inline-flex items-center gap-1.5 font-semibold text-[#0f766e] dark:text-teal-300">
+                    <span className="h-2 w-2 animate-pulse rounded-full bg-[#0f766e]" />
+                    <span>Adding area to highlight</span>
+                  </span>
+                  <span className="hidden text-[var(--text-muted)] sm:inline">
+                    · Select text or draw a box
+                  </span>
+                  <div
+                    role="group"
+                    aria-label="Append capture mode"
+                    className="inline-flex items-center rounded-full border border-[var(--border-subtle)] bg-[var(--bg-subtle)] p-0.5"
+                  >
+                    {(
+                      [
+                        { id: 'text', label: 'Text' },
+                        { id: 'swipe', label: 'Swipe' },
+                        { id: 'box', label: 'Box' },
+                      ] as const
+                    ).map((opt) => {
+                      const active = selectionMode === opt.id;
+                      const locked = settings.preferences.pencilOnlyModes[opt.id];
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          id={`append-mode-${opt.id}`}
+                          aria-pressed={active}
+                          onClick={() => setSelectionMode(opt.id)}
+                          className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium transition-colors ${
+                            active
+                              ? 'bg-[#0f766e] text-white shadow-xs'
+                              : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                          }`}
+                        >
+                          <span>{opt.label}</span>
+                          {locked && (
+                            <PenTool
+                              className="h-2.5 w-2.5 shrink-0 opacity-90"
+                              aria-label="Apple Pencil locked"
+                            />
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <button
+                    type="button"
+                    id="append-area-cancel-btn"
+                    onClick={() => setAppendTargetThreadId(null)}
+                    className="inline-flex items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-2 py-0.5 text-[11px] font-medium text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+                  >
+                    <X className="h-3 w-3" />
+                    <span>Cancel</span>
+                    <kbd className="hidden rounded bg-[var(--bg-surface)] px-1 text-[9.5px] text-[var(--text-muted)] sm:inline">
+                      Esc
+                    </kbd>
+                  </button>
+                </div>
+              </div>
+            )}
+
             <PdfViewer
               key={pdfState.fingerprint}
               ref={viewerRef}
@@ -5067,6 +5492,13 @@ export function App() {
               initialPage={pdfState.initialPage}
               selectionMode={selectionMode}
               swipeInputMode={settings.swipeInputMode}
+              pdfRenderSharpness={settings.preferences.pdfRenderSharpness}
+              pencilOnlyModes={settings.preferences.pencilOnlyModes}
+              highlightPalette={settings.preferences.palette}
+              hierarchyMap={hierarchyMap}
+              aiContextGeometry={activeContextPreview?.contextGeometry}
+              showAiContextOnPage={settings.preferences.showAiContextOnPage}
+              isAppendMode={Boolean(appendTargetThreadId)}
               threads={threads}
               hideAllHighlights={hideAllHighlights}
               activeThreadId={activeThreadId}
