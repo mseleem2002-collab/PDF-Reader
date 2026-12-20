@@ -315,6 +315,9 @@ export type FailoverSlotKind =
   | 'paid_api'
   | 'custom';
 
+export type FailoverRelayModelChoice = NativeRelayModel | 'pc_default';
+export type FailoverThinkingChoice = 'auto' | ThinkingLevel;
+
 export interface FailoverChainEntry {
   id: string;
   label: string;
@@ -323,13 +326,18 @@ export interface FailoverChainEntry {
   /** Canonical agentId (e.g. `api:gemini-default:gemini-4-hydrogen`, `relay:gemini_web`), or empty for auto-resolved slots */
   agentId: string;
   modelId?: string;
-  relayModel?: NativeRelayModel;
-  thinking?: ThinkingLevel;
+  relayModel?: FailoverRelayModelChoice;
+  /** Per-slot thinking level (`'auto'` = Auto (Smart) via local Quick/Standard/Deep triage) */
+  thinkingLevel?: FailoverThinkingChoice;
+  /** Legacy alias kept synced for backward compatibility */
+  thinking?: FailoverThinkingChoice;
   isFreeTier?: boolean;
 }
 
 export interface FallbackSettings {
   enabled: boolean;
+  /** Schema version for one-time default chain migrations without clobbering manual edits */
+  chainVersion?: number;
   /** Legacy flat agentId list (kept synced for backward compatibility) */
   chain: string[];
   /** Independently editable capability-aware free-first Auto-Failover chain */
@@ -434,7 +442,7 @@ export type SmartRouterTier = 'quick' | 'standard' | 'deep';
 export type NativeRelayModel = 'gemini_auto' | 'hydrogen' | 'neon' | 'carbon';
 export type RelayOverrideMode = 'chat_bar' | 'extension_default' | 'tab_default';
 
-export type RelayModelChoice = NativeRelayModel | 'extension_default' | 'tab_default';
+export type RelayModelChoice = NativeRelayModel | 'pc_default' | 'extension_default' | 'tab_default';
 
 export type RelayDiagnosticErrorCode =
   | 'MODEL_UNAVAILABLE'
@@ -476,8 +484,8 @@ export interface SmartRouterSettings {
   aiQuestionTriageEnabled: boolean;
   /** Default Value-First baseline agent when MarginMD Router is ON */
   baselineAgentId: string;
-  /** Default Value-First baseline thinking level (default 'low') */
-  baselineThinking: ThinkingLevel;
+  /** Default Value-First baseline thinking level ('auto' uses local Quick/Standard/Deep triage) */
+  baselineThinking: 'auto' | ThinkingLevel;
   /** Optional model used for tiny AI Question Triage classifier call */
   triageAgentId?: string;
   /** Pre-populated, independently editable Quality-First Upgrade Ladder */

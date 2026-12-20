@@ -48,6 +48,7 @@ import {
   recordApiCallOutcome,
   recordSessionCall,
 } from './usageLimits';
+import { classifyQuestionTier, resolveAutoSmartThinking } from './smartRouter';
 
 export const CORE_FORMATTING_RULES =
   'Formatting rules: Never wrap gene names, proteins, Greek letters, ions, or clinical arrows in $ LaTeX syntax (no $APC$, no $\\beta$, no $\\rightarrow$). Use plain Unicode symbols (α, β, γ, δ, ε, κ, λ, μ, Δ, →, ←, ↔, ↑, ↓, ≥, ≤, ±, ×, ≈, Na⁺, K⁺, Ca²⁺, H⁺, HCO₃⁻) and standard Markdown italics (*APC*, *KRAS*, *TP53*). Reserve $$...$$ strictly for genuine multi-term mathematical equations. When using Markdown tables, keep every cell concise and scannable with short column headers and avoid raw HTML tags such as <br> where clean Markdown punctuation or bulleted sections work.';
@@ -1497,36 +1498,68 @@ export interface ResolvedFailoverTarget {
 function resolveFailoverEntryToTarget(
   entry: FailoverChainEntry,
   settings: AppSettings,
-  requiresVision: boolean
+  requiresVision: boolean,
+  localTier: SmartRouterTier = 'quick'
 ): ResolvedFailoverTarget | null {
   const prefs = settings.preferences;
   if (!entry.enabled) return null;
 
+  const slotThinking = entry.thinkingLevel ?? entry.thinking;
+
   if (entry.slotKind === 'pc_relay' || entry.agentId === PC_RELAY_AGENT_ID) {
     if (!prefs.pcRelay.enabled || !prefs.pcRelay.pairingToken.trim()) return null;
-    const explicitEntryModel =
-      entry.relayModel && entry.relayModel !== 'gemini_auto' ? entry.relayModel : undefined;
-    const effectiveRelayChoice: RelayModelChoice = explicitEntryModel
-      ? explicitEntryModel
-      : prefs.pcRelay.overrideMode === 'extension_default' ||
-          prefs.pcRelay.overrideMode === 'tab_default'
-        ? prefs.pcRelay.overrideMode
-        : (prefs.activeRelayModel || prefs.pcRelay.defaultModelChoice);
+
+    let effectiveRelayChoice: RelayModelChoice;
+    if (entry.relayModel === 'pc_default') {
+      effectiveRelayChoice = 'pc_default';
+    } else if (
+      entry.relayModel === 'gemini_auto' ||
+      entry.relayModel === 'hydrogen' ||
+      entry.relayModel === 'neon' ||
+      entry.relayModel === 'carbon'
+    ) {
+      effectiveRelayChoice = entry.relayModel;
+    } else {
+      effectiveRelayChoice =
+        prefs.pcRelay.overrideMode === 'extension_default' ||
+        prefs.pcRelay.overrideMode === 'tab_default'
+          ? prefs.pcRelay.overrideMode
+          : prefs.activeRelayModel || prefs.pcRelay.defaultModelChoice;
+    }
+
     const nativeModel: NativeRelayModel =
-      effectiveRelayChoice === 'extension_default' || effectiveRelayChoice === 'tab_default'
-        ? 'gemini_auto'
-        : effectiveRelayChoice;
-    const effectiveRelayThinking: ThinkingSelection | null =
-      effectiveRelayChoice === 'gemini_auto' ||
+      effectiveRelayChoice === 'pc_default' ||
       effectiveRelayChoice === 'extension_default' ||
       effectiveRelayChoice === 'tab_default'
-        ? null
-        : (entry.thinking ?? prefs.pcRelay.defaultThinkingChoice ?? 'low');
+        ? 'gemini_auto'
+        : effectiveRelayChoice;
+
+    let effectiveRelayThinking: ThinkingSelection | null = null;
+    if (
+      effectiveRelayChoice !== 'gemini_auto' &&
+      effectiveRelayChoice !== 'pc_default' &&
+      effectiveRelayChoice !== 'extension_default' &&
+      effectiveRelayChoice !== 'tab_default'
+    ) {
+      if (slotThinking === 'auto') {
+        effectiveRelayThinking = resolveAutoSmartThinking(localTier, prefs.smartRouter, 'relay');
+      } else if (
+        slotThinking === 'low' ||
+        slotThinking === 'medium' ||
+        slotThinking === 'high' ||
+        slotThinking === 'xhigh'
+      ) {
+        effectiveRelayThinking = slotThinking;
+      } else {
+        effectiveRelayThinking = prefs.pcRelay.defaultThinkingChoice ?? 'low';
+      }
+    }
+
     return {
       entryId: entry.id,
       agentId: PC_RELAY_AGENT_ID,
       modelId: effectiveRelayChoice,
-      label: entry.label || 'PC Relay (Gemini Web)',
+      label: entry.label || 'PC Relay · Gemini Web',
       shortLabel: formatShortTargetLabel({
         isRelay: true,
         modelId: effectiveRelayChoice,
@@ -1536,7 +1569,13 @@ function resolveFailoverEntryToTarget(
       relayModel: nativeModel,
       relayModelChoice: effectiveRelayChoice,
       relayThinkingChoice: effectiveRelayThinking,
-      thinkingOverride: entry.thinking,
+      thinkingOverride:
+        effectiveRelayThinking === 'low' ||
+        effectiveRelayThinking === 'medium' ||
+        effectiveRelayThinking === 'high' ||
+        effectiveRelayThinking === 'xhigh'
+          ? effectiveRelayThinking
+          : undefined,
       supportsVision: false,
       supportsWebSearch: true,
       supportsFreeTierWebSearch: true,
@@ -1616,6 +1655,16 @@ function resolveFailoverEntryToTarget(
         ? entry.isFreeTier
         : isFreeTierProvider(provider, modelId);
 
+  let resolvedDirectThinking: ThinkingLevel | undefined;
+  if (slotThinking === 'auto') {
+    const autoTierThinking = resolveAutoSmartThinking(localTier, prefs.smartRouter, 'api');
+    resolvedDirectThinking =
+      clampThinkingForCapability(provider.kind, modelId, autoTierThinking) ?? undefined;
+  } else if (slotThinking) {
+    resolvedDirectThinking =
+      clampThinkingForCapability(provider.kind, modelId, slotThinking) ?? undefined;
+  }
+
   return {
     entryId: entry.id,
     agentId: makeApiAgentId(provider.id, modelId),
@@ -1629,7 +1678,7 @@ function resolveFailoverEntryToTarget(
       isFreeTier: isFree,
     }),
     isRelay: false,
-    thinkingOverride: entry.thinking,
+    thinkingOverride: resolvedDirectThinking,
     supportsVision: caps.supportsVision,
     supportsWebSearch: caps.supportsWebSearch,
     supportsFreeTierWebSearch: caps.supportsFreeTierWebSearch,
@@ -1963,18 +2012,23 @@ export async function dispatchAiPipeline(
     const parsed = parseAgentId(agentId);
     if (!parsed) return null;
     if (parsed.category === 'relay') {
-      const rm =
-        relayRequestedModel && relayRequestedModel !== 'extension_default' && relayRequestedModel !== 'tab_default'
+      const rawChoice: RelayModelChoice =
+        relayRequestedModel &&
+        relayRequestedModel !== 'extension_default' &&
+        relayRequestedModel !== 'tab_default'
           ? relayRequestedModel
           : prefs.pcRelay.defaultModelChoice;
+      const nativeRm: NativeRelayModel =
+        rawChoice === 'pc_default' ? 'gemini_auto' : rawChoice;
       return {
         entryId: 'primary_relay',
         agentId: PC_RELAY_AGENT_ID,
         modelId: relayRequestedModel ?? prefs.pcRelay.defaultModelChoice,
         label: 'PC Relay · Gemini Web',
-        shortLabel: formatShortTargetLabel({ isRelay: true, modelId: rm, relayModel: rm }),
+        shortLabel: formatShortTargetLabel({ isRelay: true, modelId: rawChoice, relayModel: nativeRm }),
         isRelay: true,
-        relayModel: rm,
+        relayModel: nativeRm,
+        relayModelChoice: rawChoice,
         supportsVision: false,
         supportsWebSearch: true,
         supportsFreeTierWebSearch: true,
@@ -2101,6 +2155,15 @@ export async function dispatchAiPipeline(
     }
   };
 
+  const localTriage = classifyQuestionTier({
+    briefMode,
+    selectedText: thread.selectedText,
+    userText,
+    presets,
+    hasImage: requiresVision,
+    threadDepth: history.length,
+  });
+
   // --- Top-level Auto Chain mode: execute the configured Fallback Agent Chain from step #1 ---
   if (primaryAgentId === AUTO_CHAIN_AGENT_ID) {
     const chainEntries = fallback.entries ?? [];
@@ -2112,7 +2175,12 @@ export async function dispatchAiPipeline(
     let hadRuntimeFailure = false;
 
     for (const entry of chainEntries) {
-      const candidate = resolveFailoverEntryToTarget(entry, settings, requiresVision);
+      const candidate = resolveFailoverEntryToTarget(
+        entry,
+        settings,
+        requiresVision,
+        localTriage.tier
+      );
       if (!candidate || triedAgents.has(candidate.agentId)) continue;
 
       const pre = checkCandidatePreFlight(candidate, {
@@ -2277,7 +2345,12 @@ export async function dispatchAiPipeline(
     const triedAgents = new Set<string>([primaryAgentId, ...skipAgentIds]);
 
     for (const entry of chainEntries) {
-      const candidate = resolveFailoverEntryToTarget(entry, settings, requiresVision);
+      const candidate = resolveFailoverEntryToTarget(
+        entry,
+        settings,
+        requiresVision,
+        localTriage.tier
+      );
       if (!candidate || triedAgents.has(candidate.agentId)) continue;
 
       const pre = checkCandidatePreFlight(candidate, {

@@ -15,9 +15,12 @@ import {
 import {
   pdfjsLib,
   cropCanvasRegion,
+  getCachedPageLinkAnnotations,
   getThreadBoundingBox,
   normalizeAndMergeClientRects,
+  resolvePdfLinkDestinationPage,
   type PDFDocumentProxy,
+  type PdfPageLinkAnnotation,
 } from '../lib/pdf';
 import {
   assembleWordGeometryText,
@@ -130,6 +133,7 @@ interface PdfPageProps {
     nativeBoxText?: string
   ) => void;
   onNotify?: (message: string) => void;
+  onNavigateInternalLink?: (targetPage: number, fromPage: number) => void;
   registerPageElement: (pageNumber: number, el: HTMLDivElement | null) => void;
 }
 
@@ -630,6 +634,7 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
     onCreateTextThread,
     onCreateBoxThread,
     onNotify,
+    onNavigateInternalLink,
     registerPageElement,
   }) => {
     const containerRef = useRef<HTMLDivElement | null>(null);
@@ -643,6 +648,14 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
     const activeTouchPointersRef = useRef<Set<number>>(new Set());
     const swipeSessionRef = useRef<SwipeSession | null>(null);
     const lastSwipeEndAtRef = useRef<number>(0);
+    const lastLinkFollowAtRef = useRef<number>(0);
+    const linkTapStartRef = useRef<{
+      pointerId: number;
+      pointerType: string;
+      x: number;
+      y: number;
+    } | null>(null);
+    const activeLinkFlashTimerRef = useRef<number | null>(null);
     const boxDraggingRef = useRef<boolean>(false);
     const draftBoxRef = useRef<DraftBox | null>(null);
     const textBoxDraggingRef = useRef<boolean>(false);
@@ -652,6 +665,9 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
 
     const [isRendered, setIsRendered] = useState(false);
     const [textLayerRenderTick, setTextLayerRenderTick] = useState(0);
+    const [pageLinks, setPageLinks] = useState<PdfPageLinkAnnotation[]>([]);
+    const [hoveredLinkId, setHoveredLinkId] = useState<string | null>(null);
+    const [activeLinkId, setActiveLinkId] = useState<string | null>(null);
     const [searchMatchBoxes, setSearchMatchBoxes] = useState<
       Array<{ matchIndex: number; rects: NormalizedRect[] }>
     >([]);
@@ -664,6 +680,25 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
     useEffect(() => {
       tapAnchorRef.current = activeTapAnchor;
     }, [activeTapAnchor]);
+
+    useEffect(() => {
+      if (!isVisible) return;
+      let cancelled = false;
+      void getCachedPageLinkAnnotations(pdfDoc, pageNumber).then((links) => {
+        if (!cancelled) setPageLinks(links);
+      });
+      return () => {
+        cancelled = true;
+      };
+    }, [pdfDoc, pageNumber, isVisible]);
+
+    useEffect(() => {
+      return () => {
+        if (activeLinkFlashTimerRef.current !== null) {
+          window.clearTimeout(activeLinkFlashTimerRef.current);
+        }
+      };
+    }, []);
 
     const displayWidth = Math.max(1, Math.round(baseWidth * scale));
     const displayHeight = Math.max(1, Math.round(baseHeight * scale));
@@ -1197,11 +1232,70 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
       [threads, pageHierarchy, onOpenThread, computeAnchorFromNormalized]
     );
 
+    const findLinkAtClientPoint = useCallback(
+      (clientX: number, clientY: number): PdfPageLinkAnnotation | null => {
+        if (pageLinks.length === 0) return null;
+        const pageEl = containerRef.current;
+        if (!pageEl) return null;
+        const rect = pageEl.getBoundingClientRect();
+        if (rect.width <= 0 || rect.height <= 0) return null;
+        const xPct = ((clientX - rect.left) / rect.width) * 100;
+        const yPct = ((clientY - rect.top) / rect.height) * 100;
+        if (xPct < 0 || xPct > 100 || yPct < 0 || yPct > 100) return null;
+
+        // Small tolerance (~0.25%) makes compact TOC/superscript links comfortable to tap on iPad
+        const pad = 0.25;
+        for (const link of pageLinks) {
+          if (
+            xPct >= link.leftPct - pad &&
+            xPct <= link.leftPct + link.widthPct + pad &&
+            yPct >= link.topPct - pad &&
+            yPct <= link.topPct + link.heightPct + pad
+          ) {
+            return link;
+          }
+        }
+        return null;
+      },
+      [pageLinks]
+    );
+
+    const followPdfLink = useCallback(
+      (link: PdfPageLinkAnnotation) => {
+        lastLinkFollowAtRef.current = performance.now();
+        setActiveLinkId(link.id);
+        if (activeLinkFlashTimerRef.current !== null) {
+          window.clearTimeout(activeLinkFlashTimerRef.current);
+        }
+        activeLinkFlashTimerRef.current = window.setTimeout(() => {
+          setActiveLinkId((cur) => (cur === link.id ? null : cur));
+        }, 280);
+
+        if (link.url) {
+          window.open(link.url, '_blank', 'noopener,noreferrer');
+          return;
+        }
+        if (typeof link.targetPage === 'number' && link.targetPage >= 1) {
+          onNavigateInternalLink?.(link.targetPage, pageNumber);
+          return;
+        }
+        if (link.dest) {
+          void resolvePdfLinkDestinationPage(pdfDoc, link.dest).then((resolved) => {
+            if (resolved !== null) {
+              onNavigateInternalLink?.(resolved, pageNumber);
+            }
+          });
+        }
+      },
+      [onNavigateInternalLink, pageNumber, pdfDoc]
+    );
+
     const handlePageClick = useCallback(
       (e: React.MouseEvent<HTMLDivElement>) => {
         if (selectionMode === 'box' || selectionMode === 'textbox') return;
         if (selectionMode === 'swipe' && swipeInputMode === 'touch-and-pen') return;
         if (performance.now() - lastSwipeEndAtRef.current < 260) return;
+        if (performance.now() - lastLinkFollowAtRef.current < 320) return;
         if (threads.length === 0) return;
 
         const target = e.target as HTMLElement | null;
@@ -1609,9 +1703,23 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
         swipeSessionRef.current = null;
         clearSwipePreview();
 
-        // Tap handling (minimal movement < 8px)
+        // Tap handling (minimal movement)
         if (!moved) {
           lastSwipeEndAtRef.current = performance.now();
+          const tapTravel = Math.hypot(
+            e.clientX - session.startClientX,
+            e.clientY - session.startClientY
+          );
+
+          // In Swipe mode, Apple Pencil (`pen`) always highlights; a short finger/mouse tap (< 6px)
+          // without a pending tap-range anchor follows any PDF link cleanly.
+          if (e.pointerType !== 'pen' && tapTravel < 6 && !tapAnchorRef.current) {
+            const hitLink = findLinkAtClientPoint(e.clientX, e.clientY);
+            if (hitLink) {
+              followPdfLink(hitLink);
+              return;
+            }
+          }
 
           if (selectionPrefs.tapRangeAndDoubleTapBlock && hasValidRect && pr) {
             const geo = ensureWordGeometryReady();
@@ -1738,6 +1846,8 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
       [
         clearSwipePreview,
         ensureWordGeometryReady,
+        findLinkAtClientPoint,
+        followPdfLink,
         openExistingHighlightAtClientPoint,
         onCreateTextThread,
         pageNumber,
@@ -2092,6 +2202,82 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
 
     const isPenOnlySwipe = selectionMode === 'swipe' && swipeInputMode === 'pen-only';
     const isTouchAndPenSwipe = selectionMode === 'swipe' && swipeInputMode === 'touch-and-pen';
+    const linksInteractive = selectionMode !== 'box' && selectionMode !== 'textbox';
+    const hoveredLink = useMemo(
+      () => (hoveredLinkId ? pageLinks.find((l) => l.id === hoveredLinkId) ?? null : null),
+      [hoveredLinkId, pageLinks]
+    );
+
+    const handleContainerPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+      if (isPenOnlySwipe) {
+        handleSwipePointerDown(e);
+      }
+      if (!linksInteractive || pageLinks.length === 0) return;
+      if (selectionMode === 'swipe' && e.pointerType === 'pen') return;
+      if (isTouchAndPenSwipe) return; // handled in handleSwipePointerUp for touch-and-pen swipe
+      if (e.pointerType === 'mouse' && e.button !== 0) return;
+      const target = e.target as HTMLElement | null;
+      if (target?.closest('[data-thread-badge]')) return;
+      linkTapStartRef.current = {
+        pointerId: e.pointerId,
+        pointerType: e.pointerType,
+        x: e.clientX,
+        y: e.clientY,
+      };
+    };
+
+    const handleContainerPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+      if (isPenOnlySwipe) {
+        handleSwipePointerMove(e);
+      }
+      if (!linksInteractive || pageLinks.length === 0) {
+        if (hoveredLinkId !== null) setHoveredLinkId(null);
+        return;
+      }
+      if (e.pointerType === 'mouse') {
+        const hit = findLinkAtClientPoint(e.clientX, e.clientY);
+        const nextId = hit ? hit.id : null;
+        if (nextId !== hoveredLinkId) setHoveredLinkId(nextId);
+      }
+    };
+
+    const handleContainerPointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+      if (isPenOnlySwipe) {
+        handleSwipePointerUp(e);
+      }
+      const start = linkTapStartRef.current;
+      linkTapStartRef.current = null;
+      if (!start || start.pointerId !== e.pointerId) return;
+      if (!linksInteractive || pageLinks.length === 0) return;
+      if (selectionMode === 'swipe' && e.pointerType === 'pen') return;
+      if (isTouchAndPenSwipe) return;
+
+      const travel = Math.hypot(e.clientX - start.x, e.clientY - start.y);
+      if (travel >= 6) return;
+
+      const sel = window.getSelection();
+      if (sel && !sel.isCollapsed && sel.toString().trim().length > 0) {
+        return;
+      }
+
+      const target = e.target as HTMLElement | null;
+      if (target?.closest('[data-thread-badge]')) return;
+
+      const hit = findLinkAtClientPoint(e.clientX, e.clientY);
+      if (hit) {
+        followPdfLink(hit);
+      }
+    };
+
+    const handleContainerPointerCancel = (e: React.PointerEvent<HTMLDivElement>) => {
+      if (isPenOnlySwipe) {
+        handleSwipePointerCancel(e);
+      }
+      if (linkTapStartRef.current?.pointerId === e.pointerId) {
+        linkTapStartRef.current = null;
+      }
+    };
+
     const readingFilterClass =
       pdfReadingFilter !== 'original' ? `pdf-filter-${pdfReadingFilter}` : '';
 
@@ -2099,11 +2285,15 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
       <div
         ref={containerRef}
         data-page-number={pageNumber}
+        title={linksInteractive && hoveredLink ? hoveredLink.title : undefined}
         onClick={handlePageClick}
-        onPointerDown={isPenOnlySwipe ? handleSwipePointerDown : undefined}
-        onPointerMove={isPenOnlySwipe ? handleSwipePointerMove : undefined}
-        onPointerUp={isPenOnlySwipe ? handleSwipePointerUp : undefined}
-        onPointerCancel={isPenOnlySwipe ? handleSwipePointerCancel : undefined}
+        onPointerDown={handleContainerPointerDown}
+        onPointerMove={handleContainerPointerMove}
+        onPointerUp={handleContainerPointerUp}
+        onPointerCancel={handleContainerPointerCancel}
+        onPointerLeave={() => {
+          if (hoveredLinkId !== null) setHoveredLinkId(null);
+        }}
         className={`pdf-page-container relative mx-auto mb-5 select-none overflow-visible rounded-[3px] border border-black/12 bg-white dark:border-white/12 ${readingFilterClass} ${
           selectionMode === 'box' ? 'box-mode-active' : ''
         } ${selectionMode === 'textbox' ? 'textbox-mode-active' : ''} ${
@@ -2116,6 +2306,7 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
           height: `${displayHeight}px`,
           contain: 'layout style',
           touchAction: isPenOnlySwipe ? 'pan-x pan-y pinch-zoom' : undefined,
+          cursor: linksInteractive && hoveredLink ? 'pointer' : undefined,
         }}
       >
         {/* Subtle page placeholder before render */}
@@ -2149,6 +2340,39 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
           badgePrefs={badgePrefs}
           onBadgeClick={handleBadgeClick}
         />
+
+        {/* Subtle PDF Hyperlink Overlay (percentage-based so zoom & Fit stay aligned; pointer-events-none keeps native text drag & pen swipes unobstructed) */}
+        {pageLinks.length > 0 && (
+          <div
+            data-pdf-links-layer={pageNumber}
+            className="pointer-events-none absolute inset-0 z-[15]"
+          >
+            {pageLinks.map((link) => {
+              const isHighlighted =
+                linksInteractive && (hoveredLinkId === link.id || activeLinkId === link.id);
+              return (
+                <div
+                  key={link.id}
+                  data-pdf-link-id={link.id}
+                  data-pdf-link-kind={link.url ? 'external' : 'internal'}
+                  data-pdf-link-target={link.targetPage ?? undefined}
+                  aria-hidden="true"
+                  className={`pointer-events-none absolute rounded-[2px] transition-colors duration-100 ${
+                    isHighlighted
+                      ? 'bg-[#0f766e]/16 ring-1 ring-[#0f766e]/40'
+                      : 'bg-transparent'
+                  }`}
+                  style={{
+                    left: `${link.leftPct}%`,
+                    top: `${link.topPct}%`,
+                    width: `${link.widthPct}%`,
+                    height: `${link.heightPct}%`,
+                  }}
+                />
+              );
+            })}
+          </div>
+        )}
 
         {/* PDF.js Native Text Layer (hidden when active OCR overlay takes over) */}
         <div

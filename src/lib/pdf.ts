@@ -246,3 +246,180 @@ export function getThreadBoundingBox(rects: NormalizedRect[], box: NormalizedRec
 function clamp01(val: number): number {
   return Math.max(0, Math.min(1, val));
 }
+
+export interface PdfPageLinkAnnotation {
+  id: string;
+  /** Percentage (0..100) coordinates in viewport space so links stay aligned across zoom & Fit mode */
+  leftPct: number;
+  topPct: number;
+  widthPct: number;
+  heightPct: number;
+  /** Validated http:, https:, or mailto: external URL */
+  url?: string;
+  /** Raw PDF.js internal destination (named string or explicit destination array) */
+  dest?: string | unknown[] | null;
+  /** Resolved 1-based target page number when known */
+  targetPage?: number | null;
+  /** Subtle tooltip label (`Go to p. X` or domain) */
+  title: string;
+}
+
+const pageLinksCache = new WeakMap<PDFDocumentProxy, Map<number, Promise<PdfPageLinkAnnotation[]>>>();
+
+function sanitizeExternalPdfUrl(raw: unknown): { url: string; title: string } | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  try {
+    const parsed = new URL(trimmed);
+    const proto = parsed.protocol.toLowerCase();
+    if (proto !== 'http:' && proto !== 'https:' && proto !== 'mailto:') {
+      return null;
+    }
+    const title =
+      proto === 'mailto:'
+        ? parsed.pathname || trimmed
+        : parsed.hostname.replace(/^www\./i, '') || trimmed;
+    return { url: parsed.toString(), title };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Resolves a PDF.js link destination (named string or explicit array) to a valid 1-based page number.
+ */
+export async function resolvePdfLinkDestinationPage(
+  pdfDoc: PDFDocumentProxy,
+  dest: string | unknown[] | null | undefined
+): Promise<number | null> {
+  if (!dest) return null;
+  try {
+    const explicit = typeof dest === 'string' ? await pdfDoc.getDestination(dest) : dest;
+    if (!Array.isArray(explicit) || explicit.length === 0) return null;
+    const ref = explicit[0];
+    let pageNumber: number | null = null;
+    if (typeof ref === 'number' && Number.isFinite(ref)) {
+      pageNumber = Math.floor(ref) + 1;
+    } else if (ref && typeof ref === 'object') {
+      const idx = await pdfDoc.getPageIndex(ref as Parameters<PDFDocumentProxy['getPageIndex']>[0]);
+      if (typeof idx === 'number' && Number.isFinite(idx)) {
+        pageNumber = idx + 1;
+      }
+    }
+    if (pageNumber === null) return null;
+    return Math.max(1, Math.min(pdfDoc.numPages, pageNumber));
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Reads and caches PDF.js Link annotations for a page (display intent), converting each link's
+ * rect into percentage coordinates (`leftPct`, `topPct`, `widthPct`, `heightPct`).
+ */
+export function getCachedPageLinkAnnotations(
+  pdfDoc: PDFDocumentProxy,
+  pageNumber: number
+): Promise<PdfPageLinkAnnotation[]> {
+  let docMap = pageLinksCache.get(pdfDoc);
+  if (!docMap) {
+    docMap = new Map();
+    pageLinksCache.set(pdfDoc, docMap);
+  }
+  const existing = docMap.get(pageNumber);
+  if (existing) return existing;
+
+  const task = (async (): Promise<PdfPageLinkAnnotation[]> => {
+    try {
+      const page = await pdfDoc.getPage(pageNumber);
+      const viewport = page.getViewport({ scale: 1 });
+      if (viewport.width <= 0 || viewport.height <= 0) return [];
+      const annotations = (await page.getAnnotations({ intent: 'display' })) as Array<{
+        id?: string;
+        subtype?: string;
+        rect?: number[];
+        url?: string;
+        unsafeUrl?: string;
+        dest?: string | unknown[] | null;
+      }>;
+      if (!Array.isArray(annotations) || annotations.length === 0) return [];
+
+      const rawLinks = annotations.filter(
+        (annot) =>
+          annot &&
+          annot.subtype === 'Link' &&
+          Array.isArray(annot.rect) &&
+          annot.rect.length === 4 &&
+          Boolean(annot.url || annot.unsafeUrl || annot.dest)
+      );
+      if (rawLinks.length === 0) return [];
+
+      const results: PdfPageLinkAnnotation[] = [];
+      for (let i = 0; i < rawLinks.length; i++) {
+        const annot = rawLinks[i];
+        const rect = annot.rect!;
+        const maybeConvertRect = (
+          viewport as unknown as {
+            convertToViewportRectangle?: (r: number[]) => number[];
+          }
+        ).convertToViewportRectangle;
+        const converted: number[] =
+          typeof maybeConvertRect === 'function'
+            ? maybeConvertRect.call(viewport, rect)
+            : [
+                ...viewport.convertToViewportPoint(rect[0], rect[1]),
+                ...viewport.convertToViewportPoint(rect[2], rect[3]),
+              ];
+        if (!Array.isArray(converted) || converted.length < 4) continue;
+
+        const minX = Math.min(converted[0], converted[2]);
+        const maxX = Math.max(converted[0], converted[2]);
+        const minY = Math.min(converted[1], converted[3]);
+        const maxY = Math.max(converted[1], converted[3]);
+
+        const leftPct = clamp01(minX / viewport.width) * 100;
+        const topPct = clamp01(minY / viewport.height) * 100;
+        const rightPct = clamp01(maxX / viewport.width) * 100;
+        const bottomPct = clamp01(maxY / viewport.height) * 100;
+        const widthPct = rightPct - leftPct;
+        const heightPct = bottomPct - topPct;
+        if (widthPct < 0.1 || heightPct < 0.1) continue;
+
+        const external = sanitizeExternalPdfUrl(annot.url || annot.unsafeUrl);
+        if (external) {
+          results.push({
+            id: annot.id ? `link-${pageNumber}-${annot.id}` : `link-${pageNumber}-${i}`,
+            leftPct,
+            topPct,
+            widthPct,
+            heightPct,
+            url: external.url,
+            title: external.title,
+          });
+          continue;
+        }
+
+        if (annot.dest) {
+          const targetPage = await resolvePdfLinkDestinationPage(pdfDoc, annot.dest);
+          results.push({
+            id: annot.id ? `link-${pageNumber}-${annot.id}` : `link-${pageNumber}-${i}`,
+            leftPct,
+            topPct,
+            widthPct,
+            heightPct,
+            dest: annot.dest,
+            targetPage,
+            title: targetPage ? `Go to p. ${targetPage}` : 'Go to section',
+          });
+        }
+      }
+      return results;
+    } catch {
+      return [];
+    }
+  })();
+
+  docMap.set(pageNumber, task);
+  return task;
+}

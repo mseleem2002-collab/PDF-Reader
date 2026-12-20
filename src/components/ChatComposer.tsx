@@ -25,6 +25,7 @@ import {
 } from '../lib/presets';
 import {
   agentSupportsXhigh,
+  classifyQuestionTier,
   formatThinkingLabel,
   resolveSmartRoutePlan,
   normalizeNativeRelayModel,
@@ -92,12 +93,32 @@ interface ChatComposerProps {
   onSubmit: (userText: string, useWebSearch: boolean, options?: SendMessageOptions) => void;
 }
 
+function formatSlotThinkingShort(thinking: FailoverChainEntry['thinkingLevel']): string {
+  if (!thinking) return '';
+  if (thinking === 'auto') return 'Auto';
+  if (thinking === 'xhigh') return 'xHigh';
+  return thinking.charAt(0).toUpperCase() + thinking.slice(1);
+}
+
 function formatChainEntryShortName(
   entry: FailoverChainEntry,
-  agentOptions: readonly UnifiedAgentOption[]
+  agentOptions: readonly UnifiedAgentOption[],
+  defaultRelayModel?: NativeRelayModel
 ): string {
+  const slotThink = entry.thinkingLevel ?? entry.thinking;
   if (entry.slotKind === 'pc_relay' || entry.agentId === PC_RELAY_AGENT_ID) {
-    return 'PC Relay';
+    const rm = entry.relayModel ?? defaultRelayModel ?? 'hydrogen';
+    const modelLbl =
+      rm === 'pc_default'
+        ? 'PC default'
+        : rm === 'gemini_auto'
+          ? 'Auto'
+          : rm.charAt(0).toUpperCase() + rm.slice(1);
+    if (rm === 'gemini_auto' || rm === 'pc_default') {
+      return `PC Relay (${modelLbl})`;
+    }
+    const thinkLbl = formatSlotThinkingShort(slotThink ?? 'auto');
+    return thinkLbl ? `PC Relay (${modelLbl} · ${thinkLbl})` : `PC Relay (${modelLbl})`;
   }
   if (entry.slotKind === 'secondary_free' && !entry.agentId) {
     return 'Secondary Free API';
@@ -109,17 +130,30 @@ function formatChainEntryShortName(
     const matched = agentOptions.find((o) => o.agentId === entry.agentId);
     if (matched) {
       const compact = formatCompactModelName(matched.modelId);
-      return entry.isFreeTier && matched.providerKind === 'gemini' ? `${compact} Free` : compact;
+      const base =
+        entry.isFreeTier && matched.providerKind === 'gemini' ? `${compact} Free` : compact;
+      if (slotThink && slotThink !== 'auto') {
+        return `${base} · ${formatSlotThinkingShort(slotThink)}`;
+      }
+      return base;
     }
     const parts = entry.agentId.split(':');
     if (parts.length >= 3) {
       const compact = formatCompactModelName(parts.slice(2).join(':'));
-      return entry.isFreeTier ? `${compact} Free` : compact;
+      const base = entry.isFreeTier ? `${compact} Free` : compact;
+      if (slotThink && slotThink !== 'auto') {
+        return `${base} · ${formatSlotThinkingShort(slotThink)}`;
+      }
+      return base;
     }
   }
   if (entry.modelId) {
     const compact = formatCompactModelName(entry.modelId);
-    return entry.isFreeTier ? `${compact} Free` : compact;
+    const base = entry.isFreeTier ? `${compact} Free` : compact;
+    if (slotThink && slotThink !== 'auto') {
+      return `${base} · ${formatSlotThinkingShort(slotThink)}`;
+    }
+    return base;
   }
   return entry.label || 'Model';
 }
@@ -180,12 +214,28 @@ export const ChatComposer = React.memo(
       const [nowTick, setNowTick] = useState(() => Date.now());
 
       const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+      const modeTriggerRef = useRef<HTMLButtonElement | null>(null);
+      const modeMenuRef = useRef<HTMLDivElement | null>(null);
+      const agentTriggerRef = useRef<HTMLButtonElement | null>(null);
+      const agentMenuRef = useRef<HTMLDivElement | null>(null);
       const agentMenuScrollRef = useRef<HTMLDivElement | null>(null);
+      const agentMenuTouchActiveRef = useRef<boolean>(false);
+      const agentMenuGestureRef = useRef<{
+        x: number;
+        y: number;
+        scrollTop: number;
+        moved: boolean;
+      } | null>(null);
+      const agentMenuLastScrollAtRef = useRef<number>(0);
       const capTimerRef = useRef<number | null>(null);
 
       // Ensure the composer Model dropdown always opens scrolled cleanly to the top (#1 Auto Chain, #2 PC Relay)
       useEffect(() => {
-        if (!isAgentMenuOpen) return;
+        if (!isAgentMenuOpen) {
+          agentMenuTouchActiveRef.current = false;
+          agentMenuGestureRef.current = null;
+          return;
+        }
         const resetScroll = () => {
           if (agentMenuScrollRef.current) {
             agentMenuScrollRef.current.scrollTop = 0;
@@ -195,6 +245,65 @@ export const ChatComposer = React.memo(
         const rafId = window.requestAnimationFrame(resetScroll);
         return () => window.cancelAnimationFrame(rafId);
       }, [isAgentMenuOpen]);
+
+      // Hardened outside-tap & Escape dismissal:
+      // - Checks BOTH triggerRef and menuRef
+      // - Never closes on scroll, resize, visualViewport jitter, or blur triggered by touch-scrolling inside the menu
+      useEffect(() => {
+        if (!isAgentMenuOpen && !isModeMenuOpen) return;
+
+        const handleOutsidePointerDown = (e: PointerEvent) => {
+          const target = e.target as Node | null;
+          if (!target) return;
+
+          if (isAgentMenuOpen) {
+            if (agentMenuTouchActiveRef.current) return;
+            const insideAgent =
+              Boolean(agentTriggerRef.current?.contains(target)) ||
+              Boolean(agentMenuRef.current?.contains(target));
+            if (!insideAgent) {
+              setIsAgentMenuOpen(false);
+            }
+          }
+
+          if (isModeMenuOpen) {
+            const insideMode =
+              Boolean(modeTriggerRef.current?.contains(target)) ||
+              Boolean(modeMenuRef.current?.contains(target));
+            if (!insideMode) {
+              setIsModeMenuOpen(false);
+            }
+          }
+        };
+
+        const handleKeyDownDoc = (e: KeyboardEvent) => {
+          if (e.key === 'Escape') {
+            setIsAgentMenuOpen(false);
+            setIsModeMenuOpen(false);
+          }
+        };
+
+        document.addEventListener('pointerdown', handleOutsidePointerDown, true);
+        document.addEventListener('keydown', handleKeyDownDoc);
+        return () => {
+          document.removeEventListener('pointerdown', handleOutsidePointerDown, true);
+          document.removeEventListener('keydown', handleKeyDownDoc);
+        };
+      }, [isAgentMenuOpen, isModeMenuOpen]);
+
+      const handleSelectAgentFromMenu = (agentId: string) => {
+        // Ignore synthetic clicks emitted right after a touch scroll gesture inside the list
+        if (
+          agentMenuGestureRef.current?.moved ||
+          performance.now() - agentMenuLastScrollAtRef.current < 220
+        ) {
+          agentMenuGestureRef.current = null;
+          return;
+        }
+        agentMenuGestureRef.current = null;
+        onSelectAgent(agentId);
+        setIsAgentMenuOpen(false);
+      };
 
       useEffect(() => {
         if (!limitsSettings?.showQuotaBadgesInPicker) return;
@@ -270,7 +379,10 @@ export const ChatComposer = React.memo(
             relayFirstOffline: false,
           };
         }
-        const names = entries.map((e) => formatChainEntryShortName(e, agentOptions));
+        const fallbackRelayModel = normalizeNativeRelayModel(activeRelayModel);
+        const names = entries.map((e) =>
+          formatChainEntryShortName(e, agentOptions, fallbackRelayModel)
+        );
         const firstIsRelay =
           entries[0].slotKind === 'pc_relay' || entries[0].agentId === PC_RELAY_AGENT_ID;
         const hasRelayInChain = entries.some(
@@ -280,14 +392,14 @@ export const ChatComposer = React.memo(
         const topPreview = names.slice(0, 3).join(' → ');
         const subtitle =
           relayFirstOffline && names.length > 1
-            ? `Starts with ${names[1]} (PC Relay offline → skipped)`
-            : `Starts with ${names.slice(0, 2).join(' → ')}`;
+            ? `${names[1]} (PC Relay offline → skipped)`
+            : names.slice(0, 2).join(' → ');
         const barText =
           relayFirstOffline && names.length > 1
             ? `${names.slice(1, 3).join(' → ')} (PC Relay offline, skipped)`
             : topPreview;
         return { subtitle, barText, hasRelayInChain, relayFirstOffline };
-      }, [fallbackSettings?.entries, pcRelayEnabled, agentOptions, relayPresence]);
+      }, [fallbackSettings?.entries, pcRelayEnabled, agentOptions, activeRelayModel, relayPresence]);
 
       const { autoChainOption, relayOption, groupedRemainingAgents } = useMemo(() => {
         let autoOpt: UnifiedAgentOption | null = null;
@@ -462,6 +574,11 @@ export const ChatComposer = React.memo(
         if (!smartRouter || isAutoChainActive) return null;
         const ov = resolvePresetOverrides(selectedPresets, presets);
         const isRelay = activeAgentObj.category === 'relay';
+        const localClassification = classifyQuestionTier({
+          briefMode: ov.briefMode ?? briefMode,
+          userText: inputText,
+          presets: selectedPresets,
+        });
         return resolveSmartRoutePlan({
           primaryAgentId: activeAgentId,
           isRelayAgent: isRelay,
@@ -472,6 +589,7 @@ export const ChatComposer = React.memo(
           presetAgentOverride: ov.agentId,
           presetThinkingOverride: ov.thinkingLevel ?? 'follow',
           smartRouter,
+          classification: localClassification,
         });
         // eslint-disable-next-line react-hooks/exhaustive-deps
       }, [
@@ -479,6 +597,8 @@ export const ChatComposer = React.memo(
         isAutoChainActive,
         selectedPresets,
         presets,
+        briefMode,
+        inputText,
         activeAgentId,
         activeAgentObj.category,
         relayOverrideMode,
@@ -739,6 +859,7 @@ export const ChatComposer = React.memo(
             {/* Independent Mode Picker */}
             <div className="relative min-w-0">
               <button
+                ref={modeTriggerRef}
                 type="button"
                 id="chat-mode-picker-btn"
                 aria-haspopup="menu"
@@ -758,80 +879,79 @@ export const ChatComposer = React.memo(
               </button>
 
               {isModeMenuOpen && (
-                <>
+                <div
+                  ref={modeMenuRef}
+                  id="chat-mode-picker-menu"
+                  role="menu"
+                  aria-label="Select Mode"
+                  className="animate-popup-in absolute bottom-full left-0 z-50 mb-1.5 w-64 max-w-[calc(100vw-24px)] rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-1.5 shadow-xl"
+                >
+                  <p className="px-2 py-1 text-[10px] font-semibold tracking-wide text-[var(--text-muted)] uppercase">
+                    Mode (independent of Agent/Model)
+                  </p>
                   <div
-                    className="fixed inset-0 z-40"
-                    onClick={() => setIsModeMenuOpen(false)}
-                    aria-hidden="true"
-                  />
-                  <div
-                    id="chat-mode-picker-menu"
-                    role="menu"
-                    aria-label="Select Mode"
-                    className="animate-popup-in absolute bottom-full left-0 z-50 mb-1.5 w-64 max-w-[calc(100vw-24px)] rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-1.5 shadow-xl"
+                    className="max-h-56 space-y-0.5 overflow-y-auto overscroll-contain touch-pan-y"
+                    style={{ overscrollBehavior: 'contain', WebkitOverflowScrolling: 'touch' }}
+                    onScroll={(e) => e.stopPropagation()}
                   >
-                    <p className="px-2 py-1 text-[10px] font-semibold tracking-wide text-[var(--text-muted)] uppercase">
-                      Mode (independent of Agent/Model)
-                    </p>
-                    <div className="max-h-56 space-y-0.5 overflow-y-auto">
-                      {modes.map((m) => {
-                        const isSelected = m.id === activeMode.id;
-                        return (
-                          <button
-                            key={m.id}
-                            type="button"
-                            role="menuitemradio"
-                            aria-checked={isSelected}
-                            data-chat-mode-option={m.id}
-                            onClick={() => {
-                              onSelectMode(m.id);
-                              setIsModeMenuOpen(false);
-                            }}
-                            className={`flex w-full items-start gap-2 rounded-lg px-2 py-1.5 text-left transition-colors ${
-                              isSelected
-                                ? 'bg-[var(--accent-soft)] text-[var(--accent)]'
-                                : 'text-[var(--text-primary)] hover:bg-[var(--bg-subtle)]'
-                            }`}
-                          >
-                            <span className="mt-0.5 flex h-3.5 w-3.5 shrink-0 items-center justify-center">
-                              {isSelected && <Check className="h-3.5 w-3.5" />}
+                    {modes.map((m) => {
+                      const isSelected = m.id === activeMode.id;
+                      return (
+                        <button
+                          key={m.id}
+                          type="button"
+                          role="menuitemradio"
+                          aria-checked={isSelected}
+                          data-chat-mode-option={m.id}
+                          onClick={() => {
+                            onSelectMode(m.id);
+                            setIsModeMenuOpen(false);
+                          }}
+                          className={`flex w-full items-start gap-2 rounded-lg px-2 py-1.5 text-left transition-colors ${
+                            isSelected
+                              ? 'bg-[var(--accent-soft)] text-[var(--accent)]'
+                              : 'text-[var(--text-primary)] hover:bg-[var(--bg-subtle)]'
+                          }`}
+                        >
+                          <span className="mt-0.5 flex h-3.5 w-3.5 shrink-0 items-center justify-center">
+                            {isSelected && <Check className="h-3.5 w-3.5" />}
+                          </span>
+                          <span className="min-w-0 flex-1">
+                            <span className="block truncate text-xs font-semibold">
+                              {m.name}
                             </span>
-                            <span className="min-w-0 flex-1">
-                              <span className="block truncate text-xs font-semibold">
-                                {m.name}
+                            {m.description && (
+                              <span className="line-clamp-2 block text-[10px] leading-snug text-[var(--text-muted)]">
+                                {m.description}
                               </span>
-                              {m.description && (
-                                <span className="line-clamp-2 block text-[10px] leading-snug text-[var(--text-muted)]">
-                                  {m.description}
-                                </span>
-                              )}
-                            </span>
-                          </button>
-                        );
-                      })}
-                    </div>
-                    <div className="mt-1 border-t border-[var(--border-subtle)] pt-1">
-                      <button
-                        type="button"
-                        id="chat-manage-modes-btn"
-                        onClick={() => {
-                          setIsModeMenuOpen(false);
-                          onOpenModesManager();
-                        }}
-                        className="flex w-full items-center gap-1.5 rounded-lg px-2 py-1.5 text-xs font-medium text-[var(--accent)] hover:bg-[var(--accent-soft)]"
-                      >
-                        <Settings2 className="h-3.5 w-3.5" />
-                        <span>Manage Modes…</span>
-                      </button>
-                    </div>
+                            )}
+                          </span>
+                        </button>
+                      );
+                    })}
                   </div>
-                </>
+                  <div className="mt-1 border-t border-[var(--border-subtle)] pt-1">
+                    <button
+                      type="button"
+                      id="chat-manage-modes-btn"
+                      onClick={() => {
+                        setIsModeMenuOpen(false);
+                        onOpenModesManager();
+                      }}
+                      className="flex w-full items-center gap-1.5 rounded-lg px-2 py-1.5 text-xs font-medium text-[var(--accent)] hover:bg-[var(--accent-soft)]"
+                    >
+                      <Settings2 className="h-3.5 w-3.5" />
+                      <span>Manage Modes…</span>
+                    </button>
+                  </div>
+                </div>
               )}
             </div>
 
             {/* Unified Grouped Agent / Model Picker: #1 Auto Chain, #2 PC Relay, #3 Core Direct APIs, #4 Specialized */}
             <div className="relative min-w-0 flex-1">
               <button
+                ref={agentTriggerRef}
                 type="button"
                 id="chat-agent-picker-btn"
                 aria-haspopup="menu"
@@ -874,157 +994,182 @@ export const ChatComposer = React.memo(
               </button>
 
               {isAgentMenuOpen && (
-                <>
+                <div
+                  ref={agentMenuRef}
+                  id="chat-agent-picker-menu"
+                  role="menu"
+                  aria-label="Select AI Agent or Model"
+                  className="animate-popup-in absolute right-0 bottom-full z-50 mb-1.5 w-72 max-w-[calc(100vw-24px)] rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-1.5 shadow-xl"
+                >
                   <div
-                    className="fixed inset-0 z-40"
-                    onClick={() => setIsAgentMenuOpen(false)}
-                    aria-hidden="true"
-                  />
-                  <div
-                    id="chat-agent-picker-menu"
-                    role="menu"
-                    aria-label="Select AI Agent or Model"
-                    className="animate-popup-in absolute right-0 bottom-full z-50 mb-1.5 w-72 max-w-[calc(100vw-24px)] rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-1.5 shadow-xl"
+                    ref={agentMenuScrollRef}
+                    className="max-h-64 space-y-2 overflow-y-auto overscroll-contain touch-pan-y p-0.5"
+                    style={{ overscrollBehavior: 'contain', WebkitOverflowScrolling: 'touch' }}
+                    onScroll={(e) => {
+                      e.stopPropagation();
+                      agentMenuLastScrollAtRef.current = performance.now();
+                      if (agentMenuGestureRef.current) {
+                        agentMenuGestureRef.current.moved = true;
+                      }
+                    }}
+                    onTouchStart={(e) => {
+                      agentMenuTouchActiveRef.current = true;
+                      const touch = e.touches[0];
+                      if (touch) {
+                        agentMenuGestureRef.current = {
+                          x: touch.clientX,
+                          y: touch.clientY,
+                          scrollTop: e.currentTarget.scrollTop,
+                          moved: false,
+                        };
+                      }
+                    }}
+                    onTouchMove={(e) => {
+                      const touch = e.touches[0];
+                      const g = agentMenuGestureRef.current;
+                      if (!touch || !g) return;
+                      if (
+                        Math.hypot(touch.clientX - g.x, touch.clientY - g.y) > 8 ||
+                        Math.abs(e.currentTarget.scrollTop - g.scrollTop) > 2
+                      ) {
+                        g.moved = true;
+                      }
+                    }}
+                    onTouchEnd={() => {
+                      window.setTimeout(() => {
+                        agentMenuTouchActiveRef.current = false;
+                      }, 60);
+                    }}
+                    onTouchCancel={() => {
+                      agentMenuTouchActiveRef.current = false;
+                      agentMenuGestureRef.current = null;
+                    }}
                   >
-                    <div
-                      ref={agentMenuScrollRef}
-                      className="max-h-64 space-y-2 overflow-y-auto p-0.5"
-                    >
-                      {/* #1 Auto Chain & #2 PC Relay pinned cleanly at the top */}
-                      {(autoChainOption || relayOption) && (
-                        <div className="space-y-0.5 border-b border-[var(--border-subtle)]/70 pb-1.5">
-                          {autoChainOption && (() => {
-                            const selected = autoChainOption.agentId === activeAgentId;
-                            return (
-                              <button
-                                key={autoChainOption.agentId}
-                                type="button"
-                                role="menuitemradio"
-                                aria-checked={selected}
-                                data-agent-option={autoChainOption.agentId}
-                                onClick={() => {
-                                  onSelectAgent(autoChainOption.agentId);
-                                  setIsAgentMenuOpen(false);
-                                }}
-                                className={`flex w-full items-start justify-between gap-2 rounded-lg px-2 py-1.5 text-left text-xs transition-colors ${
-                                  selected
-                                    ? 'bg-[var(--accent-soft)] text-[var(--accent)]'
-                                    : 'text-[var(--text-primary)] hover:bg-[var(--bg-subtle)]'
-                                }`}
-                              >
-                                <span className="flex min-w-0 flex-1 items-start gap-1.5">
-                                  <Sparkles className="mt-0.5 h-3 w-3 shrink-0 text-[var(--accent)]" />
-                                  <span className="min-w-0 flex-1">
-                                    <span className="block truncate text-[11.5px] font-semibold">
-                                      Auto Chain
-                                    </span>
-                                    <span className="line-clamp-2 block text-[10px] leading-snug text-[var(--text-muted)]">
-                                      {autoChainSummary.subtitle}
-                                    </span>
+                    {/* #1 Auto Chain & #2 PC Relay pinned cleanly at the top */}
+                    {(autoChainOption || relayOption) && (
+                      <div className="space-y-0.5 border-b border-[var(--border-subtle)]/70 pb-1.5">
+                        {autoChainOption && (() => {
+                          const selected = autoChainOption.agentId === activeAgentId;
+                          return (
+                            <button
+                              key={autoChainOption.agentId}
+                              type="button"
+                              role="menuitemradio"
+                              aria-checked={selected}
+                              data-agent-option={autoChainOption.agentId}
+                              onClick={() => handleSelectAgentFromMenu(autoChainOption.agentId)}
+                              className={`flex w-full items-start justify-between gap-2 rounded-lg px-2 py-1.5 text-left text-xs transition-colors ${
+                                selected
+                                  ? 'bg-[var(--accent-soft)] text-[var(--accent)]'
+                                  : 'text-[var(--text-primary)] hover:bg-[var(--bg-subtle)]'
+                              }`}
+                            >
+                              <span className="flex min-w-0 flex-1 items-start gap-1.5">
+                                <Sparkles className="mt-0.5 h-3 w-3 shrink-0 text-[var(--accent)]" />
+                                <span className="min-w-0 flex-1">
+                                  <span className="block truncate text-[11.5px] font-semibold">
+                                    Auto Chain
+                                  </span>
+                                  <span className="line-clamp-2 block text-[10px] leading-snug text-[var(--text-muted)]">
+                                    {autoChainSummary.subtitle}
                                   </span>
                                 </span>
-                                {selected && (
-                                  <Check className="mt-0.5 h-3 w-3 shrink-0 text-[var(--accent)]" />
+                              </span>
+                              {selected && (
+                                <Check className="mt-0.5 h-3 w-3 shrink-0 text-[var(--accent)]" />
+                              )}
+                            </button>
+                          );
+                        })()}
+
+                        {relayOption && (() => {
+                          const selected = relayOption.agentId === activeAgentId;
+                          const h = getHealthDot(relayOption);
+                          return (
+                            <button
+                              key={relayOption.agentId}
+                              type="button"
+                              role="menuitemradio"
+                              aria-checked={selected}
+                              data-agent-option={relayOption.agentId}
+                              onClick={() => handleSelectAgentFromMenu(relayOption.agentId)}
+                              className={`flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left text-xs transition-colors ${
+                                selected
+                                  ? 'bg-[var(--accent-soft)] text-[var(--accent)]'
+                                  : 'text-[var(--text-primary)] hover:bg-[var(--bg-subtle)]'
+                              }`}
+                            >
+                              <span className="flex min-w-0 flex-1 items-center gap-1.5">
+                                {h && (
+                                  <span
+                                    className={`h-2 w-2 shrink-0 rounded-full ${h.dotClass}`}
+                                    title={h.label}
+                                  />
                                 )}
-                              </button>
-                            );
-                          })()}
+                                <span className="truncate font-mono-code text-[11px] font-medium">
+                                  {relayOption.displayName}
+                                </span>
+                              </span>
+                              <span className="flex shrink-0 items-center gap-1 text-[9.5px] text-[var(--text-muted)]">
+                                {h && <span>{h.label}</span>}
+                                {selected && <Check className="h-3 w-3 text-[var(--accent)]" />}
+                              </span>
+                            </button>
+                          );
+                        })()}
+                      </div>
+                    )}
 
-                          {relayOption && (() => {
-                            const selected = relayOption.agentId === activeAgentId;
-                            const h = getHealthDot(relayOption);
-                            return (
-                              <button
-                                key={relayOption.agentId}
-                                type="button"
-                                role="menuitemradio"
-                                aria-checked={selected}
-                                data-agent-option={relayOption.agentId}
-                                onClick={() => {
-                                  onSelectAgent(relayOption.agentId);
-                                  setIsAgentMenuOpen(false);
-                                }}
-                                className={`flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left text-xs transition-colors ${
-                                  selected
-                                    ? 'bg-[var(--accent-soft)] text-[var(--accent)]'
-                                    : 'text-[var(--text-primary)] hover:bg-[var(--bg-subtle)]'
-                                }`}
-                              >
-                                <span className="flex min-w-0 flex-1 items-center gap-1.5">
-                                  {h && (
-                                    <span
-                                      className={`h-2 w-2 shrink-0 rounded-full ${h.dotClass}`}
-                                      title={h.label}
-                                    />
-                                  )}
-                                  <span className="truncate font-mono-code text-[11px] font-medium">
-                                    {relayOption.displayName}
-                                  </span>
+                    {/* #3 Core Direct API text/reasoning models + #4 Specialized / Media & TTS at bottom */}
+                    {groupedRemainingAgents.map(([groupLabel, opts]) => (
+                      <div key={groupLabel} className="space-y-0.5">
+                        <p className="px-2 py-0.5 text-[10px] font-semibold tracking-wide text-[var(--text-muted)] uppercase">
+                          {groupLabel}
+                        </p>
+                        {opts.map((opt) => {
+                          const selected = opt.agentId === activeAgentId;
+                          const h = getHealthDot(opt);
+                          return (
+                            <button
+                              key={opt.agentId}
+                              type="button"
+                              role="menuitemradio"
+                              aria-checked={selected}
+                              data-agent-option={opt.agentId}
+                              onClick={() => handleSelectAgentFromMenu(opt.agentId)}
+                              className={`flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left text-xs transition-colors ${
+                                selected
+                                  ? 'bg-[var(--accent-soft)] text-[var(--accent)]'
+                                  : 'text-[var(--text-primary)] hover:bg-[var(--bg-subtle)]'
+                              }`}
+                            >
+                              <span className="flex min-w-0 flex-1 items-center gap-1.5">
+                                {h && (
+                                  <span
+                                    className={`h-2 w-2 shrink-0 rounded-full ${h.dotClass}`}
+                                    title={h.label}
+                                  />
+                                )}
+                                <span className="truncate font-mono-code text-[11px]">
+                                  {opt.category === 'api' ? opt.modelId : opt.displayName}
                                 </span>
-                                <span className="flex shrink-0 items-center gap-1 text-[9.5px] text-[var(--text-muted)]">
-                                  {h && <span>{h.label}</span>}
-                                  {selected && <Check className="h-3 w-3 text-[var(--accent)]" />}
-                                </span>
-                              </button>
-                            );
-                          })()}
-                        </div>
-                      )}
-
-                      {/* #3 Core Direct API text/reasoning models + #4 Specialized / Media & TTS at bottom */}
-                      {groupedRemainingAgents.map(([groupLabel, opts]) => (
-                        <div key={groupLabel} className="space-y-0.5">
-                          <p className="px-2 py-0.5 text-[10px] font-semibold tracking-wide text-[var(--text-muted)] uppercase">
-                            {groupLabel}
-                          </p>
-                          {opts.map((opt) => {
-                            const selected = opt.agentId === activeAgentId;
-                            const h = getHealthDot(opt);
-                            return (
-                              <button
-                                key={opt.agentId}
-                                type="button"
-                                role="menuitemradio"
-                                aria-checked={selected}
-                                data-agent-option={opt.agentId}
-                                onClick={() => {
-                                  onSelectAgent(opt.agentId);
-                                  setIsAgentMenuOpen(false);
-                                }}
-                                className={`flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left text-xs transition-colors ${
-                                  selected
-                                    ? 'bg-[var(--accent-soft)] text-[var(--accent)]'
-                                    : 'text-[var(--text-primary)] hover:bg-[var(--bg-subtle)]'
-                                }`}
-                              >
-                                <span className="flex min-w-0 flex-1 items-center gap-1.5">
-                                  {h && (
-                                    <span
-                                      className={`h-2 w-2 shrink-0 rounded-full ${h.dotClass}`}
-                                      title={h.label}
-                                    />
-                                  )}
-                                  <span className="truncate font-mono-code text-[11px]">
-                                    {opt.category === 'api' ? opt.modelId : opt.displayName}
-                                  </span>
-                                </span>
-                                <span className="flex shrink-0 items-center gap-1 text-[9.5px] text-[var(--text-muted)]">
-                                  {h && h.label !== 'Ready' && (
-                                    <span className="max-w-[72px] truncate">{h.label}</span>
-                                  )}
-                                  {opt.supportsWebSearch && (
-                                    <Globe className="h-2.5 w-2.5 opacity-70" />
-                                  )}
-                                  {selected && <Check className="h-3 w-3 text-[var(--accent)]" />}
-                                </span>
-                              </button>
-                            );
-                          })}
-                        </div>
-                      ))}
-                    </div>
+                              </span>
+                              <span className="flex shrink-0 items-center gap-1 text-[9.5px] text-[var(--text-muted)]">
+                                {h && h.label !== 'Ready' && (
+                                  <span className="max-w-[72px] truncate">{h.label}</span>
+                                )}
+                                {opt.supportsWebSearch && (
+                                  <Globe className="h-2.5 w-2.5 opacity-70" />
+                                )}
+                                {selected && <Check className="h-3 w-3 text-[var(--accent)]" />}
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    ))}
                   </div>
-                </>
+                </div>
               )}
             </div>
           </div>

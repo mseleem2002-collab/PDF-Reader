@@ -194,6 +194,7 @@ import {
 } from './lib/settings';
 import {
   buildAutoFooterBadge,
+  classifyQuestionTier,
   getActiveMessageVersion,
   getMessageVersions,
   materializeMessageActiveVersion,
@@ -2786,6 +2787,15 @@ export function App() {
             });
           }
 
+          const localClassification = classifyQuestionTier({
+            briefMode: briefFlag,
+            selectedText: threadWithUserMsg.selectedText,
+            userText: effectivePromptText,
+            presets: effectivePresets,
+            hasImage: Boolean(resolvedCropDataUrl || studyContext.usedFullPageFallback),
+            threadDepth: historyForAi.length,
+          });
+
           const routePlan = resolveSmartRoutePlan({
             primaryAgentId: requestedAgentId,
             isRelayAgent,
@@ -2797,6 +2807,7 @@ export function App() {
             presetAgentOverride: options?.presetAgentOverride,
             presetThinkingOverride: options?.presetThinkingOverride ?? 'follow',
             smartRouter: curSettings.preferences.smartRouter,
+            classification: localClassification,
             triageTier,
             skipRouter: options?.skipRouter,
             routingTag: options?.routingTag,
@@ -3517,6 +3528,14 @@ export function App() {
           });
 
           const parsedSqAgent = parseAgentId(requestedAgentId);
+          const sqClassification = classifyQuestionTier({
+            briefMode: briefFlag,
+            selectedText: sq.quotedText,
+            userText: trimmed,
+            presets: chosenPresets,
+            hasImage: false,
+            threadDepth: sq.messages.length,
+          });
           const sqRoutePlan = resolveSmartRoutePlan({
             primaryAgentId: requestedAgentId,
             isRelayAgent: parsedSqAgent?.category === 'relay',
@@ -3528,6 +3547,7 @@ export function App() {
             presetAgentOverride: options?.presetAgentOverride,
             presetThinkingOverride: options?.presetThinkingOverride ?? 'follow',
             smartRouter: curSettings.preferences.smartRouter,
+            classification: sqClassification,
           });
 
           const res = await dispatchAiPipeline({

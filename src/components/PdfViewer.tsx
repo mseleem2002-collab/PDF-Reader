@@ -7,6 +7,7 @@ import React, {
   useRef,
   useState,
 } from 'react';
+import { ArrowLeft, X } from 'lucide-react';
 import { detectTouchDevice } from '../lib/device';
 import { getThreadBoundingBox, type PDFDocumentProxy } from '../lib/pdf';
 import type {
@@ -134,6 +135,7 @@ export const PdfViewer = React.forwardRef<PdfViewerHandle, PdfViewerProps>(
     const pageElementsRef = useRef<Map<number, HTMLDivElement>>(new Map());
     const userScrolledRef = useRef(false);
     const pulseTimerRef = useRef<number | null>(null);
+    const returnChipTimerRef = useRef<number | null>(null);
     const initialRestoreTargetRef = useRef<number>(
       Math.max(1, Math.min(pdfDoc.numPages, Math.floor(initialPage) || 1))
     );
@@ -146,6 +148,7 @@ export const PdfViewer = React.forwardRef<PdfViewerHandle, PdfViewerProps>(
     );
     const [viewportWidth, setViewportWidth] = useState<number>(900);
     const [pulsingThreadId, setPulsingThreadId] = useState<string | null>(null);
+    const [returnFromPage, setReturnFromPage] = useState<number | null>(null);
     const [isTouchDevice] = useState<boolean>(() => detectTouchDevice());
 
     const numPages = pdfDoc.numPages;
@@ -191,6 +194,7 @@ export const PdfViewer = React.forwardRef<PdfViewerHandle, PdfViewerProps>(
     useEffect(() => {
       return () => {
         if (pulseTimerRef.current !== null) window.clearTimeout(pulseTimerRef.current);
+        if (returnChipTimerRef.current !== null) window.clearTimeout(returnChipTimerRef.current);
       };
     }, []);
 
@@ -347,27 +351,54 @@ export const PdfViewer = React.forwardRef<PdfViewerHandle, PdfViewerProps>(
       };
     }, [updateActivePageFromScroll, pdfDoc, numPages]);
 
+    const navigateToPage = useCallback(
+      (pageNumber: number) => {
+        userScrolledRef.current = true;
+        const clamped = Math.max(1, Math.min(numPages, pageNumber));
+        const container = scrollContainerRef.current;
+        if (container) {
+          const targetTop = Math.max(
+            0,
+            (layoutMetricsRef.current.tops[clamped - 1] ?? SCROLL_TOP_PADDING) -
+              SCROLL_TOP_PADDING
+          );
+          const isLargeJump = Math.abs(clamped - activePageRef.current) > 8;
+          container.scrollTo({
+            top: targetTop,
+            behavior: isLargeJump ? 'auto' : 'smooth',
+          });
+          activePageRef.current = clamped;
+          setActivePage(clamped);
+          onCurrentPageChange(clamped);
+        }
+      },
+      [numPages, onCurrentPageChange]
+    );
+
+    const handleNavigateInternalLink = useCallback(
+      (targetPage: number, fromPage: number) => {
+        const clampedTarget = Math.max(1, Math.min(numPages, targetPage));
+        const clampedFrom = Math.max(1, Math.min(numPages, fromPage));
+        navigateToPage(clampedTarget);
+        if (clampedTarget !== clampedFrom) {
+          setReturnFromPage(clampedFrom);
+          if (returnChipTimerRef.current !== null) {
+            window.clearTimeout(returnChipTimerRef.current);
+          }
+          returnChipTimerRef.current = window.setTimeout(() => {
+            setReturnFromPage(null);
+            returnChipTimerRef.current = null;
+          }, 8000);
+        }
+      },
+      [navigateToPage, numPages]
+    );
+
     useImperativeHandle(
       ref,
       () => ({
         scrollToPage(pageNumber: number) {
-          userScrolledRef.current = true;
-          const clamped = Math.max(1, Math.min(numPages, pageNumber));
-          const container = scrollContainerRef.current;
-          if (container) {
-            const targetTop = Math.max(
-              0,
-              (layoutMetricsRef.current.tops[clamped - 1] ?? SCROLL_TOP_PADDING) -
-                SCROLL_TOP_PADDING
-            );
-            const isLargeJump = Math.abs(clamped - activePage) > 8;
-            container.scrollTo({
-              top: targetTop,
-              behavior: isLargeJump ? 'auto' : 'smooth',
-            });
-            setActivePage(clamped);
-            onCurrentPageChange(clamped);
-          }
+          navigateToPage(pageNumber);
         },
         scrollToHighlight(thread: HighlightThread) {
           userScrolledRef.current = true;
@@ -424,7 +455,7 @@ export const PdfViewer = React.forwardRef<PdfViewerHandle, PdfViewerProps>(
           scrollContainerRef.current?.scrollTo({ top: Math.max(0, top), behavior: 'smooth' });
         },
       }),
-      [numPages, activePage, onCurrentPageChange]
+      [navigateToPage, numPages, activePage, onCurrentPageChange]
     );
 
     const startPage = Math.max(1, activePage - windowRadius);
@@ -452,79 +483,121 @@ export const PdfViewer = React.forwardRef<PdfViewerHandle, PdfViewerProps>(
     );
 
     return (
-      <div
-        ref={scrollContainerRef}
-        id="pdf-scroll-container"
-        data-total-pages={numPages}
-        data-mounted-pages={mountedPages.length}
-        className="relative flex-1 overflow-auto px-3 py-6 sm:px-10"
-      >
-        <div className="mx-auto flex flex-col items-center">
-          {topSpacerHeight > 0 && (
-            <div
-              aria-hidden="true"
-              data-virtual-spacer="top"
-              style={{ height: `${topSpacerHeight}px`, width: '1px', flexShrink: 0 }}
-            />
-          )}
-
-          {mountedPages.map((pageNumber) => {
-            const measured = pageSizes.get(pageNumber) ?? defaultPageSize;
-            return (
-              <PdfPage
-                key={pageNumber}
-                pdfDoc={pdfDoc}
-                pageNumber={pageNumber}
-                scale={scale}
-                baseWidth={measured.width}
-                baseHeight={measured.height}
-                isVisible={true}
-                mountTextLayer={Math.abs(pageNumber - activePage) <= 1}
-                selectionMode={selectionMode}
-                swipeInputMode={swipeInputMode}
-                threads={threadsByPage.get(pageNumber) ?? EMPTY_THREADS}
-                activeThreadId={activeThreadId}
-                pulsingThreadId={pulsingThreadId}
-                pendingThreadIds={pendingThreadIds}
-                unreadThreadIds={unreadThreadIds}
-                ocrPage={ocrPagesByPage?.get(pageNumber) ?? null}
-                pdfReadingFilter={pdfReadingFilter}
-                badgePrefs={badgePrefs}
-                selectionPrefs={selectionPrefs}
-                viewportWidth={viewportWidth}
-                searchHighlightQuery={searchHighlightQuery}
-                activeSearchMatchIndexOnPage={
-                  activeSearchMatch && activeSearchMatch.pageNumber === pageNumber
-                    ? activeSearchMatch.matchIndexOnPage
-                    : null
-                }
-                onPageMeasured={handlePageMeasured}
-                onPageTextDensityDetected={onPageTextDensityDetected}
-                onOpenThread={onOpenThread}
-                onCreateTextThread={onCreateTextThread}
-                onCreateBoxThread={onCreateBoxThread}
-                onNotify={onNotify}
-                registerPageElement={registerPageElement}
+      <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
+        <div
+          ref={scrollContainerRef}
+          id="pdf-scroll-container"
+          data-total-pages={numPages}
+          data-mounted-pages={mountedPages.length}
+          className="relative flex-1 overflow-auto px-3 py-6 sm:px-10"
+        >
+          <div className="mx-auto flex flex-col items-center">
+            {topSpacerHeight > 0 && (
+              <div
+                aria-hidden="true"
+                data-virtual-spacer="top"
+                style={{ height: `${topSpacerHeight}px`, width: '1px', flexShrink: 0 }}
               />
-            );
-          })}
+            )}
 
-          {bottomSpacerHeight > 0 && (
-            <div
-              aria-hidden="true"
-              data-virtual-spacer="bottom"
-              style={{ height: `${bottomSpacerHeight}px`, width: '1px', flexShrink: 0 }}
-            />
-          )}
+            {mountedPages.map((pageNumber) => {
+              const measured = pageSizes.get(pageNumber) ?? defaultPageSize;
+              return (
+                <PdfPage
+                  key={pageNumber}
+                  pdfDoc={pdfDoc}
+                  pageNumber={pageNumber}
+                  scale={scale}
+                  baseWidth={measured.width}
+                  baseHeight={measured.height}
+                  isVisible={true}
+                  mountTextLayer={Math.abs(pageNumber - activePage) <= 1}
+                  selectionMode={selectionMode}
+                  swipeInputMode={swipeInputMode}
+                  threads={threadsByPage.get(pageNumber) ?? EMPTY_THREADS}
+                  activeThreadId={activeThreadId}
+                  pulsingThreadId={pulsingThreadId}
+                  pendingThreadIds={pendingThreadIds}
+                  unreadThreadIds={unreadThreadIds}
+                  ocrPage={ocrPagesByPage?.get(pageNumber) ?? null}
+                  pdfReadingFilter={pdfReadingFilter}
+                  badgePrefs={badgePrefs}
+                  selectionPrefs={selectionPrefs}
+                  viewportWidth={viewportWidth}
+                  searchHighlightQuery={searchHighlightQuery}
+                  activeSearchMatchIndexOnPage={
+                    activeSearchMatch && activeSearchMatch.pageNumber === pageNumber
+                      ? activeSearchMatch.matchIndexOnPage
+                      : null
+                  }
+                  onPageMeasured={handlePageMeasured}
+                  onPageTextDensityDetected={onPageTextDensityDetected}
+                  onOpenThread={onOpenThread}
+                  onCreateTextThread={onCreateTextThread}
+                  onCreateBoxThread={onCreateBoxThread}
+                  onNotify={onNotify}
+                  onNavigateInternalLink={handleNavigateInternalLink}
+                  registerPageElement={registerPageElement}
+                />
+              );
+            })}
+
+            {bottomSpacerHeight > 0 && (
+              <div
+                aria-hidden="true"
+                data-virtual-spacer="bottom"
+                style={{ height: `${bottomSpacerHeight}px`, width: '1px', flexShrink: 0 }}
+              />
+            )}
+          </div>
+
+          <SelectionActionBar
+            selectionMode={selectionMode}
+            normalizeSpaces={selectionPrefs.normalizeSelectionSpaces}
+            stabilizeTextSelection={selectionPrefs.ipadNativeTextStabilization}
+            scrollContainerRef={scrollContainerRef}
+            onCreateTextThread={onCreateTextThread}
+          />
         </div>
 
-        <SelectionActionBar
-          selectionMode={selectionMode}
-          normalizeSpaces={selectionPrefs.normalizeSelectionSpaces}
-          stabilizeTextSelection={selectionPrefs.ipadNativeTextStabilization}
-          scrollContainerRef={scrollContainerRef}
-          onCreateTextThread={onCreateTextThread}
-        />
+        {/* Auto-dismissing floating Return Chip after jumping via an internal PDF hyperlink */}
+        {returnFromPage !== null && (
+          <div
+            data-pdf-link-return-chip="true"
+            className="animate-popup-in pointer-events-auto absolute bottom-5 left-1/2 z-40 flex -translate-x-1/2 items-center gap-1 rounded-full border border-white/15 bg-[#171b20]/92 py-1 pr-1.5 pl-3 text-xs font-medium text-white shadow-lg backdrop-blur-xs"
+          >
+            <button
+              type="button"
+              onClick={() => {
+                const target = returnFromPage;
+                setReturnFromPage(null);
+                if (returnChipTimerRef.current !== null) {
+                  window.clearTimeout(returnChipTimerRef.current);
+                  returnChipTimerRef.current = null;
+                }
+                navigateToPage(target);
+              }}
+              className="inline-flex items-center gap-1.5 hover:text-teal-300"
+            >
+              <ArrowLeft className="h-3.5 w-3.5" />
+              <span>Back to p.{returnFromPage}</span>
+            </button>
+            <button
+              type="button"
+              aria-label="Dismiss return chip"
+              onClick={() => {
+                setReturnFromPage(null);
+                if (returnChipTimerRef.current !== null) {
+                  window.clearTimeout(returnChipTimerRef.current);
+                  returnChipTimerRef.current = null;
+                }
+              }}
+              className="ml-0.5 inline-flex h-5 w-5 items-center justify-center rounded-full text-white/70 hover:bg-white/15 hover:text-white"
+            >
+              <X className="h-3 w-3" />
+            </button>
+          </div>
+        )}
       </div>
     );
   }

@@ -34,18 +34,135 @@ export interface SmartClassificationResult {
   reasons: string[];
 }
 
+const QUICK_PRESET_IDS = new Set([
+  'brief',
+  'define',
+  'definition',
+  'mnemonic',
+  'pearls',
+  'high_yield',
+  'summary',
+  'flashcard',
+  'key_points',
+]);
+
+const DEEP_PRESET_IDS = new Set([
+  'deep_mechanism',
+  'mechanism',
+  'differential',
+  'vignette',
+  'exam_trap',
+  'compare',
+  'diagram',
+  'summary_figure',
+  'pathophysiology',
+  'clinical_case',
+]);
+
+const DEEP_QUESTION_REGEX =
+  /\b(differential|reconcile|contradict|step[\s-]*by[\s-]*step|pathophysiolog|mechanism\s+of|why\s+does|compare\s+and\s+contrast|distinguish\s+between|workup|algorithm|diagnostic\s+approach|vignette|critique|complex|multi[\s-]*step|integrate|management\s+algorithm)\b/i;
+
+const STANDARD_QUESTION_REGEX =
+  /\b(explain|how\s+does|clinical|management|treatment|diagnosis|features|causes|side\s+effects|complications|table|overview|interpret|meaning|significance)\b/i;
+
 /**
- * Value-First non-escalating default tier stub.
- * Routine medical keywords (`mechanism`, `management`, `compare`) and standard `Box` crops
- * NEVER auto-escalate; only explicit chat-bar choices, per-preset overrides, or opt-in
- * Direct-API AI Question Triage escalate above the baseline.
+ * Zero-API-call local complexity classifier (Quick / Standard / Deep) used whenever
+ * `Auto (Smart)` thinking is active on Baseline thinking or a Fallback Agent Chain slot.
  */
-export function classifyQuestionTier(_input: SmartClassificationInput): SmartClassificationResult {
+export function classifyQuestionTier(input: SmartClassificationInput): SmartClassificationResult {
+  const presets = (input.presets ?? []).map((p) => p.toLowerCase());
+  const userText = (input.userText ?? '').trim();
+  const selectedText = (input.selectedText ?? '').trim();
+  const reasons: string[] = [];
+  let score = 0;
+
+  if (input.briefMode) {
+    score -= 2;
+    reasons.push('brief_mode');
+  }
+
+  if (presets.some((p) => DEEP_PRESET_IDS.has(p))) {
+    score += 3;
+    reasons.push('deep_preset');
+  } else if (presets.length > 0 && presets.every((p) => QUICK_PRESET_IDS.has(p))) {
+    score -= 2;
+    reasons.push('quick_preset');
+  } else if (presets.length >= 2) {
+    score += 2;
+    reasons.push('multi_preset');
+  } else if (presets.length === 1) {
+    score += 1;
+    reasons.push('standard_preset');
+  }
+
+  if (input.hasImage) {
+    score += 2;
+    reasons.push('has_image');
+  }
+
+  if (DEEP_QUESTION_REGEX.test(userText)) {
+    score += 3;
+    reasons.push('deep_cue');
+  } else if (STANDARD_QUESTION_REGEX.test(userText)) {
+    score += 1;
+    reasons.push('standard_cue');
+  }
+
+  const questionMarks = (userText.match(/\?/g) ?? []).length;
+  if (questionMarks >= 2 || userText.length >= 200) {
+    score += 2;
+    reasons.push('long_or_multi_question');
+  } else if (userText.length >= 75) {
+    score += 1;
+    reasons.push('moderate_question');
+  }
+
+  if (selectedText.length >= 900) {
+    score += 2;
+    reasons.push('long_highlight');
+  } else if (selectedText.length >= 280) {
+    score += 1;
+    reasons.push('moderate_highlight');
+  }
+
+  if ((input.threadDepth ?? 0) >= 4) {
+    score += 1;
+    reasons.push('deep_thread');
+  }
+
+  if (score >= 4) {
+    return { tier: 'deep', score, reasons };
+  }
+  if (score >= 1) {
+    return { tier: 'standard', score, reasons };
+  }
   return {
     tier: 'quick',
-    score: 0,
-    reasons: ['value_first_baseline'],
+    score,
+    reasons: reasons.length > 0 ? reasons : ['quick_default'],
   };
+}
+
+/**
+ * Resolves `Auto (Smart)` thinking for either Direct API or PC Relay using MarginMD's
+ * Quick / Standard / Deep tier mapping (defaulting to Low / Medium / High).
+ */
+export function resolveAutoSmartThinking(
+  tier: SmartRouterTier,
+  smartRouter: SmartRouterSettings | undefined,
+  targetType: 'api' | 'relay'
+): ThinkingLevel {
+  const defaultByTier: Record<SmartRouterTier, ThinkingLevel> = {
+    quick: 'low',
+    standard: 'medium',
+    deep: 'high',
+  };
+  if (targetType === 'relay') {
+    const mapped = smartRouter?.relayTiers?.[tier]?.thinking;
+    return mapped || defaultByTier[tier];
+  }
+  const mapped = smartRouter?.apiTiers?.[tier]?.thinking;
+  return mapped || defaultByTier[tier];
 }
 
 export function getDefaultSmartRouterSettings(): SmartRouterSettings {
@@ -88,6 +205,7 @@ export const RELAY_MODEL_LABELS: Record<RelayModelChoice, string> = {
   hydrogen: 'Hydrogen',
   neon: 'Neon',
   carbon: 'Carbon',
+  pc_default: 'PC default',
   extension_default: 'Use Extension Default',
   tab_default: 'Tab Default',
 };
@@ -411,12 +529,18 @@ export function resolveSmartRoutePlan(params: {
       ? smartRouter.baselineAgentId
       : primaryAgentId;
 
+  const localTier: SmartRouterTier = params.classification?.tier ?? 'quick';
+  const resolvedBaselineThinking: ThinkingLevel =
+    smartRouter.baselineThinking === 'auto'
+      ? resolveAutoSmartThinking(localTier, smartRouter, 'api')
+      : smartRouter.baselineThinking || 'low';
+
   if (presetAgentOverride || presetHasThinking) {
     return {
       effectiveAgentId: presetAgentOverride || baselineAgent,
       requestedRelayModel: normalizeNativeRelayModel(chatBarRelayModel),
       requestedRelayThinking: normalizeNativeRelayThinking(chatBarRelayThinking ?? chatBarThinking),
-      directThinkingLevel: presetHasThinking ?? smartRouter.baselineThinking ?? 'low',
+      directThinkingLevel: presetHasThinking ?? resolvedBaselineThinking,
       routingMode: 'preset',
       autoRouted: false,
     };
@@ -429,21 +553,25 @@ export function resolveSmartRoutePlan(params: {
       effectiveAgentId: tierCfg.agentId || baselineAgent,
       requestedRelayModel: normalizeNativeRelayModel(chatBarRelayModel),
       requestedRelayThinking: normalizeNativeRelayThinking(chatBarRelayThinking ?? chatBarThinking),
-      directThinkingLevel: tierCfg.thinking || smartRouter.baselineThinking || 'low',
+      directThinkingLevel: tierCfg.thinking || resolvedBaselineThinking,
       routingMode: `triage:${triageTier}`,
       autoRouted: true,
       tier: triageTier,
     };
   }
 
-  // 7. Default Value-First baseline (Gemini 4 Hydrogen · Low) — zero keyword/Box auto-escalation
+  // 7. Default Value-First baseline (fixed level OR Auto (Smart) local triage)
   return {
     effectiveAgentId: baselineAgent,
     requestedRelayModel: normalizeNativeRelayModel(chatBarRelayModel),
     requestedRelayThinking: normalizeNativeRelayThinking(chatBarRelayThinking ?? chatBarThinking),
-    directThinkingLevel: smartRouter.baselineThinking || 'low',
-    routingMode: 'router:baseline',
+    directThinkingLevel: resolvedBaselineThinking,
+    routingMode:
+      smartRouter.baselineThinking === 'auto'
+        ? `router:auto_smart:${localTier}`
+        : 'router:baseline',
     autoRouted: true,
+    ...(smartRouter.baselineThinking === 'auto' ? { tier: localTier } : {}),
   };
 }
 
@@ -577,29 +705,64 @@ export function formatVersionPillLabel(version: ChatMessageVersion): string {
 }
 
 /**
- * Extracts the primary answering model name from a reported model string by stripping
- * `PC Relay · ` / `Router → ` prefixes and trailing parenthetical annotations such as
- * `(fallback from Hydrogen)`, `(requested Hydrogen)`, or `(PC default)`.
+ * Parses a saved or reported model string (e.g. `PC Relay · HydrogenMedium (fallback from Hydrogen)`,
+ * `Hydrogen (PC default)`, `NeonHigh`) into its normalized canonical base model string and any
+ * concatenated or inline thinking suffix.
  */
-function extractPrimaryModelForTiering(rawModel: string | undefined | null): string {
-  return String(rawModel || '')
+function parseModelAndEmbeddedThinking(rawModel: string | undefined | null): {
+  baseModelLower: string;
+  embeddedThinkingLower: string;
+} {
+  let cleaned = String(rawModel || '')
     .replace(/^Router\s*→\s*/i, '')
     .replace(/^PC Relay\s*·\s*/i, '')
-    .replace(/\s*\([^)]*\)\s*/g, ' ')
-    .trim()
-    .toLowerCase();
+    .trim();
+
+  // Extract thinking level if present inside parentheticals like "(Medium)" (ignoring fallback/default notes)
+  let embeddedThinkingLower = '';
+  const parenMatches = cleaned.match(/\(([^)]*)\)/g) ?? [];
+  for (const rawParen of parenMatches) {
+    const inner = rawParen.slice(1, -1).trim().toLowerCase();
+    if (/^(x-?high|extra\s+high|high|medium|low|minimal)$/.test(inner)) {
+      embeddedThinkingLower = inner.replace(/[\s-]+/g, '');
+      if (embeddedThinkingLower === 'extrahigh') embeddedThinkingLower = 'xhigh';
+    }
+  }
+
+  // Strip parenthetical annotations such as (PC default), (fallback from Hydrogen), (requested ...), (Medium)
+  cleaned = cleaned.replace(/\s*\([^)]*\)\s*/g, ' ').replace(/\s+/g, ' ').trim();
+
+  // Detect and strip concatenated or spaced trailing thinking suffix (e.g. HydrogenMedium, NeonHigh, CarbonLow, Hydrogen XHigh)
+  const suffixMatch = cleaned.match(
+    /^(.*?)(?:[\s·•-]+)?(x-?high|extra\s*high|medium|high|low)$/i
+  );
+  if (suffixMatch && suffixMatch[1] && suffixMatch[1].trim().length >= 3) {
+    const candidateBase = suffixMatch[1].trim();
+    if (/(?:hydrogen|neon|carbon|auto|gemini|flash|pro|fast|thinking)/i.test(candidateBase)) {
+      cleaned = candidateBase;
+      if (!embeddedThinkingLower) {
+        const rawSuffix = suffixMatch[2].toLowerCase().replace(/[\s-]+/g, '');
+        embeddedThinkingLower = rawSuffix === 'extrahigh' ? 'xhigh' : rawSuffix;
+      }
+    }
+  }
+
+  return {
+    baseModelLower: cleaned.toLowerCase(),
+    embeddedThinkingLower,
+  };
 }
 
 function getModelTierRank(modelLower: string): number {
   if (!modelLower) return 0;
-  if (/\bcarbon\b/.test(modelLower) || modelLower.includes('gemini-4-carbon')) return 3;
-  if (/\bneon\b/.test(modelLower) || modelLower.includes('gemini-4-neon')) return 2;
-  if (/\bhydrogen\b/.test(modelLower) || modelLower.includes('gemini-4-hydrogen')) return 1;
+  if (/(?:^|\b)carbon(?:low|medium|high|x-?high)?(?:\b|$)/.test(modelLower) || modelLower.includes('gemini-4-carbon')) return 3;
+  if (/(?:^|\b)neon(?:low|medium|high|x-?high)?(?:\b|$)/.test(modelLower) || modelLower.includes('gemini-4-neon')) return 2;
+  if (/(?:^|\b)hydrogen(?:low|medium|high|x-?high)?(?:\b|$)/.test(modelLower) || modelLower.includes('gemini-4-hydrogen')) return 1;
   return 0;
 }
 
 function getThinkingRank(thinkingLower: string): number {
-  switch (thinkingLower) {
+  switch (thinkingLower.replace(/[\s-]+/g, '')) {
     case 'low':
     case 'minimal':
       return 1;
@@ -608,6 +771,7 @@ function getThinkingRank(thinkingLower: string): number {
     case 'high':
       return 3;
     case 'xhigh':
+    case 'extrahigh':
       return 4;
     default:
       return 0;
@@ -626,8 +790,8 @@ function getRungTierRank(rung: UpgradeLadderRung): number {
  * Finds the next enabled higher rung in the Quality-First Upgrade Ladder above the current
  * active version of an assistant reply.
  * Never offers `Hydrogen (Medium)` (or lower) if the actual answering model is already
- * `Hydrogen` at equal/higher thinking (or PC Relay Hydrogen with unverified thinking) or
- * a stronger tier (`Neon`, `Carbon`).
+ * `Hydrogen` at equal/higher thinking (including legacy `HydrogenMedium` / `(PC default)` strings
+ * or PC Relay Hydrogen with unverified thinking) or a stronger tier (`Neon`, `Carbon`).
  */
 export function findNextUpgradeLadderRung(
   ladder: readonly UpgradeLadderRung[],
@@ -645,10 +809,15 @@ export function findNextUpgradeLadderRung(
     activeVersion.providerId === 'pc_relay' ||
     activeVersion.agentId === 'relay:gemini_web' ||
     activeVersion.costTier === 'relay';
-  const primaryModelLower = extractPrimaryModelForTiering(activeVersion.model);
-  const curTier = getModelTierRank(primaryModelLower);
+  const { baseModelLower, embeddedThinkingLower } = parseModelAndEmbeddedThinking(
+    activeVersion.model
+  );
+  const curTier = getModelTierRank(baseModelLower);
   const curThinkLower = (activeVersion.thinking || '').trim().toLowerCase();
-  const explicitThinkRank = getThinkingRank(curThinkLower);
+  const explicitThinkRank = Math.max(
+    getThinkingRank(curThinkLower),
+    getThinkingRank(embeddedThinkingLower)
+  );
   // If PC Relay answered with Hydrogen/Neon without a verifiable thinking picker on Gemini Web,
   // treat its effective thinking rank as at least Medium (2) for Hydrogen / High (3) for Neon so
   // we never offer a lateral/downgrade `Upgrade → Hydrogen (Medium)` button.

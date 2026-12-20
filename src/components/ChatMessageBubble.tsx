@@ -105,7 +105,7 @@ function formatTime(ts: number): string {
   }
 }
 
-const SAFE_URL_RE = /^(?:https?:|mailto:|tel:|blob:|data:image\/(?:png|jpe?g|gif|webp|avif);base64,)/i;
+const SAFE_URL_RE = /^(?:https?:|mailto:|tel:|blob:|data:image\/)/i;
 function allowMarkdownUrl(url: string): string {
   const u = (url || '').trim();
   if (!u) return '';
@@ -123,8 +123,8 @@ function hasUnclosedFence(text: string): boolean {
 }
 
 /**
- * Self-contained inline Markdown image with responsive sizing, graceful error fallback,
- * and portal-rendered tap-to-zoom fullscreen lightbox (touch/iPad friendly).
+ * Self-contained inline Markdown image with responsive sizing, dark-mode readable light backing,
+ * graceful error fallback, and portal-rendered tap-to-zoom fullscreen lightbox (touch/iPad friendly).
  */
 const MarkdownInlineImage: React.FC<{ src?: string; alt?: string }> = React.memo(({ src, alt }) => {
   const [isOpen, setIsOpen] = useState(false);
@@ -143,7 +143,13 @@ const MarkdownInlineImage: React.FC<{ src?: string; alt?: string }> = React.memo
   if (!src) return null;
 
   const cleanAlt = (alt || '').trim();
-  const displayAlt = cleanAlt && cleanAlt.toLowerCase() !== 'gemini image' ? cleanAlt : '';
+  const displayAlt =
+    cleanAlt &&
+    cleanAlt.toLowerCase() !== 'gemini image' &&
+    cleanAlt.toLowerCase() !== 'gemini visual' &&
+    cleanAlt.toLowerCase() !== 'gemini diagram'
+      ? cleanAlt
+      : '';
 
   if (loadFailed) {
     return (
@@ -165,7 +171,7 @@ const MarkdownInlineImage: React.FC<{ src?: string; alt?: string }> = React.memo
 
   return (
     <>
-      <span className="chat-inline-image-wrap my-2.5 block">
+      <span className="chat-inline-image-wrap my-2 block">
         <button
           type="button"
           onClick={() => {
@@ -174,17 +180,17 @@ const MarkdownInlineImage: React.FC<{ src?: string; alt?: string }> = React.memo
           }}
           title="Tap to zoom image"
           aria-label={displayAlt ? `Zoom image: ${displayAlt}` : 'Zoom image'}
-          className="group/img relative block max-w-full overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-left transition-colors hover:border-[var(--accent)] focus:outline-none focus:ring-2 focus:ring-[var(--accent)]"
+          className="group/img relative my-2 block max-w-full overflow-hidden rounded-lg border border-black/10 bg-white/95 p-1 text-left transition-colors hover:border-[var(--accent)] focus:outline-none focus:ring-2 focus:ring-[var(--accent)] dark:border-white/10"
         >
           <img
             src={src}
-            alt={cleanAlt || 'Relay image'}
+            alt={cleanAlt || 'Gemini visual'}
             loading="lazy"
             decoding="async"
             onError={() => setLoadFailed(true)}
-            className="block max-h-[360px] max-w-full cursor-zoom-in object-contain"
+            className="block h-auto max-h-[380px] max-w-full cursor-zoom-in rounded-md object-contain"
           />
-          <span className="pointer-events-none absolute right-2 bottom-2 inline-flex items-center gap-1 rounded-full bg-black/60 px-2 py-0.5 text-[10px] font-medium text-white opacity-85 backdrop-blur-xs transition-opacity group-hover/img:opacity-100">
+          <span className="pointer-events-none absolute right-2 bottom-2 inline-flex items-center gap-1 rounded-full bg-black/65 px-2 py-0.5 text-[10px] font-medium text-white opacity-85 backdrop-blur-xs transition-opacity group-hover/img:opacity-100">
             <Maximize2 className="h-2.5 w-2.5" />
             <span>Tap to zoom</span>
           </span>
@@ -272,7 +278,7 @@ const MarkdownInlineImage: React.FC<{ src?: string; alt?: string }> = React.memo
                   setZoom((z) => (z > 1.05 ? 1 : 2));
                 }}
                 style={{ transform: `scale(${zoom})`, transformOrigin: 'center center' }}
-                className={`max-h-[82vh] max-w-[92vw] rounded-lg object-contain shadow-2xl transition-transform duration-150 ${
+                className={`max-h-[82vh] max-w-[92vw] rounded-lg bg-white/95 p-1 object-contain shadow-2xl transition-transform duration-150 ${
                   zoom > 1.05 ? 'cursor-zoom-out' : 'cursor-zoom-in'
                 }`}
               />

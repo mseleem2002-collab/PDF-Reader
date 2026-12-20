@@ -439,58 +439,66 @@ export function getDefaultUpgradeLadder(): UpgradeLadderRung[] {
   ];
 }
 
-export function getDefaultFailoverChainEntries(): FailoverChainEntry[] {
-  return [
+export function getDefaultFailoverChainEntries(
+  preservedOpenAiEntry?: FailoverChainEntry | null
+): FailoverChainEntry[] {
+  const entries: FailoverChainEntry[] = [
+    {
+      id: 'fo_pc_relay',
+      label: 'PC Relay · Gemini Web',
+      enabled: true,
+      slotKind: 'pc_relay',
+      agentId: 'relay:gemini_web',
+      relayModel: 'hydrogen',
+      thinkingLevel: 'auto',
+      thinking: 'auto',
+      isFreeTier: true,
+    },
     {
       id: 'fo_hydrogen_free',
-      label: 'Gemini 4 Hydrogen (Free API)',
+      label: 'Google Gemini · Gemini 4 Hydrogen',
       enabled: true,
       slotKind: 'gemini_free',
       agentId: 'api:gemini-default:gemini-4-hydrogen',
       modelId: 'gemini-4-hydrogen',
+      thinkingLevel: 'auto',
+      thinking: 'auto',
       isFreeTier: true,
     },
     {
       id: 'fo_38_flash_free',
-      label: 'Gemini 3.8 Flash (Free API)',
+      label: 'Google Gemini · Gemini 3.8 Flash',
       enabled: true,
       slotKind: 'gemini_free',
       agentId: 'api:gemini-default:gemini-3.8-flash',
       modelId: 'gemini-3.8-flash',
+      thinkingLevel: 'auto',
+      thinking: 'auto',
       isFreeTier: true,
     },
     {
-      id: 'fo_36_flash_lite_free',
-      label: 'Gemini 3.6 Flash / Flash-Lite (Free API)',
+      id: 'fo_35_flash_lite_free',
+      label: 'Google Gemini · Gemini 3.5 Flash-Lite',
       enabled: true,
       slotKind: 'gemini_free',
       agentId: 'api:gemini-default:gemini-3.5-flash-lite',
       modelId: 'gemini-3.5-flash-lite',
       isFreeTier: true,
     },
-    {
-      id: 'fo_secondary_free',
-      label: 'Secondary Free API (Groq / OpenRouter)',
-      enabled: true,
-      slotKind: 'secondary_free',
-      agentId: '',
-      isFreeTier: true,
-    },
-    {
-      id: 'fo_pc_relay',
-      label: 'PC Relay (Gemini Web)',
-      enabled: true,
-      slotKind: 'pc_relay',
-      agentId: 'relay:gemini_web',
-      isFreeTier: true,
-    },
-    {
-      id: 'fo_paid_api',
-      label: 'Paid Direct API',
-      enabled: false,
-      slotKind: 'paid_api',
-      agentId: '',
-      isFreeTier: false,
-    },
   ];
+
+  if (preservedOpenAiEntry) {
+    entries.push(preservedOpenAiEntry);
+  }
+
+  entries.push({
+    id: 'fo_paid_api',
+    label: 'Paid Direct API · Auto-resolve',
+    enabled: false,
+    slotKind: 'paid_api',
+    agentId: '',
+    isFreeTier: false,
+  });
+
+  return entries;
 }

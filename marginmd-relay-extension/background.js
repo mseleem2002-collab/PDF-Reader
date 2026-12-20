@@ -58,7 +58,7 @@ const EXTENSION_VERSION =
 const PRESENCE_MARKER = '__marginmd_presence__';
 const IMAGE_MAX_WIDTH = 1400;
 const IMAGE_QUALITY = 0.85;
-const DATA_URI_SINGLE_MAX_BYTES = 750 * 1024;
+const DATA_URI_SINGLE_MAX_BYTES = 350 * 1024;
 const DATA_URI_TOTAL_MAX_BYTES = 2400 * 1024;
 
 const DEFAULT_CONFIG = {
@@ -1071,26 +1071,42 @@ async function compressBlobInWorker(rawBlob, maxWidth = IMAGE_MAX_WIDTH, quality
   }
 }
 
-async function fetchAndCompressImage(entry) {
-  if (entry.base64 && entry.mimeType) {
-    return {
-      bytes: base64ToUint8Array(entry.base64),
-      mimeType: entry.mimeType,
-    };
+async function compressBlobToTargetSize(rawBlob, maxBytes = DATA_URI_SINGLE_MAX_BYTES) {
+  const attempts = [
+    { maxWidth: IMAGE_MAX_WIDTH, quality: 0.85 },
+    { maxWidth: IMAGE_MAX_WIDTH, quality: 0.72 },
+    { maxWidth: IMAGE_MAX_WIDTH, quality: 0.6 },
+    { maxWidth: 1000, quality: 0.72 },
+    { maxWidth: 1000, quality: 0.6 },
+    { maxWidth: 1000, quality: 0.5 },
+  ];
+  let best = null;
+  for (const step of attempts) {
+    const res = await compressBlobInWorker(rawBlob, step.maxWidth, step.quality);
+    if (!res || !res.bytes || res.bytes.byteLength === 0) continue;
+    if (!best || res.bytes.byteLength < best.bytes.byteLength) {
+      best = res;
+    }
+    if (res.bytes.byteLength <= maxBytes) {
+      return res;
+    }
   }
-  if (!entry.src || entry.src.startsWith('blob:')) {
+  return best;
+}
+
+async function fetchImageUrlCompressed(url) {
+  if (!url || url.startsWith('blob:') || url.startsWith('data:')) {
     return null;
   }
-
   let res = null;
   try {
-    res = await fetch(entry.src, { credentials: 'include' });
+    res = await fetch(url, { credentials: 'include' });
   } catch {
     res = null;
   }
   if (!res || !res.ok) {
     try {
-      res = await fetch(entry.src, { credentials: 'omit' });
+      res = await fetch(url, { credentials: 'omit' });
     } catch {
       res = null;
     }
@@ -1098,7 +1114,38 @@ async function fetchAndCompressImage(entry) {
   if (!res || !res.ok) return null;
   const rawBlob = await res.blob();
   if (!rawBlob || rawBlob.size === 0) return null;
-  return compressBlobInWorker(rawBlob, IMAGE_MAX_WIDTH, IMAGE_QUALITY);
+  return compressBlobToTargetSize(rawBlob, DATA_URI_SINGLE_MAX_BYTES);
+}
+
+async function fetchAndCompressImage(entry) {
+  if (entry.base64 && entry.mimeType) {
+    const rawBytes = base64ToUint8Array(entry.base64);
+    if (rawBytes.byteLength <= DATA_URI_SINGLE_MAX_BYTES) {
+      return {
+        bytes: rawBytes,
+        mimeType: entry.mimeType,
+      };
+    }
+    try {
+      const recompressed = await compressBlobToTargetSize(
+        new Blob([rawBytes], { type: entry.mimeType }),
+        DATA_URI_SINGLE_MAX_BYTES
+      );
+      if (recompressed && recompressed.bytes.byteLength < rawBytes.byteLength) {
+        return recompressed;
+      }
+    } catch {
+      // Keep original if worker re-compression fails
+    }
+    return {
+      bytes: rawBytes,
+      mimeType: entry.mimeType,
+    };
+  }
+  if (!entry.src || entry.src.startsWith('blob:')) {
+    return null;
+  }
+  return fetchImageUrlCompressed(entry.src);
 }
 
 async function processAndEmbedResponseImages({ markdown, images }) {
@@ -1111,33 +1158,18 @@ async function processAndEmbedResponseImages({ markdown, images }) {
 
   for (const img of images) {
     const placeholder = `__MARGINMD_IMG_${img.index}__`;
-    const altClean = (img.alt || 'Gemini image').replace(/[\r\n[\]]+/g, ' ').trim() || 'Gemini image';
+    const altClean =
+      (img.alt || 'Gemini visual').replace(/[\r\n[\]]+/g, ' ').trim() || 'Gemini visual';
 
     let dataUrl = null;
     try {
       const prepared = await fetchAndCompressImage(img);
       if (prepared && prepared.bytes && prepared.bytes.byteLength > 0) {
-        let bytes = prepared.bytes;
-        let mimeType = prepared.mimeType;
-
-        if (bytes.byteLength > DATA_URI_SINGLE_MAX_BYTES) {
-          try {
-            const smaller = await compressBlobInWorker(
-              new Blob([bytes], { type: mimeType }),
-              1024,
-              0.72
-            );
-            if (smaller && smaller.bytes.byteLength < bytes.byteLength) {
-              bytes = smaller.bytes;
-              mimeType = smaller.mimeType;
-            }
-          } catch {
-            // Keep existing bytes if re-compression fails
-          }
-        }
+        const bytes = prepared.bytes;
+        const mimeType = prepared.mimeType;
 
         if (
-          bytes.byteLength <= DATA_URI_SINGLE_MAX_BYTES &&
+          bytes.byteLength <= DATA_URI_SINGLE_MAX_BYTES * 1.15 &&
           totalBytesUsed + bytes.byteLength <= DATA_URI_TOTAL_MAX_BYTES
         ) {
           const b64 = uint8ArrayToBase64(bytes);
@@ -1158,7 +1190,7 @@ async function processAndEmbedResponseImages({ markdown, images }) {
     } else if (output.includes(placeholder)) {
       output = output
         .split(`![${altClean}](${placeholder})`)
-        .join(`*[Inline image "${altClean}" could not be captured]*`)
+        .join(`*[Inline visual "${altClean}" could not be captured]*`)
         .split(placeholder)
         .join('');
     }
@@ -1189,6 +1221,7 @@ async function waitForGeminiCompletion({
     : currentActiveThinking || null;
 
   const IMAGE_LOAD_MAX_WAIT_MS = 10_000;
+  const VISUAL_SETTLE_AFTER_TEXT_MS = 1200;
 
   while (Date.now() < deadline) {
     await sleep(350);
@@ -1231,7 +1264,8 @@ async function waitForGeminiCompletion({
     }
 
     const now = Date.now();
-    const hasContent = poll.hasNewResponse && (poll.textLength > 0 || Boolean(poll.hasImages));
+    const hasVisualOrImage = Boolean(poll.hasImages || poll.hasVisuals);
+    const hasContent = poll.hasNewResponse && (poll.textLength > 0 || hasVisualOrImage);
     if (!hasContent) {
       actionButtonsSince = 0;
       continue;
@@ -1273,6 +1307,12 @@ async function waitForGeminiCompletion({
 
     const stableMs = lastChangeAt ? now - lastChangeAt : 0;
     const actionSettleMs = actionButtonsSince ? now - actionButtonsSince : 0;
+
+    // When the response contains any visual container (img, svg, canvas, iframe, visual card),
+    // wait ~1.2s after text/snapshot stabilizes so diagrams and animations finish painting.
+    if (hasVisualOrImage && stableMs < VISUAL_SETTLE_AFTER_TEXT_MS) {
+      continue;
+    }
 
     // Finalize once generating indicators & transient phrases clear AND either:
     // (1) Post-response action bar (Copy / Thumbs) has settled (~400ms), OR
@@ -1680,8 +1720,70 @@ chrome.runtime.onStartup.addListener(() => {
   void connectRealtime();
 });
 
-chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
+chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (!msg || typeof msg !== 'object') return false;
+
+  if (msg.type === 'FETCH_IMAGE_AS_DATA_URL') {
+    void (async () => {
+      try {
+        const prepared = await fetchImageUrlCompressed(msg.url);
+        if (!prepared || !prepared.bytes || prepared.bytes.byteLength === 0) {
+          sendResponse({ ok: false, error: 'Image fetch or compression returned empty.' });
+          return;
+        }
+        const base64 = uint8ArrayToBase64(prepared.bytes);
+        sendResponse({
+          ok: true,
+          base64,
+          mimeType: prepared.mimeType,
+          byteLength: prepared.bytes.byteLength,
+          dataUrl: `data:${prepared.mimeType};base64,${base64}`,
+        });
+      } catch (err) {
+        sendResponse({
+          ok: false,
+          error: err instanceof Error ? err.message : 'Image fetch failed.',
+        });
+      }
+    })();
+    return true;
+  }
+
+  if (msg.type === 'CAPTURE_VISIBLE_TAB') {
+    void (async () => {
+      const tab = sender && sender.tab;
+      if (!tab || typeof tab.windowId !== 'number') {
+        sendResponse({ ok: false, error: 'No sender tab available for captureVisibleTab.' });
+        return;
+      }
+      let prevActiveTabId = null;
+      let temporarilyActivated = false;
+      try {
+        // Ensure the relay tab is active in its window before captureVisibleTab so we never capture a different tab
+        if (!tab.active && typeof tab.id === 'number') {
+          const activeTabs = await chrome.tabs.query({ windowId: tab.windowId, active: true });
+          if (activeTabs && activeTabs[0] && activeTabs[0].id !== tab.id) {
+            prevActiveTabId = activeTabs[0].id;
+          }
+          await chrome.tabs.update(tab.id, { active: true });
+          temporarilyActivated = true;
+          await sleep(100);
+        }
+        const dataUrl = await chrome.tabs.captureVisibleTab(tab.windowId, { format: 'png' });
+        sendResponse({ ok: Boolean(dataUrl), dataUrl: dataUrl || '' });
+      } catch (err) {
+        sendResponse({
+          ok: false,
+          error: err instanceof Error ? err.message : 'captureVisibleTab failed.',
+        });
+      } finally {
+        if (temporarilyActivated && typeof prevActiveTabId === 'number') {
+          chrome.tabs.update(prevActiveTabId, { active: true }).catch(() => {});
+        }
+      }
+    })();
+    return true;
+  }
 
   if (msg.type === 'CONFIG_UPDATED') {
     void loadStoredConfig()

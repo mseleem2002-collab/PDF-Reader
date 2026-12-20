@@ -148,7 +148,7 @@
     /\b(thinking\s+level|thinking\s+budget|reasoning\s+level)\b/i;
 
   const KNOWN_MODEL_BUTTON_REGEX =
-    /\b(auto|hydrogen|neon|carbon|gemini\s*4|gemini\s*3|gemini\s*2|fast|thinking|pro|flash)\b/i;
+    /\b(auto|hydrogen|neon|carbon|gemini\s*4|gemini\s*3|gemini\s*2|fast|thinking|pro|flash)(?:low|medium|high|x-?high|extra\s*high)?\b/i;
 
   const ICON_LIGATURE_REGEX =
     /\b(arrow_drop_down|expand_more|keyboard_arrow_down|keyboard_arrow_up|check|check_circle|done|chevron_right|chevron_left|arrow_right|navigate_next|lock|lock_outline|workspace_premium|auto_awesome|bolt|spark|sparkles|star|verified|info|help_outline|close)\b/gi;
@@ -323,7 +323,62 @@
     if (/\bhigh\b/i.test(clean)) return 'High';
     if (/\bmedium\b/i.test(clean)) return 'Medium';
     if (/\blow\b/i.test(clean)) return 'Low';
+    // Also support concatenated model+thinking strings such as "HydrogenMedium", "NeonHigh", "CarbonLow", "HydrogenXHigh"
+    const concatMatch = clean.match(
+      /(?:hydrogen|neon|carbon|fast|flash|thinking|pro)(?:[\s·•:(\-|]+)?(x-?high|extra\s*high|medium|high|low)\)?$/i
+    );
+    if (concatMatch && concatMatch[1]) {
+      const token = concatMatch[1].toLowerCase().replace(/[\s-]+/g, '');
+      if (token === 'xhigh' || token === 'extrahigh') return 'XHigh';
+      if (token === 'high') return 'High';
+      if (token === 'medium') return 'Medium';
+      if (token === 'low') return 'Low';
+    }
     return '';
+  }
+
+  function parseModelAndThinkingFromPill(raw) {
+    const clean = cleanLabel(raw, '');
+    if (!clean) return { model: '', thinking: '' };
+
+    let thinking = '';
+    let base = clean;
+
+    // Strip any trailing thinking suffix even when concatenated directly (e.g. "HydrogenMedium", "NeonHigh", "CarbonLow", "Hydrogen XHigh")
+    const suffixMatch = base.match(
+      /^(.*?)(?:[\s·•:(\-|]+)?(x-?high|extra\s*high|medium|high|low)\)?$/i
+    );
+    if (suffixMatch && suffixMatch[1] && suffixMatch[1].trim()) {
+      const candidateBase = suffixMatch[1].replace(/[\s·•:(\-|]+$/, '').trim();
+      if (candidateBase) {
+        base = candidateBase;
+        const t = suffixMatch[2].toLowerCase().replace(/[\s-]+/g, '');
+        if (t === 'xhigh' || t === 'extrahigh') thinking = 'XHigh';
+        else if (t === 'high') thinking = 'High';
+        else if (t === 'medium') thinking = 'Medium';
+        else if (t === 'low') thinking = 'Low';
+      }
+    }
+
+    // Extract canonical base model token (Auto, Hydrogen, Neon, Carbon)
+    const canonicalMatch = base.match(/\b(hydrogen|neon|carbon|auto)\b/i);
+    if (canonicalMatch && canonicalMatch[1]) {
+      const lower = canonicalMatch[1].toLowerCase();
+      const canonical =
+        lower === 'hydrogen'
+          ? 'Hydrogen'
+          : lower === 'neon'
+            ? 'Neon'
+            : lower === 'carbon'
+              ? 'Carbon'
+              : 'Auto';
+      return {
+        model: canonical,
+        thinking: canonical === 'Auto' ? '' : thinking,
+      };
+    }
+
+    return { model: base, thinking };
   }
 
   function findThinkingPickerButton(selectors) {
@@ -371,7 +426,7 @@
     return null;
   }
 
-  function readActiveModelLabel(selectors) {
+  function readRawModelPillText(selectors) {
     const pickerBtn = findModelPickerButton(selectors);
     if (pickerBtn) {
       const btnText = cleanLabel(
@@ -390,8 +445,13 @@
       );
       if (cleanText) return cleanText;
     }
-    // Never fabricate a guessed label like 'Auto' or 'Gemini Web'
     return '';
+  }
+
+  function readActiveModelLabel(selectors) {
+    const rawText = readRawModelPillText(selectors);
+    if (!rawText) return '';
+    return parseModelAndThinkingFromPill(rawText).model;
   }
 
   function readActiveThinkingLabel(selectors) {
@@ -409,6 +469,12 @@
       if (vis) return vis;
       const aria = normalizeThinkingDisplay(el.getAttribute('aria-label') || '');
       if (aria) return aria;
+    }
+    // Also parse any thinking level concatenated or rendered inside the composer model pill (e.g. "HydrogenMedium" -> "Medium")
+    const rawPill = readRawModelPillText(selectors);
+    if (rawPill) {
+      const parsed = parseModelAndThinkingFromPill(rawPill);
+      if (parsed.thinking) return parsed.thinking;
     }
     return '';
   }
@@ -2054,43 +2120,83 @@
     return false;
   }
 
+  const VISUAL_EXCLUDE_ANCESTORS =
+    'button, message-actions, model-thoughts, .thoughts-container, .response-footer, .avatar, .user-avatar, .model-avatar, bard-avatar, mat-icon, .source-favicon, .citation-favicon, .favicon, [role="tooltip"], .katex, mjx-container';
+
+  const VISUAL_CARD_SELECTOR = [
+    'iframe',
+    '[class*="visual"]',
+    '[class*="diagram"]',
+    '[class*="immersive"]',
+    '[class*="chart-container"]',
+    '[data-test-id*="diagram"]',
+    '[data-test-id*="visual"]',
+    'immersive-entry-chip',
+    'diagram-card',
+    'visual-card',
+  ].join(', ');
+
   function inspectTurnImages(wrapper) {
-    if (!wrapper) return { hasPendingImages: false, hasLoadedImages: false };
+    if (!wrapper) return { hasPendingImages: false, hasLoadedImages: false, hasVisuals: false };
     let hasPendingImages = false;
     let hasLoadedImages = false;
+    let hasVisuals = false;
     try {
-      const searchRoot = wrapper.parentElement && wrapper.tagName.toLowerCase() === 'message-content'
-        ? wrapper.parentElement
-        : wrapper;
+      const searchRoot =
+        wrapper.parentElement && wrapper.tagName.toLowerCase() === 'message-content'
+          ? wrapper.parentElement
+          : wrapper;
       const holders = Array.from(
         searchRoot.querySelectorAll('generated-image, single-image, .generated-image-container')
       ).filter((el) => !el.closest('model-thoughts, .thoughts-container'));
 
       const imgs = Array.from(
         searchRoot.querySelectorAll('generated-image img, single-image img, .image-container img, img')
-      ).filter(
-        (img) =>
-          !img.closest(
-            'button, message-actions, model-thoughts, .thoughts-container, .response-footer, .avatar, .user-avatar, .model-avatar, bard-avatar, mat-icon, .source-favicon, .citation-favicon, .favicon, [role="tooltip"]'
-          )
-      );
+      ).filter((img) => !img.closest(VISUAL_EXCLUDE_ANCESTORS));
 
-      if (holders.length > 0 && imgs.length === 0) {
-        hasPendingImages = true;
+      if (holders.length > 0) {
+        hasVisuals = true;
+        if (imgs.length === 0) {
+          hasPendingImages = true;
+        }
       }
       for (const img of imgs) {
         const src = (img.currentSrc || img.getAttribute('src') || '').trim();
         if (!src || src.toLowerCase().startsWith('data:image/svg+xml')) continue;
         if (!img.complete || img.naturalWidth === 0) {
           hasPendingImages = true;
+          hasVisuals = true;
         } else if (isMeaningfulContentImage(img)) {
+          hasLoadedImages = true;
+          hasVisuals = true;
+        }
+      }
+
+      if (!hasVisuals) {
+        const svgs = Array.from(searchRoot.querySelectorAll('svg'));
+        if (svgs.some((s) => isMeaningfulSvgDiagram(s))) {
+          hasVisuals = true;
+          hasLoadedImages = true;
+        }
+      }
+      if (!hasVisuals) {
+        const canvases = Array.from(searchRoot.querySelectorAll('canvas'));
+        if (canvases.some((c) => isMeaningfulCanvasVisual(c))) {
+          hasVisuals = true;
+          hasLoadedImages = true;
+        }
+      }
+      if (!hasVisuals) {
+        const cards = Array.from(searchRoot.querySelectorAll(VISUAL_CARD_SELECTOR));
+        if (cards.some((el) => isMeaningfulVisualCard(el))) {
+          hasVisuals = true;
           hasLoadedImages = true;
         }
       }
     } catch {
       // Ignore
     }
-    return { hasPendingImages, hasLoadedImages };
+    return { hasPendingImages, hasLoadedImages, hasVisuals };
   }
 
   function detectGeminiRuntimeError(responseText = '') {
@@ -2319,11 +2425,7 @@
     if (!imgEl || imgEl.tagName.toLowerCase() !== 'img') return false;
     if (!isElementVisible(imgEl)) return false;
 
-    if (
-      imgEl.closest(
-        'button, message-actions, model-thoughts, .thoughts-container, .response-footer, .avatar, .user-avatar, .model-avatar, bard-avatar, mat-icon, .source-favicon, .citation-favicon, .favicon, [role="tooltip"]'
-      )
-    ) {
+    if (imgEl.closest(VISUAL_EXCLUDE_ANCESTORS)) {
       return false;
     }
 
@@ -2344,12 +2446,75 @@
       return false;
     }
 
-    // Require genuine content/generated image dimensions (naturalWidth >= 100 && naturalHeight >= 100)
+    // Require genuine content/generated image dimensions (natural >= 100x100 OR rendered box >= 100x80)
     const natW = imgEl.naturalWidth || 0;
     const natH = imgEl.naturalHeight || 0;
-    if (natW < 100 || natH < 100) {
+    const rect = imgEl.getBoundingClientRect();
+    const meetsNatural = natW >= 100 && natH >= 100;
+    const meetsRendered = rect.width >= 100 && rect.height >= 80 && (natW > 0 || imgEl.complete);
+    return meetsNatural || meetsRendered;
+  }
+
+  function isMeaningfulSvgDiagram(svgEl) {
+    if (!svgEl || svgEl.tagName.toLowerCase() !== 'svg') return false;
+    if (!isElementVisible(svgEl)) return false;
+    if (svgEl.closest(VISUAL_EXCLUDE_ANCESTORS)) return false;
+    const rect = svgEl.getBoundingClientRect();
+    if (rect.width < 140 || rect.height < 90) return false;
+    return true;
+  }
+
+  function isMeaningfulCanvasVisual(canvasEl) {
+    if (!canvasEl || canvasEl.tagName.toLowerCase() !== 'canvas') return false;
+    if (!isElementVisible(canvasEl)) return false;
+    if (canvasEl.closest(VISUAL_EXCLUDE_ANCESTORS)) return false;
+    const rect = canvasEl.getBoundingClientRect();
+    const meetsRendered = rect.width >= 140 && rect.height >= 90;
+    const meetsBuffer = (canvasEl.width || 0) >= 140 && (canvasEl.height || 0) >= 90;
+    return meetsRendered || meetsBuffer;
+  }
+
+  function isMeaningfulVisualCard(el) {
+    if (!el || el.nodeType !== Node.ELEMENT_NODE) return false;
+    if (!isElementVisible(el)) return false;
+    if (el.closest(VISUAL_EXCLUDE_ANCESTORS)) return false;
+    const tag = el.tagName.toLowerCase();
+    const rect = el.getBoundingClientRect();
+    if (rect.width < 180 || rect.height < 100) return false;
+
+    if (tag === 'iframe') {
+      return true;
+    }
+
+    // Never classify main prose wrappers or containers holding full markdown text as visual cards
+    if (
+      el.matches(
+        'model-response, message-content, .markdown-main-panel, .markdown, .model-response-text, .response-container, article'
+      )
+    ) {
       return false;
     }
+    if (el.querySelector('.markdown-main-panel, message-content, model-response')) {
+      return false;
+    }
+
+    const cls = typeof el.className === 'string' ? el.className : '';
+    const testId = el.getAttribute('data-test-id') || '';
+    const looksVisual =
+      /(?:visual|diagram|immersive|chart-container)/i.test(cls) ||
+      /(?:visual|diagram)/i.test(testId) ||
+      tag === 'immersive-entry-chip' ||
+      tag === 'diagram-card' ||
+      tag === 'visual-card';
+    if (!looksVisual) return false;
+
+    // Exclude prose-heavy wrappers without graphic content
+    const textLen = (el.textContent || '').trim().length;
+    const hasGraphicChild = Boolean(
+      el.querySelector('svg, canvas, iframe, img, [role="img"], [class*="node"], [class*="chart"]')
+    );
+    if (textLen > 700 && !hasGraphicChild) return false;
+    if (rect.height > window.innerHeight * 1.4 && !hasGraphicChild) return false;
 
     return true;
   }
@@ -2555,6 +2720,7 @@
     if (node.nodeType !== Node.ELEMENT_NODE) return '';
 
     const el = node;
+    const tag = el.tagName.toLowerCase();
 
     // 1. Check Math BEFORE shouldSkipNode so KaTeX/MathJax/Gemini math nodes are extracted verbatim
     const math = detectAndExtractMath(el);
@@ -2565,23 +2731,73 @@
       return `$${math.tex}$`;
     }
 
+    // 2. Check Type B inline <svg> diagram BEFORE shouldSkipNode (which otherwise skips UI icon SVGs)
+    if (tag === 'svg') {
+      if (ctx.collectImages && isMeaningfulSvgDiagram(el)) {
+        const alt =
+          (el.getAttribute('aria-label') || 'Gemini diagram')
+            .replace(/[\r\n[\]]+/g, ' ')
+            .trim()
+            .slice(0, 140) || 'Gemini diagram';
+        const idx = ctx.images.length;
+        ctx.images.push({ index: idx, kind: 'svg', src: '', alt, el });
+        const token = `![${alt}](__MARGINMD_IMG_${idx}__)`;
+        return ctx.inTable ? token : `\n\n${token}\n\n`;
+      }
+      return '';
+    }
+
     if (shouldSkipNode(el)) return '';
 
-    const tag = el.tagName.toLowerCase();
-
+    // 3. Type A: raster <img>
     if (tag === 'img') {
       if (!ctx.collectImages) return '';
       if (!isMeaningfulContentImage(el)) return '';
       const src = (el.currentSrc || el.getAttribute('src') || '').trim();
       if (!src) return '';
-      const alt = (el.getAttribute('alt') || 'Gemini image')
-        .replace(/[\r\n[\]]+/g, ' ')
-        .trim()
-        .slice(0, 140) || 'Gemini image';
+      const alt =
+        (el.getAttribute('alt') || 'Gemini visual')
+          .replace(/[\r\n[\]]+/g, ' ')
+          .trim()
+          .slice(0, 140) || 'Gemini visual';
       const idx = ctx.images.length;
-      ctx.images.push({ index: idx, src, alt, el });
+      ctx.images.push({ index: idx, kind: 'img', src, alt, el });
       const token = `![${alt}](__MARGINMD_IMG_${idx}__)`;
       return ctx.inTable ? token : `\n\n${token}\n\n`;
+    }
+
+    // 4. Type C: <canvas> visual
+    if (tag === 'canvas') {
+      if (!ctx.collectImages || !isMeaningfulCanvasVisual(el)) return '';
+      const alt =
+        (el.getAttribute('aria-label') || 'Gemini visual')
+          .replace(/[\r\n[\]]+/g, ' ')
+          .trim()
+          .slice(0, 140) || 'Gemini visual';
+      const idx = ctx.images.length;
+      ctx.images.push({ index: idx, kind: 'canvas', src: '', alt, el });
+      const token = `![${alt}](__MARGINMD_IMG_${idx}__)`;
+      return ctx.inTable ? token : `\n\n${token}\n\n`;
+    }
+
+    // 5. Type D: <iframe> or HTML visual/diagram card (skip recursion so nested elements are never duplicated)
+    if (ctx.collectImages && isMeaningfulVisualCard(el)) {
+      const hasStandaloneChild =
+        tag !== 'iframe' &&
+        (Array.from(el.querySelectorAll('img')).some((n) => isMeaningfulContentImage(n)) ||
+          Array.from(el.querySelectorAll('svg')).some((n) => isMeaningfulSvgDiagram(n)) ||
+          Array.from(el.querySelectorAll('canvas')).some((n) => isMeaningfulCanvasVisual(n)));
+      if (!hasStandaloneChild) {
+        const alt =
+          (el.getAttribute('aria-label') || el.getAttribute('title') || 'Gemini visual')
+            .replace(/[\r\n[\]]+/g, ' ')
+            .trim()
+            .slice(0, 140) || 'Gemini visual';
+        const idx = ctx.images.length;
+        ctx.images.push({ index: idx, kind: 'card', src: '', alt, el });
+        const token = `![${alt}](__MARGINMD_IMG_${idx}__)`;
+        return ctx.inTable ? token : `\n\n${token}\n\n`;
+      }
     }
 
     if (tag === 'br') return ctx.inTable ? '<br>' : '\n';
@@ -2684,7 +2900,26 @@
     return { markdown, images: ctx.images };
   }
 
-  // ---- In-Page Image Compression (for blob:/data:/CORS-clean images) ----
+  // ---- Visual Compression & Capture (Types A: img, B: svg, C: canvas, D: iframe/card) ----
+
+  const VISUAL_TARGET_MAX_BYTES = 350 * 1024;
+  const SVG_STYLE_PROPS = [
+    'fill',
+    'stroke',
+    'stroke-width',
+    'stroke-dasharray',
+    'stroke-linecap',
+    'stroke-linejoin',
+    'font-family',
+    'font-size',
+    'font-weight',
+    'color',
+    'opacity',
+    'fill-opacity',
+    'stroke-opacity',
+    'text-anchor',
+    'dominant-baseline',
+  ];
 
   function blobToBase64(blob) {
     return new Promise((resolve, reject) => {
@@ -2699,44 +2934,250 @@
     });
   }
 
-  async function compressBitmapViaCanvas(sourceElOrBitmap, maxWidth = 1400, quality = 0.85) {
+  function canvasToBlobAsync(canvas, mime, quality) {
+    return new Promise((resolve) => {
+      try {
+        canvas.toBlob((b) => resolve(b), mime, quality);
+      } catch {
+        resolve(null);
+      }
+    });
+  }
+
+  async function compressSourceToTargetBudget(
+    sourceElOrBitmap,
+    { fillLightBg = false, maxBytes = VISUAL_TARGET_MAX_BYTES } = {}
+  ) {
     const srcW = sourceElOrBitmap.naturalWidth || sourceElOrBitmap.width || 0;
     const srcH = sourceElOrBitmap.naturalHeight || sourceElOrBitmap.height || 0;
     if (!srcW || !srcH) return null;
 
-    const scale = srcW > maxWidth ? maxWidth / srcW : 1;
-    const targetW = Math.max(1, Math.round(srcW * scale));
-    const targetH = Math.max(1, Math.round(srcH * scale));
+    const attempts = [
+      { maxWidth: 1400, quality: 0.85 },
+      { maxWidth: 1400, quality: 0.72 },
+      { maxWidth: 1400, quality: 0.6 },
+      { maxWidth: 1000, quality: 0.72 },
+      { maxWidth: 1000, quality: 0.6 },
+      { maxWidth: 1000, quality: 0.5 },
+    ];
 
-    const canvas = document.createElement('canvas');
-    canvas.width = targetW;
-    canvas.height = targetH;
-    const ctx2d = canvas.getContext('2d');
-    if (!ctx2d) return null;
+    let best = null;
+    for (const step of attempts) {
+      const scale = srcW > step.maxWidth ? step.maxWidth / srcW : 1;
+      const targetW = Math.max(1, Math.round(srcW * scale));
+      const targetH = Math.max(1, Math.round(srcH * scale));
 
-    ctx2d.drawImage(sourceElOrBitmap, 0, 0, targetW, targetH);
+      const canvas = document.createElement('canvas');
+      canvas.width = targetW;
+      canvas.height = targetH;
+      const ctx2d = canvas.getContext('2d');
+      if (!ctx2d) return null;
 
-    // Prefer WebP (~0.85), fallback to JPEG (~0.85)
-    const toBlobAsync = (mime, q) =>
-      new Promise((resolve) => {
-        try {
-          canvas.toBlob((b) => resolve(b), mime, q);
-        } catch {
-          resolve(null);
+      if (fillLightBg) {
+        ctx2d.fillStyle = '#ffffff';
+        ctx2d.fillRect(0, 0, targetW, targetH);
+      }
+      ctx2d.drawImage(sourceElOrBitmap, 0, 0, targetW, targetH);
+
+      let blob = await canvasToBlobAsync(canvas, 'image/webp', step.quality);
+      let mimeType = 'image/webp';
+      if (!blob || blob.size === 0) {
+        blob = await canvasToBlobAsync(canvas, 'image/jpeg', step.quality);
+        mimeType = 'image/jpeg';
+      }
+      if (!blob || blob.size === 0) {
+        blob = await canvasToBlobAsync(canvas, 'image/png', undefined);
+        mimeType = 'image/png';
+      }
+      if (!blob || blob.size === 0) continue;
+
+      if (!best || blob.size < best.byteLength) {
+        const base64 = await blobToBase64(blob);
+        if (base64) {
+          best = { base64, mimeType, width: targetW, height: targetH, byteLength: blob.size };
         }
-      });
-
-    let blob = await toBlobAsync('image/webp', quality);
-    let mimeType = 'image/webp';
-    if (!blob || blob.size === 0) {
-      blob = await toBlobAsync('image/jpeg', quality);
-      mimeType = 'image/jpeg';
+      }
+      if (best && best.byteLength <= maxBytes) {
+        return best;
+      }
     }
-    if (!blob || blob.size === 0) return null;
 
-    const base64 = await blobToBase64(blob);
-    if (!base64) return null;
-    return { base64, mimeType, width: targetW, height: targetH, byteLength: blob.size };
+    return best;
+  }
+
+  function loadImageFromSrc(src) {
+    return new Promise((resolve, reject) => {
+      const img = new Image();
+      img.onload = () => resolve(img);
+      img.onerror = () => reject(new Error('Image load failed'));
+      img.src = src;
+    });
+  }
+
+  async function captureSvgDiagramElement(svgEl) {
+    const rect = svgEl.getBoundingClientRect();
+    const origW = Math.max(1, Math.round(rect.width || Number(svgEl.getAttribute('width')) || 600));
+    const origH = Math.max(1, Math.round(rect.height || Number(svgEl.getAttribute('height')) || 400));
+
+    const clone = svgEl.cloneNode(true);
+    clone.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
+    clone.setAttribute('xmlns:xlink', 'http://www.w3.org/1999/xlink');
+    if (!clone.getAttribute('viewBox')) {
+      clone.setAttribute('viewBox', `0 0 ${origW} ${origH}`);
+    }
+    clone.setAttribute('width', String(origW));
+    clone.setAttribute('height', String(origH));
+
+    // Inline essential computed styles so SVG looks identical when serialized standalone
+    try {
+      const origNodes = [svgEl, ...Array.from(svgEl.querySelectorAll('*'))];
+      const cloneNodes = [clone, ...Array.from(clone.querySelectorAll('*'))];
+      const count = Math.min(origNodes.length, cloneNodes.length, 2500);
+      for (let i = 0; i < count; i++) {
+        const cs = window.getComputedStyle(origNodes[i]);
+        const target = cloneNodes[i];
+        if (!cs || !target || !target.style) continue;
+        for (const prop of SVG_STYLE_PROPS) {
+          const val = cs.getPropertyValue(prop);
+          if (val && val !== 'none' && val !== 'normal' && val !== 'auto') {
+            target.style.setProperty(prop, val);
+          } else if ((prop === 'fill' || prop === 'stroke') && val === 'none') {
+            target.style.setProperty(prop, 'none');
+          }
+        }
+      }
+    } catch {
+      // Best-effort style inlining
+    }
+
+    const svgXml = new XMLSerializer().serializeToString(clone);
+    const svgBlob = new Blob([svgXml], { type: 'image/svg+xml;charset=utf-8' });
+    const blobUrl = URL.createObjectURL(svgBlob);
+    try {
+      let img;
+      try {
+        img = await loadImageFromSrc(blobUrl);
+      } catch {
+        const encoded = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svgXml)}`;
+        img = await loadImageFromSrc(encoded);
+      }
+      const scale = Math.min(2, 1400 / origW);
+      const targetW = Math.max(1, Math.round(origW * scale));
+      const targetH = Math.max(1, Math.round(origH * scale));
+      const canvas = document.createElement('canvas');
+      canvas.width = targetW;
+      canvas.height = targetH;
+      const ctx2d = canvas.getContext('2d');
+      if (!ctx2d) return null;
+      ctx2d.fillStyle = '#ffffff';
+      ctx2d.fillRect(0, 0, targetW, targetH);
+      ctx2d.drawImage(img, 0, 0, targetW, targetH);
+      return await compressSourceToTargetBudget(canvas, { fillLightBg: true });
+    } finally {
+      URL.revokeObjectURL(blobUrl);
+    }
+  }
+
+  async function captureCanvasVisualElement(canvasEl) {
+    try {
+      const compressed = await compressSourceToTargetBudget(canvasEl, { fillLightBg: true });
+      if (compressed) return compressed;
+    } catch {
+      // Fall back to direct toDataURL
+    }
+    try {
+      const dataUrl = canvasEl.toDataURL('image/png');
+      const comma = dataUrl.indexOf(',');
+      if (comma > 0) {
+        const base64 = dataUrl.slice(comma + 1);
+        return {
+          base64,
+          mimeType: 'image/png',
+          width: canvasEl.width || 0,
+          height: canvasEl.height || 0,
+          byteLength: Math.floor((base64.length * 3) / 4),
+        };
+      }
+    } catch {
+      // Canvas tainted
+    }
+    return null;
+  }
+
+  async function captureVisualCardElement(el) {
+    try {
+      el.scrollIntoView({ block: 'center', behavior: 'instant' });
+    } catch {
+      try {
+        el.scrollIntoView({ block: 'center' });
+      } catch {
+        // Ignore
+      }
+    }
+    await sleep(160);
+
+    const rect = el.getBoundingClientRect();
+    const vw = window.innerWidth || document.documentElement.clientWidth || 1280;
+    const vh = window.innerHeight || document.documentElement.clientHeight || 800;
+    const left = Math.max(0, Math.min(vw, rect.left));
+    const top = Math.max(0, Math.min(vh, rect.top));
+    const right = Math.max(left, Math.min(vw, rect.right));
+    const bottom = Math.max(top, Math.min(vh, rect.bottom));
+    const cropCssW = right - left;
+    const cropCssH = bottom - top;
+    if (cropCssW < 60 || cropCssH < 40) return null;
+
+    let tabShot;
+    try {
+      tabShot = await chrome.runtime.sendMessage({ type: 'CAPTURE_VISIBLE_TAB' });
+    } catch {
+      return null;
+    }
+    if (!tabShot || !tabShot.ok || !tabShot.dataUrl) return null;
+
+    const fullImg = await loadImageFromSrc(tabShot.dataUrl);
+    const dpr =
+      fullImg.naturalWidth && vw ? fullImg.naturalWidth / vw : window.devicePixelRatio || 1;
+
+    const sx = Math.max(0, Math.round(left * dpr));
+    const sy = Math.max(0, Math.round(top * dpr));
+    const sw = Math.max(1, Math.min(fullImg.naturalWidth - sx, Math.round(cropCssW * dpr)));
+    const sh = Math.max(1, Math.min(fullImg.naturalHeight - sy, Math.round(cropCssH * dpr)));
+    if (sw < 40 || sh < 40) return null;
+
+    const cropCanvas = document.createElement('canvas');
+    cropCanvas.width = sw;
+    cropCanvas.height = sh;
+    const ctx2d = cropCanvas.getContext('2d');
+    if (!ctx2d) return null;
+    ctx2d.fillStyle = '#ffffff';
+    ctx2d.fillRect(0, 0, sw, sh);
+    ctx2d.drawImage(fullImg, sx, sy, sw, sh, 0, 0, sw, sh);
+
+    return await compressSourceToTargetBudget(cropCanvas, { fillLightBg: true });
+  }
+
+  function isElementRelatedToSet(el, seenEls) {
+    if (!el) return true;
+    for (const prev of seenEls) {
+      if (prev === el) return true;
+      try {
+        if (prev.contains(el) || el.contains(prev)) return true;
+      } catch {
+        // Ignore detached node errors
+      }
+    }
+    return false;
+  }
+
+  function sortElementsInDomOrder(els) {
+    return els.sort((a, b) => {
+      if (a === b) return 0;
+      const pos = a.compareDocumentPosition(b);
+      if (pos & Node.DOCUMENT_POSITION_FOLLOWING) return -1;
+      if (pos & Node.DOCUMENT_POSITION_PRECEDING) return 1;
+      return 0;
+    });
   }
 
   function collectTurnSiblingImages(wrapper, existingImages) {
@@ -2751,23 +3192,71 @@
         wrapper.parentElement && wrapper.tagName.toLowerCase() === 'message-content'
           ? wrapper.parentElement
           : wrapper;
-      const candidates = Array.from(
-        searchRoot.querySelectorAll('generated-image img, single-image img, .image-container img, img')
+
+      // 1. Collect Types A, B, C first (prefer direct lossless capture over viewport card screenshots)
+      const directNodes = sortElementsInDomOrder(
+        Array.from(
+          searchRoot.querySelectorAll(
+            'generated-image img, single-image img, .image-container img, img, svg, canvas'
+          )
+        )
       );
-      for (const imgEl of candidates) {
-        if (seenEls.has(imgEl)) continue;
-        if (!isMeaningfulContentImage(imgEl)) continue;
-        const src = (imgEl.currentSrc || imgEl.getAttribute('src') || '').trim();
-        if (!src || seenSrcs.has(src)) continue;
-        seenEls.add(imgEl);
-        seenSrcs.add(src);
+
+      for (const node of directNodes) {
+        if (isElementRelatedToSet(node, seenEls)) continue;
+        const tag = node.tagName.toLowerCase();
+
+        if (tag === 'img' && isMeaningfulContentImage(node)) {
+          const src = (node.currentSrc || node.getAttribute('src') || '').trim();
+          if (!src || seenSrcs.has(src)) continue;
+          seenEls.add(node);
+          seenSrcs.add(src);
+          const alt =
+            (node.getAttribute('alt') || 'Gemini visual')
+              .replace(/[\r\n[\]]+/g, ' ')
+              .trim()
+              .slice(0, 140) || 'Gemini visual';
+          const idx = existingImages.length + extraImages.length;
+          extraImages.push({ index: idx, kind: 'img', src, alt, el: node });
+          tokens.push(`![${alt}](__MARGINMD_IMG_${idx}__)`);
+        } else if (tag === 'svg' && isMeaningfulSvgDiagram(node)) {
+          seenEls.add(node);
+          const alt =
+            (node.getAttribute('aria-label') || 'Gemini diagram')
+              .replace(/[\r\n[\]]+/g, ' ')
+              .trim()
+              .slice(0, 140) || 'Gemini diagram';
+          const idx = existingImages.length + extraImages.length;
+          extraImages.push({ index: idx, kind: 'svg', src: '', alt, el: node });
+          tokens.push(`![${alt}](__MARGINMD_IMG_${idx}__)`);
+        } else if (tag === 'canvas' && isMeaningfulCanvasVisual(node)) {
+          seenEls.add(node);
+          const alt =
+            (node.getAttribute('aria-label') || 'Gemini visual')
+              .replace(/[\r\n[\]]+/g, ' ')
+              .trim()
+              .slice(0, 140) || 'Gemini visual';
+          const idx = existingImages.length + extraImages.length;
+          extraImages.push({ index: idx, kind: 'canvas', src: '', alt, el: node });
+          tokens.push(`![${alt}](__MARGINMD_IMG_${idx}__)`);
+        }
+      }
+
+      // 2. Collect Type D (<iframe> & HTML visual/diagram cards) not already covered by Types A-C
+      const cardNodes = sortElementsInDomOrder(
+        Array.from(searchRoot.querySelectorAll(VISUAL_CARD_SELECTOR))
+      );
+      for (const card of cardNodes) {
+        if (isElementRelatedToSet(card, seenEls)) continue;
+        if (!isMeaningfulVisualCard(card)) continue;
+        seenEls.add(card);
         const alt =
-          (imgEl.getAttribute('alt') || 'Gemini image')
+          (card.getAttribute('aria-label') || card.getAttribute('title') || 'Gemini visual')
             .replace(/[\r\n[\]]+/g, ' ')
             .trim()
-            .slice(0, 140) || 'Gemini image';
+            .slice(0, 140) || 'Gemini visual';
         const idx = existingImages.length + extraImages.length;
-        extraImages.push({ index: idx, src, alt, el: imgEl });
+        extraImages.push({ index: idx, kind: 'card', src: '', alt, el: card });
         tokens.push(`![${alt}](__MARGINMD_IMG_${idx}__)`);
       }
     } catch {
@@ -2783,31 +3272,91 @@
   async function captureInlineImages(imageEntries) {
     const out = [];
     for (const entry of imageEntries) {
+      const kind = entry.kind || 'img';
       const item = {
         index: entry.index,
-        src: entry.src,
-        alt: entry.alt,
+        kind,
+        src: entry.src || '',
+        alt: entry.alt || 'Gemini visual',
         base64: null,
         mimeType: null,
         width: 0,
         height: 0,
       };
 
-      // Handle blob:, data:, or same-origin images directly inside the page context
-      // (blob: URLs are origin-scoped and cannot be fetched from the MV3 service worker)
-      const isOriginScoped =
-        entry.src.startsWith('blob:') ||
-        entry.src.startsWith('data:') ||
-        entry.src.startsWith(window.location.origin);
-
-      if (isOriginScoped) {
+      if (kind === 'svg' && entry.el) {
         try {
-          const res = await fetch(entry.src, { credentials: 'include' });
+          const captured = await captureSvgDiagramElement(entry.el);
+          if (captured) {
+            item.base64 = captured.base64;
+            item.mimeType = captured.mimeType;
+            item.width = captured.width;
+            item.height = captured.height;
+          }
+        } catch {
+          // Fallback: attempt viewport screenshot if SVG serialization failed (e.g. foreignObject)
+          try {
+            const cardShot = await captureVisualCardElement(entry.el);
+            if (cardShot) {
+              item.base64 = cardShot.base64;
+              item.mimeType = cardShot.mimeType;
+              item.width = cardShot.width;
+              item.height = cardShot.height;
+            }
+          } catch {
+            // Ignore
+          }
+        }
+        out.push(item);
+        continue;
+      }
+
+      if (kind === 'canvas' && entry.el) {
+        try {
+          const captured = await captureCanvasVisualElement(entry.el);
+          if (captured) {
+            item.base64 = captured.base64;
+            item.mimeType = captured.mimeType;
+            item.width = captured.width;
+            item.height = captured.height;
+          }
+        } catch {
+          // Ignore
+        }
+        out.push(item);
+        continue;
+      }
+
+      if (kind === 'card' && entry.el) {
+        try {
+          const captured = await captureVisualCardElement(entry.el);
+          if (captured) {
+            item.base64 = captured.base64;
+            item.mimeType = captured.mimeType;
+            item.width = captured.width;
+            item.height = captured.height;
+          }
+        } catch {
+          // Ignore
+        }
+        out.push(item);
+        continue;
+      }
+
+      // Type A: Raster <img>
+      const isOriginScoped =
+        item.src.startsWith('blob:') ||
+        item.src.startsWith('data:') ||
+        item.src.startsWith(window.location.origin);
+
+      if (isOriginScoped && item.src) {
+        try {
+          const res = await fetch(item.src, { credentials: 'include' });
           if (res.ok) {
             const rawBlob = await res.blob();
             const bitmap = await createImageBitmap(rawBlob);
             try {
-              const compressed = await compressBitmapViaCanvas(bitmap, 1400, 0.85);
+              const compressed = await compressSourceToTargetBudget(bitmap);
               if (compressed) {
                 item.base64 = compressed.base64;
                 item.mimeType = compressed.mimeType;
@@ -2819,14 +3368,28 @@
             }
           }
         } catch {
-          // Fall back to direct DOM <img> canvas draw or background fetch
+          // Fall back below
+        }
+      } else if (item.src && /^https?:\/\//i.test(item.src)) {
+        // Fetch cross-origin Google cookie-gated images (googleusercontent.com / ggpht.com) via background.js
+        try {
+          const bgRes = await chrome.runtime.sendMessage({
+            type: 'FETCH_IMAGE_AS_DATA_URL',
+            url: item.src,
+          });
+          if (bgRes && bgRes.ok && bgRes.base64 && bgRes.mimeType) {
+            item.base64 = bgRes.base64;
+            item.mimeType = bgRes.mimeType;
+          }
+        } catch {
+          // Fall back to canvas draw or background post-processor
         }
       }
 
-      // If still not captured and DOM <img> is already loaded, attempt CORS-clean canvas draw
+      // Canvas fallback if DOM <img> is loaded and still not captured
       if (!item.base64 && entry.el && entry.el.complete && entry.el.naturalWidth > 0) {
         try {
-          const compressed = await compressBitmapViaCanvas(entry.el, 1400, 0.85);
+          const compressed = await compressSourceToTargetBudget(entry.el);
           if (compressed) {
             item.base64 = compressed.base64;
             item.mimeType = compressed.mimeType;
@@ -2834,7 +3397,7 @@
             item.height = compressed.height;
           }
         } catch {
-          // Tainted cross-origin canvas (e.g., lh3.googleusercontent.com) — background.js will fetch with host_permissions
+          // Tainted canvas — background.js processAndEmbedResponseImages will retry authenticated fetch
         }
       }
 
@@ -3145,6 +3708,7 @@
         isTransientStatus: false,
         hasPendingImages: false,
         hasImages: false,
+        hasVisuals: false,
         hasActionButtons: false,
         resolvedModel: lockedModel,
         actualModel: lockedModel,
@@ -3171,7 +3735,8 @@
       }
     }
 
-    const isTransient = !imgState.hasLoadedImages && isTransientStatusText(bodyMd);
+    const isTransient =
+      !imgState.hasLoadedImages && !imgState.hasVisuals && isTransientStatusText(bodyMd);
     const textLength = fullMd.length;
     const hasActions = hasPostResponseActions(targetWrapper);
     const runtimeErr = !generating ? detectGeminiRuntimeError(fullMd) : null;
@@ -3181,7 +3746,7 @@
       capturedImages = await captureInlineImages(allImages);
     }
 
-    const snapshotBasis = `${fullMd}|imgs:${imgState.hasLoadedImages ? 1 : 0}|pend:${imgState.hasPendingImages ? 1 : 0}`;
+    const snapshotBasis = `${fullMd}|imgs:${imgState.hasLoadedImages ? 1 : 0}|vis:${imgState.hasVisuals ? 1 : 0}|pend:${imgState.hasPendingImages ? 1 : 0}`;
 
     return {
       ok: true,
@@ -3192,6 +3757,7 @@
       isTransientStatus: isTransient,
       hasPendingImages: imgState.hasPendingImages,
       hasImages: imgState.hasLoadedImages || imgState.hasPendingImages,
+      hasVisuals: Boolean(imgState.hasVisuals),
       hasActionButtons: hasActions,
       resolvedModel: lockedModel,
       actualModel: lockedModel,

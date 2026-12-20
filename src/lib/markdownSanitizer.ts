@@ -222,13 +222,13 @@ function replaceInsideProse(prose: string): string {
 export function sanitizeMedicalMarkdown(raw: string): string {
   if (!raw || !raw.includes('$')) return raw;
 
-  // Split by fenced code blocks (```...```) so mermaid / code blocks are untouched
-  const fenceRegex = /(```[\s\S]*?```)/g;
-  const segments = raw.split(fenceRegex);
+  // Split by fenced code blocks (```...```) and embedded data:image/ Markdown images so neither is altered
+  const blockRegex = /(```[\s\S]*?```|!\[[^\]]*\]\(data:image\/[^)]+\))/g;
+  const segments = raw.split(blockRegex);
 
   return segments
     .map((segment, idx) => {
-      // Odd indices are fenced code blocks
+      // Odd indices are fenced code blocks or embedded data:image/ tokens
       if (idx % 2 === 1) return segment;
 
       // Within non-fenced text, skip inline `code` spans

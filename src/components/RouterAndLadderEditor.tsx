@@ -1,6 +1,7 @@
 import React from 'react';
 import { ArrowDown, ArrowUp, Plus, RotateCcw, Trash2 } from 'lucide-react';
 import { getDefaultUpgradeLadder } from '../lib/modelCapabilities';
+import { agentSupportsXhigh } from '../lib/smartRouter';
 import type {
   NativeRelayModel,
   SmartRouterSettings,
@@ -48,6 +49,12 @@ const RELAY_MODELS = ['gemini_auto', 'hydrogen', 'neon', 'carbon'] as const;
 
 export const RouterAndLadderEditor: React.FC<Props> = ({ router, agentOptions, onChange }) => {
   const apiOptions = agentOptions.filter((o) => o.category === 'api');
+  const baselineAgentObj = apiOptions.find((o) => o.agentId === router.baselineAgentId) ?? null;
+  const baselineSupportsXhigh = agentSupportsXhigh(baselineAgentObj);
+  const effectiveBaselineThinking: 'auto' | ThinkingLevel =
+    router.baselineThinking === 'xhigh' && !baselineSupportsXhigh
+      ? 'high'
+      : router.baselineThinking;
   const ladder = router.upgradeLadder ?? [];
   const setLadder = (next: UpgradeLadderRung[]) => onChange({ ...router, upgradeLadder: next });
   const cap = (t: string) => t.charAt(0).toUpperCase() + t.slice(1);
@@ -105,7 +112,15 @@ export const RouterAndLadderEditor: React.FC<Props> = ({ router, agentOptions, o
           Value-First baseline model
           <select
             value={router.baselineAgentId}
-            onChange={(e) => onChange({ ...router, baselineAgentId: e.target.value })}
+            onChange={(e) => {
+              const nextAgentId = e.target.value;
+              const nextObj = apiOptions.find((o) => o.agentId === nextAgentId) ?? null;
+              const nextThinking: 'auto' | ThinkingLevel =
+                router.baselineThinking === 'xhigh' && !agentSupportsXhigh(nextObj)
+                  ? 'high'
+                  : router.baselineThinking;
+              onChange({ ...router, baselineAgentId: nextAgentId, baselineThinking: nextThinking });
+            }}
             className="w-full rounded border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2 py-1 text-[11px]"
           >
             {apiOptions.map((o) => (
@@ -118,13 +133,17 @@ export const RouterAndLadderEditor: React.FC<Props> = ({ router, agentOptions, o
         <label className="space-y-1 text-[11px] text-[var(--text-secondary)]">
           Baseline thinking
           <select
-            value={router.baselineThinking}
-            onChange={(e) => onChange({ ...router, baselineThinking: e.target.value as ThinkingLevel })}
+            value={effectiveBaselineThinking}
+            onChange={(e) =>
+              onChange({ ...router, baselineThinking: e.target.value as 'auto' | ThinkingLevel })
+            }
             className="w-full rounded border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2 py-1 text-[11px]"
           >
+            <option value="auto">Auto (Smart)</option>
             <option value="low">Low</option>
             <option value="medium">Medium</option>
             <option value="high">High</option>
+            {baselineSupportsXhigh && <option value="xhigh">xHigh</option>}
           </select>
         </label>
       </div>

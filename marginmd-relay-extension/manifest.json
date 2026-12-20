@@ -12,6 +12,7 @@
   "host_permissions": [
     "https://gemini.google.com/*",
     "https://*.googleusercontent.com/*",
+    "https://*.ggpht.com/*",
     "https://*.usercontent.google.com/*",
     "https://*.gstatic.com/*",
     "https://*.googleapis.com/*",

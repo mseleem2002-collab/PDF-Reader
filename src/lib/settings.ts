@@ -277,10 +277,13 @@ export function getDefaultPipelineSettings(): PipelineSettings {
   };
 }
 
+export const CURRENT_FALLBACK_CHAIN_VERSION = 2;
+
 export function getDefaultFallbackSettings(): FallbackSettings {
   const entries = getDefaultFailoverChainEntries();
   return {
     enabled: true,
+    chainVersion: CURRENT_FALLBACK_CHAIN_VERSION,
     chain: entries.filter((e) => e.enabled && e.agentId).map((e) => e.agentId),
     entries,
     skipFreeGeminiOnWebSearch: false,
@@ -765,23 +768,129 @@ export function mergePreferencesWithDefaults(
     contextMaxChars: clampContextMaxChars(mergedRadius, raw.pipeline?.contextMaxChars),
   };
 
+  const normalizeFailoverEntry = (entry: FailoverChainEntry): FailoverChainEntry => {
+    const rawThink = entry.thinkingLevel ?? entry.thinking;
+    const validThink =
+      rawThink === 'auto' ||
+      rawThink === 'low' ||
+      rawThink === 'medium' ||
+      rawThink === 'high' ||
+      rawThink === 'xhigh'
+        ? rawThink
+        : undefined;
+    const rawRelayModel = entry.relayModel;
+    const validRelayModel =
+      rawRelayModel === 'pc_default' ||
+      rawRelayModel === 'gemini_auto' ||
+      rawRelayModel === 'hydrogen' ||
+      rawRelayModel === 'neon' ||
+      rawRelayModel === 'carbon'
+        ? rawRelayModel
+        : undefined;
+    return {
+      ...entry,
+      ...(validRelayModel ? { relayModel: validRelayModel } : {}),
+      ...(validThink ? { thinkingLevel: validThink, thinking: validThink } : {}),
+    };
+  };
+
+  const findPreservedOpenAiSlot = (
+    existingEntries: readonly FailoverChainEntry[]
+  ): FailoverChainEntry | null => {
+    const fromSaved = existingEntries.find((e) => {
+      const aid = (e.agentId || '').toLowerCase();
+      const mid = (e.modelId || '').toLowerCase();
+      const lbl = (e.label || '').toLowerCase();
+      return (
+        aid.includes('gpt-6.3-astra-healthcare') ||
+        mid.includes('gpt-6.3-astra-healthcare') ||
+        lbl.includes('gpt-6.3-astra-healthcare')
+      );
+    });
+    if (fromSaved) return normalizeFailoverEntry(fromSaved);
+
+    const openAiProv = providers.find((p) => p.kind === 'openai' && p.enabled);
+    if (openAiProv) {
+      const hasAstra =
+        openAiProv.models.some((m) => m.id.toLowerCase().includes('gpt-6.3-astra-healthcare')) ||
+        (openAiProv.customModelIds ?? []).some((id) =>
+          id.toLowerCase().includes('gpt-6.3-astra-healthcare')
+        );
+      if (hasAstra) {
+        return {
+          id: 'fo_openai_astra_healthcare',
+          label: `${openAiProv.label || 'OpenAI'} · gpt-6.3-astra-healthcare`,
+          enabled: true,
+          slotKind: 'custom',
+          agentId: makeApiAgentId(openAiProv.id, 'gpt-6.3-astra-healthcare'),
+          modelId: 'gpt-6.3-astra-healthcare',
+          isFreeTier: false,
+        };
+      }
+    }
+    return null;
+  };
+
+  const LEGACY_DEFAULT_SLOT_IDS = new Set([
+    'fo_hydrogen_free',
+    'fo_38_flash_free',
+    'fo_36_flash_lite_free',
+    'fo_35_flash_lite_free',
+    'fo_secondary_free',
+    'fo_pc_relay',
+    'fo_paid_api',
+  ]);
+
+  const shouldMigrateLegacyFallbackEntries = (existingEntries: readonly FailoverChainEntry[]): boolean => {
+    if (existingEntries.length === 0) return true;
+    const hasDeprecatedOrRedundantDefault = existingEntries.some((e) => {
+      const idOrModel = `${e.agentId || ''} ${e.modelId || ''}`.toLowerCase();
+      return (
+        idOrModel.includes('gemini-flash-lite-latest') ||
+        idOrModel.includes('gemini-2.5-') ||
+        idOrModel.includes('gemini-4-argon')
+      );
+    });
+    if (hasDeprecatedOrRedundantDefault) return true;
+    // Matches previous built-in default chain (with or without an added gpt-6.3-astra-healthcare slot)
+    const allBuiltInOrOpenAi = existingEntries.every((e) => {
+      if (LEGACY_DEFAULT_SLOT_IDS.has(e.id)) return true;
+      const lower = `${e.agentId || ''} ${e.modelId || ''} ${e.label || ''}`.toLowerCase();
+      return lower.includes('gpt-6.3-astra-healthcare');
+    });
+    return allBuiltInOrOpenAi;
+  };
+
   // Migrate legacy fallback chain to structured FailoverChainEntry[] while preserving user intent
   const hasStructuredEntries =
     Array.isArray(raw.fallback?.entries) && raw.fallback.entries.length > 0;
+  const savedChainVersion = typeof raw.fallback?.chainVersion === 'number' ? raw.fallback.chainVersion : 0;
   let mergedEntries: FailoverChainEntry[];
   let mergedFallbackEnabled: boolean;
 
   if (hasStructuredEntries) {
-    mergedEntries = raw.fallback!.entries;
+    const rawEntries = raw.fallback!.entries.map(normalizeFailoverEntry);
+    if (
+      savedChainVersion < CURRENT_FALLBACK_CHAIN_VERSION &&
+      shouldMigrateLegacyFallbackEntries(rawEntries)
+    ) {
+      const preservedOpenAi = findPreservedOpenAiSlot(rawEntries);
+      mergedEntries = getDefaultFailoverChainEntries(preservedOpenAi);
+    } else {
+      mergedEntries = rawEntries;
+    }
     mergedFallbackEnabled =
       typeof raw.fallback?.enabled === 'boolean' ? raw.fallback.enabled : def.fallback.enabled;
   } else if (Array.isArray(raw.fallback?.chain) && raw.fallback.chain.length > 0) {
     const customEntries: FailoverChainEntry[] = raw.fallback.chain.map((agentId, idx) => ({
       id: `fo_legacy_${idx}_${agentId.replace(/[^a-z0-9]/gi, '_')}`,
-      label: agentId === PC_RELAY_AGENT_ID ? 'PC Relay (Gemini Web)' : agentId,
+      label: agentId === PC_RELAY_AGENT_ID ? 'PC Relay · Gemini Web' : agentId,
       enabled: true,
       slotKind: agentId === PC_RELAY_AGENT_ID ? 'pc_relay' : 'custom',
       agentId,
+      ...(agentId === PC_RELAY_AGENT_ID
+        ? { relayModel: 'hydrogen' as const, thinkingLevel: 'auto' as const, thinking: 'auto' as const }
+        : {}),
       isFreeTier: agentId.startsWith('api:gemini-default:') || agentId === PC_RELAY_AGENT_ID,
     }));
     const existingIds = new Set(customEntries.map((e) => e.agentId));
@@ -792,7 +901,8 @@ export function mergePreferencesWithDefaults(
     mergedFallbackEnabled =
       typeof raw.fallback?.enabled === 'boolean' ? raw.fallback.enabled : true;
   } else {
-    mergedEntries = def.fallback.entries;
+    const preservedOpenAi = findPreservedOpenAiSlot([]);
+    mergedEntries = getDefaultFailoverChainEntries(preservedOpenAi);
     // Out-of-the-box default ON when upgrading from unconfigured legacy fallback
     mergedFallbackEnabled = def.fallback.enabled;
   }
@@ -801,6 +911,7 @@ export function mergePreferencesWithDefaults(
     ...def.fallback,
     ...(raw.fallback ?? {}),
     enabled: mergedFallbackEnabled,
+    chainVersion: Math.max(savedChainVersion, CURRENT_FALLBACK_CHAIN_VERSION),
     entries: mergedEntries,
     chain: mergedEntries.filter((e) => e.enabled && e.agentId).map((e) => e.agentId),
     triggers: {

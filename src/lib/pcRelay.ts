@@ -484,15 +484,14 @@ export async function executePcRelayJob(params: {
     onJobId,
   } = params;
 
-  // Guard: never send `xhigh` to PC Relay (clamp xhigh -> high; null when Auto or PC/tab default manages thinking)
-  const sanitizedRelayThinking =
-    requestedThinking === 'xhigh' ? 'high' : (requestedThinking ?? null);
+  // Guard: null thinking when Gemini Auto or PC/extension/tab default manages thinking
   const effectiveRequestedThinking =
     requestedModel === 'gemini_auto' ||
+    requestedModel === 'pc_default' ||
     requestedModel === 'extension_default' ||
     requestedModel === 'tab_default'
       ? null
-      : sanitizedRelayThinking;
+      : (requestedThinking ?? null);
 
   if (!relaySettings.enabled) {
     throw new AiPipelineError('PC Remote Relay is turned OFF in Settings.', 'relay_offline');
