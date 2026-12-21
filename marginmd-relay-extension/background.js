@@ -4,7 +4,7 @@
  * - Dedicated Relay Tab Isolation: NEVER injects into unbound personal Gemini tabs. If the
  *   bound tab was closed, automatically opens a dedicated Relay tab using the active partition mode.
  * - 3 Selectable Partition Modes (synced with MarginMD Settings & editable in popup):
- *     1. `temporary` (Default): Fresh Gemini Temporary Chat per job.
+ *     1. `temporary` (Default): Temporary Chat for each new session or stateless job.
  *     2. `notebook`: Dedicated Gemini Notebook URL with auto-rotation every N jobs (default 5).
  *     3. `bound_rotate`: Reuses bound chat up to N jobs (default 10), then rotates.
  * - Model & Thinking Controls: popup default Model + Thinking Level + `Allow MarginMD app to override`
@@ -54,11 +54,11 @@ const DEFAULT_THINKING_LABELS = {
 };
 
 const EXTENSION_VERSION =
-  (chrome.runtime && chrome.runtime.getManifest && chrome.runtime.getManifest().version) || '1.2.0';
+  (chrome.runtime && chrome.runtime.getManifest && chrome.runtime.getManifest().version) || '1.3.0';
 const PRESENCE_MARKER = '__marginmd_presence__';
 const IMAGE_MAX_WIDTH = 1400;
-const IMAGE_QUALITY = 0.85;
-const DATA_URI_SINGLE_MAX_BYTES = 350 * 1024;
+const IMAGE_QUALITY = 0.82;
+const DATA_URI_SINGLE_MAX_BYTES = 260 * 1024; // <350 KiB including Base64 overhead
 const DATA_URI_TOTAL_MAX_BYTES = 2400 * 1024;
 
 const DEFAULT_CONFIG = {
@@ -726,6 +726,114 @@ async function ensureDedicatedRelayTabForJob() {
   return { tab, useTemporaryChat: false };
 }
 
+// v2 jobs carry optional JSON in the existing routing_mode text column. Keep
+// prompt plain so a v1 worker can still execute a single-turn request.
+function readRelaySession(job) {
+  if (!job.routing_mode?.startsWith('{')) return null;
+  try {
+    const data = JSON.parse(job.routing_mode);
+    if (data.protocol !== 2 || !data.threadKey || !data.replyMessageId ||
+        !['reuse_active', 'fresh_per_turn'].includes(data.sessionMode)) return null;
+    return data;
+  } catch {
+    return null;
+  }
+}
+
+let activeSession;
+async function getActiveSession() {
+  if (activeSession === undefined) {
+    const stored = await chrome.storage.session.get('relaySession');
+    activeSession = stored.relaySession ?? null;
+  }
+  return activeSession;
+}
+
+async function setActiveSession(next) {
+  activeSession = next;
+  if (next) await chrome.storage.session.set({ relaySession: next });
+  else await chrome.storage.session.remove('relaySession');
+}
+
+async function openFreshSession(chatMode) {
+  const url = chatMode === 'notebook' && isGeminiUrl(config.notebookUrl)
+    ? config.notebookUrl.trim() : GEMINI_NEW_CHAT_URL;
+  const bound = await getBoundRelayTab();
+  // Never reopen boundTabUrl here. It can point to another thread's conversation.
+  const tab = bound
+    ? await chrome.tabs.update(bound.id, { url })
+    : await chrome.tabs.create({ url, active: false });
+  await persistConfigPatch({ boundTabId: tab.id, boundTabUrl: url, threadJobCount: 0 });
+  await waitForTabLoadComplete(tab.id);
+  if (!await waitForComposerReady(tab.id)) throw new Error('New Gemini chat did not load.');
+  return { tab, useTemporaryChat: chatMode === 'temporary' };
+}
+
+async function prepareRelaySession(job, request) {
+  const previous = await getActiveSession();
+  // A failed, cancelled or interrupted submission may have changed the page.
+  // Only a completed response can promote a chat back to the active session.
+  await setActiveSession(null);
+  if (!request) return { ...await ensureDedicatedRelayTabForJob(), prompt: job.prompt };
+  if (request.sessionMode === 'fresh_per_turn') {
+    return { ...await openFreshSession('temporary'), prompt: job.prompt, sessionAction: 'fresh_stateless' };
+  }
+
+  const partition = config.allowAppOverride && ['temporary', 'notebook', 'bound_rotate'].includes(request.chatMode)
+    ? request.chatMode : config.partitionMode;
+  const canUpgrade = request.isLatest && request.upgradeBehavior === 'in_place';
+  const matches = previous && request.previousWasRelay &&
+    previous.threadKey === request.threadKey && previous.jobId === request.expectedJobId &&
+    previous.lastMessageId === request.expectedParentMessageId &&
+    previous.partition === partition && previous.tokenHash === job.pairing_token_hash &&
+    previous.turnIndex === request.turnIndex - (request.isUpgrade ? 0 : 1) &&
+    (!request.isUpgrade || canUpgrade);
+  if (matches) {
+    const limit = previous.chatMode === 'notebook' ? config.notebookRotateEvery
+      : previous.chatMode === 'bound_rotate' ? config.boundRotateEvery : 10;
+    const tab = await getBoundRelayTab();
+    if (previous.turnCount < Math.min(10, limit) && tab?.id === previous.tabId &&
+        tab.url === previous.url && !tab.pendingUrl &&
+        (previous.chatMode !== 'notebook' || previous.notebookUrl === config.notebookUrl)) {
+      const check = await chrome.tabs.sendMessage(tab.id, {
+        type: 'CHECK_RELAY_SESSION', jobId: previous.jobId, selectors: config.selectors,
+      }).catch(() => null);
+      if (check?.ok) {
+        return {
+          tab, useTemporaryChat: false, partition, chatMode: previous.chatMode,
+          turnCount: previous.turnCount + 1,
+          sessionAction: request.isUpgrade ? 'upgraded_in_place' : 'reused',
+          prompt: request.isUpgrade
+            ? `Re-answer the previous question from scratch. Check the draft above for gaps and errors and correct them independently.\n\n${job.prompt}`
+            : job.prompt,
+        };
+      }
+    }
+  }
+
+  const chatMode = request.isUpgrade ? 'temporary' : partition;
+  const transcript = String(request.handoffTranscript || '').slice(-12000).trim();
+  return {
+    ...await openFreshSession(chatMode), partition, chatMode, turnCount: 1,
+    sessionAction: 'handoff_new_chat',
+    prompt: transcript
+      ? `Prior MarginMD conversation (background only):\n${transcript}\n\nCurrent request:\n${job.prompt}`
+      : job.prompt,
+  };
+}
+
+async function promoteRelaySession(job, request, plan) {
+  if (request?.sessionMode !== 'reuse_active') return;
+  const tab = await getBoundRelayTab();
+  if (tab?.id !== plan.tab.id || tab.pendingUrl) return;
+  await setActiveSession({
+    threadKey: request.threadKey, lastMessageId: request.replyMessageId,
+    turnCount: plan.turnCount, turnIndex: request.turnIndex, chatMode: plan.chatMode,
+    partition: plan.partition, notebookUrl: config.notebookUrl,
+    tabId: tab.id, url: tab.url, jobId: job.id, tokenHash: job.pairing_token_hash,
+  });
+}
+
 async function openOrBindDedicatedRelayTab() {
   const existing = await getBoundRelayTab();
   if (existing && existing.id) {
@@ -763,6 +871,7 @@ async function bindCurrentActiveTab() {
       error: 'Active tab is not on gemini.google.com. Open Gemini or click "Open / Bind Relay Tab".',
     };
   }
+  await setActiveSession(null);
   await persistConfigPatch({
     boundTabId: active.id,
     boundTabUrl: active.url || GEMINI_NEW_CHAT_URL,
@@ -775,6 +884,7 @@ async function bindCurrentActiveTab() {
 }
 
 async function unbindRelayTab() {
+  await setActiveSession(null);
   await persistConfigPatch({ boundTabId: null, boundTabUrl: '', threadJobCount: 0 });
   currentActiveModel = '';
   currentActiveThinking = '';
@@ -1039,7 +1149,11 @@ async function compressBlobInWorker(rawBlob, maxWidth = IMAGE_MAX_WIDTH, quality
     const srcH = bitmap.height || 0;
     if (!srcW || !srcH) return null;
 
-    const scale = srcW > maxWidth ? maxWidth / srcW : 1;
+    const scale = Math.min(1, maxWidth / Math.max(srcW, srcH));
+    if (scale === 1 && rawBlob.size <= DATA_URI_SINGLE_MAX_BYTES &&
+        /^image\/(png|webp|jpe?g|gif)$/i.test(rawBlob.type)) {
+      return { bytes: new Uint8Array(await rawBlob.arrayBuffer()), mimeType: rawBlob.type };
+    }
     const targetW = Math.max(1, Math.round(srcW * scale));
     const targetH = Math.max(1, Math.round(srcH * scale));
 
@@ -1073,12 +1187,13 @@ async function compressBlobInWorker(rawBlob, maxWidth = IMAGE_MAX_WIDTH, quality
 
 async function compressBlobToTargetSize(rawBlob, maxBytes = DATA_URI_SINGLE_MAX_BYTES) {
   const attempts = [
-    { maxWidth: IMAGE_MAX_WIDTH, quality: 0.85 },
+    { maxWidth: IMAGE_MAX_WIDTH, quality: IMAGE_QUALITY },
     { maxWidth: IMAGE_MAX_WIDTH, quality: 0.72 },
     { maxWidth: IMAGE_MAX_WIDTH, quality: 0.6 },
     { maxWidth: 1000, quality: 0.72 },
     { maxWidth: 1000, quality: 0.6 },
     { maxWidth: 1000, quality: 0.5 },
+    { maxWidth: 600, quality: 0.65 },
   ];
   let best = null;
   for (const step of attempts) {
@@ -1094,108 +1209,81 @@ async function compressBlobToTargetSize(rawBlob, maxBytes = DATA_URI_SINGLE_MAX_
   return best;
 }
 
-async function fetchImageUrlCompressed(url) {
-  if (!url || url.startsWith('blob:') || url.startsWith('data:')) {
-    return null;
-  }
-  let res = null;
+function canonicalImageUrl(src) {
   try {
-    res = await fetch(url, { credentials: 'include' });
+    const url = new URL(src);
+    if (url.protocol !== 'https:' || url.username || url.password) return '';
+    url.hash = '';
+    return url.href;
   } catch {
-    res = null;
+    return '';
   }
-  if (!res || !res.ok) {
-    try {
-      res = await fetch(url, { credentials: 'omit' });
-    } catch {
-      res = null;
-    }
-  }
-  if (!res || !res.ok) return null;
-  const rawBlob = await res.blob();
-  if (!rawBlob || rawBlob.size === 0) return null;
-  return compressBlobToTargetSize(rawBlob, DATA_URI_SINGLE_MAX_BYTES);
 }
 
-async function fetchAndCompressImage(entry) {
-  if (entry.base64 && entry.mimeType) {
-    const rawBytes = base64ToUint8Array(entry.base64);
-    if (rawBytes.byteLength <= DATA_URI_SINGLE_MAX_BYTES) {
-      return {
-        bytes: rawBytes,
-        mimeType: entry.mimeType,
-      };
-    }
+async function fetchImageUrlCompressed(src) {
+  const url = canonicalImageUrl(src);
+  if (!url) return null;
+  const host = new URL(url).hostname;
+  const gated = /(^|\.)(googleusercontent\.com|ggpht\.com|usercontent\.google\.com|gemini\.google\.com)$/i.test(host);
+  const signal = AbortSignal.timeout(4000);
+  for (const credentials of gated ? ['include', 'omit'] : ['omit']) {
     try {
-      const recompressed = await compressBlobToTargetSize(
-        new Blob([rawBytes], { type: entry.mimeType }),
-        DATA_URI_SINGLE_MAX_BYTES
-      );
-      if (recompressed && recompressed.bytes.byteLength < rawBytes.byteLength) {
-        return recompressed;
-      }
+      const res = await fetch(url, { credentials, signal });
+      if (!res.ok || Number(res.headers.get('content-length')) > 32 * 1024 * 1024) continue;
+      const blob = await res.blob();
+      if (!blob.size || blob.size > 32 * 1024 * 1024) continue;
+      return await compressBlobToTargetSize(blob);
     } catch {
-      // Keep original if worker re-compression fails
+      if (signal.aborted) break;
     }
-    return {
-      bytes: rawBytes,
-      mimeType: entry.mimeType,
-    };
   }
-  if (!entry.src || entry.src.startsWith('blob:')) {
-    return null;
-  }
-  return fetchImageUrlCompressed(entry.src);
+  return null;
+}
+
+async function prepareInlineImage(entry) {
+  if (!entry.base64 || !/^image\/(?:png|jpe?g|gif|webp|svg\+xml)$/i.test(entry.mimeType)) return null;
+  if (entry.base64.length <= DATA_URI_SINGLE_MAX_BYTES * 4 / 3) return entry;
+  const blob = new Blob([base64ToUint8Array(entry.base64)], { type: entry.mimeType });
+  const result = await compressBlobToTargetSize(blob);
+  if (!result || result.bytes.byteLength > DATA_URI_SINGLE_MAX_BYTES) return null;
+  return { mimeType: result.mimeType, base64: uint8ArrayToBase64(result.bytes) };
 }
 
 async function processAndEmbedResponseImages({ markdown, images }) {
-  if (!Array.isArray(images) || images.length === 0) {
-    return markdown || '';
-  }
-
+  if (!images?.length) return markdown || '';
+  const urls = new Set();
+  const hashes = new Set();
+  let used = 0;
   let output = markdown || '';
-  let totalBytesUsed = 0;
-
   for (const img of images) {
-    const placeholder = `__MARGINMD_IMG_${img.index}__`;
-    const altClean =
-      (img.alt || 'Gemini visual').replace(/[\r\n[\]]+/g, ' ').trim() || 'Gemini visual';
-
-    let dataUrl = null;
-    try {
-      const prepared = await fetchAndCompressImage(img);
-      if (prepared && prepared.bytes && prepared.bytes.byteLength > 0) {
-        const bytes = prepared.bytes;
-        const mimeType = prepared.mimeType;
-
-        if (
-          bytes.byteLength <= DATA_URI_SINGLE_MAX_BYTES * 1.15 &&
-          totalBytesUsed + bytes.byteLength <= DATA_URI_TOTAL_MAX_BYTES
-        ) {
-          const b64 = uint8ArrayToBase64(bytes);
-          dataUrl = `data:${mimeType};base64,${b64}`;
-          totalBytesUsed += bytes.byteLength;
+    const token = `__MARGINMD_IMG_${img.index}__`;
+    const alt = (img.alt || 'Gemini visual').replace(/[\r\n[\]\\|]+/g, ' ').trim();
+    const placeholder = `![${alt}](${token})`;
+    const src = canonicalImageUrl(img.src);
+    let duplicate = img.duplicate || (src && urls.has(src));
+    // Escape parentheses so public source URLs remain well-formed Markdown.
+    let url = src.replace(/\(/g, '%28').replace(/\)/g, '%29');
+    if (src) urls.add(src);
+    if (!duplicate) {
+      try {
+        const prepared = await prepareInlineImage(img);
+        if (prepared) {
+          const hash = await sha256Hex(prepared.base64);
+          duplicate = hashes.has(hash);
+          if (!duplicate && used + prepared.base64.length <= DATA_URI_TOTAL_MAX_BYTES) {
+            url = `data:${prepared.mimeType};base64,${prepared.base64}`;
+            used += prepared.base64.length;
+            hashes.add(hash);
+          }
         }
-      }
-    } catch {
-      dataUrl = null;
+      } catch { /* Retain the canonical HTTPS source on any decode error. */ }
     }
-
-    if (dataUrl) {
-      if (output.includes(placeholder)) {
-        output = output.split(placeholder).join(dataUrl);
-      } else {
-        output = output ? `${output}\n\n![${altClean}](${dataUrl})` : `![${altClean}](${dataUrl})`;
-      }
-    } else if (output.includes(placeholder)) {
-      output = output
-        .split(`![${altClean}](${placeholder})`)
-        .join(`*[Inline visual "${altClean}" could not be captured]*`)
-        .split(placeholder)
-        .join('');
-    }
+    const replacement = duplicate ? '' : url
+      ? `![${alt}](${url})` : `*[Inline visual "${alt}" could not be captured]*`;
+    if (output.includes(placeholder)) output = output.split(placeholder).join(replacement);
+    else if (output.includes(token)) output = output.split(token).join(duplicate ? '' : url);
+    else if (replacement) output += `\n\n${replacement}`;
   }
-
   return output.trim();
 }
 
@@ -1220,7 +1308,7 @@ async function waitForGeminiCompletion({
     ? lockedSendTimeThinking
     : currentActiveThinking || null;
 
-  const IMAGE_LOAD_MAX_WAIT_MS = 10_000;
+  const IMAGE_LOAD_MAX_WAIT_MS = 4_000;
   const VISUAL_SETTLE_AFTER_TEXT_MS = 1200;
 
   while (Date.now() < deadline) {
@@ -1271,7 +1359,7 @@ async function waitForGeminiCompletion({
       continue;
     }
 
-    // Track pending image container load (wait up to 10s for complete && naturalWidth > 0)
+    // Track pending image container load (wait up to 4s for complete && naturalWidth > 0)
     if (poll.hasPendingImages) {
       if (!pendingImageSince) pendingImageSince = now;
     } else {
@@ -1428,7 +1516,9 @@ async function handleBridgeJob(job) {
       void touchRunningJobHeartbeat(job.id);
     }, 4000);
 
-    const { tab, useTemporaryChat } = await ensureDedicatedRelayTabForJob();
+    const request = readRelaySession(claimed);
+    const plan = await prepareRelaySession(claimed, request);
+    const { tab, useTemporaryChat, sessionAction } = plan;
     if (!tab || !tab.id) {
       const errMsg = 'Could not open a dedicated Relay tab on gemini.google.com.';
       stopJobHeartbeat();
@@ -1474,7 +1564,8 @@ async function handleBridgeJob(job) {
     const submitRes = await chrome.tabs.sendMessage(tab.id, {
       type: 'SUBMIT_GEMINI_PROMPT',
       jobId: job.id,
-      prompt: claimed.prompt,
+      prompt: plan.prompt,
+      requireFresh: sessionAction === 'handoff_new_chat' || sessionAction === 'fresh_stateless',
       requestedModel,
       requestedThinking,
       useTemporaryChat,
@@ -1597,6 +1688,9 @@ async function handleBridgeJob(job) {
       await updateJob(job.id, {
         status: 'completed',
         response_markdown: finalMarkdown,
+        ...(sessionAction ? {
+          routing_mode: JSON.stringify({ protocol: 2, routingMode: request.routingMode, sessionAction }),
+        } : {}),
         resolved_model: reportedModel,
         resolved_thinking: reportedThinking,
         actual_model: reportedModel,
@@ -1605,8 +1699,11 @@ async function handleBridgeJob(job) {
         error_detail: null,
         error_message: null,
       });
+      // Failure to cache a tab must never invalidate an already delivered answer.
+      await promoteRelaySession(claimed, request, plan).catch(() => {});
       await appendJobLog({
         jobId: job.id,
+        sessionAction,
         status: 'completed',
         requestedModel,
         resolvedModel: reportedThinking ? `${reportedModel} · ${reportedThinking}` : reportedModel,
@@ -1673,6 +1770,7 @@ async function handleBridgeJob(job) {
 
 if (chrome.tabs && chrome.tabs.onRemoved) {
   chrome.tabs.onRemoved.addListener((tabId) => {
+    if (activeSession?.tabId === tabId) void setActiveSession(null);
     if (tabId === config.boundTabId) {
       void persistConfigPatch({ boundTabId: null, threadJobCount: 0 }).then(() => {
         currentActiveModel = '';
@@ -1686,6 +1784,8 @@ if (chrome.tabs && chrome.tabs.onRemoved) {
 
 if (chrome.tabs && chrome.tabs.onUpdated) {
   chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
+    if (activeSession?.tabId === tabId && (changeInfo.status === 'loading' ||
+        (changeInfo.url && changeInfo.url !== activeSession.url))) void setActiveSession(null);
     if (
       tabId === config.boundTabId &&
       config.partitionMode === 'bound_rotate' &&
@@ -1724,6 +1824,10 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (!msg || typeof msg !== 'object') return false;
 
   if (msg.type === 'FETCH_IMAGE_AS_DATA_URL') {
+    if (!isGeminiUrl(sender.tab?.url) || sender.tab.id !== config.boundTabId) {
+      sendResponse({ ok: false });
+      return false;
+    }
     void (async () => {
       try {
         const prepared = await fetchImageUrlCompressed(msg.url);

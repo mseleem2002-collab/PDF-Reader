@@ -14,6 +14,7 @@ import type {
   ProviderConfig,
   RelayModelChoice,
   RelayPresenceStatus,
+  RelaySessionReceipt,
   ResolvedStudyContext,
   SmartRouterTier,
   ThinkingLevel,
@@ -734,6 +735,7 @@ function formatDomainTitle(uri: string): string {
 }
 
 interface SingleCallResult {
+  relaySession?: RelaySessionReceipt;
   text: string;
   model: string;
   resolvedThinking?: string;
@@ -1952,7 +1954,7 @@ export interface DispatchPipelineParams {
       requestedThinking?: ThinkingSelection | null;
       routingMode?: string;
     }
-  ) => Promise<{ text: string; resolvedModel: string; resolvedThinking?: string }>;
+  ) => Promise<{ text: string; resolvedModel: string; resolvedThinking?: string; relaySession?: RelaySessionReceipt }>;
 }
 
 export interface DispatchPipelineResult extends SingleCallResult {
@@ -2018,7 +2020,7 @@ export async function dispatchAiPipeline(
   });
 
   // Dynamic PDF context + highlight + question at bottom
-  const turns = assembleConversationTurns({
+  const turnParams = {
     thread,
     studyContext,
     history,
@@ -2031,7 +2033,8 @@ export async function dispatchAiPipeline(
     resolvedCropDataUrl,
     extraCropImages,
     presetsInSystemPrompt: Boolean(presets && presets.length > 0),
-  });
+  };
+  const turns = assembleConversationTurns(turnParams);
 
   const resolveDirectAgent = (agentId: string): ResolvedFailoverTarget | null => {
     const parsed = parseAgentId(agentId);
@@ -2100,7 +2103,10 @@ export async function dispatchAiPipeline(
         if (!executePcRelay) {
           throw new AiPipelineError('PC Remote Relay is unavailable.', 'relay_offline');
         }
-        const compiledPrompt = `${systemInstruction}\n\n${turns.map((t) => t.text).join('\n\n')}`;
+        // The relay supplies history only on a handoff. Never paste earlier image data
+        // or duplicate the full transcript into an already live conversation.
+        const relayTurns = history.length ? assembleConversationTurns({ ...turnParams, history: [] }) : turns;
+        const compiledPrompt = `${systemInstruction}\n\n${relayTurns.map((t) => t.text).join('\n\n')}`;
         const hopRelayModel: RelayModelChoice | undefined = isFallbackHop
           ? (target.relayModelChoice ??
               target.relayModel ??
@@ -2129,6 +2135,7 @@ export async function dispatchAiPipeline(
         recordSessionCall({ costTier: 'relay', estimatedCostUsd: 0 });
         return {
           text: relayRes.text,
+          relaySession: relayRes.relaySession,
           model: relayRes.resolvedModel,
           resolvedThinking: relayRes.resolvedThinking,
           providerId: 'pc_relay',

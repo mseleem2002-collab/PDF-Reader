@@ -6,8 +6,12 @@ import type {
   RelayModelChoice,
   RelayPartitionMode,
   RelayPresenceStatus,
+  RelaySessionReceipt,
+  RelaySessionAction,
   ThinkingSelection,
 } from '../types';
+import { buildRelaySession, readSessionAction, relayHistoryKey, type RelayTurn } from './relaySession';
+import { compactRelayImages } from './relayImages';
 import { AiPipelineError } from './aiPipeline';
 import { getSupabaseClient } from './supabase';
 
@@ -449,6 +453,15 @@ export function buildCompactBridgePromptSummary(params: {
   return parts.join(' | ').slice(0, 560);
 }
 
+interface RelayJobResult {
+  text: string;
+  resolvedModel: string;
+  resolvedThinking?: string;
+  jobId: string;
+  sessionAction?: RelaySessionAction;
+  relaySession?: RelaySessionReceipt;
+}
+
 let relaySequentialChain: Promise<unknown> = Promise.resolve();
 let activeRelayJobCount = 0;
 
@@ -462,6 +475,7 @@ export async function executePcRelayJob(params: {
   relaySettings: PcRelaySettings;
   presenceStatus: RelayPresenceStatus;
   prompt: string;
+  turn?: RelayTurn;
   /** Compact highlight+page+prompt summary written back to `bridge_jobs.prompt` after completion to prevent context bloat */
   compactPromptSummary?: string;
   requestedModel?: RelayModelChoice;
@@ -470,7 +484,7 @@ export async function executePcRelayJob(params: {
   signal?: AbortSignal;
   onStatusNotice?: (msg: string) => void;
   onJobId?: (jobId: string) => void;
-}): Promise<{ text: string; resolvedModel: string; resolvedThinking?: string; jobId: string }> {
+}): Promise<RelayJobResult> {
   const {
     relaySettings,
     presenceStatus,
@@ -519,12 +533,7 @@ export async function executePcRelayJob(params: {
     );
   }
 
-  const runJob = async (): Promise<{
-    text: string;
-    resolvedModel: string;
-    resolvedThinking?: string;
-    jobId: string;
-  }> => {
+  const runJob = async (): Promise<RelayJobResult> => {
     activeRelayJobCount++;
     const tokenHash = await hashPairingToken(relaySettings.pairingToken);
     const { data: sessionData } = await supabase.auth.getSession();
@@ -549,6 +558,9 @@ export async function executePcRelayJob(params: {
       let inserted: BridgeJobRecord | null = null;
       let insertErr: { message?: string } | null = null;
 
+      const turn = params.turn;
+      const session = turn ? await buildRelaySession(turn, relaySettings) : undefined;
+      let usesSessionEnvelope = Boolean(session);
       const fullInsert = await supabase
         .from('bridge_jobs')
         .insert({
@@ -558,20 +570,23 @@ export async function executePcRelayJob(params: {
           prompt,
           requested_model: requestedModel,
           requested_thinking: effectiveRequestedThinking,
-          routing_mode: routingMode,
+          routing_mode: session ? JSON.stringify({ protocol: 2, routingMode, ...session }) : routingMode,
         })
         .select('*')
         .single();
 
       if (fullInsert.error && /column .* does not exist/i.test(fullInsert.error.message || '')) {
         // Graceful fallback if user has not yet run the thinking/routing_mode SQL migration
+        usesSessionEnvelope = false;
         const legacyInsert = await supabase
           .from('bridge_jobs')
           .insert({
             user_id: userId,
             pairing_token_hash: tokenHash,
             status: 'queued',
-            prompt,
+            prompt: session?.handoffTranscript
+              ? `Prior conversation:\n${session.handoffTranscript}\n\n${prompt}`
+              : prompt,
             requested_model: requestedModel,
           })
           .select('*')
@@ -600,16 +615,15 @@ export async function executePcRelayJob(params: {
         if (!jobId) return;
         void supabase
           .from('bridge_jobs')
-          .update({ status: 'cancelled', updated_at: new Date().toISOString() })
+          .update({
+            status: 'cancelled',
+            updated_at: new Date().toISOString(),
+            ...(usesSessionEnvelope ? { routing_mode: routingMode } : {}),
+          })
           .eq('id', jobId);
       };
 
-      return await new Promise<{
-        text: string;
-        resolvedModel: string;
-        resolvedThinking?: string;
-        jobId: string;
-      }>((resolve, reject) => {
+      const result = await new Promise<RelayJobResult>((resolve, reject) => {
         let settled = false;
         const queuedAt = Date.now();
         let claimedAt = 0;
@@ -629,17 +643,20 @@ export async function executePcRelayJob(params: {
           fn();
         };
 
-        const scrubCompletedJobPrompt = () => {
+        const scrubCompletedJobPrompt = (row: BridgeJobRecord) => {
           if (!jobId) return;
           const compact = (compactPromptSummary || prompt.slice(0, 420)).trim();
-          if (!compact || prompt.length <= compact.length + 120) return;
+          // Failed jobs and older workers may leave the transcript in routing_mode.
+          const clearEnvelope = usesSessionEnvelope && !readSessionAction(row.routing_mode);
+          if (!compact || (!clearEnvelope && prompt.length <= compact.length + 120)) return;
           void supabase
             .from('bridge_jobs')
-            .update({ prompt: compact })
+            .update({ prompt: compact, ...(clearEnvelope ? { routing_mode: routingMode } : {}) })
             .eq('id', jobId);
         };
 
         const handleRowUpdate = (updated: BridgeJobRecord) => {
+          if (settled) return;
           if (updated.status === 'queued') {
             onStatusNotice?.('PC Relay: Queued → Waiting for PC…');
             return;
@@ -656,7 +673,7 @@ export async function executePcRelayJob(params: {
             return;
           }
           if (updated.status === 'completed') {
-            scrubCompletedJobPrompt();
+            scrubCompletedJobPrompt(updated);
             const md = (updated.response_markdown || '').trim();
             if (!md) {
               finish(() =>
@@ -678,11 +695,17 @@ export async function executePcRelayJob(params: {
               '';
             const resolvedThinking =
               rawThinking && !/^managed by gemini$/i.test(rawThinking) ? rawThinking : undefined;
-            finish(() => resolve({ text: md, resolvedModel, resolvedThinking, jobId }));
+            finish(() => resolve({
+              text: md,
+              resolvedModel,
+              resolvedThinking,
+              jobId,
+              sessionAction: readSessionAction(updated.routing_mode),
+            }));
             return;
           }
           if (updated.status === 'failed') {
-            scrubCompletedJobPrompt();
+            scrubCompletedJobPrompt(updated);
             const rawCode = (updated.error_code || '').trim().toUpperCase();
             const detail =
               updated.error_detail?.trim() ||
@@ -712,7 +735,7 @@ export async function executePcRelayJob(params: {
             return;
           }
           if (updated.status === 'cancelled') {
-            scrubCompletedJobPrompt();
+            scrubCompletedJobPrompt(updated);
             finish(() => reject(new AiPipelineError('PC Relay job cancelled.', 'aborted')));
           }
         };
@@ -758,6 +781,17 @@ export async function executePcRelayJob(params: {
           }
         }, 1000);
 
+        const pollJob = () => {
+          void supabase
+            .from('bridge_jobs')
+            .select('*')
+            .eq('id', jobId)
+            .maybeSingle()
+            .then(({ data }) => {
+              if (data) handleRowUpdate(data as BridgeJobRecord);
+            });
+        };
+
         // Realtime listener for immediate transitions
         jobChannel = supabase
           .channel(`bridge_job:${jobId}`)
@@ -770,25 +804,38 @@ export async function executePcRelayJob(params: {
               filter: `id=eq.${jobId}`,
             },
             (payload) => {
-              if (payload.new) {
-                handleRowUpdate(payload.new as BridgeJobRecord);
-              }
+              const row = payload.new as BridgeJobRecord;
+              // Realtime can omit large columns from image-heavy updates.
+              // Verify the full row before treating a missing answer as empty.
+              if (row?.status === 'completed' && !row.response_markdown) pollJob();
+              else if (row) handleRowUpdate(row);
             }
           )
           .subscribe();
 
         // Lightweight backup poll every 1.5s in case mobile browser suspends websocket briefly
-        pollTimer = window.setInterval(() => {
-          void supabase
-            .from('bridge_jobs')
-            .select('*')
-            .eq('id', jobId)
-            .maybeSingle()
-            .then(({ data }) => {
-              if (data) handleRowUpdate(data as BridgeJobRecord);
-            });
-        }, 1500);
+        pollTimer = window.setInterval(pollJob, 1500);
       });
+
+      const text = await compactRelayImages(result.text);
+      if (!turn || !result.sessionAction) return { ...result, text };
+      const historyKey = await relayHistoryKey([
+        ...turn.history,
+        ...(turn.question ? [turn.question] : []),
+        {
+          id: turn.replyMessageId,
+          role: 'model',
+          text,
+          providerId: 'pc_relay',
+          timestamp: Date.now(),
+          versionId: turn.versionId,
+        },
+      ]);
+      return {
+        ...result,
+        text,
+        relaySession: { jobId, historyKey, sessionAction: result.sessionAction },
+      };
     } finally {
       activeRelayJobCount = Math.max(0, activeRelayJobCount - 1);
       void pruneOldBridgeJobs(relaySettings.pairingToken, relaySettings.pruneRetentionHours);

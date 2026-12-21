@@ -56,6 +56,7 @@ export interface ChatMessageVersion {
   groundingSources?: GroundingSource[];
   routingMode?: string;
   sourceLabel?: string;
+  relaySession?: RelaySessionReceipt;
   createdAt: number;
 }
 
@@ -79,6 +80,7 @@ export interface ChatMessage {
   failoverTrail?: FailoverTrailStep[];
   /** External bridge or PC relay source badge label */
   sourceLabel?: string;
+  relaySession?: RelaySessionReceipt;
   resolvedThinking?: string;
   routingMode?: string;
   modeId?: string;
@@ -527,7 +529,17 @@ export interface SmartRouterSettings {
 
 export type BridgeJobRetentionHours = 24 | 48 | 168 | 336 | 720;
 
+export type RelaySessionAction = 'reused' | 'handoff_new_chat' | 'fresh_stateless' | 'upgraded_in_place';
+
+export interface RelaySessionReceipt {
+  sessionAction: RelaySessionAction;
+  jobId: string;
+  historyKey: string;
+}
+
 export interface PcRelaySettings {
+  sessionMode: 'reuse_active' | 'fresh_per_turn';
+  upgradeBehavior: 'clean_slate' | 'in_place';
   enabled: boolean;
   pairingToken: string;
   /** Controls whether the chat bar drives Gemini Web or Settings overrides delegate to extension/tab defaults */

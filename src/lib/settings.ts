@@ -320,6 +320,8 @@ export function getDefaultPcRelaySettings(): PcRelaySettings {
     overrideMode: 'chat_bar',
     defaultModelChoice: 'gemini_auto',
     defaultThinkingChoice: 'low',
+    sessionMode: 'reuse_active',
+    upgradeBehavior: 'clean_slate',
     partitionMode: 'temporary',
     notebookUrl: '',
     notebookRotateEvery: 5,
@@ -965,6 +967,8 @@ export function mergePreferencesWithDefaults(
   const pcRelay: PcRelaySettings = {
     ...def.pcRelay,
     ...(raw.pcRelay ?? {}),
+    sessionMode: raw.pcRelay?.sessionMode === 'fresh_per_turn' ? 'fresh_per_turn' : 'reuse_active',
+    upgradeBehavior: raw.pcRelay?.upgradeBehavior === 'in_place' ? 'in_place' : 'clean_slate',
     overrideMode: inferredOverrideMode,
     defaultModelChoice: normalizedRelayModel,
     defaultThinkingChoice: normalizedRelayThinking,

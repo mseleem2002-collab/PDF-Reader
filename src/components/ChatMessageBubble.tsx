@@ -105,12 +105,20 @@ function formatTime(ts: number): string {
   }
 }
 
-const SAFE_URL_RE = /^(?:https?:|mailto:|tel:|blob:|data:image\/)/i;
-function allowMarkdownUrl(url: string): string {
-  const u = (url || '').trim();
-  if (!u) return '';
-  if (/^(?:[#/.?]|[^:]*$)/.test(u)) return u;
-  return SAFE_URL_RE.test(u) ? u : '';
+const SESSION_LABELS = {
+  reused: 'Live chat',
+  handoff_new_chat: 'New chat',
+  fresh_stateless: 'Fresh turn',
+  upgraded_in_place: 'Upgraded in place',
+};
+
+function allowMarkdownUrl(url: string, key: string): string {
+  const u = url.trim();
+  if (key === 'src') {
+    return /^(?:https:\/\/[^\s]+|data:image\/(?:png|jpe?g|webp|gif|svg\+xml);base64,[a-z0-9+/]+=*)$/i.test(u)
+      ? u : '';
+  }
+  return /^(?:https?:|mailto:|tel:|[#/.?]|[^:]*$)/i.test(u) ? u : '';
 }
 
 /**
@@ -162,7 +170,7 @@ const MarkdownInlineImage: React.FC<{ src?: string; alt?: string }> = React.memo
             rel="noopener noreferrer"
             className="font-medium text-[var(--accent)] underline"
           >
-            Open link
+            Open source image
           </a>
         )}
       </span>
@@ -188,7 +196,7 @@ const MarkdownInlineImage: React.FC<{ src?: string; alt?: string }> = React.memo
             loading="lazy"
             decoding="async"
             onError={() => setLoadFailed(true)}
-            className="block h-auto max-h-[380px] max-w-full cursor-zoom-in rounded-md object-contain"
+            className="block h-auto max-h-[380px] max-w-full cursor-zoom-in rounded-lg object-contain"
           />
           <span className="pointer-events-none absolute right-2 bottom-2 inline-flex items-center gap-1 rounded-full bg-black/65 px-2 py-0.5 text-[10px] font-medium text-white opacity-85 backdrop-blur-xs transition-opacity group-hover/img:opacity-100">
             <Maximize2 className="h-2.5 w-2.5" />
@@ -314,7 +322,7 @@ const MemoizedMarkdownBody: React.FC<MemoizedMarkdownBodyProps> = React.memo(
     const markdownComponents = useMemo<Components>(
       () => ({
         img({ src, alt }) {
-          return <MarkdownInlineImage src={src} alt={alt} />;
+          return <MarkdownInlineImage key={src} src={src} alt={alt} />;
         },
         a({ href, children, ...rest }) {
           return (
@@ -928,6 +936,9 @@ export const ChatMessageBubble: React.FC<ChatMessageBubbleProps> = React.memo(
                 {showModel && (
                   <span data-msg-model-name="true" className="truncate font-mono-code">
                     {displayProviderModel}
+                    {isRelayMsg && msg.relaySession && (
+                      <span className="font-normal opacity-75"> · {SESSION_LABELS[msg.relaySession.sessionAction]}</span>
+                    )}
                   </span>
                 )}
                 {showModel && showTimestamp && <span aria-hidden="true">·</span>}

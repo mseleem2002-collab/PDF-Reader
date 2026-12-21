@@ -1318,6 +1318,60 @@ export const PreferencesHub: React.FC<PreferencesHubProps> = ({
                 </div>
               </div>
 
+              <div className="space-y-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)] p-3">
+                <label className="block space-y-1 text-xs font-semibold">
+                  <span>PC Relay Session Mode</span>
+                  <select
+                    id="relay-session-mode"
+                    className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2 text-xs"
+                    value={prefs.pcRelay.sessionMode}
+                    onChange={(e) => updatePrefs({
+                      pcRelay: {
+                        ...prefs.pcRelay,
+                        sessionMode: e.target.value === 'reuse_active' ? 'reuse_active' : 'fresh_per_turn',
+                      },
+                    })}
+                  >
+                    <option value="reuse_active">Reuse active chat for follow-ups</option>
+                    <option value="fresh_per_turn">Fresh chat per turn</option>
+                  </select>
+                </label>
+                {prefs.pcRelay.sessionMode === 'reuse_active' ? (
+                  <>
+                    <p className="text-[11px] text-[var(--text-muted)]">
+                      Switch models in the same chat. Changing threads, editing history or reaching
+                      ten turns starts a new chat with a compact transcript.
+                    </p>
+                    <label className="block space-y-1 text-xs font-semibold">
+                      <span>Upgrade / Re-run Behavior</span>
+                      <select
+                        id="relay-upgrade-behavior"
+                        className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2 text-xs"
+                        value={prefs.pcRelay.upgradeBehavior}
+                        onChange={(e) => updatePrefs({
+                          pcRelay: {
+                            ...prefs.pcRelay,
+                            upgradeBehavior: e.target.value === 'in_place' ? 'in_place' : 'clean_slate',
+                          },
+                        })}
+                      >
+                        <option value="clean_slate">Clean-Slate Handoff</option>
+                        <option value="in_place">Upgrade in Place</option>
+                      </select>
+                    </label>
+                    <p className="text-[11px] text-[var(--text-muted)]">
+                      {prefs.pcRelay.upgradeBehavior === 'in_place'
+                        ? 'Revise the latest answer in the same chat. Older answers or a changed tab use a clean slate.'
+                        : 'Re-ask in a new temporary chat with only the earlier turns. Follow-ups continue there.'}
+                    </p>
+                  </>
+                ) : (
+                  <p className="text-[11px] text-[var(--text-muted)]">
+                    Each request opens a temporary chat without previous turns.
+                  </p>
+                )}
+              </div>
+
               {/* Chat Partition Mode (Dedicated Relay Tab Isolation) */}
               <div className="space-y-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)] p-3">
                 <div>
@@ -1333,8 +1387,8 @@ export const PreferencesHub: React.FC<PreferencesHubProps> = ({
                     [
                       {
                         id: 'temporary',
-                        title: 'Temporary Chat per job',
-                        desc: 'Default · Lowest quota burn & zero sidebar clutter',
+                        title: 'Temporary Chat',
+                        desc: 'New sessions leave no sidebar clutter',
                       },
                       {
                         id: 'notebook',

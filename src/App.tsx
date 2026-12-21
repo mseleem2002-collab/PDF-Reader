@@ -3064,6 +3064,8 @@ export function App() {
           };
           publishLiveRun(routePlan.effectiveAgentId);
 
+          const replyMessageId = targetMessageId ?? generateId();
+          const versionId = generateId();
           const result = await dispatchAiPipeline({
             settings: curSettings,
             primaryAgentId: routePlan.effectiveAgentId,
@@ -3121,6 +3123,15 @@ export function App() {
                 relaySettings: curSettings.preferences.pcRelay,
                 presenceStatus: relayPresenceRef.current,
                 prompt: relayWrapped || compiledPrompt,
+                turn: {
+                  threadKey: `main:${threadId}`,
+                  messages: targetMessageId ? targetThread.messages : historyForAi,
+                  history: historyForAi,
+                  question: threadWithUserMsg.messages[historyForAi.length],
+                  replyMessageId,
+                  versionId,
+                  isUpgrade: Boolean(targetMessageId),
+                },
                 compactPromptSummary: compactSummary,
                 requestedModel:
                   relayMeta?.requestedModel !== undefined
@@ -3142,6 +3153,7 @@ export function App() {
               });
               return {
                 text: r.text,
+                relaySession: r.relaySession,
                 resolvedModel: r.resolvedModel,
                 resolvedThinking: r.resolvedThinking,
               };
@@ -3172,7 +3184,8 @@ export function App() {
               : undefined;
 
           const newVersion: ChatMessageVersion = {
-            id: generateId(),
+            id: versionId,
+            relaySession: result.relaySession,
             provider: result.providerLabel || (isRelayReply ? 'PC Relay' : 'AI'),
             providerId: result.providerId,
             agentId: result.agentId,
@@ -3203,7 +3216,8 @@ export function App() {
             });
           } else {
             const modelMsg: ChatMessage = {
-              id: generateId(),
+              id: replyMessageId,
+              relaySession: result.relaySession,
               role: 'model',
               text: result.text,
               timestamp: replyTs,
@@ -3794,6 +3808,7 @@ export function App() {
             classification: sqClassification,
           });
 
+          const replyMessageId = generateId();
           const res = await dispatchAiPipeline({
             settings: curSettings,
             primaryAgentId: sqRoutePlan.effectiveAgentId,
@@ -3824,6 +3839,14 @@ export function App() {
                 relaySettings: curSettings.preferences.pcRelay,
                 presenceStatus: relayPresenceRef.current,
                 prompt: compiledPrompt,
+                turn: {
+                  threadKey: `side:${parentThread.id}:${sq.id}`,
+                  messages: sq.messages,
+                  history: sq.messages,
+                  question: userMsg,
+                  replyMessageId,
+                  isUpgrade: false,
+                },
                 requestedModel:
                   relayMeta?.requestedModel !== undefined
                     ? relayMeta.requestedModel
@@ -3844,6 +3867,7 @@ export function App() {
               });
               return {
                 text: r.text,
+                relaySession: r.relaySession,
                 resolvedModel: r.resolvedModel,
                 resolvedThinking: r.resolvedThinking,
               };
@@ -3870,7 +3894,8 @@ export function App() {
                 })
               : undefined;
           const modelMsg: ChatMessage = {
-            id: generateId(),
+            id: replyMessageId,
+            relaySession: res.relaySession,
             role: 'model',
             text: res.text,
             timestamp: replyTs,

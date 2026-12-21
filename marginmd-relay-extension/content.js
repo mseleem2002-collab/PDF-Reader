@@ -16,8 +16,8 @@
  *       inline code, fenced code blocks preserving language identifiers (including `mermaid`),
  *       hyperlinks, and KaTeX/MathJax/Gemini raw TeX math (`$...$` / `$$...$$`).
  * - Inline content image detection & in-page capture (for `blob:` / `data:` / same-origin
- *   images, downscaled to max 1024px WebP/JPEG ~0.8) with positional Markdown placeholders
- *   for background Supabase Storage upload.
+ *   images, downscaled to max 1400px WebP/JPEG ~0.82) with positional Markdown placeholders
+ *   for background embedding.
  */
 
 (() => {
@@ -25,6 +25,7 @@
   window.__MARGINMD_RELAY_CONTENT_LOADED__ = true;
 
   const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  let completedTurn = null;
   const submittedJobIds = new Set();
   const lockedSendMetaByJobId = new Map();
 
@@ -2043,7 +2044,7 @@
     for (const sel of RESPONSE_WRAPPER_FALLBACKS) {
       try {
         const els = Array.from(document.querySelectorAll(sel)).filter(
-          (el) => !el.closest('model-thoughts') && !el.closest('.thoughts-container')
+          (el) => !el.closest('model-thoughts, .thoughts-container, user-query, [data-message-author-role="user"]')
         );
         if (els.length > 0) return els;
       } catch {
@@ -2052,7 +2053,7 @@
     }
     if (selectors && selectors.responseContainer) {
       return queryAllCombined(selectors.responseContainer).filter(
-        (el) => !el.closest('model-thoughts') && !el.closest('.thoughts-container')
+        (el) => !el.closest('model-thoughts, .thoughts-container, user-query, [data-message-author-role="user"]')
       );
     }
     return [];
@@ -2062,14 +2063,14 @@
     if (!wrapper) return null;
     if (selectors && selectors.responseContainer) {
       const innerCustom = queryAllCombined(selectors.responseContainer, wrapper).filter(
-        (el) => !el.closest('model-thoughts') && !el.closest('.thoughts-container')
+        (el) => !el.closest('model-thoughts, .thoughts-container, user-query, [data-message-author-role="user"]')
       );
       if (innerCustom.length > 0) return innerCustom[innerCustom.length - 1];
     }
     for (const sel of ANSWER_BODY_SELECTORS) {
       try {
         const matches = Array.from(wrapper.querySelectorAll(sel)).filter(
-          (el) => !el.closest('model-thoughts') && !el.closest('.thoughts-container')
+          (el) => !el.closest('model-thoughts, .thoughts-container, user-query, [data-message-author-role="user"]')
         );
         if (matches.length > 0) {
           matches.sort(
@@ -2121,7 +2122,7 @@
   }
 
   const VISUAL_EXCLUDE_ANCESTORS =
-    'button, message-actions, model-thoughts, .thoughts-container, .response-footer, .avatar, .user-avatar, .model-avatar, bard-avatar, mat-icon, .source-favicon, .citation-favicon, .favicon, [role="tooltip"], .katex, mjx-container';
+    'user-query, [data-message-author-role="user"], message-actions, model-thoughts, .thoughts-container, .response-footer, .avatar, .user-avatar, .model-avatar, bard-avatar, mat-icon, .source-favicon, .citation-favicon, .favicon, [role="tooltip"], .katex, mjx-container';
 
   const VISUAL_CARD_SELECTOR = [
     'iframe',
@@ -2136,67 +2137,94 @@
     'visual-card',
   ].join(', ');
 
+  // Walk the composed tree in reading order. The exact same traversal locates
+  // placeholders while serializing, including slots and accessible iframe bodies.
+  function composedChildren(node) {
+    if (node.localName === 'iframe') {
+      try {
+        const body = node.contentDocument?.body;
+        return body ? [body] : [];
+      } catch {
+        return []; // Cross-origin or sandboxed without allow-same-origin.
+      }
+    }
+    if (node.localName === 'slot' && node.assignedNodes) {
+      const assigned = node.assignedNodes({ flatten: true });
+      if (assigned.length) return assigned;
+    }
+    return (node.shadowRoot || node).childNodes;
+  }
+
+  function rasterSources(img) {
+    const candidates = [];
+    for (const value of [img.getAttribute('srcset'), img.getAttribute('data-srcset')]) {
+      if (!value) continue;
+      for (const match of value.matchAll(/(?:^|,\s*)([^\s,]+)\s+([\d.]+)([wx])/gi)) {
+        candidates.push({ url: match[1], width: Number(match[2]) * (match[3] === 'x' ? img.width || 1 : 1) });
+      }
+    }
+    const urls = candidates.sort((a, b) => b.width - a.width).map((c) => c.url);
+    urls.push(img.getAttribute('data-src'));
+    if (!urls.some(Boolean) || !img.complete || !img.naturalWidth || img.naturalWidth >= 64 || img.naturalHeight >= 64) {
+      urls.push(img.currentSrc, img.getAttribute('src'));
+    }
+    const result = new Set();
+    for (const raw of urls) {
+      if (!raw?.trim()) continue;
+      try {
+        const url = new URL(raw, img.baseURI);
+        if (!/^(https:|blob:|data:)$/.test(url.protocol)) continue;
+        if (url.protocol === 'data:' && !/^data:image\//i.test(raw)) continue;
+        if (url.protocol === 'https:') {
+          if (url.username || url.password) continue;
+          url.hash = '';
+        }
+        result.add(url.href);
+      } catch { /* Try the next source. */ }
+    }
+    return [...result];
+  }
+
   function inspectTurnImages(wrapper) {
-    if (!wrapper) return { hasPendingImages: false, hasLoadedImages: false, hasVisuals: false };
+    const visuals = new Map();
     let hasPendingImages = false;
     let hasLoadedImages = false;
-    let hasVisuals = false;
-    try {
-      const searchRoot =
-        wrapper.parentElement && wrapper.tagName.toLowerCase() === 'message-content'
-          ? wrapper.parentElement
-          : wrapper;
-      const holders = Array.from(
-        searchRoot.querySelectorAll('generated-image, single-image, .generated-image-container')
-      ).filter((el) => !el.closest('model-thoughts, .thoughts-container'));
-
-      const imgs = Array.from(
-        searchRoot.querySelectorAll('generated-image img, single-image img, .image-container img, img')
-      ).filter((img) => !img.closest(VISUAL_EXCLUDE_ANCESTORS));
-
-      if (holders.length > 0) {
-        hasVisuals = true;
-        if (imgs.length === 0) {
+    function visit(el) {
+      if (el.nodeType !== Node.ELEMENT_NODE || el.matches(VISUAL_EXCLUDE_ANCESTORS)) return;
+      const tag = el.localName;
+      if (tag === 'script' || tag === 'style' || tag === 'noscript') return;
+      if ((el.shadowRoot || tag === 'iframe') && getComputedStyle(el).display === 'none') return;
+      const before = visuals.size;
+      let kind;
+      let sources;
+      if (tag === 'img') {
+        sources = rasterSources(el);
+        if (!isMeaningfulContentImage(el, sources[0])) return;
+        if (!el.complete) {
           hasPendingImages = true;
-        }
+          if (el.loading === 'lazy') el.loading = 'eager';
+        } else if (el.naturalWidth) hasLoadedImages = true;
+        kind = 'img';
+      } else if (tag === 'svg' || tag === 'canvas') {
+        const rect = el.getBoundingClientRect();
+        if (rect.width < 80 || rect.height < 80 || !isElementVisible(el) ||
+            el.closest('button, [role="button"]') || isBranding(el)) return;
+        kind = tag;
+      } else {
+        for (const child of composedChildren(el)) visit(child);
+        if (before !== visuals.size) return;
+        if (el.matches('generated-image, single-image, .generated-image-container')) hasPendingImages = true;
+        if (!el.matches(VISUAL_CARD_SELECTOR) || !isMeaningfulVisualCard(el)) return;
+        kind = 'card';
       }
-      for (const img of imgs) {
-        const src = (img.currentSrc || img.getAttribute('src') || '').trim();
-        if (!src || src.toLowerCase().startsWith('data:image/svg+xml')) continue;
-        if (!img.complete || img.naturalWidth === 0) {
-          hasPendingImages = true;
-          hasVisuals = true;
-        } else if (isMeaningfulContentImage(img)) {
-          hasLoadedImages = true;
-          hasVisuals = true;
-        }
-      }
-
-      if (!hasVisuals) {
-        const svgs = Array.from(searchRoot.querySelectorAll('svg'));
-        if (svgs.some((s) => isMeaningfulSvgDiagram(s))) {
-          hasVisuals = true;
-          hasLoadedImages = true;
-        }
-      }
-      if (!hasVisuals) {
-        const canvases = Array.from(searchRoot.querySelectorAll('canvas'));
-        if (canvases.some((c) => isMeaningfulCanvasVisual(c))) {
-          hasVisuals = true;
-          hasLoadedImages = true;
-        }
-      }
-      if (!hasVisuals) {
-        const cards = Array.from(searchRoot.querySelectorAll(VISUAL_CARD_SELECTOR));
-        if (cards.some((el) => isMeaningfulVisualCard(el))) {
-          hasVisuals = true;
-          hasLoadedImages = true;
-        }
-      }
-    } catch {
-      // Ignore
+      if (kind !== 'img') hasLoadedImages = true;
+      const label = el.getAttribute('alt') || el.getAttribute('aria-label') ||
+        el.getAttribute('title') || el.closest('figure')?.querySelector('figcaption')?.textContent;
+      const alt = (label || '').replace(/[\r\n[\]\\|]+/g, ' ').trim().slice(0, 160) || 'Gemini visual';
+      visuals.set(el, { el, kind, sources, src: sources?.[0] || '', alt });
     }
-    return { hasPendingImages, hasLoadedImages, hasVisuals };
+    visit(wrapper);
+    return { visuals, hasPendingImages, hasLoadedImages, hasVisuals: hasPendingImages || visuals.size > 0 };
   }
 
   function detectGeminiRuntimeError(responseText = '') {
@@ -2421,57 +2449,20 @@
     return { tex: cleaned, isDisplay };
   }
 
-  function isMeaningfulContentImage(imgEl) {
-    if (!imgEl || imgEl.tagName.toLowerCase() !== 'img') return false;
-    if (!isElementVisible(imgEl)) return false;
-
-    if (imgEl.closest(VISUAL_EXCLUDE_ANCESTORS)) {
-      return false;
-    }
-
-    const src = (imgEl.currentSrc || imgEl.getAttribute('src') || '').trim();
-    if (!src) return false;
-
-    // Exclude Google UI chrome icons, sparkles, branding, favicons, and profile avatars
-    const lowerSrc = src.toLowerCase();
-    if (
-      lowerSrc.includes('gstatic.com/lamda/images/sparkle') ||
-      lowerSrc.includes('gstatic.com/images/branding') ||
-      lowerSrc.includes('fonts.gstatic.com') ||
-      lowerSrc.includes('/favicon') ||
-      lowerSrc.includes('s2/favicons') ||
-      /googleusercontent\.com\/a\/|googleusercontent\.com\/a-\//i.test(src) ||
-      lowerSrc.startsWith('data:image/svg+xml')
-    ) {
-      return false;
-    }
-
-    // Require genuine content/generated image dimensions (natural >= 100x100 OR rendered box >= 100x80)
-    const natW = imgEl.naturalWidth || 0;
-    const natH = imgEl.naturalHeight || 0;
-    const rect = imgEl.getBoundingClientRect();
-    const meetsNatural = natW >= 100 && natH >= 100;
-    const meetsRendered = rect.width >= 100 && rect.height >= 80 && (natW > 0 || imgEl.complete);
-    return meetsNatural || meetsRendered;
+  function isBranding(el) {
+    const label = [el.getAttribute('class'), el.getAttribute('alt'), el.getAttribute('aria-label')].join(' ');
+    return /\b(?:avatar|favicon|sparkles?|gemini[- ]?logo|google[- ]?logo|profile[- ]?picture)\b/i.test(label);
   }
 
-  function isMeaningfulSvgDiagram(svgEl) {
-    if (!svgEl || svgEl.tagName.toLowerCase() !== 'svg') return false;
-    if (!isElementVisible(svgEl)) return false;
-    if (svgEl.closest(VISUAL_EXCLUDE_ANCESTORS)) return false;
-    const rect = svgEl.getBoundingClientRect();
-    if (rect.width < 140 || rect.height < 90) return false;
+  function isMeaningfulContentImage(img, src) {
+    if (!src || !isElementVisible(img) || isBranding(img)) return false;
+    if (/gstatic\.com\/(?:lamda\/images\/sparkle|images\/branding)|fonts\.gstatic\.com|\/favicon|googleusercontent\.com\/a-?\//i.test(src)) return false;
+    // A lazy placeholder can be a 1x1 GIF even for a full-size diagram.
+    if (img.complete && img.naturalWidth && img.naturalWidth < 64 && img.naturalHeight < 64) {
+      return Boolean(img.getAttribute('data-src') || img.getAttribute('data-srcset'));
+    }
+    if (!img.naturalWidth && img.closest('button') && img.width < 64 && img.height < 64) return false;
     return true;
-  }
-
-  function isMeaningfulCanvasVisual(canvasEl) {
-    if (!canvasEl || canvasEl.tagName.toLowerCase() !== 'canvas') return false;
-    if (!isElementVisible(canvasEl)) return false;
-    if (canvasEl.closest(VISUAL_EXCLUDE_ANCESTORS)) return false;
-    const rect = canvasEl.getBoundingClientRect();
-    const meetsRendered = rect.width >= 140 && rect.height >= 90;
-    const meetsBuffer = (canvasEl.width || 0) >= 140 && (canvasEl.height || 0) >= 90;
-    return meetsRendered || meetsBuffer;
   }
 
   function isMeaningfulVisualCard(el) {
@@ -2585,7 +2576,7 @@
 
   function serializeChildren(node, ctx) {
     let out = '';
-    for (const child of Array.from(node.childNodes)) {
+    for (const child of composedChildren(node)) {
       out += serializeNode(child, ctx);
     }
     return out;
@@ -2714,6 +2705,7 @@
 
   function serializeNode(node, ctx = {}) {
     if (node.nodeType === Node.TEXT_NODE) {
+      if (ctx.visualOnly) return '';
       const text = node.textContent || '';
       return ctx.inPre ? text : text.replace(/\u00a0/g, ' ');
     }
@@ -2721,6 +2713,19 @@
 
     const el = node;
     const tag = el.tagName.toLowerCase();
+
+    if (ctx.visuals) {
+      if (el === ctx.answerBody) ctx = { ...ctx, visualOnly: false };
+      const visual = ctx.visuals.get(el);
+      if (visual) {
+        const index = ctx.images.length;
+        ctx.images.push({ ...visual, index });
+        const token = `![${visual.alt}](__MARGINMD_IMG_${index}__)`;
+        return ctx.inTable ? token : `\n\n${token}\n\n`;
+      }
+      if (ctx.visualOnly || tag === 'iframe') return serializeChildren(el, { ...ctx, visualOnly: true });
+    }
+    if (tag === 'iframe') return '';
 
     // 1. Check Math BEFORE shouldSkipNode so KaTeX/MathJax/Gemini math nodes are extracted verbatim
     const math = detectAndExtractMath(el);
@@ -2731,73 +2736,8 @@
       return `$${math.tex}$`;
     }
 
-    // 2. Check Type B inline <svg> diagram BEFORE shouldSkipNode (which otherwise skips UI icon SVGs)
-    if (tag === 'svg') {
-      if (ctx.collectImages && isMeaningfulSvgDiagram(el)) {
-        const alt =
-          (el.getAttribute('aria-label') || 'Gemini diagram')
-            .replace(/[\r\n[\]]+/g, ' ')
-            .trim()
-            .slice(0, 140) || 'Gemini diagram';
-        const idx = ctx.images.length;
-        ctx.images.push({ index: idx, kind: 'svg', src: '', alt, el });
-        const token = `![${alt}](__MARGINMD_IMG_${idx}__)`;
-        return ctx.inTable ? token : `\n\n${token}\n\n`;
-      }
-      return '';
-    }
-
-    if (shouldSkipNode(el)) return '';
-
-    // 3. Type A: raster <img>
-    if (tag === 'img') {
-      if (!ctx.collectImages) return '';
-      if (!isMeaningfulContentImage(el)) return '';
-      const src = (el.currentSrc || el.getAttribute('src') || '').trim();
-      if (!src) return '';
-      const alt =
-        (el.getAttribute('alt') || 'Gemini visual')
-          .replace(/[\r\n[\]]+/g, ' ')
-          .trim()
-          .slice(0, 140) || 'Gemini visual';
-      const idx = ctx.images.length;
-      ctx.images.push({ index: idx, kind: 'img', src, alt, el });
-      const token = `![${alt}](__MARGINMD_IMG_${idx}__)`;
-      return ctx.inTable ? token : `\n\n${token}\n\n`;
-    }
-
-    // 4. Type C: <canvas> visual
-    if (tag === 'canvas') {
-      if (!ctx.collectImages || !isMeaningfulCanvasVisual(el)) return '';
-      const alt =
-        (el.getAttribute('aria-label') || 'Gemini visual')
-          .replace(/[\r\n[\]]+/g, ' ')
-          .trim()
-          .slice(0, 140) || 'Gemini visual';
-      const idx = ctx.images.length;
-      ctx.images.push({ index: idx, kind: 'canvas', src: '', alt, el });
-      const token = `![${alt}](__MARGINMD_IMG_${idx}__)`;
-      return ctx.inTable ? token : `\n\n${token}\n\n`;
-    }
-
-    // 5. Type D: <iframe> or HTML visual/diagram card (skip recursion so nested elements are never duplicated)
-    if (ctx.collectImages && isMeaningfulVisualCard(el)) {
-      const hasStandaloneChild =
-        tag !== 'iframe' &&
-        (Array.from(el.querySelectorAll('img')).some((n) => isMeaningfulContentImage(n)) ||
-          Array.from(el.querySelectorAll('svg')).some((n) => isMeaningfulSvgDiagram(n)) ||
-          Array.from(el.querySelectorAll('canvas')).some((n) => isMeaningfulCanvasVisual(n)));
-      if (!hasStandaloneChild) {
-        const alt =
-          (el.getAttribute('aria-label') || el.getAttribute('title') || 'Gemini visual')
-            .replace(/[\r\n[\]]+/g, ' ')
-            .trim()
-            .slice(0, 140) || 'Gemini visual';
-        const idx = ctx.images.length;
-        ctx.images.push({ index: idx, kind: 'card', src: '', alt, el });
-        const token = `![${alt}](__MARGINMD_IMG_${idx}__)`;
-        return ctx.inTable ? token : `\n\n${token}\n\n`;
-      }
+    if (shouldSkipNode(el)) {
+      return ctx.visuals ? serializeChildren(el, { ...ctx, visualOnly: true }) : '';
     }
 
     if (tag === 'br') return ctx.inTable ? '<br>' : '\n';
@@ -2841,6 +2781,7 @@
     if (tag === 'a') {
       const href = (el.getAttribute('href') || '').trim();
       const label = serializeChildren(el, ctx).trim() || href;
+      if (label.includes('__MARGINMD_IMG_')) return label;
       if (!href || href.startsWith('javascript:') || href === '#') return label;
       const escapedLabel = label.replace(/\[/g, '\\[').replace(/\]/g, '\\]');
       return `[${escapedLabel}](${href})`;
@@ -2883,10 +2824,12 @@
     return serializeChildren(el, ctx);
   }
 
-  function extractResponseMarkdown(containerEl, { collectImages = false } = {}) {
+  function extractResponseMarkdown(containerEl, { visuals, answerBody = containerEl } = {}) {
     if (!containerEl) return { markdown: '', images: [] };
     const ctx = {
-      collectImages,
+      visuals,
+      answerBody,
+      visualOnly: containerEl !== answerBody,
       images: [],
       listDepth: 0,
       inPre: false,
@@ -2902,7 +2845,7 @@
 
   // ---- Visual Compression & Capture (Types A: img, B: svg, C: canvas, D: iframe/card) ----
 
-  const VISUAL_TARGET_MAX_BYTES = 350 * 1024;
+  const VISUAL_TARGET_MAX_BYTES = 260 * 1024;
   const SVG_STYLE_PROPS = [
     'fill',
     'stroke',
@@ -2953,17 +2896,18 @@
     if (!srcW || !srcH) return null;
 
     const attempts = [
-      { maxWidth: 1400, quality: 0.85 },
+      { maxWidth: 1400, quality: 0.82 },
       { maxWidth: 1400, quality: 0.72 },
       { maxWidth: 1400, quality: 0.6 },
       { maxWidth: 1000, quality: 0.72 },
       { maxWidth: 1000, quality: 0.6 },
       { maxWidth: 1000, quality: 0.5 },
+      { maxWidth: 600, quality: 0.65 },
     ];
 
     let best = null;
     for (const step of attempts) {
-      const scale = srcW > step.maxWidth ? step.maxWidth / srcW : 1;
+      const scale = Math.min(1, step.maxWidth / Math.max(srcW, srcH));
       const targetW = Math.max(1, Math.round(srcW * scale));
       const targetH = Math.max(1, Math.round(srcH * scale));
 
@@ -3034,7 +2978,7 @@
       const cloneNodes = [clone, ...Array.from(clone.querySelectorAll('*'))];
       const count = Math.min(origNodes.length, cloneNodes.length, 2500);
       for (let i = 0; i < count; i++) {
-        const cs = window.getComputedStyle(origNodes[i]);
+        const cs = svgEl.ownerDocument.defaultView.getComputedStyle(origNodes[i]);
         const target = cloneNodes[i];
         if (!cs || !target || !target.style) continue;
         for (const prop of SVG_STYLE_PROPS) {
@@ -3061,7 +3005,7 @@
         const encoded = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svgXml)}`;
         img = await loadImageFromSrc(encoded);
       }
-      const scale = Math.min(2, 1400 / origW);
+      const scale = Math.min(2, 1400 / Math.max(origW, origH));
       const targetW = Math.max(1, Math.round(origW * scale));
       const targetH = Math.max(1, Math.round(origH * scale));
       const canvas = document.createElement('canvas');
@@ -3080,13 +3024,13 @@
 
   async function captureCanvasVisualElement(canvasEl) {
     try {
-      const compressed = await compressSourceToTargetBudget(canvasEl, { fillLightBg: true });
-      if (compressed) return compressed;
-    } catch {
-      // Fall back to direct toDataURL
-    }
-    try {
+      if (Math.max(canvasEl.width, canvasEl.height) > 1400) {
+        return await compressSourceToTargetBudget(canvasEl, { fillLightBg: true });
+      }
       const dataUrl = canvasEl.toDataURL('image/png');
+      if (dataUrl.length > VISUAL_TARGET_MAX_BYTES * 4 / 3) {
+        return await compressSourceToTargetBudget(canvasEl, { fillLightBg: true });
+      }
       const comma = dataUrl.indexOf(',');
       if (comma > 0) {
         const base64 = dataUrl.slice(comma + 1);
@@ -3105,6 +3049,7 @@
   }
 
   async function captureVisualCardElement(el) {
+    if (el.ownerDocument !== document) return null;
     try {
       el.scrollIntoView({ block: 'center', behavior: 'instant' });
     } catch {
@@ -3157,250 +3102,65 @@
     return await compressSourceToTargetBudget(cropCanvas, { fillLightBg: true });
   }
 
-  function isElementRelatedToSet(el, seenEls) {
-    if (!el) return true;
-    for (const prev of seenEls) {
-      if (prev === el) return true;
+  async function captureRaster(entry) {
+    const { el, sources } = entry;
+    // Object URLs are scoped to the page that created them. Resolve those here;
+    // the worker handles authenticated Google hosts and public HTTPS sources.
+    for (const src of sources.slice(0, 4)) {
       try {
-        if (prev.contains(el) || el.contains(prev)) return true;
-      } catch {
-        // Ignore detached node errors
-      }
-    }
-    return false;
-  }
-
-  function sortElementsInDomOrder(els) {
-    return els.sort((a, b) => {
-      if (a === b) return 0;
-      const pos = a.compareDocumentPosition(b);
-      if (pos & Node.DOCUMENT_POSITION_FOLLOWING) return -1;
-      if (pos & Node.DOCUMENT_POSITION_PRECEDING) return 1;
-      return 0;
-    });
-  }
-
-  function collectTurnSiblingImages(wrapper, existingImages) {
-    if (!wrapper) return { appendedMarkdown: '', extraImages: [] };
-    const seenEls = new Set(existingImages.map((e) => e.el).filter(Boolean));
-    const seenSrcs = new Set(existingImages.map((e) => e.src).filter(Boolean));
-    const extraImages = [];
-    const tokens = [];
-
-    try {
-      const searchRoot =
-        wrapper.parentElement && wrapper.tagName.toLowerCase() === 'message-content'
-          ? wrapper.parentElement
-          : wrapper;
-
-      // 1. Collect Types A, B, C first (prefer direct lossless capture over viewport card screenshots)
-      const directNodes = sortElementsInDomOrder(
-        Array.from(
-          searchRoot.querySelectorAll(
-            'generated-image img, single-image img, .image-container img, img, svg, canvas'
-          )
-        )
-      );
-
-      for (const node of directNodes) {
-        if (isElementRelatedToSet(node, seenEls)) continue;
-        const tag = node.tagName.toLowerCase();
-
-        if (tag === 'img' && isMeaningfulContentImage(node)) {
-          const src = (node.currentSrc || node.getAttribute('src') || '').trim();
-          if (!src || seenSrcs.has(src)) continue;
-          seenEls.add(node);
-          seenSrcs.add(src);
-          const alt =
-            (node.getAttribute('alt') || 'Gemini visual')
-              .replace(/[\r\n[\]]+/g, ' ')
-              .trim()
-              .slice(0, 140) || 'Gemini visual';
-          const idx = existingImages.length + extraImages.length;
-          extraImages.push({ index: idx, kind: 'img', src, alt, el: node });
-          tokens.push(`![${alt}](__MARGINMD_IMG_${idx}__)`);
-        } else if (tag === 'svg' && isMeaningfulSvgDiagram(node)) {
-          seenEls.add(node);
-          const alt =
-            (node.getAttribute('aria-label') || 'Gemini diagram')
-              .replace(/[\r\n[\]]+/g, ' ')
-              .trim()
-              .slice(0, 140) || 'Gemini diagram';
-          const idx = existingImages.length + extraImages.length;
-          extraImages.push({ index: idx, kind: 'svg', src: '', alt, el: node });
-          tokens.push(`![${alt}](__MARGINMD_IMG_${idx}__)`);
-        } else if (tag === 'canvas' && isMeaningfulCanvasVisual(node)) {
-          seenEls.add(node);
-          const alt =
-            (node.getAttribute('aria-label') || 'Gemini visual')
-              .replace(/[\r\n[\]]+/g, ' ')
-              .trim()
-              .slice(0, 140) || 'Gemini visual';
-          const idx = existingImages.length + extraImages.length;
-          extraImages.push({ index: idx, kind: 'canvas', src: '', alt, el: node });
-          tokens.push(`![${alt}](__MARGINMD_IMG_${idx}__)`);
+        if (src.startsWith('https:')) {
+          const res = await chrome.runtime.sendMessage({ type: 'FETCH_IMAGE_AS_DATA_URL', url: src });
+          if (res?.ok && res.base64) return { base64: res.base64, mimeType: res.mimeType, src };
+          continue;
         }
-      }
-
-      // 2. Collect Type D (<iframe> & HTML visual/diagram cards) not already covered by Types A-C
-      const cardNodes = sortElementsInDomOrder(
-        Array.from(searchRoot.querySelectorAll(VISUAL_CARD_SELECTOR))
-      );
-      for (const card of cardNodes) {
-        if (isElementRelatedToSet(card, seenEls)) continue;
-        if (!isMeaningfulVisualCard(card)) continue;
-        seenEls.add(card);
-        const alt =
-          (card.getAttribute('aria-label') || card.getAttribute('title') || 'Gemini visual')
-            .replace(/[\r\n[\]]+/g, ' ')
-            .trim()
-            .slice(0, 140) || 'Gemini visual';
-        const idx = existingImages.length + extraImages.length;
-        extraImages.push({ index: idx, kind: 'card', src: '', alt, el: card });
-        tokens.push(`![${alt}](__MARGINMD_IMG_${idx}__)`);
-      }
-    } catch {
-      // Ignore
+        const response = await fetch(src, { signal: AbortSignal.timeout(4000) });
+        if (!response.ok) continue;
+        const blob = await response.blob();
+        if (blob.size <= VISUAL_TARGET_MAX_BYTES && /^image\/(png|jpe?g|webp|gif)$/i.test(blob.type) &&
+            el.naturalWidth && Math.max(el.naturalWidth, el.naturalHeight) <= 1400) {
+          return { base64: await blobToBase64(blob), mimeType: blob.type };
+        }
+        const bitmap = await createImageBitmap(blob);
+        try {
+          const result = await compressSourceToTargetBudget(bitmap);
+          if (result) return result;
+        } finally {
+          bitmap.close();
+        }
+      } catch { /* Try another source or the rendered image. */ }
     }
-
-    return {
-      appendedMarkdown: tokens.join('\n\n'),
-      extraImages,
-    };
+    if (el.complete && (el.naturalWidth >= 64 || el.naturalHeight >= 64)) {
+      return compressSourceToTargetBudget(el);
+    }
+    return null;
   }
 
   async function captureInlineImages(imageEntries) {
     const out = [];
+    const seen = new Set();
     for (const entry of imageEntries) {
-      const kind = entry.kind || 'img';
-      const item = {
-        index: entry.index,
-        kind,
-        src: entry.src || '',
-        alt: entry.alt || 'Gemini visual',
-        base64: null,
-        mimeType: null,
-        width: 0,
-        height: 0,
-      };
-
-      if (kind === 'svg' && entry.el) {
-        try {
-          const captured = await captureSvgDiagramElement(entry.el);
-          if (captured) {
-            item.base64 = captured.base64;
-            item.mimeType = captured.mimeType;
-            item.width = captured.width;
-            item.height = captured.height;
-          }
-        } catch {
-          // Fallback: attempt viewport screenshot if SVG serialization failed (e.g. foreignObject)
+      const { index, kind, alt, el } = entry;
+      const src = entry.sources?.find((s) => s.startsWith('https:')) || '';
+      const item = { index, kind, src, alt };
+      if (entry.src && seen.has(entry.src)) {
+        out.push({ ...item, duplicate: true });
+        continue;
+      }
+      if (entry.src) seen.add(entry.src);
+      try {
+        if (kind === 'svg') Object.assign(item, await captureSvgDiagramElement(el));
+        else if (kind === 'canvas') Object.assign(item, await captureCanvasVisualElement(el));
+        else if (kind === 'card') Object.assign(item, await captureVisualCardElement(el));
+        else Object.assign(item, await captureRaster(entry));
+      } catch {
+        // Cross-origin pixels may taint a canvas. Keep the URL or a visible
+        // caption instead of failing the whole turn.
+        if (kind === 'svg' && el.ownerDocument === document) {
           try {
-            const cardShot = await captureVisualCardElement(entry.el);
-            if (cardShot) {
-              item.base64 = cardShot.base64;
-              item.mimeType = cardShot.mimeType;
-              item.width = cardShot.width;
-              item.height = cardShot.height;
-            }
-          } catch {
-            // Ignore
-          }
-        }
-        out.push(item);
-        continue;
-      }
-
-      if (kind === 'canvas' && entry.el) {
-        try {
-          const captured = await captureCanvasVisualElement(entry.el);
-          if (captured) {
-            item.base64 = captured.base64;
-            item.mimeType = captured.mimeType;
-            item.width = captured.width;
-            item.height = captured.height;
-          }
-        } catch {
-          // Ignore
-        }
-        out.push(item);
-        continue;
-      }
-
-      if (kind === 'card' && entry.el) {
-        try {
-          const captured = await captureVisualCardElement(entry.el);
-          if (captured) {
-            item.base64 = captured.base64;
-            item.mimeType = captured.mimeType;
-            item.width = captured.width;
-            item.height = captured.height;
-          }
-        } catch {
-          // Ignore
-        }
-        out.push(item);
-        continue;
-      }
-
-      // Type A: Raster <img>
-      const isOriginScoped =
-        item.src.startsWith('blob:') ||
-        item.src.startsWith('data:') ||
-        item.src.startsWith(window.location.origin);
-
-      if (isOriginScoped && item.src) {
-        try {
-          const res = await fetch(item.src, { credentials: 'include' });
-          if (res.ok) {
-            const rawBlob = await res.blob();
-            const bitmap = await createImageBitmap(rawBlob);
-            try {
-              const compressed = await compressSourceToTargetBudget(bitmap);
-              if (compressed) {
-                item.base64 = compressed.base64;
-                item.mimeType = compressed.mimeType;
-                item.width = compressed.width;
-                item.height = compressed.height;
-              }
-            } finally {
-              bitmap.close();
-            }
-          }
-        } catch {
-          // Fall back below
-        }
-      } else if (item.src && /^https?:\/\//i.test(item.src)) {
-        // Fetch cross-origin Google cookie-gated images (googleusercontent.com / ggpht.com) via background.js
-        try {
-          const bgRes = await chrome.runtime.sendMessage({
-            type: 'FETCH_IMAGE_AS_DATA_URL',
-            url: item.src,
-          });
-          if (bgRes && bgRes.ok && bgRes.base64 && bgRes.mimeType) {
-            item.base64 = bgRes.base64;
-            item.mimeType = bgRes.mimeType;
-          }
-        } catch {
-          // Fall back to canvas draw or background post-processor
+            Object.assign(item, await captureVisualCardElement(el));
+          } catch { /* A screenshot isn't always available. */ }
         }
       }
-
-      // Canvas fallback if DOM <img> is loaded and still not captured
-      if (!item.base64 && entry.el && entry.el.complete && entry.el.naturalWidth > 0) {
-        try {
-          const compressed = await compressSourceToTargetBudget(entry.el);
-          if (compressed) {
-            item.base64 = compressed.base64;
-            item.mimeType = compressed.mimeType;
-            item.width = compressed.width;
-            item.height = compressed.height;
-          }
-        } catch {
-          // Tainted canvas — background.js processAndEmbedResponseImages will retry authenticated fetch
-        }
-      }
-
       out.push(item);
     }
     return out;
@@ -3421,6 +3181,7 @@
     requestedModel,
     requestedThinking,
     useTemporaryChat,
+    requireFresh,
     selectors,
     modelLabels,
     thinkingLabels,
@@ -3460,8 +3221,19 @@
     }
 
     // 1. Strict order of operations: ALWAYS switch chat partition (Temporary Chat) FIRST
+    if (requireFresh && !useTemporaryChat && getResponseWrappers(selectors).length) {
+      // A configured Notebook URL can reopen the last conversation.
+      const newChat = queryFirstVisible('button[aria-label="New chat" i], [data-test-id="new-chat-button"]');
+      if (newChat) {
+        triggerSafeClick(newChat);
+        for (let n = 0; n < 20 && getResponseWrappers(selectors).length; n++) await sleep(100);
+      }
+    }
     if (useTemporaryChat) {
-      await ensureTemporaryChat(selectors);
+      const temporary = await ensureTemporaryChat(selectors);
+      if (requireFresh && !temporary) {
+        return { ok: false, errorCode: 'SEND_FAILED', errorDetail: 'Could not open Temporary Chat. Check the Temporary Chat button selector.' };
+      }
     }
 
     // 2. Wait for composer to be visible
@@ -3505,6 +3277,9 @@
 
     // 5. Strictly snapshot & tag all pre-existing model response nodes before sending
     const existingWrappers = getResponseWrappers(selectors);
+    if (requireFresh && existingWrappers.length) {
+      return { ok: false, errorCode: 'SEND_FAILED', errorDetail: 'Gemini opened a previous conversation. No question was sent. Check the relay tab or Notebook URL.' };
+    }
     for (const el of existingWrappers) {
       el.setAttribute('data-mmd-seen', '1');
     }
@@ -3720,23 +3495,13 @@
 
     const bodyEl = resolveAnswerBodyElement(targetWrapper, selectors);
     const shouldCollect = Boolean(includeMarkdown && includeImages);
-    const { markdown: bodyMd, images: inlineImages } = extractResponseMarkdown(bodyEl, {
-      collectImages: shouldCollect,
-    });
     const imgState = inspectTurnImages(targetWrapper);
-
-    let fullMd = bodyMd;
-    let allImages = inlineImages;
-    if (shouldCollect) {
-      const sibling = collectTurnSiblingImages(targetWrapper, inlineImages);
-      if (sibling.extraImages.length > 0) {
-        allImages = [...inlineImages, ...sibling.extraImages];
-        fullMd = fullMd ? `${fullMd}\n\n${sibling.appendedMarkdown}` : sibling.appendedMarkdown;
-      }
-    }
+    const { markdown: fullMd, images: allImages } = shouldCollect
+      ? extractResponseMarkdown(targetWrapper, { visuals: imgState.visuals, answerBody: bodyEl })
+      : extractResponseMarkdown(bodyEl);
 
     const isTransient =
-      !imgState.hasLoadedImages && !imgState.hasVisuals && isTransientStatusText(bodyMd);
+      !imgState.hasLoadedImages && !imgState.hasVisuals && isTransientStatusText(fullMd);
     const textLength = fullMd.length;
     const hasActions = hasPostResponseActions(targetWrapper);
     const runtimeErr = !generating ? detectGeminiRuntimeError(fullMd) : null;
@@ -3746,6 +3511,12 @@
       capturedImages = await captureInlineImages(allImages);
     }
 
+    if (shouldCollect && jobId) {
+      completedTurn = {
+        jobId, url: location.href, count: wrappers.length,
+        hash: quickHash(bodyEl.textContent || ''),
+      };
+    }
     const snapshotBasis = `${fullMd}|imgs:${imgState.hasLoadedImages ? 1 : 0}|vis:${imgState.hasVisuals ? 1 : 0}|pend:${imgState.hasPendingImages ? 1 : 0}`;
 
     return {
@@ -3779,17 +3550,9 @@
     }
     const lastWrapper = wrappers[wrappers.length - 1];
     const bodyEl = resolveAnswerBodyElement(lastWrapper, selectors);
-    const { markdown: bodyMd, images: inlineImages } = extractResponseMarkdown(bodyEl, {
-      collectImages: true,
+    const { markdown, images: allImages } = extractResponseMarkdown(lastWrapper, {
+      visuals: inspectTurnImages(lastWrapper).visuals, answerBody: bodyEl,
     });
-    const sibling = collectTurnSiblingImages(lastWrapper, inlineImages);
-    const allImages = [...inlineImages, ...sibling.extraImages];
-    const markdown =
-      sibling.appendedMarkdown
-        ? bodyMd
-          ? `${bodyMd}\n\n${sibling.appendedMarkdown}`
-          : sibling.appendedMarkdown
-        : bodyMd;
 
     if (!markdown) {
       return {
@@ -3819,6 +3582,15 @@
 
     if (msg.type === 'PING_MARGINMD_RELAY') {
       sendResponse({ ok: true });
+      return false;
+    }
+
+    if (msg.type === 'CHECK_RELAY_SESSION') {
+      const wrappers = getResponseWrappers(msg.selectors);
+      const body = resolveAnswerBodyElement(wrappers.at(-1), msg.selectors);
+      sendResponse({ ok: Boolean(body && completedTurn?.jobId === msg.jobId &&
+        completedTurn.url === location.href && completedTurn.count === wrappers.length &&
+        completedTurn.hash === quickHash(body.textContent || '') && !isGenerating(msg.selectors)) });
       return false;
     }
 

@@ -622,6 +622,7 @@ export function getMessageVersions(msg: ChatMessage): ChatMessageVersion[] {
       groundingSources: msg.groundingSources,
       routingMode: msg.routingMode,
       sourceLabel: msg.sourceLabel,
+      relaySession: msg.relaySession,
       createdAt: msg.timestamp,
     },
   ];
@@ -667,6 +668,7 @@ export function materializeMessageActiveVersion(
     resolvedThinking: active.thinking,
     routingMode: active.routingMode,
     sourceLabel: active.sourceLabel,
+    relaySession: active.relaySession,
     groundingSources:
       active.groundingSources && active.groundingSources.length > 0
         ? active.groundingSources
