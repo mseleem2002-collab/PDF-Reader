@@ -1412,7 +1412,10 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
           cancelBoxGesture();
         }
         const isStylus = hasStylusTouch(e.changedTouches);
-        if (isPenOnlyBox || isPenOnlySwipe) {
+        // Box taps need no cancellation. Block Safari's Pencil pan on touchmove
+        // only, leaving finger scrolling, pinch and short taps alone.
+        if (isBoxTool) return;
+        if (isPenOnlySwipe) {
           // A resting Pencil must not make a simultaneous finger gesture non-scrollable.
           if (isStylus && e.cancelable) e.preventDefault();
           return;
@@ -2307,13 +2310,6 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
         clientY: e.clientY,
         draft: null,
       };
-      // Observe locked fingers for taps only. Leave scrolling and zooming to Safari.
-      if (isPenOnlyBox && e.pointerType === 'touch') return;
-      try {
-        e.currentTarget.setPointerCapture(e.pointerId);
-      } catch {
-        // In-page gestures still work without capture.
-      }
     };
 
     const handleBoxPointerCancel = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -2350,8 +2346,17 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
     };
 
     const handleBoxPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+      const drawing = Boolean(boxGestureRef.current?.draft);
       const gesture = updateBoxGesture(e);
       if (!gesture?.draft) return;
+      // Only capture a confirmed drag. A locked finger never reaches this point.
+      if (!drawing && !e.currentTarget.hasPointerCapture(e.pointerId)) {
+        try {
+          e.currentTarget.setPointerCapture(e.pointerId);
+        } catch {
+          // In-page gestures still work without capture.
+        }
+      }
       setDraftBox(gesture.draft);
       if (selectionMode === 'textbox' && !textBoxPreviewRafRef.current) {
         textBoxPreviewRafRef.current = requestAnimationFrame(flushTextBoxLivePreview);
@@ -2721,6 +2726,9 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
             onPointerUp={handleBoxPointerUp}
             onPointerCancel={handleBoxPointerCancel}
             onLostPointerCapture={handleBoxPointerCancel}
+            onPointerLeave={(e) => {
+              if (!e.currentTarget.hasPointerCapture(e.pointerId)) handleBoxPointerCancel(e);
+            }}
             className="absolute inset-0 z-[25] cursor-crosshair select-none"
             style={{
               touchAction: isPenOnlyBox ? 'pan-x pan-y pinch-zoom' : 'pinch-zoom',

@@ -6,6 +6,7 @@ import type {
   NormalizedRect,
   OutlineEntry,
   ResolvedStudyContext,
+  StoredOcrPage,
   ThreadContextSnapshot,
   TopicSource,
 } from '../types';
@@ -140,7 +141,6 @@ interface PageLayoutData {
   pageNumber: number;
   plainText: string;
   items: NormalizedTextItem[];
-  isOcrTextOverride?: boolean;
 }
 
 export interface PdfContextCache {
@@ -814,12 +814,33 @@ function itemsToMergedContextRects(items: readonly NormalizedTextItem[]): Normal
   return mergeSameLineRects(rawRects);
 }
 
+// OCR offsets refer to the recognized text, never to the underlying PDF
+// spans. Only shade words we can align to that text in reading order.
+function withOcrLayout(layout: PageLayoutData, ocr?: StoredOcrPage): PageLayoutData {
+  const plainText = ocr?.text.trim();
+  if (!ocr || !plainText) return layout;
+  const items: NormalizedTextItem[] = [];
+  let cursor = 0;
+  for (const word of ocr.words) {
+    const str = word.text.trim();
+    if (!str) continue;
+    const plainStart = plainText.indexOf(str, cursor);
+    if (plainStart < 0) continue;
+    cursor = plainStart + str.length;
+    items.push({
+      ...word, str, plainStart, plainEnd: cursor, hasEOL: plainText[cursor] === '\n',
+      fontSize: word.height, isBold: false,
+    });
+  }
+  return { pageNumber: layout.pageNumber, plainText, items };
+}
+
 function collectRectsForPlainTextRange(
   layout: PageLayoutData,
   startIdx: number,
   endIdx: number
 ): NormalizedRect[] {
-  if (layout.isOcrTextOverride || layout.items.length === 0 || endIdx <= startIdx) return [];
+  if (layout.items.length === 0 || endIdx <= startIdx) return [];
   const matched = layout.items.filter((it) => it.plainEnd > startIdx && it.plainStart < endIdx);
   return itemsToMergedContextRects(matched);
 }
@@ -904,19 +925,17 @@ function nearestPageMatch(
   const first = norm.indexOf(needle);
   if (first < 0 || !rect || norm.indexOf(needle, first + 1) < 0) return first;
 
-  // OCR overrides have no matching native character spans. Use vertical progress as a hint.
+  // Use vertical progress as a hint when word positions are unavailable.
   let target = rect.y * layout.plainText.length;
   let distance = Infinity;
-  if (!layout.isOcrTextOverride) {
-    for (const item of layout.items) {
-      const dx = Math.max(0, item.x - rect.x, rect.x - item.x - item.width);
-      const dy = item.y + item.height / 2 - (rect.y + rect.height / 2);
-      const score = dx * dx + dy * dy;
-      if (score >= distance) continue;
-      distance = score;
-      const fraction = clamp01((rect.x - item.x) / Math.max(item.width, 1e-6));
-      target = item.plainStart + fraction * (item.plainEnd - item.plainStart);
-    }
+  for (const item of layout.items) {
+    const dx = Math.max(0, item.x - rect.x, rect.x - item.x - item.width);
+    const dy = item.y + item.height / 2 - (rect.y + rect.height / 2);
+    const score = dx * dx + dy * dy;
+    if (score >= distance) continue;
+    distance = score;
+    const fraction = clamp01((rect.x - item.x) / Math.max(item.width, 1e-6));
+    target = item.plainStart + fraction * (item.plainEnd - item.plainStart);
   }
   let best = first;
   for (let i = first; i >= 0; i = norm.indexOf(needle, i + 1)) {
@@ -1223,7 +1242,7 @@ export async function buildStudyContext(params: {
   includeFullPageImage?: boolean;
   contextRadius?: ContextRadiusOption;
   contextMaxChars?: number;
-  ocrTextByPage?: ReadonlyMap<number, string>;
+  ocrPages?: ReadonlyMap<number, StoredOcrPage>;
 }): Promise<ResolvedStudyContext> {
   const {
     pdfDoc,
@@ -1235,7 +1254,7 @@ export async function buildStudyContext(params: {
     includeFullPageImage = true,
     contextRadius = 'standard',
     contextMaxChars,
-    ocrTextByPage,
+    ocrPages,
   } = params;
 
   const stopMeta = getContextExtentMeta(contextRadius);
@@ -1257,7 +1276,7 @@ export async function buildStudyContext(params: {
     .sort((a, b) => a - b)
     .slice(0, 3);
 
-  const [rawCurrLayout, prevLayout, nextLayout, detectedHeading, extraPageLayouts] =
+  const [rawCurrLayout, rawPrevLayout, rawNextLayout, detectedHeading, extraPageLayouts] =
     await Promise.all([
       getPageLayout(pdfDoc, pageNumber, cache),
       prevPageNum ? getPageLayout(pdfDoc, prevPageNum, cache).catch(() => null) : Promise.resolve(null),
@@ -1274,10 +1293,9 @@ export async function buildStudyContext(params: {
         : Promise.resolve([]),
     ]);
 
-  const ocrCurr = ocrTextByPage?.get(pageNumber)?.trim();
-  const currLayout: PageLayoutData = ocrCurr
-    ? { ...rawCurrLayout, plainText: ocrCurr, isOcrTextOverride: true }
-    : rawCurrLayout;
+  const currLayout = withOcrLayout(rawCurrLayout, ocrPages?.get(pageNumber));
+  const prevLayout = rawPrevLayout && withOcrLayout(rawPrevLayout, ocrPages?.get(rawPrevLayout.pageNumber));
+  const nextLayout = rawNextLayout && withOcrLayout(rawNextLayout, ocrPages?.get(rawNextLayout.pageNumber));
 
   const geometryByPage = new Map<number, NormalizedRect[]>();
 
@@ -1301,10 +1319,8 @@ export async function buildStudyContext(params: {
     const primaryTotalBudget = Math.max(200, effectiveMaxChars - extraPagesReserve);
 
     if (includeAdjacentPages) {
-      const prevOcr = prevPageNum ? ocrTextByPage?.get(prevPageNum)?.trim() : undefined;
-      const nextOcr = nextPageNum ? ocrTextByPage?.get(nextPageNum)?.trim() : undefined;
-      const prevPlain = prevOcr || prevLayout?.plainText || '';
-      const nextPlain = nextOcr || nextLayout?.plainText || '';
+      const prevPlain = prevLayout?.plainText ?? '';
+      const nextPlain = nextLayout?.plainText ?? '';
 
       const hasPrev = Boolean(prevPlain.trim());
       const hasNext = Boolean(nextPlain.trim());
@@ -1337,7 +1353,7 @@ export async function buildStudyContext(params: {
           : remainingPool;
         const prevRes = trimTailAtBoundaryWithRange(prevPlain, prevBudget);
         previousPageExcerpt = prevRes.text;
-        if (!prevOcr && prevLayout) {
+        if (prevLayout) {
           addPageGeometry(
             geometryByPage,
             prevPageNum,
@@ -1350,7 +1366,7 @@ export async function buildStudyContext(params: {
       if (hasNext && remainingAfterPrev > 120 && nextPageNum) {
         const nextRes = trimHeadAtBoundaryWithRange(nextPlain, remainingAfterPrev);
         nextPageExcerpt = nextRes.text;
-        if (!nextOcr && nextLayout) {
+        if (nextLayout) {
           addPageGeometry(
             geometryByPage,
             nextPageNum,
@@ -1389,10 +1405,7 @@ export async function buildStudyContext(params: {
         const extraPage = extraPageNumbers[i];
         const rawExtraLayout = extraPageLayouts[i];
         if (!rawExtraLayout) continue;
-        const ocrExtra = ocrTextByPage?.get(extraPage)?.trim();
-        const extraLayout: PageLayoutData = ocrExtra
-          ? { ...rawExtraLayout, plainText: ocrExtra, isOcrTextOverride: true }
-          : rawExtraLayout;
+        const extraLayout = withOcrLayout(rawExtraLayout, ocrPages?.get(extraPage));
 
         const areasOnExtraPage: HighlightExtraArea[] = (thread.extraAreas ?? []).filter(
           (a) => a.page === extraPage
@@ -1461,7 +1474,7 @@ export async function buildStudyContext(params: {
     summaryBadge = `Full-page image fallback · ${pageRangeLabel}`;
   } else if (contextRadius === 'highlight_only') {
     summaryBadge = `Highlight only · ${pageRangeLabel}`;
-  } else if (ocrCurr) {
+  } else if (currLayout !== rawCurrLayout) {
     summaryBadge = `OCR · ${stopMeta.shortLabel} · ${pageRangeLabel}`;
   } else {
     summaryBadge = `${stopMeta.shortLabel} · ${pageRangeLabel}`;
@@ -1503,7 +1516,13 @@ export function toThreadContextSnapshot(ctx: ResolvedStudyContext): ThreadContex
   return {
     topic: ctx.topic,
     topicSource: ctx.topicSource,
-    surroundingContext: ctx.surroundingContext,
+    // Include fallback and adjacent page text sent in the broader lesson block.
+    surroundingContext: [
+      ctx.surroundingContext,
+      ctx.currentPageText,
+      ctx.previousPageExcerpt && `[Page ${ctx.pageNumber - 1}]\n${ctx.previousPageExcerpt}`,
+      ctx.nextPageExcerpt && `[Page ${ctx.pageNumber + 1}]\n${ctx.nextPageExcerpt}`,
+    ].filter(Boolean).join('\n\n'),
     pageRangeLabel: ctx.pageRangeLabel,
     usedFullPageFallback: ctx.usedFullPageFallback,
     summaryBadge: ctx.summaryBadge,

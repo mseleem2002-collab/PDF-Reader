@@ -1,3 +1,4 @@
+import { buildSideQuestionContext, sideQuestionTrail } from './lib/sideQuestionContext';
 import { blurActiveInput } from './lib/device';
 import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { User } from '@supabase/supabase-js';
@@ -329,6 +330,8 @@ export function App() {
   const [pinnedTopic, setPinnedTopic] = useState<string | null>(null);
   const [isEditingTopic, setIsEditingTopic] = useState(false);
   const [topicDraft, setTopicDraft] = useState('');
+  const [contextRequest, setContextRequest] = useState(0);
+  const [contextFailed, setContextFailed] = useState(false);
   const [activeContextPreview, setActiveContextPreview] = useState<ThreadContextSnapshot | null>(
     null
   );
@@ -346,7 +349,11 @@ export function App() {
   const [activeThreadId, setThreadId] = useState<string | null>(null);
   const setActiveThreadId = useCallback((id: string | null) => {
     blurActiveInput();
-    if (id !== activeThreadIdRef.current) setActiveContextPreview(null);
+    if (id !== activeThreadIdRef.current) {
+      setActiveContextPreview(null);
+      setContextRequest(0);
+      setContextFailed(false);
+    }
     setThreadId(id);
   }, []);
   const [appendTargetThreadId, setAppendTargetThreadId] = useState<string | null>(null);
@@ -2583,46 +2590,74 @@ export function App() {
     ? (threadContextOverrides[activeThread.id] ?? null)
     : null;
 
+  // Keep raw excerpts and geometry local to the loaded document. A message
+  // update or a sync that strips the stored snapshot must not evict them.
+  const previewSource = useMemo(() => pdfState && ({
+    pdfDoc: pdfState.doc,
+    pdfName: pdfState.name,
+    pinnedTopic,
+    ocrPages: activeOcrPagesMap,
+    snapshots: new Map<string, { key: string; snapshot: ThreadContextSnapshot }>(),
+  }), [pdfState, activeOcrPagesMap, pinnedTopic]);
+  const showContextShading = settings.preferences.showAiContextOnPage;
   useEffect(() => {
-    if (!pdfState || !activeThread) {
-      setActiveContextPreview(null);
-      return;
-    }
+    if (!previewSource || !activeThread || (!contextRequest && !showContextShading)) return;
     let cancelled = false;
     const { contextRadius, contextMaxChars } = resolveThreadContextBudget(
       activeThread.id,
       settings.preferences.pipeline,
       activeThreadContextOverride ? { contextRadiusOverride: activeThreadContextOverride } : undefined
     );
+    const key = JSON.stringify([
+      contextRadius, contextMaxChars, activeThread.pageNumber, activeThread.type,
+      activeThread.baseSelectedText ?? activeThread.selectedText, activeThread.rects, activeThread.box,
+      activeThread.extraAreas?.map(({ page, kind, rects, box, text }) => [page, kind, rects, box, text]),
+    ]);
+    const cached = previewSource.snapshots.get(activeThread.id);
+    setContextFailed(false);
+    if (cached?.key === key) {
+      setActiveContextPreview(cached.snapshot);
+      return;
+    }
+    setActiveContextPreview(null);
     void buildStudyContext({
-      pdfDoc: pdfState.doc,
-      pdfName: pdfState.name,
+      pdfDoc: previewSource.pdfDoc,
+      pdfName: previewSource.pdfName,
       outline: pdfOutlineRef.current,
-      pinnedTopic,
+      pinnedTopic: previewSource.pinnedTopic,
       thread: activeThread,
       cache: pdfContextCacheRef.current,
       includeFullPageImage: false,
       contextRadius,
       contextMaxChars,
-      ocrTextByPage,
+      ocrPages: previewSource.ocrPages,
     })
       .then((ctx) => {
-        if (!cancelled) setActiveContextPreview(toThreadContextSnapshot(ctx));
+        if (cancelled) return;
+        const snapshot = toThreadContextSnapshot(ctx);
+        // Retry incomplete extractions on the next open (e.g. while OCR is loading).
+        if (contextRadius === 'highlight_only' ||
+            (snapshot.surroundingContext.trim() && snapshot.contextGeometry?.some((p) => p.rects.length))) {
+          previewSource.snapshots.set(activeThread.id, { key, snapshot });
+        }
+        setActiveContextPreview(snapshot);
       })
       .catch(() => {
-        if (!cancelled) setActiveContextPreview(activeThread.contextSnapshot ?? null);
+        if (cancelled) return;
+        setContextFailed(true);
+        setActiveContextPreview(activeThread.contextSnapshot ?? null);
       });
     return () => {
       cancelled = true;
     };
   }, [
-    pdfState,
     activeThread,
-    pinnedTopic,
+    contextRequest,
+    showContextShading,
+    previewSource,
     settings.preferences.pipeline,
     activeThreadContextOverride,
     resolveThreadContextBudget,
-    ocrTextByPage,
   ]);
 
   /**
@@ -2772,7 +2807,7 @@ export function App() {
             includeFullPageImage: false,
             contextRadius: effectiveContextRadius,
             contextMaxChars: effectiveContextMaxChars,
-            ocrTextByPage,
+            ocrPages: activeOcrPagesMap,
           });
           const compiledPrompt = compileWrappedPrompt({
             wrapper: curSettings.preferences.externalBridge.wrapper,
@@ -2915,7 +2950,7 @@ export function App() {
               includeFullPageImage: true,
               contextRadius: effectiveContextRadius,
               contextMaxChars: effectiveContextMaxChars,
-              ocrTextByPage,
+              ocrPages: activeOcrPagesMap,
             }),
             threadHasBoxCropImage(threadWithUserMsg)
               ? resolveThreadCropDataUrlForApi(threadWithUserMsg)
@@ -3323,7 +3358,7 @@ export function App() {
       activeMode,
       presets,
       pinnedTopic,
-      ocrTextByPage,
+      activeOcrPagesMap,
       showToast,
       handleJumpToThreadById,
       resolveThreadContextBudget,
@@ -3669,6 +3704,10 @@ export function App() {
         timestamp: now,
         ...(chosenPresets.length > 0 ? { presets: chosenPresets } : {}),
       };
+      const sideQuestionContext = buildSideQuestionContext(
+        parentThread,
+        sideQuestionTrail(sq, activeSideQuestionsRef.current)
+      );
       const updatedSq: SideQuestionThread = {
         ...sq,
         updatedAt: now,
@@ -3729,7 +3768,7 @@ export function App() {
             includeFullPageImage: false,
             contextRadius: sqCtxRadius,
             contextMaxChars: sqCtxMaxChars,
-            ocrTextByPage,
+            ocrPages: activeOcrPagesMap,
           });
 
           const parsedSqAgent = parseAgentId(requestedAgentId);
@@ -3770,10 +3809,7 @@ export function App() {
             relayRequestedThinking: sqRoutePlan.requestedRelayThinking,
             routingMode: sqRoutePlan.routingMode,
             useWebSearch,
-            sideQuestionContext: {
-              quotedText: sq.quotedText,
-              parentReplyExcerpt: sq.parentReplyExcerpt,
-            },
+            sideQuestionContext,
             signal: controller.signal,
             onTokenDelta,
             onStatusNotice: (notice) => {
@@ -3908,7 +3944,7 @@ export function App() {
         }
       })();
     },
-    [modes, activeMode, presets, pinnedTopic, ocrTextByPage, resolveThreadContextBudget]
+    [modes, activeMode, presets, pinnedTopic, activeOcrPagesMap, resolveThreadContextBudget]
   );
 
   const handleCancelSideQuestionRequest = useCallback((sqId: string) => {
@@ -4058,12 +4094,12 @@ export function App() {
     [showToast]
   );
 
-  const handleToggleAiContextOnPage = useCallback(() => {
+  const handleSetAiContextOnPage = useCallback((show: boolean) => {
     setSettings((prev) => ({
       ...prev,
       preferences: {
         ...prev.preferences,
-        showAiContextOnPage: !prev.preferences.showAiContextOnPage,
+        showAiContextOnPage: show,
         updatedAt: Date.now(),
       },
     }));
@@ -4764,7 +4800,7 @@ export function App() {
                 id="eye-ai-context-shading-toggle"
                 type="checkbox"
                 checked={settings.preferences.showAiContextOnPage}
-                onChange={handleToggleAiContextOnPage}
+                onChange={(e) => handleSetAiContextOnPage(e.target.checked)}
                 className="accent-[#0f766e]"
               />
             </label>
@@ -4915,7 +4951,9 @@ export function App() {
       onJumpToPdfHighlight={handleJumpToPdfHighlight}
       onJumpToPage={(pageNumber) => viewerRef.current?.scrollToPage(pageNumber)}
       showAiContextOnPage={settings.preferences.showAiContextOnPage}
-      onToggleAiContextOnPage={handleToggleAiContextOnPage}
+      onSetAiContextOnPage={handleSetAiContextOnPage}
+      onRequestContext={() => setContextRequest((n) => n + 1)}
+      contextFailed={contextFailed}
       isAppendTarget={appendTargetThreadId === activeThread.id}
       onStartAppendArea={(threadId) => setAppendTargetThreadId(threadId)}
       onCancelAppendArea={() => setAppendTargetThreadId(null)}

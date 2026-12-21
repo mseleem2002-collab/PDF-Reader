@@ -1,4 +1,4 @@
-import { surroundingReplyExcerpt } from './quoteJump';
+import type { SideQuestionContext } from './sideQuestionContext';
 import type {
   AppSettings,
   ChatMessage,
@@ -454,7 +454,7 @@ export function buildStaticSystemInstruction(params: {
 export function buildDynamicContextBlock(
   thread: HighlightThread,
   studyContext: ResolvedStudyContext,
-  sideQuestionContext?: { quotedText: string; parentReplyExcerpt: string },
+  sideQuestionContext?: SideQuestionContext,
   resolvedCropDataUrl?: string | null,
   extraCropImages?: Array<{ label: string; dataUrl: string }>
 ): { text: string; images: Array<{ label: string; dataUrl: string }> } {
@@ -520,7 +520,10 @@ export function buildDynamicContextBlock(
     sections.push(
       [
         '### 4. SCOPED SIDE-QUESTION CONTEXT',
-        `Surrounding context from the immediate parent AI reply:\n"""\n${surroundingReplyExcerpt(sideQuestionContext.parentReplyExcerpt, sideQuestionContext.quotedText)}\n"""`,
+        ...sideQuestionContext.ancestorQuotes.map(
+          (quote, index) => `Ancestor AI excerpt (L${index + 1}):\n"""\n${quote}\n"""`
+        ),
+        `Surrounding context from the immediate parent AI reply:\n"""\n${sideQuestionContext.parentReplyExcerpt}\n"""`,
         `Exact AI Excerpt the reader is asking about:\n"""\n${sideQuestionContext.quotedText}\n"""`,
       ].join('\n\n')
     );
@@ -630,7 +633,7 @@ function assembleConversationTurns(params: {
   quotedText?: string;
   briefMode?: boolean;
   briefInstruction?: string;
-  sideQuestionContext?: { quotedText: string; parentReplyExcerpt: string };
+  sideQuestionContext?: SideQuestionContext;
   resolvedCropDataUrl?: string | null;
   extraCropImages?: Array<{ label: string; dataUrl: string }>;
   presetsInSystemPrompt?: boolean;
@@ -1934,7 +1937,7 @@ export interface DispatchPipelineParams {
   disableFallback?: boolean;
   relayPresence?: RelayPresenceStatus;
   skipAgentIds?: readonly string[];
-  sideQuestionContext?: { quotedText: string; parentReplyExcerpt: string };
+  sideQuestionContext?: SideQuestionContext;
   signal?: AbortSignal;
   onTokenDelta?: (fullTextSoFar: string) => void;
   onStatusNotice?: (notice: string | null) => void;

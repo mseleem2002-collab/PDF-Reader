@@ -14,7 +14,9 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { detectTouchDevice } from '../lib/device';
+import { ContextPreview, ContextToggle } from './ContextPreview';
+import { buildSideQuestionContext, sideQuestionTrail } from '../lib/sideQuestionContext';
+import { blurActiveInput, detectTouchDevice } from '../lib/device';
 import type { QuestionPreset } from '../lib/presets';
 import { resolveCanonicalPresetId } from '../lib/presets';
 import type {
@@ -29,6 +31,7 @@ import type {
   SideQuestionThread,
   StudyMode,
   ThinkingSelection,
+  ThreadContextSnapshot,
   ThreadRequestState,
   UnifiedAgentOption,
 } from '../types';
@@ -42,6 +45,9 @@ interface SideQuestionPanelProps {
   onNavigate: (id: string) => void;
   onAskNested: (selection: ReplyTextSelection, parentId: string) => Promise<void>;
   parentThread: HighlightThread;
+  contextPreview: ThreadContextSnapshot | null;
+  contextFailed: boolean;
+  onRequestContext: () => void;
   layout: SideQuestionLayoutPref;
   isSplitMode?: boolean;
   canSplitDesktop?: boolean;
@@ -85,6 +91,9 @@ export const SideQuestionPanel: React.FC<SideQuestionPanelProps> = ({
   onNavigate,
   onAskNested,
   parentThread,
+  contextPreview,
+  contextFailed,
+  onRequestContext,
   layout,
   isSplitMode = false,
   canSplitDesktop = false,
@@ -130,18 +139,11 @@ export const SideQuestionPanel: React.FC<SideQuestionPanelProps> = ({
   const { replySelection, replySelectionRef, updateReplySelection } =
     useReplySelection(panelRef, messagesRef, sideQuestion.messages, 'side');
   const [expandTrail, setExpandTrail] = useState(false);
-  const trail = useMemo(() => {
-    const byId = new Map(sideQuestions.map((sq) => [sq.id, sq]));
-    const visited = new Set<string>();
-    const path: SideQuestionThread[] = [];
-    let current: SideQuestionThread | undefined = sideQuestion;
-    while (current && !visited.has(current.id)) {
-      visited.add(current.id);
-      path.push(current);
-      current = current.parentSideQuestionId ? byId.get(current.parentSideQuestionId) : undefined;
-    }
-    return path.reverse();
-  }, [sideQuestion, sideQuestions]);
+  const [contextOpen, setContextOpen] = useState(false);
+  const trail = useMemo(
+    () => sideQuestionTrail(sideQuestion, sideQuestions),
+    [sideQuestion, sideQuestions]
+  );
   const parent = trail.at(-2);
   const childrenByMessage = useMemo(() => {
     const groups = new Map<string, SideQuestionThread[]>();
@@ -477,23 +479,42 @@ export const SideQuestionPanel: React.FC<SideQuestionPanelProps> = ({
       </nav>
 
       {/* Pinned Click-to-Jump Quote Header */}
-      <button
-        type="button"
-        data-side-question-pinned-quote="true"
-        onClick={onJumpToParentQuote}
-        title="Click to jump back to this exact segment in the parent AI reply"
-        className="flex shrink-0 items-start gap-2 border-b border-[var(--border-subtle)] bg-[var(--accent-soft)]/60 px-3.5 py-2 text-left transition-colors hover:bg-[var(--accent-soft)]"
-      >
-        <Quote className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />
-        <div className="min-w-0 flex-1">
-          <p className="text-[10px] font-semibold tracking-wide text-[var(--accent)] uppercase">
-            Asking about AI excerpt · tap to jump to source
-          </p>
-          <p className="line-clamp-3 text-xs leading-snug italic text-[var(--text-primary)]">
-            “{sideQuestion.quotedText}”
-          </p>
-        </div>
-      </button>
+      <div className="flex shrink-0 items-center border-b border-[var(--border-subtle)] bg-[var(--accent-soft)]/60 pr-3">
+        <button
+          type="button"
+          data-side-question-pinned-quote="true"
+          onClick={onJumpToParentQuote}
+          title="Click to jump back to this exact segment in the parent AI reply"
+          className="flex min-w-0 flex-1 items-start gap-2 px-3.5 py-2 text-left transition-colors hover:bg-[var(--accent-soft)]"
+        >
+          <Quote className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />
+          <div className="min-w-0 flex-1">
+            <p className="text-[10px] font-semibold tracking-wide text-[var(--accent)] uppercase">
+              Asking about AI excerpt · tap to jump to source
+            </p>
+            <p className="line-clamp-3 text-xs leading-snug italic text-[var(--text-primary)]">
+              “{sideQuestion.quotedText}”
+            </p>
+          </div>
+        </button>
+        <ContextToggle
+          side
+          open={contextOpen}
+          onToggle={() => {
+            blurActiveInput();
+            if (!contextOpen) onRequestContext();
+            setContextOpen(!contextOpen);
+          }}
+        />
+      </div>
+      {contextOpen && (
+        <ContextPreview
+          thread={parentThread}
+          snapshot={contextPreview}
+          failed={contextFailed}
+          side={buildSideQuestionContext(parentThread, trail)}
+        />
+      )}
 
       {/* Messages Area */}
       <div ref={messagesRef} data-side-messages className="min-h-0 flex-1 overflow-y-auto px-3.5 py-3">

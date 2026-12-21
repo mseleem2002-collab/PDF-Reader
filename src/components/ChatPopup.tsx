@@ -95,6 +95,7 @@ import { ChatComposer, type ChatComposerHandle } from './ChatComposer';
 import { ChatMessageBubble, type QuoteJumpPayload } from './ChatMessageBubble';
 import type { ManualJumpChoice } from './MessageVersionControls';
 import type { AnchorBox } from './PdfPage';
+import { ContextPreview, ContextToggle } from './ContextPreview';
 import { SideQuestionPanel } from './SideQuestionPanel';
 
 const POPUP_WIDTH = 440;
@@ -223,7 +224,9 @@ interface ChatPopupProps {
   contextOverride?: ContextRadiusOption | null;
   onChangeContextOverride?: (next: ContextRadiusOption | null) => void;
   showAiContextOnPage?: boolean;
-  onToggleAiContextOnPage?: () => void;
+  onSetAiContextOnPage: (show: boolean) => void;
+  onRequestContext: () => void;
+  contextFailed: boolean;
   isAppendTarget?: boolean;
   onStartAppendArea?: (threadId: string) => void;
   onCancelAppendArea?: () => void;
@@ -379,7 +382,9 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
   contextOverride = null,
   onChangeContextOverride,
   showAiContextOnPage = false,
-  onToggleAiContextOnPage,
+  onSetAiContextOnPage,
+  onRequestContext,
+  contextFailed,
   isAppendTarget = false,
   onStartAppendArea,
   onCancelAppendArea,
@@ -445,7 +450,14 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
   const [isTouchDevice, setIsTouchDevice] = useState<boolean>(() => detectTouchDevice());
   const [quoteDraft, setQuoteDraft] = useState<ActiveQuoteDraft | null>(null);
   const [isPreviewExpanded, setIsPreviewExpanded] = useState(false);
-  const [isContextOpen, setIsContextOpen] = useState(false);
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const isContextOpen = drawerOpen && showAiContextOnPage;
+  const toggleContext = () => {
+    blurActiveInput();
+    if (!isContextOpen) onRequestContext();
+    setDrawerOpen(!isContextOpen);
+    onSetAiContextOnPage(!isContextOpen);
+  };
   const [isChatLogOpen, setIsChatLogOpen] = useState(false);
   const [isFilterOpen, setIsFilterOpen] = useState(false);
   const [isAutoSendMenuOpen, setIsAutoSendMenuOpen] = useState(false);
@@ -1418,6 +1430,9 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
               key={activeSideQuestion.id}
               sideQuestion={activeSideQuestion}
               parentThread={thread}
+              contextPreview={contextPreview}
+              contextFailed={contextFailed}
+              onRequestContext={onRequestContext}
               layout="docked"
               isSplitMode={false}
               canSplitDesktop={canSplitDesktop}
@@ -1559,22 +1574,23 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
                   </button>
                 )}
 
-                {activeContext && (
-                  <button
-                    type="button"
-                    id="popup-context-badge"
-                    onClick={() => setIsContextOpen((v) => !v)}
-                    title={`Context: ${activeContext.summaryBadge} (Click to inspect)`}
-                    className={`inline-flex items-center gap-1 rounded-md border px-1.5 py-1 text-[10px] font-medium transition-colors ${
-                      isContextOpen
-                        ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
-                        : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--accent)] hover:text-[var(--accent)]'
-                    }`}
-                  >
-                    <Layers className="h-3 w-3 shrink-0" />
-                    <span className="hidden xl:inline">Context</span>
-                  </button>
-                )}
+                <button
+                  type="button"
+                  id="popup-context-badge"
+                  onPointerDown={blurActiveInput}
+                  aria-expanded={isContextOpen}
+                  aria-controls="popup-context-inspector"
+                  onClick={toggleContext}
+                  title={activeContext?.summaryBadge ?? 'Toggle AI Context preview and PDF shading'}
+                  className={`inline-flex items-center gap-1 rounded-md border px-1.5 py-1 text-[10px] font-medium transition-colors ${
+                    isContextOpen
+                      ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
+                      : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--accent)] hover:text-[var(--accent)]'
+                  }`}
+                >
+                  <Layers className="h-3 w-3 shrink-0" />
+                  <span className="hidden xl:inline">Context</span>
+                </button>
 
                 {/* Auto-send on new highlight menu (supports Off or any preset) */}
                 <div className="relative">
@@ -1782,40 +1798,6 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
               </div>
             )}
 
-            {/* Collapsible Context Inspector */}
-            {isContextOpen && activeContext && (
-              <div
-                id="popup-context-inspector"
-                className="shrink-0 border-b border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-3.5 py-2 text-[11px]"
-              >
-                <div className="flex flex-wrap items-center justify-between gap-1.5">
-                  <div className="flex min-w-0 items-center gap-1.5">
-                    <span className="font-semibold text-[var(--text-primary)]">Topic:</span>
-                    <span className="truncate font-medium text-[var(--accent)]">
-                      {activeContext.topic}
-                    </span>
-                  </div>
-                  <span className="font-mono-code text-[10px] text-[var(--text-muted)]">
-                    {activeContext.pageRangeLabel}
-                    {typeof activeContext.contextChars === 'number'
-                      ? ` · ${formatContextBudgetReadout(activeContext.contextChars)}`
-                      : ''}
-                  </span>
-                </div>
-                {activeContext.surroundingContext ? (
-                  <div className="mt-1.5 max-h-24 overflow-y-auto rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2 leading-relaxed whitespace-pre-wrap text-[var(--text-secondary)]">
-                    {activeContext.surroundingContext}
-                  </div>
-                ) : (
-                  <p className="mt-1 text-[10.5px] italic text-[var(--text-muted)]">
-                    {activeContext.contextRadius === 'highlight_only'
-                      ? 'Highlight only — no surrounding PDF text included.'
-                      : 'No surrounding PDF text extracted for this selection.'}
-                  </p>
-                )}
-              </div>
-            )}
-
             {/* Inline Delete Confirmation */}
             {confirmDelete && (
               <div className="flex shrink-0 items-center justify-between gap-2 border-b border-red-200 bg-red-50 px-3 py-1.5 text-xs text-red-900 dark:border-red-900/50 dark:bg-red-950/50 dark:text-red-200">
@@ -1918,28 +1900,7 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
                   </button>
                 )}
 
-                {/* Feature 2: 1-Tap AI Context Visualization toggle pill */}
-                {onToggleAiContextOnPage && (
-                  <button
-                    type="button"
-                    id="excerpt-ai-context-toggle"
-                    aria-pressed={showAiContextOnPage}
-                    onClick={onToggleAiContextOnPage}
-                    title={
-                      showAiContextOnPage
-                        ? 'Hide AI surrounding context shading on PDF page'
-                        : 'Shade AI surrounding context area on PDF page'
-                    }
-                    className={`inline-flex shrink-0 items-center gap-0.5 rounded-md border px-1.5 py-0.5 text-[10px] font-medium transition-colors ${
-                      showAiContextOnPage
-                        ? 'border-blue-500/60 bg-blue-500/15 text-blue-700 dark:border-blue-400/60 dark:bg-blue-400/20 dark:text-blue-200'
-                        : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-blue-500/50 hover:text-blue-600 dark:hover:text-blue-300'
-                    }`}
-                  >
-                    <Layers className="h-2.5 w-2.5" />
-                    <span className="hidden sm:inline">AI Context</span>
-                  </button>
-                )}
+                <ContextToggle open={isContextOpen} onToggle={toggleContext} />
 
                 {/* Manual Force Vision OCR action on Box highlights */}
                 {thread.type === 'box' && hasBoxCrop && onForceBoxVisionOcr && (
@@ -2156,6 +2117,10 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
                 </div>
               )}
             </div>
+
+            {isContextOpen && (
+              <ContextPreview thread={thread} snapshot={contextPreview} failed={contextFailed} />
+            )}
 
             {/* Chat Log Outline Panel */}
             {isChatLogOpen && chatTurns.length > 0 && (
@@ -2961,6 +2926,9 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
               key={activeSideQuestion.id}
               sideQuestion={activeSideQuestion}
               parentThread={thread}
+              contextPreview={contextPreview}
+              contextFailed={contextFailed}
+              onRequestContext={onRequestContext}
               layout="docked"
               isSplitMode={true}
               canSplitDesktop={canSplitDesktop}
@@ -3021,6 +2989,9 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
           key={activeSideQuestion.id}
           sideQuestion={activeSideQuestion}
           parentThread={thread}
+          contextPreview={contextPreview}
+          contextFailed={contextFailed}
+          onRequestContext={onRequestContext}
           layout="floating"
           focusPulseNonce={sideQuestionFocusNonce}
           requestState={sideQuestionRequestStates[activeSideQuestion.id] ?? null}
