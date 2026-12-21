@@ -43,7 +43,7 @@ import {
   getContextExtentMeta,
   stepContextExtent,
 } from '../lib/context';
-import { detectTouchDevice } from '../lib/device';
+import { blurActiveInput, detectTouchDevice } from '../lib/device';
 import {
   cleanPastedExternalReply,
   copyTextToClipboard,
@@ -55,14 +55,13 @@ import {
   sortOverlappingThreadsForSwitcher,
   type HighlightHierarchyNode,
 } from '../lib/hierarchy';
-import { captureSideQuestionAnchor } from '../lib/inlineHighlights';
+import { useReplySelection, type ReplyTextSelection } from './useReplySelection';
 import {
   formatUserMessagePreview,
   resolveCanonicalPresetId,
   type QuestionPreset,
 } from '../lib/presets';
-import { captureQuoteAnchorContext, flashQuotedSpanInMessage } from '../lib/quoteJump';
-import { getActiveMessageVersion } from '../lib/smartRouter';
+import { flashQuotedSpanInMessage } from '../lib/quoteJump';
 import {
   resolveExtraAreaCropDisplayUrl,
   threadHasBoxCropImage,
@@ -136,16 +135,6 @@ const ExtraAreaBoxThumbnail: React.FC<{
     </div>
   );
 };
-
-interface ReplyTextSelection {
-  text: string;
-  messageId: string;
-  quotedPrefix?: string;
-  quotedSuffix?: string;
-  anchor?: SideQuestionAnchor;
-  buttonX: number;
-  buttonY: number;
-}
 
 interface ActiveQuoteDraft {
   text: string;
@@ -295,6 +284,7 @@ interface ChatPopupProps {
   onForceBoxVisionOcr?: (thread: HighlightThread) => void;
   onCreateSideQuestion: (params: {
     parentThread: HighlightThread;
+    parentSideQuestionId?: string;
     parentMessageId: string;
     quotedText: string;
     quotedPrefix?: string;
@@ -454,7 +444,6 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
   const [isSlideOverDrawer, setIsSlideOverDrawer] = useState(() => isNarrowOrPortraitViewport());
   const [isTouchDevice, setIsTouchDevice] = useState<boolean>(() => detectTouchDevice());
   const [quoteDraft, setQuoteDraft] = useState<ActiveQuoteDraft | null>(null);
-  const [replySelection, setReplySelection] = useState<ReplyTextSelection | null>(null);
   const [isPreviewExpanded, setIsPreviewExpanded] = useState(false);
   const [isContextOpen, setIsContextOpen] = useState(false);
   const [isChatLogOpen, setIsChatLogOpen] = useState(false);
@@ -469,7 +458,11 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
   const [returnScrollTop, setReturnScrollTop] = useState<number | null>(null);
 
   // Side-question state (switchable Docked sidebar vs Floating window + optional desktop split)
-  const [activeSideQuestionId, setActiveSideQuestionId] = useState<string | null>(null);
+  const [activeSideQuestionId, setSideId] = useState<string | null>(null);
+  const setActiveSideQuestionId = useCallback((id: string | null) => {
+    blurActiveInput();
+    setSideId(id);
+  }, []);
   const [sideQuestionFocusNonce, setSideQuestionFocusNonce] = useState<number>(0);
   const [sideQuestionLayout, setSideQuestionLayout] = useState<SideQuestionLayoutPref>(
     () => prefs.defaultSideQuestionLayout
@@ -502,14 +495,14 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
   const popupRef = useRef<HTMLElement | null>(null);
   const messagesContainerRef = useRef<HTMLDivElement | null>(null);
   const composerRef = useRef<ChatComposerHandle | null>(null);
+  const { replySelection, replySelectionRef, interactingWithQuoteRef, updateReplySelection } =
+    useReplySelection(popupRef, messagesContainerRef, thread.messages, prefs.replySelectionAction);
   const dragRef = useRef<{ startX: number; startY: number; origX: number; origY: number } | null>(
     null
   );
   const resizeRef = useRef<{ startX: number; origWidth: number } | null>(null);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
-  const replySelectionRef = useRef<ReplyTextSelection | null>(null);
-  const interactingWithQuoteRef = useRef(false);
-  const replySelDebounceRef = useRef<number | null>(null);
+
   const jumpTimerRef = useRef<number | null>(null);
   const returnTimerRef = useRef<number | null>(null);
   const isNearBottomRef = useRef<boolean>(true);
@@ -534,9 +527,21 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
     [sideQuestions, activeSideQuestionId]
   );
 
+  const detachedQuestions = useMemo(() => {
+    const replies = new Map<string, Set<string>>();
+    for (const parent of [thread, ...sideQuestions]) {
+      replies.set(parent.id, new Set(parent.messages.map((msg) => msg.id)));
+    }
+    return sideQuestions.filter((sq) =>
+      sq.parentThreadId === thread.id &&
+      !replies.get(sq.parentSideQuestionId ?? thread.id)?.has(sq.parentMessageId)
+    );
+  }, [thread, sideQuestions]);
+
   const sideQuestionsByMessageId = useMemo(() => {
     const map = new Map<string, SideQuestionThread[]>();
     for (const sq of sideQuestions) {
+      if (sq.parentSideQuestionId) continue;
       const list = map.get(sq.parentMessageId);
       if (list) list.push(sq);
       else map.set(sq.parentMessageId, [sq]);
@@ -665,11 +670,6 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
     }
     return used;
   }, [thread.messages]);
-
-  const updateReplySelection = useCallback((next: ReplyTextSelection | null) => {
-    replySelectionRef.current = next;
-    setReplySelection(next);
-  }, []);
 
   useEffect(() => {
     const mq =
@@ -830,129 +830,15 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
 
   useEffect(() => {
     return () => {
-      if (replySelDebounceRef.current !== null) window.clearTimeout(replySelDebounceRef.current);
       if (jumpTimerRef.current !== null) window.clearTimeout(jumpTimerRef.current);
       if (returnTimerRef.current !== null) window.clearTimeout(returnTimerRef.current);
     };
   }, []);
 
-  // Scoped selection listener strictly for assistant reply bubbles inside this main chat panel
-  const evaluateReplySelection = useCallback(() => {
-    if (interactingWithQuoteRef.current) return;
-    const msgContainer = messagesContainerRef.current;
-    const popupEl = popupRef.current;
-    if (!msgContainer || !popupEl) return;
-
-    const sel = window.getSelection();
-    if (!sel || sel.isCollapsed || sel.rangeCount === 0) {
-      updateReplySelection(null);
-      return;
-    }
-
-    const rawText = sel.toString().replace(/\s+/g, ' ').trim();
-    if (!rawText) {
-      updateReplySelection(null);
-      return;
-    }
-
-    const range = sel.getRangeAt(0);
-    const toEl = (node: Node): HTMLElement | null =>
-      node.nodeType === Node.ELEMENT_NODE ? (node as HTMLElement) : node.parentElement;
-
-    const startEl = toEl(range.startContainer);
-    const endEl = toEl(range.endContainer);
-    if (!startEl || !endEl) {
-      updateReplySelection(null);
-      return;
-    }
-
-    const startBubble = startEl.closest('[data-assistant-bubble]') as HTMLElement | null;
-    const endBubble = endEl.closest('[data-assistant-bubble]') as HTMLElement | null;
-    if (
-      !startBubble ||
-      !endBubble ||
-      startBubble !== endBubble ||
-      !msgContainer.contains(startBubble)
-    ) {
-      updateReplySelection(null);
-      return;
-    }
-
-    const messageId = startBubble.getAttribute('data-assistant-bubble') ?? '';
-    if (!messageId || messageId === '__streaming__') {
-      updateReplySelection(null);
-      return;
-    }
-
-    const rangeRect = range.getBoundingClientRect();
-    const popupRect = popupEl.getBoundingClientRect();
-    const btnWidth = prefs.replySelectionAction === 'both' ? 256 : 148;
-    const btnHeight = 34;
-
-    const rawRelX = rangeRect.left - popupRect.left + rangeRect.width / 2 - btnWidth / 2;
-    const buttonX = Math.max(8, Math.min(popupRect.width - btnWidth - 8, rawRelX));
-    const relTop = rangeRect.top - popupRect.top;
-    const relBottom = rangeRect.bottom - popupRect.top;
-    const preferAbove = relTop > 84;
-    const rawRelY = preferAbove ? relTop - btnHeight - 8 : relBottom + 8;
-    const buttonY = Math.max(44, Math.min(popupRect.height - 130, rawRelY));
-
-    const cappedText = rawText.length > 600 ? `${rawText.slice(0, 600).trim()}…` : rawText;
-    const markdownRoot =
-      (startBubble.querySelector('.chat-markdown') as HTMLElement | null) ?? startBubble;
-    const targetMsg = thread.messages.find((m) => m.id === messageId);
-    const capturedAnchor =
-      captureSideQuestionAnchor(markdownRoot, range, messageId, targetMsg ? getActiveMessageVersion(targetMsg).id : undefined) ?? undefined;
-    const fallbackCtx = capturedAnchor
-      ? { quotedPrefix: capturedAnchor.prefix, quotedSuffix: capturedAnchor.suffix }
-      : captureQuoteAnchorContext(startBubble, cappedText, range);
-
-    updateReplySelection({
-      text: cappedText,
-      messageId,
-      quotedPrefix: fallbackCtx.quotedPrefix,
-      quotedSuffix: fallbackCtx.quotedSuffix,
-      anchor: capturedAnchor,
-      buttonX,
-      buttonY,
-    });
-  }, [updateReplySelection, prefs.replySelectionAction, thread.messages]);
-
-  useEffect(() => {
-    const onSelectionChange = () => {
-      if (interactingWithQuoteRef.current) return;
-      if (replySelDebounceRef.current !== null) {
-        window.clearTimeout(replySelDebounceRef.current);
-      }
-      replySelDebounceRef.current = window.setTimeout(() => {
-        replySelDebounceRef.current = null;
-        evaluateReplySelection();
-      }, 120);
-    };
-    const onPointerUp = () => {
-      window.setTimeout(evaluateReplySelection, 24);
-    };
-
-    const msgContainer = messagesContainerRef.current;
-    document.addEventListener('selectionchange', onSelectionChange);
-    msgContainer?.addEventListener('mouseup', onPointerUp);
-    msgContainer?.addEventListener('touchend', onPointerUp, { passive: true });
-    return () => {
-      if (replySelDebounceRef.current !== null) {
-        window.clearTimeout(replySelDebounceRef.current);
-        replySelDebounceRef.current = null;
-      }
-      document.removeEventListener('selectionchange', onSelectionChange);
-      msgContainer?.removeEventListener('mouseup', onPointerUp);
-      msgContainer?.removeEventListener('touchend', onPointerUp);
-    };
-  }, [evaluateReplySelection]);
-
   const confirmReplyQuote = useCallback(() => {
     const snap = replySelectionRef.current;
     if (!snap) return;
-    replySelectionRef.current = null;
-    setReplySelection(null);
+    updateReplySelection(null);
     interactingWithQuoteRef.current = false;
     setQuoteDraft({
       text: snap.text,
@@ -961,37 +847,36 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
       suffix: snap.quotedSuffix,
     });
     window.getSelection()?.removeAllRanges();
-    window.setTimeout(() => {
-      composerRef.current?.focus();
-    }, 20);
-  }, []);
+  }, [updateReplySelection, replySelectionRef, interactingWithQuoteRef]);
 
-  const confirmAskInSideView = useCallback(async () => {
-    const snap = replySelectionRef.current;
-    if (!snap) return;
-    replySelectionRef.current = null;
-    setReplySelection(null);
-    interactingWithQuoteRef.current = false;
-    window.getSelection()?.removeAllRanges();
-
-    if (messagesContainerRef.current) {
+  const createSideQuestion = async (snap: ReplyTextSelection, parentSideQuestionId?: string) => {
+    blurActiveInput();
+    if (!parentSideQuestionId && messagesContainerRef.current) {
       savedMainScrollTopRef.current = messagesContainerRef.current.scrollTop;
     }
-
-    const parentMsg = thread.messages.find((m) => m.id === snap.messageId);
     const created = await onCreateSideQuestion({
       parentThread: thread,
+      parentSideQuestionId,
       parentMessageId: snap.messageId,
       quotedText: snap.text,
       quotedPrefix: snap.quotedPrefix,
       quotedSuffix: snap.quotedSuffix,
       anchor: snap.anchor,
-      parentReplyExcerpt: parentMsg?.text ?? '',
+      parentReplyExcerpt: snap.parentReplyExcerpt,
     });
-    setSideQuestionLayout(prefs.defaultSideQuestionLayout);
+    if (!parentSideQuestionId) setSideQuestionLayout(prefs.defaultSideQuestionLayout);
     setActiveSideQuestionId(created.id);
     setSideQuestionFocusNonce((n) => n + 1);
-  }, [thread, onCreateSideQuestion, prefs.defaultSideQuestionLayout]);
+  };
+
+  const confirmAskInSideView = async () => {
+    const snap = replySelectionRef.current;
+    if (!snap) return;
+    updateReplySelection(null);
+    interactingWithQuoteRef.current = false;
+    window.getSelection()?.removeAllRanges();
+    await createSideQuestion(snap);
+  };
 
   const handleOpenExistingSideQuestion = useCallback(
     (sq: SideQuestionThread) => {
@@ -1002,7 +887,7 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
       setActiveSideQuestionId(sq.id);
       setSideQuestionFocusNonce((n) => n + 1);
     },
-    [prefs.defaultSideQuestionLayout]
+    [prefs.defaultSideQuestionLayout, setActiveSideQuestionId]
   );
 
   const handleBackFromDockedSideQuestion = useCallback(() => {
@@ -1014,13 +899,13 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
         messagesContainerRef.current.scrollTop = restoreTop;
       }
     });
-  }, []);
+  }, [setActiveSideQuestionId]);
 
   const dismissReplySelection = useCallback(() => {
     interactingWithQuoteRef.current = false;
     updateReplySelection(null);
     window.getSelection()?.removeAllRanges();
-  }, [updateReplySelection]);
+  }, [updateReplySelection, interactingWithQuoteRef]);
 
   const clearAllFilters = useCallback(() => {
     setSelectedModeFilters([]);
@@ -1186,6 +1071,35 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
     },
     [thread.messages, isFiltering, turnVisibility.visibleMessages, jumpToMessage, onNotify]
   );
+
+  const jumpToSideSource = () => {
+    const sq = activeSideQuestion;
+    if (!sq) return;
+    const parent = sideQuestions.find((item) => item.id === sq.parentSideQuestionId);
+    const quotedText = sq.anchor?.exact ?? sq.quotedText;
+    const options = {
+      prefix: sq.anchor?.prefix ?? sq.quotedPrefix,
+      suffix: sq.anchor?.suffix ?? sq.quotedSuffix,
+      sideHighlightId: sq.id,
+      startOffset: sq.anchor?.startOffset,
+      endOffset: sq.anchor?.endOffset,
+    };
+    if (!parent) {
+      handleBackFromDockedSideQuestion();
+      requestAnimationFrame(() => handleJumpToQuote({ messageId: sq.parentMessageId, quotedText, ...options }));
+      return;
+    }
+    setActiveSideQuestionId(parent.id);
+    requestAnimationFrame(() => {
+      const bubble = document.querySelector<HTMLElement>(
+        `[data-side-question-panel="${CSS.escape(parent.id)}"] [data-assistant-bubble="${CSS.escape(sq.parentMessageId)}"]`
+      );
+      if (!bubble) return onNotify('Original message was deleted.');
+      if (!flashQuotedSpanInMessage(bubble, quotedText, options)) {
+        bubble.scrollIntoView({ block: 'center' });
+      }
+    });
+  };
 
   // Dragging handlers for opt-in desktop floating popup
   const handleHeaderPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -1501,6 +1415,7 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
         {showDockedSideFull && activeSideQuestion ? (
           <div className="flex h-full min-w-0 flex-1 flex-col">
             <SideQuestionPanel
+              key={activeSideQuestion.id}
               sideQuestion={activeSideQuestion}
               parentThread={thread}
               layout="docked"
@@ -1522,22 +1437,10 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
               onToggleSplit={() => setIsSideSplitMode((v) => !v)}
               onBackToMain={handleBackFromDockedSideQuestion}
               onClose={handleBackFromDockedSideQuestion}
-              onJumpToParentQuote={() => {
-                const sq = activeSideQuestion;
-                setActiveSideQuestionId(null);
-                setIsSideSplitMode(false);
-                requestAnimationFrame(() => {
-                  handleJumpToQuote({
-                    messageId: sq.parentMessageId,
-                    quotedText: sq.anchor?.exact ?? sq.quotedText,
-                    prefix: sq.anchor?.prefix ?? sq.quotedPrefix,
-                    suffix: sq.anchor?.suffix ?? sq.quotedSuffix,
-                    sideHighlightId: sq.id,
-                    startOffset: sq.anchor?.startOffset,
-                    endOffset: sq.anchor?.endOffset,
-                  });
-                });
-              }}
+              onJumpToParentQuote={jumpToSideSource}
+              sideQuestions={sideQuestions}
+              onNavigate={setActiveSideQuestionId}
+              onAskNested={createSideQuestion}
               onSendMessage={onSendSideQuestionMessage}
               onCancelRequest={onCancelSideQuestionRequest}
               onDeleteMessage={onDeleteSideQuestionMessage}
@@ -2505,6 +2408,17 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
                 className="min-h-0 flex-1 overflow-y-auto"
               >
                 <div className="space-y-3 px-3.5 py-3">
+                  {detachedQuestions.length > 0 && (
+                    <div className="flex flex-wrap gap-1 text-xs text-[var(--text-muted)]">
+                      Side questions with unavailable sources
+                      {detachedQuestions.map((sq) => (
+                        <button key={sq.id} type="button" onClick={() => handleOpenExistingSideQuestion(sq)}
+                          className="max-w-full truncate rounded-lg bg-[var(--accent-soft)] px-2 text-[var(--accent)]">
+                          “{sq.quotedText}”
+                        </button>
+                      ))}
+                    </div>
+                  )}
                   {thread.messages.length === 0 && !streamingPreviewMsg ? (
                     <div className="flex flex-col items-start gap-2 py-2">
                       {resolvedCropUrl && !isPreviewExpanded && (
@@ -3044,6 +2958,7 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
         {showDockedSideSplit && activeSideQuestion && (
           <div className="flex h-full w-[340px] shrink-0 flex-col border-l border-[var(--border-subtle)]">
             <SideQuestionPanel
+              key={activeSideQuestion.id}
               sideQuestion={activeSideQuestion}
               parentThread={thread}
               layout="docked"
@@ -3068,17 +2983,10 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
                 setActiveSideQuestionId(null);
                 setIsSideSplitMode(false);
               }}
-              onJumpToParentQuote={() =>
-                handleJumpToQuote({
-                  messageId: activeSideQuestion.parentMessageId,
-                  quotedText: activeSideQuestion.anchor?.exact ?? activeSideQuestion.quotedText,
-                  prefix: activeSideQuestion.anchor?.prefix ?? activeSideQuestion.quotedPrefix,
-                  suffix: activeSideQuestion.anchor?.suffix ?? activeSideQuestion.quotedSuffix,
-                  sideHighlightId: activeSideQuestion.id,
-                  startOffset: activeSideQuestion.anchor?.startOffset,
-                  endOffset: activeSideQuestion.anchor?.endOffset,
-                })
-              }
+              onJumpToParentQuote={jumpToSideSource}
+              sideQuestions={sideQuestions}
+              onNavigate={setActiveSideQuestionId}
+              onAskNested={createSideQuestion}
               onSendMessage={onSendSideQuestionMessage}
               onCancelRequest={onCancelSideQuestionRequest}
               onDeleteMessage={onDeleteSideQuestionMessage}
@@ -3110,6 +3018,7 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
       {/* Floating Window Side-Question (draggable/resizable on desktop, modal/sheet on iPad) */}
       {activeSideQuestion && sideQuestionLayout === 'floating' && (
         <SideQuestionPanel
+          key={activeSideQuestion.id}
           sideQuestion={activeSideQuestion}
           parentThread={thread}
           layout="floating"
@@ -3125,17 +3034,10 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
           onToggleLayout={() => setSideQuestionLayout('docked')}
           onBackToMain={() => setActiveSideQuestionId(null)}
           onClose={() => setActiveSideQuestionId(null)}
-          onJumpToParentQuote={() =>
-            handleJumpToQuote({
-              messageId: activeSideQuestion.parentMessageId,
-              quotedText: activeSideQuestion.anchor?.exact ?? activeSideQuestion.quotedText,
-              prefix: activeSideQuestion.anchor?.prefix ?? activeSideQuestion.quotedPrefix,
-              suffix: activeSideQuestion.anchor?.suffix ?? activeSideQuestion.quotedSuffix,
-              sideHighlightId: activeSideQuestion.id,
-              startOffset: activeSideQuestion.anchor?.startOffset,
-              endOffset: activeSideQuestion.anchor?.endOffset,
-            })
-          }
+          onJumpToParentQuote={jumpToSideSource}
+          sideQuestions={sideQuestions}
+          onNavigate={setActiveSideQuestionId}
+          onAskNested={createSideQuestion}
           onSendMessage={onSendSideQuestionMessage}
           onCancelRequest={onCancelSideQuestionRequest}
           onDeleteMessage={onDeleteSideQuestionMessage}

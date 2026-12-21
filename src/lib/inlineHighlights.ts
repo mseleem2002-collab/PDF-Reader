@@ -206,10 +206,11 @@ export function captureSideQuestionAnchor(
   markdownRoot: HTMLElement,
   range: Range,
   messageId: string,
-  versionId?: string
+  versionId?: string,
+  textIndex?: MarkdownTextIndex
 ): SideQuestionAnchor | null {
   try {
-    const index = buildMarkdownTextIndex(markdownRoot);
+    const index = textIndex ?? buildMarkdownTextIndex(markdownRoot);
     if (!index.normOrig) return null;
 
     // Cache node-level comparePoint results to avoid redundant DOM calls

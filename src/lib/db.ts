@@ -1197,14 +1197,20 @@ export async function mergeIncomingSideQuestion(incoming: SideQuestionThread): P
       : (existing.anchor ?? incoming.anchor);
     const anchorAddedLocally = Boolean(!existing.anchor && mergedAnchor);
     const remoteMissingAnchor = Boolean(existing.anchor && !incoming.anchor);
+    // Lineage lives in the JSON payload. Older clients may omit it on a later write.
+    const parentSideQuestionId = incomingIsNewer
+      ? incoming.parentSideQuestionId ?? existing.parentSideQuestionId
+      : existing.parentSideQuestionId ?? incoming.parentSideQuestionId;
     const mergedSq: SideQuestionThread = {
       ...existing,
+      ...(parentSideQuestionId ? { parentSideQuestionId } : {}),
       ...(mergedAnchor ? { anchor: mergedAnchor } : {}),
       messages: merged,
       updatedAt: newerUpdatedAt,
       deletedMessageIds: effectiveDeleted.size > 0 ? Array.from(effectiveDeleted) : undefined,
     };
-    const localChanged = changed || anchorAddedLocally || newerUpdatedAt > existing.updatedAt;
+    const localChanged = changed || anchorAddedLocally ||
+      parentSideQuestionId !== existing.parentSideQuestionId || newerUpdatedAt > existing.updatedAt;
     if (localChanged) {
       const tx = db.transaction('side_questions', 'readwrite');
       await tx.store.put(mergedSq);
@@ -1212,7 +1218,7 @@ export async function mergeIncomingSideQuestion(incoming: SideQuestionThread): P
     }
     const incomingIds = new Set((incoming.messages ?? []).map((m) => m.id));
     const remoteMissingData =
-      remoteMissingAnchor ||
+      remoteMissingAnchor || parentSideQuestionId !== incoming.parentSideQuestionId ||
       merged.some((m) => !incomingIds.has(m.id)) ||
       existing.updatedAt > (incoming.updatedAt || 0);
     return { sq: mergedSq, localChanged, remoteMissingData };

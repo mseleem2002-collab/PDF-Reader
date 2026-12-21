@@ -195,9 +195,14 @@ export function getActiveNestedAccentConfig(): NestedAccentConfig {
   return activeNestedAccent;
 }
 
+// Keep the base color exclusive to L0. Repeat the three nested styles, never the depth.
+function paletteLevel(depth: number): number {
+  return depth >= 4 ? ((Math.floor(depth) - 1) % 3) + 1 : Math.floor(depth);
+}
+
 export function getDepthColorToken(depth: number): DepthColorToken {
   const len = activePaletteTokens.length;
-  const idx = (((Math.floor(depth) + activeDefaultOffset) % len) + len) % len;
+  const idx = (((paletteLevel(depth) + activeDefaultOffset) % len) + len) % len;
   return activePaletteTokens[idx];
 }
 
@@ -212,7 +217,7 @@ export function resolveHighlightLevelStyle(
   if (palette) {
     const { tokens, defaultOffset, nestedAccent } = resolvePaletteTokens(palette);
     const len = tokens.length;
-    const idx = (((Math.floor(depth) + defaultOffset) % len) + len) % len;
+    const idx = (((paletteLevel(depth) + defaultOffset) % len) + len) % len;
     return {
       depth,
       color: tokens[idx],
@@ -618,8 +623,11 @@ export function buildSidebarHierarchyList(
     }
 
     const visited = new Set<string>();
-    const visit = (thread: HighlightThread, visualDepth: number) => {
-      if (visited.has(thread.id)) return;
+    // Iterative preorder keeps very deep highlight trees off the JS call stack.
+    const stack = sortSiblings(roots).reverse().map((thread) => ({ thread, visualDepth: 0 }));
+    while (stack.length) {
+      const { thread, visualDepth } = stack.pop()!;
+      if (visited.has(thread.id)) continue;
       visited.add(thread.id);
       const node = hierarchyMap.get(thread.id);
       const trueDepth = node?.depth ?? 0;
@@ -631,13 +639,9 @@ export function buildSidebarHierarchyList(
         visualDepth,
       });
       const kids = sortSiblings(childrenMap.get(thread.id) ?? []);
-      for (const kid of kids) {
-        visit(kid, visualDepth + 1);
+      for (let i = kids.length - 1; i >= 0; i--) {
+        stack.push({ thread: kids[i], visualDepth: visualDepth + 1 });
       }
-    };
-
-    for (const root of sortSiblings(roots)) {
-      visit(root, 0);
     }
   }
 

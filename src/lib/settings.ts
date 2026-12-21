@@ -353,6 +353,7 @@ export function getDefaultPencilOnlyModes(
   return {
     text: false,
     swipe: legacySwipeInputMode === 'pen-only',
+    textbox: false,
     box: false,
   };
 }
@@ -1053,6 +1054,10 @@ export function mergePreferencesWithDefaults(
       typeof raw.pencilOnlyModes?.swipe === 'boolean'
         ? raw.pencilOnlyModes.swipe
         : def.pencilOnlyModes.swipe,
+    textbox:
+      typeof raw.pencilOnlyModes?.textbox === 'boolean'
+        ? raw.pencilOnlyModes.textbox
+        : def.pencilOnlyModes.textbox,
     box:
       typeof raw.pencilOnlyModes?.box === 'boolean'
         ? raw.pencilOnlyModes.box

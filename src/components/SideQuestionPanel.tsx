@@ -33,10 +33,14 @@ import type {
   UnifiedAgentOption,
 } from '../types';
 import { ChatComposer, type ChatComposerHandle } from './ChatComposer';
+import { useReplySelection, type ReplyTextSelection } from './useReplySelection';
 import { ChatMessageBubble } from './ChatMessageBubble';
 
 interface SideQuestionPanelProps {
   sideQuestion: SideQuestionThread;
+  sideQuestions: SideQuestionThread[];
+  onNavigate: (id: string) => void;
+  onAskNested: (selection: ReplyTextSelection, parentId: string) => Promise<void>;
   parentThread: HighlightThread;
   layout: SideQuestionLayoutPref;
   isSplitMode?: boolean;
@@ -77,6 +81,9 @@ interface SideQuestionPanelProps {
 
 export const SideQuestionPanel: React.FC<SideQuestionPanelProps> = ({
   sideQuestion,
+  sideQuestions,
+  onNavigate,
+  onAskNested,
   parentThread,
   layout,
   isSplitMode = false,
@@ -119,7 +126,43 @@ export const SideQuestionPanel: React.FC<SideQuestionPanelProps> = ({
   }));
 
   const panelRef = useRef<HTMLDivElement | null>(null);
+  const messagesRef = useRef<HTMLDivElement | null>(null);
+  const { replySelection, replySelectionRef, updateReplySelection } =
+    useReplySelection(panelRef, messagesRef, sideQuestion.messages, 'side');
+  const [expandTrail, setExpandTrail] = useState(false);
+  const trail = useMemo(() => {
+    const byId = new Map(sideQuestions.map((sq) => [sq.id, sq]));
+    const visited = new Set<string>();
+    const path: SideQuestionThread[] = [];
+    let current: SideQuestionThread | undefined = sideQuestion;
+    while (current && !visited.has(current.id)) {
+      visited.add(current.id);
+      path.push(current);
+      current = current.parentSideQuestionId ? byId.get(current.parentSideQuestionId) : undefined;
+    }
+    return path.reverse();
+  }, [sideQuestion, sideQuestions]);
+  const parent = trail.at(-2);
+  const childrenByMessage = useMemo(() => {
+    const groups = new Map<string, SideQuestionThread[]>();
+    for (const child of sideQuestions) {
+      if (child.parentSideQuestionId !== sideQuestion.id) continue;
+      const group = groups.get(child.parentMessageId) ?? [];
+      group.push(child);
+      groups.set(child.parentMessageId, group);
+    }
+    return groups;
+  }, [sideQuestions, sideQuestion.id]);
+
+  const finishSelection = (ask: boolean) => {
+    const snap = replySelectionRef.current;
+    updateReplySelection(null);
+    window.getSelection()?.removeAllRanges();
+    if (ask && snap) void onAskNested(snap, sideQuestion.id);
+  };
+
   const composerRef = useRef<ChatComposerHandle | null>(null);
+  const [openedEmpty] = useState(() => sideQuestion.messages.length === 0);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const dragRef = useRef<{ startX: number; startY: number; origX: number; origY: number } | null>(
     null
@@ -142,7 +185,7 @@ export const SideQuestionPanel: React.FC<SideQuestionPanelProps> = ({
   }, [sideQuestion.messages]);
 
   useEffect(() => {
-    composerRef.current?.focus();
+    if (!isTouchDevice && openedEmpty) composerRef.current?.focus();
     const el = panelRef.current;
     el?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
     if (el && focusPulseNonce > 0) {
@@ -158,7 +201,7 @@ export const SideQuestionPanel: React.FC<SideQuestionPanelProps> = ({
         el.classList.remove('ring-2', 'ring-[var(--accent)]', 'ring-inset');
       };
     }
-  }, [sideQuestion.id, focusPulseNonce]);
+  }, [sideQuestion.id, focusPulseNonce, isTouchDevice, openedEmpty]);
 
   const handleDragStart = (e: React.PointerEvent<HTMLDivElement>) => {
     if (layout !== 'floating' || isTouchDevice) return;
@@ -279,29 +322,21 @@ export const SideQuestionPanel: React.FC<SideQuestionPanelProps> = ({
         }`}
       >
         <div className="flex min-w-0 items-center gap-1.5">
-          {layout === 'docked' && !isSplitMode ? (
-            <button
-              type="button"
-              id="side-question-back-btn"
-              onClick={onBackToMain}
-              className="inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-xs font-semibold text-[var(--accent)] hover:bg-[var(--accent-soft)]"
-            >
-              <ArrowLeft className="h-3.5 w-3.5" />
-              <span>Back to main thread</span>
-            </button>
-          ) : (
-            <>
-              {layout === 'floating' && !isTouchDevice && (
-                <GripHorizontal className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
-              )}
-              <span className="rounded-full bg-[var(--accent-soft)] px-2 py-0.5 text-[10px] font-semibold text-[var(--accent)]">
-                Side Question
-              </span>
-              <span className="truncate text-[11px] text-[var(--text-muted)]">
-                p.{parentThread.pageNumber}
-              </span>
-            </>
+          {layout === 'floating' && !isTouchDevice && (
+            <GripHorizontal className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
           )}
+          <button
+            type="button"
+            id="side-question-back-btn"
+            onClick={() => parent ? onNavigate(parent.id) : onBackToMain()}
+            className="inline-flex shrink-0 items-center gap-1 rounded-md px-1.5 py-1 text-xs font-semibold text-[var(--accent)] hover:bg-[var(--accent-soft)]"
+          >
+            <ArrowLeft className="h-3.5 w-3.5" />
+            Back
+          </button>
+          <span className="truncate text-[11px] text-[var(--text-muted)]">
+            Side question · p.{parentThread.pageNumber}
+          </span>
         </div>
 
         <div className="flex shrink-0 items-center gap-0.5">
@@ -407,12 +442,46 @@ export const SideQuestionPanel: React.FC<SideQuestionPanelProps> = ({
         </div>
       </div>
 
+      <nav
+        aria-label="Side question path"
+        className="flex shrink-0 items-center gap-1 overflow-x-auto border-b border-[var(--border-subtle)] px-3 py-1.5 text-[11px] whitespace-nowrap text-[var(--text-muted)]"
+      >
+        <button type="button" className="shrink-0 text-[var(--accent)]" onClick={onBackToMain}>
+          Main
+        </button>
+        {trail.map((sq, index) => {
+          if (!expandTrail && trail.length > 3 && index > 0 && index < trail.length - 1) {
+            return index === 1 ? (
+              <button key={sq.id} type="button" aria-label="Show full path"
+                className="shrink-0 px-1 text-[var(--accent)]" onClick={() => setExpandTrail(true)}>
+                › …
+              </button>
+            ) : null;
+          }
+          const here = sq.id === sideQuestion.id;
+          return (
+            <React.Fragment key={sq.id}>
+              <span aria-hidden="true">›</span>
+              <button
+                type="button"
+                aria-current={here ? 'page' : undefined}
+                title={sq.quotedText}
+                onClick={() => onNavigate(sq.id)}
+                className={`max-w-32 min-w-10 truncate ${expandTrail ? 'shrink-0' : ''} ${here ? 'font-semibold text-[var(--text-primary)]' : 'text-[var(--accent)]'}`}
+              >
+                “{sq.quotedText}”
+              </button>
+            </React.Fragment>
+          );
+        })}
+      </nav>
+
       {/* Pinned Click-to-Jump Quote Header */}
       <button
         type="button"
         data-side-question-pinned-quote="true"
         onClick={onJumpToParentQuote}
-        title="Click to jump back to this exact segment in the main AI reply"
+        title="Click to jump back to this exact segment in the parent AI reply"
         className="flex shrink-0 items-start gap-2 border-b border-[var(--border-subtle)] bg-[var(--accent-soft)]/60 px-3.5 py-2 text-left transition-colors hover:bg-[var(--accent-soft)]"
       >
         <Quote className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />
@@ -427,7 +496,7 @@ export const SideQuestionPanel: React.FC<SideQuestionPanelProps> = ({
       </button>
 
       {/* Messages Area */}
-      <div className="min-h-0 flex-1 overflow-y-auto px-3.5 py-3">
+      <div ref={messagesRef} data-side-messages className="min-h-0 flex-1 overflow-y-auto px-3.5 py-3">
         <div className="space-y-3">
           {sideQuestion.messages.length === 0 && !streamingPreviewMsg ? (
             <p className="py-2 text-xs leading-relaxed text-[var(--text-secondary)]">
@@ -450,6 +519,8 @@ export const SideQuestionPanel: React.FC<SideQuestionPanelProps> = ({
                 <ChatMessageBubble
                   key={msg.id}
                   msg={msg}
+                  sideQuestions={childrenByMessage.get(msg.id)}
+                  onOpenSideQuestion={(child) => onNavigate(child.id)}
                   previousUserMsg={prevUser}
                   activeModel={requestState?.model || settings.selectedModel}
                   theme={settings.theme}
@@ -521,6 +592,23 @@ export const SideQuestionPanel: React.FC<SideQuestionPanelProps> = ({
           <div ref={messagesEndRef} />
         </div>
       </div>
+
+      {replySelection && (
+        <div className="flex shrink-0 items-center gap-2 border-t border-[var(--border-subtle)] bg-[var(--accent-soft)] px-3 py-2 text-xs">
+          <span className="min-w-0 flex-1 truncate italic">“{replySelection.text}”</span>
+          <button
+            type="button"
+            className="shrink-0 rounded-lg bg-[#0f766e] px-2.5 py-1.5 font-semibold text-white"
+            onPointerDown={(e) => { e.preventDefault(); finishSelection(true); }}
+            onClick={() => finishSelection(true)}
+          >
+            Ask in side view
+          </button>
+          <button type="button" aria-label="Dismiss selection" onClick={() => finishSelection(false)}>
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+      )}
 
       {/* Full-Parity Composer */}
       <ChatComposer

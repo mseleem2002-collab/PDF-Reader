@@ -1,3 +1,4 @@
+import { surroundingReplyExcerpt } from './quoteJump';
 import type {
   AppSettings,
   ChatMessage,
@@ -519,7 +520,7 @@ export function buildDynamicContextBlock(
     sections.push(
       [
         '### 4. SCOPED SIDE-QUESTION CONTEXT',
-        `Parent AI Reply (for background):\n"""\n${sideQuestionContext.parentReplyExcerpt.slice(0, 2200)}\n"""`,
+        `Surrounding context from the immediate parent AI reply:\n"""\n${surroundingReplyExcerpt(sideQuestionContext.parentReplyExcerpt, sideQuestionContext.quotedText)}\n"""`,
         `Exact AI Excerpt the reader is asking about:\n"""\n${sideQuestionContext.quotedText}\n"""`,
       ].join('\n\n')
     );

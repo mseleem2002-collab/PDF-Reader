@@ -1344,7 +1344,8 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
     const isPenOnlySwipe =
       selectionMode === 'swipe' && (Boolean(pencilOnlyModes.swipe) || swipeInputMode === 'pen-only');
     const isTouchAndPenSwipe = selectionMode === 'swipe' && !isPenOnlySwipe;
-    const isPenOnlyBox = selectionMode === 'box' && Boolean(pencilOnlyModes.box);
+    const isPenOnlyBox =
+      (selectionMode === 'box' || selectionMode === 'textbox') && pencilOnlyModes[selectionMode];
 
     const lastTextInputKindRef = useRef<'mouse' | 'pen' | 'touch'>('mouse');
 
@@ -1394,7 +1395,12 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
       };
 
       const onTouchStart = (e: TouchEvent) => {
-        const isStylus = hasStylusTouch(e.touches) || hasStylusTouch(e.changedTouches);
+        const isStylus = hasStylusTouch(e.changedTouches);
+        if (isPenOnlyBox || isPenOnlySwipe) {
+          // A resting Pencil must not make a simultaneous finger gesture non-scrollable.
+          if (isStylus && e.cancelable) e.preventDefault();
+          return;
+        }
         if (isTextPencilLocked) {
           if (isStylus) {
             lastTextInputKindRef.current = 'pen';
@@ -1407,10 +1413,7 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
           return;
         }
 
-        if ((isPenOnlySwipe || isPenOnlyBox) && isStylus) {
-          // Only intercept Apple Pencil drags; finger touches pass straight through to native scrolling & links
-          e.preventDefault();
-        } else if (isSmartTouchSwipe && e.touches.length >= 2) {
+        if (isSmartTouchSwipe && e.touches.length >= 2) {
           // Two-finger pan / pinch-to-zoom: immediately yield active single-finger swipe
           const session = swipeSessionRef.current;
           if (session) {
@@ -1437,15 +1440,16 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
       };
 
       const onTouchMove = (e: TouchEvent) => {
-        const isStylus = hasStylusTouch(e.touches) || hasStylusTouch(e.changedTouches);
+        const isStylus = hasStylusTouch(e.changedTouches);
+        if (isPenOnlyBox || isPenOnlySwipe) {
+          // A resting Pencil must not make a simultaneous finger gesture non-scrollable.
+          if (isStylus && e.cancelable) e.preventDefault();
+          return;
+        }
         if (isTextPencilLocked) {
           return;
         }
-        if (isPenOnlySwipe || isPenOnlyBox) {
-          if (isStylus) {
-            e.preventDefault();
-          }
-        } else if (isSmartTouchSwipe) {
+        if (isSmartTouchSwipe) {
           if (e.touches.length === 1 && swipeSessionRef.current) {
             // Lock 1-finger drag to painting while letting 2-finger pan/pinch pass through
             e.preventDefault();
@@ -1598,8 +1602,13 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
 
     const handlePageClick = useCallback(
       (e: React.MouseEvent<HTMLDivElement>) => {
-        if (selectionMode === 'textbox') return;
         if (selectionMode === 'box' && !isPenOnlyBox) return;
+        if (selectionMode === 'textbox') {
+          if (!isPenOnlyBox) return;
+          // Pen and mouse taps are already handled on pointerup by the capture surface.
+          const kind = (e.nativeEvent as PointerEvent).pointerType;
+          if (kind === 'pen' || kind === 'mouse') return;
+        }
         if (isTouchAndPenSwipe) return;
         if (performance.now() - lastSwipeEndAtRef.current < 260) return;
         if (performance.now() - lastLinkFollowAtRef.current < 320) return;
@@ -2372,6 +2381,7 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
 
     const handleTextBoxPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
       if (selectionMode !== 'textbox') return;
+      if (isPenOnlyBox && e.pointerType === 'touch') return;
       if (e.pointerType === 'mouse' && e.button !== 0) return;
       if (e.pointerType === 'touch') {
         activeTouchPointersRef.current.add(e.pointerId);
@@ -2445,11 +2455,11 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
         // ignore
       }
 
-      const activeId = textBoxPointerIdRef.current;
+      if (textBoxPointerIdRef.current !== e.pointerId) return;
       const finished = textBoxDraftRef.current;
       cancelActiveTextBoxSession();
 
-      if (!finished || activeId !== e.pointerId) return;
+      if (!finished) return;
 
       const el = containerRef.current;
       if (!el) return;
@@ -2518,7 +2528,7 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
     };
 
     const linksInteractive =
-      (selectionMode !== 'box' || isPenOnlyBox) && selectionMode !== 'textbox';
+      isPenOnlyBox || (selectionMode !== 'box' && selectionMode !== 'textbox');
     const hoveredLink = useMemo(
       () => (hoveredLinkId ? pageLinks.find((l) => l.id === hoveredLinkId) ?? null : null),
       [hoveredLinkId, pageLinks]
@@ -2857,13 +2867,14 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
         {selectionMode === 'textbox' && (
           <div
             data-textbox-capture-page={pageNumber}
+            data-textbox-pencil-locked={isPenOnlyBox || undefined}
             onPointerDown={handleTextBoxPointerDown}
             onPointerMove={handleTextBoxPointerMove}
             onPointerUp={handleTextBoxPointerUp}
             onPointerCancel={handleTextBoxPointerCancel}
             className="absolute inset-0 z-[35] cursor-crosshair select-none"
             style={{
-              touchAction: textBoxDraft ? 'none' : 'pinch-zoom',
+              touchAction: isPenOnlyBox ? 'pan-x pan-y pinch-zoom' : textBoxDraft ? 'none' : 'pinch-zoom',
               WebkitTouchCallout: 'none',
               WebkitUserSelect: 'none',
               userSelect: 'none',

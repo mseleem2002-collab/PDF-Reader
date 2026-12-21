@@ -241,6 +241,8 @@ export interface SideQuestionAnchor {
 export interface SideQuestionThread {
   id: string;
   parentThreadId: string;
+  /** Immediate parent within this PDF thread. Absent for replies in the main chat. */
+  parentSideQuestionId?: string;
   parentMessageId: string;
   pdfFingerprint: string;
   pageNumber: number;
@@ -634,6 +636,7 @@ export type NestedAccentStyle = 'underline' | 'border' | 'ring';
 export interface PencilOnlyModes {
   text: boolean;
   swipe: boolean;
+  textbox: boolean;
   box: boolean;
 }
 

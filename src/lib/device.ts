@@ -12,5 +12,10 @@ export function detectTouchDevice(): boolean {
     typeof navigator !== 'undefined' &&
     navigator.platform === 'MacIntel' &&
     navigator.maxTouchPoints > 1;
-  return coarsePointer || iosUa || ipadDesktopUa;
+  return 'ontouchstart' in window || navigator.maxTouchPoints > 0 || coarsePointer || iosUa || ipadDesktopUa;
+}
+
+export function blurActiveInput(): void {
+  const active = document.activeElement;
+  if (active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement) active.blur();
 }

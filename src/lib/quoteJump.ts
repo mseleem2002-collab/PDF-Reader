@@ -120,7 +120,7 @@ export function flashQuotedSpanInMessage(
   try {
     const spanRect = range.getBoundingClientRect();
     if (spanRect.height > 0 && spanRect.width > 0) {
-      const scrollParent = messageEl.closest('#chat-messages-scroll') as HTMLElement | null;
+      const scrollParent = messageEl.closest('#chat-messages-scroll, [data-side-messages]') as HTMLElement | null;
       if (scrollParent) {
         const parentRect = scrollParent.getBoundingClientRect();
         const targetTop = Math.max(
@@ -149,4 +149,14 @@ export function flashQuotedSpanInMessage(
   }, options?.durationMs ?? 2000);
 
   return true;
+}
+
+/** Center the prompt on the selected occurrence, even near the end of a long reply. */
+export function surroundingReplyExcerpt(reply: string, quote: string, offset?: number): string {
+  const limit = 2200;
+  if (reply.length <= limit) return reply;
+  const start = offset ?? Math.max(0, reply.indexOf(quote.replace(/…$/, '')));
+  const margin = Math.max(0, Math.floor((limit - quote.length) / 2));
+  const left = Math.max(0, Math.min(reply.length - limit, start - margin));
+  return reply.slice(left, left + limit).trim();
 }

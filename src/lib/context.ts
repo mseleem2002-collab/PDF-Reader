@@ -860,7 +860,16 @@ function extractSpatialRegionText(
     lineSpans.push({ line: lines[i], start, end: cursor });
   }
   const joined = lines.map((l) => l.text).join('\n').trim();
-  const trimmed = trimHeadAtBoundaryWithRange(joined, maxChars);
+  if (!joined) return { text: '', rects: [] };
+  // Keep the selected line in view even when a dense region exceeds the budget.
+  const centerY = region.y + region.height / 2;
+  const closest = lineSpans.reduce((best, span) =>
+    Math.abs(span.line.y - centerY) < Math.abs(best.line.y - centerY) ? span : best
+  );
+  const center = (closest.start + closest.end) / 2;
+  const start = Math.max(0, Math.min(joined.length - maxChars, Math.floor(center - maxChars / 2)));
+  const end = start + maxChars;
+  const trimmed = { text: joined.slice(start, end).trim(), start, end };
   if (!trimmed.text) return { text: '', rects: [] };
 
   const matchedItems: NormalizedTextItem[] = [];
@@ -880,6 +889,40 @@ interface AreaContextInput {
   text: string;
   rects: NormalizedRect[];
   box: NormalizedRect | null;
+}
+
+/** Resolve repeated phrases against the highlight's position on the full PDF page.
+ * A nested selection must never inherit a parent's excerpt or its character offsets.
+ */
+function nearestPageMatch(
+  norm: string,
+  toOrig: number[],
+  needle: string,
+  layout: PageLayoutData,
+  rect?: NormalizedRect
+): number {
+  const first = norm.indexOf(needle);
+  if (first < 0 || !rect || norm.indexOf(needle, first + 1) < 0) return first;
+
+  // OCR overrides have no matching native character spans. Use vertical progress as a hint.
+  let target = rect.y * layout.plainText.length;
+  let distance = Infinity;
+  if (!layout.isOcrTextOverride) {
+    for (const item of layout.items) {
+      const dx = Math.max(0, item.x - rect.x, rect.x - item.x - item.width);
+      const dy = item.y + item.height / 2 - (rect.y + rect.height / 2);
+      const score = dx * dx + dy * dy;
+      if (score >= distance) continue;
+      distance = score;
+      const fraction = clamp01((rect.x - item.x) / Math.max(item.width, 1e-6));
+      target = item.plainStart + fraction * (item.plainEnd - item.plainStart);
+    }
+  }
+  let best = first;
+  for (let i = first; i >= 0; i = norm.indexOf(needle, i + 1)) {
+    if (Math.abs(toOrig[i] - target) < Math.abs(toOrig[best] - target)) best = i;
+  }
+  return best;
 }
 
 /**
@@ -922,15 +965,15 @@ function extractImmediateContextForArea(
   const rawText = layout.plainText;
   const needle = normalizeNeedle(area.text);
 
-  if (rawText && needle.length >= 3) {
+  if (rawText && needle.length > 0) {
     const { norm, toOrig } = buildNormalizedIndex(rawText);
-    let matchStart = norm.indexOf(needle);
+    let matchStart = nearestPageMatch(norm, toOrig, needle, layout, area.rects[0]);
     let matchEnd = matchStart !== -1 ? matchStart + needle.length : -1;
 
     if (matchStart === -1 && needle.length > 40) {
       const headProbe = needle.slice(0, 32);
       const tailProbe = needle.slice(-32);
-      const hIdx = norm.indexOf(headProbe);
+      const hIdx = nearestPageMatch(norm, toOrig, headProbe, layout, area.rects[0]);
       if (hIdx !== -1) {
         matchStart = hIdx;
         const tIdx = norm.indexOf(tailProbe, hIdx);
@@ -963,7 +1006,7 @@ function extractImmediateContextForArea(
       const idealEnd = Math.min(rawText.length, origEnd + afterTarget);
       const slack = Math.min(180, Math.max(40, Math.round(surroundingPool * 0.18)));
 
-      const sliceStart =
+      const snappedStart =
         idealStart === 0
           ? 0
           : snapStartToCleanBoundary(
@@ -972,7 +1015,7 @@ function extractImmediateContextForArea(
               Math.max(0, idealStart - slack),
               Math.min(origStart, idealStart + slack)
             );
-      const sliceEnd =
+      const snappedEnd =
         idealEnd === rawText.length
           ? rawText.length
           : snapEndToCleanBoundary(
@@ -982,6 +1025,9 @@ function extractImmediateContextForArea(
               Math.min(rawText.length, idealEnd + slack)
             );
 
+      // Bound the text and shading to exactly the same page range.
+      const sliceStart = Math.max(snappedStart, Math.min(origStart, snappedEnd - budgetChars));
+      const sliceEnd = Math.min(snappedEnd, sliceStart + budgetChars);
       const excerpt = rawText.slice(sliceStart, sliceEnd).trim();
       if (excerpt) {
         const rects = collectRectsForPlainTextRange(layout, sliceStart, sliceEnd);

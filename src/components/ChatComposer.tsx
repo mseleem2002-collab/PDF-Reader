@@ -1,3 +1,4 @@
+import { detectTouchDevice } from '../lib/device';
 import React, { useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react';
 import {
   Check,
@@ -319,14 +320,14 @@ export const ChatComposer = React.memo(
         ref,
         () => ({
           focus: () => {
-            textareaRef.current?.focus();
+            if (!hasMessages && !detectTouchDevice()) textareaRef.current?.focus();
           },
           setDraftText: (text: string) => {
             setInputText(text);
           },
           getDraftText: () => textareaRef.current?.value ?? inputText,
         }),
-        [inputText]
+        [inputText, hasMessages]
       );
 
       useEffect(() => {

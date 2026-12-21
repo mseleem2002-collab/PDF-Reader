@@ -2524,7 +2524,7 @@ export const PreferencesHub: React.FC<PreferencesHubProps> = ({
                   </p>
                 </div>
 
-                <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                   {(
                     [
                       {
@@ -2536,6 +2536,11 @@ export const PreferencesHub: React.FC<PreferencesHubProps> = ({
                         key: 'swipe',
                         label: 'Swipe mode',
                         desc: 'Finger scrolls natively; Pencil swipes',
+                      },
+                      {
+                        key: 'textbox',
+                        label: 'Text Box mode',
+                        desc: 'Finger scrolls natively; Pencil selects text in a rectangle',
                       },
                       {
                         key: 'box',

@@ -600,3 +600,97 @@ mark.ai-inline-highlight.ai-inline-highlight-pulse {
   contain: layout style;
 }
 
+
+/* Keep navigation groups at intrinsic width. The topic is the only elastic label. */
+.reading-toolbar {
+  --toolbar-gap: clamp(4px, 0.55vw, 10px);
+  padding-inline: clamp(6px, 0.8vw, 16px);
+}
+.reading-toolbar,
+.reading-toolbar > .toolbar-group {
+  gap: var(--toolbar-gap);
+}
+@media (width < 1640px) {
+  .reading-toolbar {
+    --toolbar-gap: 4px;
+    padding-inline: 6px;
+  }
+  .toolbar-group > button {
+    gap: 4px;
+    padding-inline: 5px;
+  }
+  .page-stepper form {
+    gap: 2px;
+    padding-inline: 2px;
+  }
+  #jump-to-page-input {
+    width: 36px;
+  }
+}
+@media (1280px <= width < 1400px) {
+  .reading-toolbar {
+    --toolbar-gap: 3px;
+  }
+  .toolbar-group > button,
+  .toolbar-group .highlight-tools button {
+    font-size: 11px;
+    gap: 2px;
+  }
+  .toolbar-group .highlight-tools button:first-child {
+    padding-inline: 3px;
+  }
+}
+@media (width < 640px) {
+  .reading-toolbar {
+    --toolbar-gap: 2px;
+    padding-inline: 4px;
+  }
+  .toolbar-group > button {
+    gap: 2px;
+    padding-inline: 4px;
+  }
+  .page-stepper,
+  .page-stepper form {
+    gap: 1px;
+    padding-inline: 1px;
+  }
+  #jump-to-page-input {
+    width: 30px;
+    font-size: 11px;
+  }
+  .page-stepper button {
+    padding-inline: 2px;
+  }
+  .scrollbar-none {
+    scrollbar-width: none;
+  }
+  .scrollbar-none::-webkit-scrollbar {
+    display: none;
+  }
+}
+
+/* Keep nested controls in the same Safari scroll container as the overflow menu. */
+#pdf-tools-menu {
+  max-height: calc(100dvh - 76px);
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+}
+#pdf-tools-menu .animate-popup-in {
+  position: static;
+  max-width: 100%;
+  animation: none;
+}
+#pdf-tools-menu .fixed.inset-0 {
+  display: none;
+}
+#pdf-tools-menu > div > div {
+  max-width: 100%;
+}
+@media (width < 640px) {
+  .reading-toolbar .tools-anchor {
+    position: static;
+  }
+  #pdf-tools-menu {
+    right: 6px;
+  }
+}

@@ -1,3 +1,4 @@
+import { blurActiveInput } from './lib/device';
 import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { User } from '@supabase/supabase-js';
 import {
@@ -256,6 +257,14 @@ const MIN_SCALE = 0.5;
 const MAX_SCALE = 3.0;
 const ZOOM_STEP = 0.15;
 
+const TOOL_LABELS = { text: 'Text', swipe: 'Swipe', textbox: 'Text Box', box: 'Box' } as const;
+const HIGHLIGHT_TOOLS = [
+  { id: 'text', Icon: Type, title: 'Text selection mode' },
+  { id: 'swipe', Icon: Highlighter, title: 'Swipe highlight mode' },
+  { id: 'textbox', Icon: ScanText, title: 'Text Box: drag a rectangle to highlight selectable text only (no image/OCR)' },
+  { id: 'box', Icon: SquareDashedMousePointer, title: 'Box region capture mode' },
+] as const;
+
 interface LoadedPdfState {
   doc: PDFDocumentProxy;
   loadingTask: ReturnType<typeof pdfjsLib.getDocument>;
@@ -334,7 +343,12 @@ export function App() {
   );
 
   const [threads, setThreads] = useState<HighlightThread[]>([]);
-  const [activeThreadId, setActiveThreadId] = useState<string | null>(null);
+  const [activeThreadId, setThreadId] = useState<string | null>(null);
+  const setActiveThreadId = useCallback((id: string | null) => {
+    blurActiveInput();
+    if (id !== activeThreadIdRef.current) setActiveContextPreview(null);
+    setThreadId(id);
+  }, []);
   const [appendTargetThreadId, setAppendTargetThreadId] = useState<string | null>(null);
   const [overlappingThreadIds, setOverlappingThreadIds] = useState<string[]>([]);
   const [popupAnchor, setPopupAnchor] = useState<AnchorBox | null>(null);
@@ -387,9 +401,11 @@ export function App() {
   const [storedModes, setStoredModes] = useState<StudyMode[]>([]);
   const [storedPresets, setStoredPresets] = useState<StoredPresetConfig[]>([]);
   const [toast, setToast] = useState<AppToast | null>(null);
-  const [isCompactToolbar, setIsCompactToolbar] = useState<boolean>(() =>
-    typeof window !== 'undefined' ? window.innerWidth < 1480 : false
-  );
+  const [toolbarWidth, setToolbarWidth] = useState(() => window.innerWidth);
+  const phoneToolbar = toolbarWidth < 640;
+  const narrowToolbar = toolbarWidth < 900;
+  const wideToolbar = toolbarWidth >= 1280;
+  const showInlineTopic = toolbarWidth >= 1780;
 
   // Side-questions linked to active thread (strictly isolated from main threads list)
   const [activeSideQuestions, setActiveSideQuestions] = useState<SideQuestionThread[]>([]);
@@ -591,17 +607,9 @@ export function App() {
   }, [pendingThreadIds.size]);
 
   useEffect(() => {
-    const mq =
-      typeof window.matchMedia === 'function' ? window.matchMedia('(max-width: 1479px)') : null;
-    const syncBreakpoint = () => {
-      setIsCompactToolbar(window.innerWidth < 1480);
-    };
-    mq?.addEventListener('change', syncBreakpoint);
+    const syncBreakpoint = () => setToolbarWidth(window.innerWidth);
     window.addEventListener('resize', syncBreakpoint);
-    return () => {
-      mq?.removeEventListener('change', syncBreakpoint);
-      window.removeEventListener('resize', syncBreakpoint);
-    };
+    return () => window.removeEventListener('resize', syncBreakpoint);
   }, []);
 
   const showToast = useCallback(
@@ -1439,7 +1447,7 @@ export function App() {
         setIsLoadingPdf(false);
       }
     },
-    [mountPdfDocument, refreshSavedPdfs]
+    [setActiveThreadId, mountPdfDocument, refreshSavedPdfs]
   );
 
   const openSavedPdfByFingerprint = useCallback(
@@ -1494,7 +1502,7 @@ export function App() {
         setIsLoadingPdf(false);
       }
     },
-    [mountPdfDocument, refreshSavedPdfs, showToast]
+    [setActiveThreadId, mountPdfDocument, refreshSavedPdfs, showToast]
   );
 
   useEffect(() => {
@@ -1546,7 +1554,7 @@ export function App() {
           : 'Removed cached PDF to free space (saved highlights kept).'
       );
     },
-    [pdfState, refreshSavedPdfs, showToast]
+    [setActiveThreadId, pdfState, refreshSavedPdfs, showToast]
   );
 
   // Global drag-and-drop PDF support
@@ -1893,7 +1901,7 @@ export function App() {
       });
       return true;
     },
-    [refreshSavedPdfs, showToast]
+    [setActiveThreadId, refreshSavedPdfs, showToast]
   );
 
   const handleRemoveExtraArea = useCallback(
@@ -1982,6 +1990,7 @@ export function App() {
       }
     },
     [
+      setActiveThreadId,
       pdfState,
       handleAppendAreaToThread,
       refreshSavedPdfs,
@@ -2064,6 +2073,7 @@ export function App() {
       }
     },
     [
+      setActiveThreadId,
       pdfState,
       handleAppendAreaToThread,
       refreshSavedPdfs,
@@ -2102,7 +2112,7 @@ export function App() {
         overlapping && overlapping.length >= 2 ? overlapping.map((t) => t.id) : []
       );
     },
-    [clearUnread]
+    [setActiveThreadId, clearUnread]
   );
 
   const handleJumpToPdfHighlight = useCallback((thread: HighlightThread) => {
@@ -2132,7 +2142,7 @@ export function App() {
         setIsSidebarOpen(false);
       }
     },
-    [clearUnread]
+    [setActiveThreadId, clearUnread]
   );
 
   const handleJumpToThreadById = useCallback(
@@ -2149,7 +2159,7 @@ export function App() {
         setPopupAnchor(anchor);
       }, 280);
     },
-    [clearUnread]
+    [setActiveThreadId, clearUnread]
   );
 
   // --- Unified Search (PDF / Annotations / Both) ---
@@ -2288,7 +2298,7 @@ export function App() {
         });
       }
     },
-    [clearUnread, searchQuery]
+    [setActiveThreadId, clearUnread, searchQuery]
   );
 
   const handleStepSearchResult = useCallback(
@@ -2407,7 +2417,7 @@ export function App() {
       void refreshSavedPdfs();
       showToast('Highlight thread deleted.');
     },
-    [activeThreadId, clearUnread, refreshSavedPdfs, showToast]
+    [setActiveThreadId, activeThreadId, clearUnread, refreshSavedPdfs, showToast]
   );
 
   const handleDeleteMessage = useCallback(
@@ -3586,6 +3596,7 @@ export function App() {
   const handleCreateSideQuestion = useCallback(
     async (params: {
       parentThread: HighlightThread;
+      parentSideQuestionId?: string;
       parentMessageId: string;
       quotedText: string;
       quotedPrefix?: string;
@@ -3597,6 +3608,7 @@ export function App() {
       const sq: SideQuestionThread = {
         id: generateId(),
         parentThreadId: params.parentThread.id,
+        ...(params.parentSideQuestionId ? { parentSideQuestionId: params.parentSideQuestionId } : {}),
         parentMessageId: params.parentMessageId,
         pdfFingerprint: params.parentThread.pdfFingerprint,
         pageNumber: params.parentThread.pageNumber,
@@ -3611,7 +3623,11 @@ export function App() {
       };
       await dbSaveSideQuestion(sq);
       void pushSideQuestionToCloud(sq);
-      setActiveSideQuestions((prev) => [...prev, sq]);
+      if (activeThreadIdRef.current === sq.parentThreadId) {
+        setActiveSideQuestions((prev) =>
+          prev.some((s) => s.id === sq.id) ? prev : [...prev, sq]
+        );
+      }
       return sq;
     },
     []
@@ -4015,7 +4031,7 @@ export function App() {
 
   const handleTogglePencilLock = useCallback(
     (mode: keyof PencilOnlyModes, forceValue?: boolean) => {
-      const label = mode === 'text' ? 'Text' : mode === 'swipe' ? 'Swipe' : 'Box';
+      const label = TOOL_LABELS[mode];
       const currentLocked = settingsRef.current.preferences.pencilOnlyModes[mode];
       const nextLocked = typeof forceValue === 'boolean' ? forceValue : !currentLocked;
       setSettings((prev) => {
@@ -4200,7 +4216,7 @@ export function App() {
   const tbVis = settings.preferences.toolbarVisibility;
   const sidebarOnLeft = settings.preferences.sidebarPosition === 'left';
 
-  const renderTopicPill = (variant: 'inline' | 'subbar') => {
+  const renderTopicPill = () => {
     if (!pdfState || !tbVis.showTopicPill) return null;
     const displayTopic =
       pinnedTopic || detectedTopic?.topic || pdfState.name.replace(/\.pdf$/i, '');
@@ -4208,8 +4224,8 @@ export function App() {
     return (
       <div
         className={
-          variant === 'inline'
-            ? 'relative min-w-0 max-w-[230px] flex-1 xl:max-w-[260px]'
+          showInlineTopic
+            ? 'relative min-w-0 w-[clamp(100px,calc(100vw-1620px),260px)]'
             : 'relative min-w-0 max-w-full flex-1'
         }
       >
@@ -4352,7 +4368,10 @@ export function App() {
                     <button
                       key={req.threadId}
                       type="button"
-                      onClick={() => handleJumpToThreadById(req.threadId)}
+                      onClick={() => {
+                        setIsToolsMenuOpen(false);
+                        handleJumpToThreadById(req.threadId);
+                      }}
                       className="flex w-full items-start gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)] p-2 text-left hover:border-[var(--accent)]"
                     >
                       <span
@@ -4393,17 +4412,14 @@ export function App() {
     );
   };
 
-  const renderSwipeInputToggle = (variant: 'inline' | 'subbar') => {
+  const renderInputToggle = () => {
     if (!pdfState) return null;
-    if (selectionMode !== 'text' && selectionMode !== 'swipe' && selectionMode !== 'box') {
-      return null;
-    }
     const modeKey: keyof PencilOnlyModes = selectionMode;
     const isPenOnly = settings.preferences.pencilOnlyModes[modeKey];
-    const modeLabel = modeKey === 'text' ? 'Text' : modeKey === 'swipe' ? 'Swipe' : 'Box';
+    const modeLabel = TOOL_LABELS[modeKey];
     return (
       <div
-        id={variant === 'inline' ? 'swipe-input-mode-toggle' : 'swipe-input-mode-subbar-toggle'}
+        id="swipe-input-mode-subbar-toggle"
         role="group"
         aria-label={`${modeLabel} input source`}
         className="flex shrink-0 items-center rounded-lg border border-amber-500/35 bg-[var(--bg-subtle)] p-0.5"
@@ -4592,6 +4608,269 @@ export function App() {
     );
   };
 
+  const renderHighlightTools = (append = false) => (
+    <div
+      role="group"
+      aria-label={append ? 'Append capture mode' : 'Selection Mode'}
+      className="highlight-tools inline-flex shrink-0 items-center gap-0.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)] p-0.5"
+    >
+      {HIGHLIGHT_TOOLS.map(({ id, Icon, title }) => {
+        const selected = selectionMode === id;
+        const locked = settings.preferences.pencilOnlyModes[id];
+        const label = TOOL_LABELS[id];
+        const lockLabel = locked ? `Unlock ${label} mode from Apple Pencil only` : `Lock ${label} mode to Apple Pencil only`;
+        const amber = id === 'swipe' || id === 'textbox';
+        return (
+          <div key={id} className={`inline-flex shrink-0 items-center rounded-md ${
+            !selected ? 'text-[var(--text-secondary)]' : amber
+              ? 'bg-amber-500/20 text-amber-800 ring-1 ring-amber-500/40 dark:text-amber-200'
+              : 'bg-[var(--bg-surface)] text-[var(--accent)] shadow-xs ring-1 ring-[var(--accent)]/40'
+          }`}>
+            <button
+              type="button"
+              id={append ? `append-mode-${id}` : `mode-${id}-btn`}
+              aria-label={label}
+              aria-pressed={selected}
+              onClick={() => setSelectionMode(id)}
+              title={locked ? `${title} · Pencil locked (finger scrolls & taps links)` : title}
+              className="inline-flex items-center gap-1 rounded-l-md py-1 pr-1 pl-1.5 text-xs font-medium whitespace-nowrap"
+            >
+              <Icon className={`h-3.5 w-3.5 ${amber ? 'text-amber-600 dark:text-amber-400' : ''}`} />
+              {(wideToolbar || (!append && phoneToolbar)) && <span>{label}</span>}
+            </button>
+            <button
+              type="button"
+              id={`${append ? 'append-' : ''}mode-pencil-lock-${id}`}
+              aria-pressed={locked}
+              aria-label={lockLabel}
+              title={lockLabel}
+              onClick={() => handleTogglePencilLock(id)}
+              className={`mr-0.5 inline-flex h-6 w-5 items-center justify-center rounded ${
+                locked ? 'bg-[#0f766e] text-white' : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+              }`}
+            >
+              <PenTool className="h-3 w-3" />
+            </button>
+          </div>
+        );
+      })}
+    </div>
+  );
+
+  const zoomControls = tbVis.showZoomControls && (
+    <div className="flex shrink-0 items-center gap-0.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)] p-0.5">
+      <button
+        type="button"
+        id="zoom-out-btn"
+        onClick={handleZoomOut}
+        title="Zoom out"
+        className="shrink-0 rounded-md p-1 text-[var(--text-secondary)] hover:bg-[var(--bg-surface)]"
+      >
+        <ZoomOut className="h-3.5 w-3.5" />
+      </button>
+      <span className="min-w-[42px] shrink-0 text-center font-mono-code text-[11px] text-[var(--text-primary)]">
+        {Math.round(scale * 100)}%
+      </span>
+      <button
+        type="button"
+        id="zoom-in-btn"
+        onClick={handleZoomIn}
+        title="Zoom in"
+        className="shrink-0 rounded-md p-1 text-[var(--text-secondary)] hover:bg-[var(--bg-surface)]"
+      >
+        <ZoomIn className="h-3.5 w-3.5" />
+      </button>
+      <button
+        type="button"
+        id="zoom-fit-width-btn"
+        onClick={() => setFitWidthMode(true)}
+        title="Fit page to viewport width"
+        className={`ml-0.5 inline-flex shrink-0 items-center gap-0.5 whitespace-nowrap rounded-md px-1.5 py-0.5 text-[11px] font-medium ${
+          fitWidthMode
+            ? 'bg-[var(--bg-surface)] text-[var(--accent)] shadow-xs'
+            : 'text-[var(--text-secondary)]'
+        }`}
+      >
+        <Maximize2 className="h-3 w-3 shrink-0" />
+        <span className="hidden xl:inline">Fit</span>
+      </button>
+    </div>
+  );
+
+  const visibilityControls = tbVis.showHighlightsToggle && (
+    <div className="relative shrink-0">
+      <button
+        type="button"
+        id="toolbar-toggle-highlights-btn"
+        aria-expanded={isEyeMenuOpen}
+        onClick={() => setIsEyeMenuOpen((v) => !v)}
+        title="Visibility: Highlights, Margin Badges, AI Context Shading & Connector Lines"
+        className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border px-2 py-1 text-xs font-medium ${
+          hideAllHighlights || !settings.preferences.showThreadBadges
+            ? 'border-amber-500/50 bg-amber-500/15 text-amber-800 dark:text-amber-200'
+            : settings.preferences.showAiContextOnPage
+              ? 'border-sky-500/50 bg-sky-500/12 text-sky-700 dark:text-sky-300'
+              : 'border-[var(--border-subtle)] bg-[var(--bg-subtle)] text-[var(--text-secondary)]'
+        }`}
+      >
+        {hideAllHighlights ? (
+          <EyeOff className="h-3.5 w-3.5 shrink-0" />
+        ) : (
+          <Eye className="h-3.5 w-3.5 shrink-0" />
+        )}
+        {narrowToolbar && <span>Visibility</span>}
+        <ChevronDown className="h-3 w-3 opacity-70" />
+      </button>
+      {isEyeMenuOpen && (
+        <>
+          <div className="fixed inset-0 z-40" onClick={() => setIsEyeMenuOpen(false)} />
+          <div className="animate-popup-in absolute top-full right-0 z-50 mt-1.5 w-60 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-1.5 shadow-xl text-xs">
+            <label className="flex cursor-pointer items-center justify-between rounded-lg px-2.5 py-1.5 hover:bg-[var(--bg-subtle)]">
+              <span>Show highlights</span>
+              <input
+                type="checkbox"
+                checked={!hideAllHighlights}
+                onChange={(e) => setHideAllHighlights(!e.target.checked)}
+                className="accent-[#0f766e]"
+              />
+            </label>
+            <label className="flex cursor-pointer items-center justify-between rounded-lg px-2.5 py-1.5 hover:bg-[var(--bg-subtle)]">
+              <span>Show margin badges</span>
+              <input
+                type="checkbox"
+                checked={settings.preferences.showThreadBadges}
+                onChange={(e) =>
+                  setSettings((prev) => ({
+                    ...prev,
+                    preferences: {
+                      ...prev.preferences,
+                      showThreadBadges: e.target.checked,
+                      updatedAt: Date.now(),
+                    },
+                  }))
+                }
+                className="accent-[#0f766e]"
+              />
+            </label>
+            <label
+              htmlFor="eye-ai-context-shading-toggle"
+              className="flex cursor-pointer items-center justify-between rounded-lg px-2.5 py-1.5 hover:bg-[var(--bg-subtle)]"
+            >
+              <span className="inline-flex items-center gap-1.5">
+                <span className="inline-block h-2 w-2 rounded-full bg-sky-500/80" />
+                <span>AI context shading</span>
+              </span>
+              <input
+                id="eye-ai-context-shading-toggle"
+                type="checkbox"
+                checked={settings.preferences.showAiContextOnPage}
+                onChange={handleToggleAiContextOnPage}
+                className="accent-[#0f766e]"
+              />
+            </label>
+            <div className="my-1 border-t border-[var(--border-subtle)]" />
+            <div className="space-y-1.5 px-2 py-1">
+              <span className="block text-[10.5px] font-semibold text-[var(--text-muted)]">
+                Connector Lines
+              </span>
+              <div
+                role="group"
+                aria-label="Connector Lines"
+                className="grid grid-cols-3 rounded-lg bg-[var(--bg-subtle)] p-0.5 text-[11px]"
+              >
+                {(
+                  [
+                    { id: 'hover_tap', label: 'Active only' },
+                    { id: 'off', label: 'Off' },
+                    { id: 'always', label: 'Always' },
+                  ] as ReadonlyArray<{ id: BadgeConnectorBehavior; label: string }>
+                ).map((opt) => {
+                  const selected = settings.preferences.badgeConnector === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      id={`eye-connector-${opt.id}`}
+                      aria-pressed={selected}
+                      onClick={() =>
+                        setSettings((prev) => ({
+                          ...prev,
+                          preferences: {
+                            ...prev.preferences,
+                            badgeConnector: opt.id,
+                            updatedAt: Date.now(),
+                          },
+                        }))
+                      }
+                      className={`rounded-md px-1.5 py-1 text-center font-medium transition-colors ${
+                        selected
+                          ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-xs'
+                          : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+        </>
+      )}
+    </div>
+  );
+
+  const themeButton = (
+    <button
+      type="button"
+      id="theme-toggle-btn"
+      onClick={toggleTheme}
+      title={settings.theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
+      className="shrink-0 rounded-lg p-1.5 text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)]"
+    >
+      {settings.theme === 'dark' ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
+    </button>
+  );
+
+  const syncButton = (
+    <button
+      type="button"
+      id="toolbar-cloud-sync-btn"
+      title={`Cloud Sync · ${cloudUser ? cloudSyncStatus : 'Signed out'}`}
+      onClick={() => { setIsToolsMenuOpen(false); setIsCloudSyncOpen(true); }}
+      className={`relative inline-flex shrink-0 items-center gap-1.5 rounded-lg border px-2 py-1.5 text-xs font-medium whitespace-nowrap transition-colors lg:px-2.5 ${
+        cloudUser
+          ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+          : 'border-[var(--border-subtle)] bg-[var(--bg-subtle)] text-[var(--text-primary)]'
+      }`}
+    >
+      {cloudSyncStatus === 'syncing' ? (
+        <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
+      ) : !supabaseConfig.isConfigured ? (
+        <CloudOff className="h-3.5 w-3.5 shrink-0 opacity-75" />
+      ) : (
+        <Cloud className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />
+      )}
+      <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+        cloudSyncStatus === 'error' ? 'bg-red-500' : cloudSyncStatus === 'syncing'
+          ? 'bg-sky-500' : cloudUser ? 'bg-emerald-500' : 'bg-neutral-400'
+      }`} />
+      {(wideToolbar || phoneToolbar) && <span>Cloud Sync</span>}
+    </button>
+  );
+
+  const openPdfButton = pdfState && (
+    <button
+      type="button"
+      id="toolbar-open-pdf-btn"
+      onClick={() => { setIsToolsMenuOpen(false); fileInputRef.current?.click(); }}
+      title={`Current file: ${pdfState.name} (Click to open another PDF)`}
+      className="shrink-0 rounded-lg p-1.5 text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)]"
+    >
+      <FileUp className="h-4 w-4" />
+    </button>
+  );
+
   const chatSidebarElement = activeThread ? (
     <ChatPopup
       key={activeThread.id}
@@ -4719,10 +4998,10 @@ export function App() {
 
       {/* Top Reading Toolbar */}
       <div className="relative z-40 shrink-0">
-        <header className="flex h-13 items-center justify-between gap-1.5 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 sm:gap-2 sm:px-4">
+        <header className="reading-toolbar flex min-h-13 min-w-0 flex-wrap items-center justify-between border-b border-[var(--border-subtle)] bg-[var(--bg-surface)]">
           {/* Left: Brand + Library + Saved Threads + Inline Desktop Topic Pill */}
-          <div className="flex min-w-0 flex-1 items-center gap-1.5 sm:gap-2">
-            <div className="flex shrink-0 items-center gap-2">
+          <div className="toolbar-group flex min-w-0 shrink-0 items-center">
+            <div className={`${pdfState && narrowToolbar ? 'hidden' : 'flex'} shrink-0 items-center gap-2`}>
               <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-[#0f766e] text-white">
                 <BookOpen className="h-4 w-4" />
               </span>
@@ -4731,7 +5010,7 @@ export function App() {
               </span>
             </div>
 
-            <div className="hidden h-5 w-px shrink-0 bg-[var(--border-subtle)] sm:block" />
+            <div className="hidden h-5 w-px shrink-0 bg-[var(--border-subtle)] xl:block" />
 
             <button
               type="button"
@@ -4749,7 +5028,7 @@ export function App() {
             >
               <BookMarked className="h-3.5 w-3.5 shrink-0" />
               <span className="hidden xl:inline">Library</span>
-              {savedPdfs.length > 0 && (
+              {toolbarWidth >= 1400 && savedPdfs.length > 0 && (
                 <span className="rounded-full bg-[var(--bg-subtle)] px-1.5 py-0.5 font-mono-code text-[10px] font-semibold text-[var(--text-primary)]">
                   {savedPdfs.length}
                 </span>
@@ -4761,6 +5040,7 @@ export function App() {
                 <button
                   type="button"
                   id="toggle-sidebar-btn"
+                  title={`Threads (${threads.length})`}
                   onClick={() => setIsSidebarOpen((v) => !v)}
                   className={`relative inline-flex shrink-0 items-center gap-1.5 rounded-lg px-2 py-1.5 text-xs font-medium whitespace-nowrap transition-colors sm:px-2.5 ${
                     isSidebarOpen
@@ -4769,9 +5049,9 @@ export function App() {
                   }`}
                 >
                   <MessageSquareText className="h-3.5 w-3.5 shrink-0" />
-                  <span className="hidden lg:inline">Threads</span>
+                  <span className="hidden xl:inline">Threads</span>
                   <span className="rounded-full bg-[var(--bg-subtle)] px-1.5 py-0.5 font-mono-code text-[10px] font-semibold text-[var(--text-primary)]">
-                    {threads.length}
+                    {threads.length > 999 ? '999+' : threads.length}
                   </span>
                   {unreadThreadIds.size > 0 && (
                     <span
@@ -4781,15 +5061,15 @@ export function App() {
                   )}
                 </button>
 
-                {!isCompactToolbar && renderTopicPill('inline')}
+                {showInlineTopic && renderTopicPill()}
               </>
             )}
           </div>
 
-          {/* Center: Page Controls + Zoom + Selection Mode + Eye Menu + OCR Pill + Quiet Tools Menu */}
+          {/* Page navigation and reading tools */}
           {pdfState && (
-            <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
-              <div className="flex shrink-0 items-center gap-0.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)] p-0.5">
+            <div className="toolbar-group flex min-w-0 shrink-0 items-center">
+              <div className="page-stepper flex shrink-0 items-center gap-0.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)] p-0.5">
                 <button
                   type="button"
                   id="prev-page-btn"
@@ -4827,217 +5107,8 @@ export function App() {
                 </button>
               </div>
 
-              {tbVis.showZoomControls && (
-                <div className="hidden shrink-0 items-center gap-0.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)] p-0.5 sm:flex">
-                  <button
-                    type="button"
-                    id="zoom-out-btn"
-                    onClick={handleZoomOut}
-                    title="Zoom out"
-                    className="shrink-0 rounded-md p-1 text-[var(--text-secondary)] hover:bg-[var(--bg-surface)]"
-                  >
-                    <ZoomOut className="h-3.5 w-3.5" />
-                  </button>
-                  <span className="min-w-[42px] shrink-0 text-center font-mono-code text-[11px] text-[var(--text-primary)]">
-                    {Math.round(scale * 100)}%
-                  </span>
-                  <button
-                    type="button"
-                    id="zoom-in-btn"
-                    onClick={handleZoomIn}
-                    title="Zoom in"
-                    className="shrink-0 rounded-md p-1 text-[var(--text-secondary)] hover:bg-[var(--bg-surface)]"
-                  >
-                    <ZoomIn className="h-3.5 w-3.5" />
-                  </button>
-                  <button
-                    type="button"
-                    id="zoom-fit-width-btn"
-                    onClick={() => setFitWidthMode(true)}
-                    title="Fit page to viewport width"
-                    className={`ml-0.5 inline-flex shrink-0 items-center gap-0.5 whitespace-nowrap rounded-md px-1.5 py-0.5 text-[11px] font-medium ${
-                      fitWidthMode
-                        ? 'bg-[var(--bg-surface)] text-[var(--accent)] shadow-xs'
-                        : 'text-[var(--text-secondary)]'
-                    }`}
-                  >
-                    <Maximize2 className="h-3 w-3 shrink-0" />
-                    <span className="hidden lg:inline">Fit</span>
-                  </button>
-                </div>
-              )}
-
-              {/* Selection Mode Toggle: Text vs Swipe vs Text Box vs Box (with 1-tap Per-Mode Apple Pencil Locks) */}
-              <div
-                role="group"
-                aria-label="Selection Mode"
-                className="flex shrink-0 items-center gap-0.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)] p-0.5"
-              >
-                {/* Text mode + 1-tap Pencil lock */}
-                <div
-                  className={`inline-flex shrink-0 items-center rounded-md ${
-                    selectionMode === 'text'
-                      ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-xs'
-                      : 'text-[var(--text-secondary)]'
-                  }`}
-                >
-                  <button
-                    type="button"
-                    id="mode-text-btn"
-                    aria-pressed={selectionMode === 'text'}
-                    onClick={() => setSelectionMode('text')}
-                    title={
-                      settings.preferences.pencilOnlyModes.text
-                        ? 'Text mode (Apple Pencil locked: finger scrolls & taps links)'
-                        : 'Text selection mode'
-                    }
-                    className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-l-md py-1 pl-2 pr-1 text-xs font-medium"
-                  >
-                    <Type className="h-3.5 w-3.5 shrink-0" />
-                    <span className="hidden lg:inline">Text</span>
-                  </button>
-                  <button
-                    type="button"
-                    id="mode-pencil-lock-text"
-                    aria-pressed={settings.preferences.pencilOnlyModes.text}
-                    aria-label={
-                      settings.preferences.pencilOnlyModes.text
-                        ? 'Unlock Text mode from Apple Pencil only'
-                        : 'Lock Text mode to Apple Pencil only'
-                    }
-                    title={
-                      settings.preferences.pencilOnlyModes.text
-                        ? 'Text locked to Apple Pencil (finger scrolls & taps links) · Click to unlock'
-                        : 'Lock Text mode to Apple Pencil (finger scrolls natively)'
-                    }
-                    onClick={() => handleTogglePencilLock('text')}
-                    className={`mr-0.5 inline-flex shrink-0 items-center justify-center rounded px-1 py-0.5 transition-colors ${
-                      settings.preferences.pencilOnlyModes.text
-                        ? 'bg-[#0f766e] text-white'
-                        : 'text-[var(--text-muted)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]'
-                    }`}
-                  >
-                    <PenTool className="h-2.5 w-2.5 shrink-0" />
-                  </button>
-                </div>
-
-                {/* Swipe mode + 1-tap Pencil lock */}
-                <div
-                  className={`inline-flex shrink-0 items-center rounded-md ${
-                    selectionMode === 'swipe'
-                      ? 'bg-amber-500/20 text-amber-800 shadow-xs ring-1 ring-amber-500/40 dark:bg-amber-400/20 dark:text-amber-200'
-                      : 'text-[var(--text-secondary)]'
-                  }`}
-                >
-                  <button
-                    type="button"
-                    id="mode-swipe-btn"
-                    aria-pressed={selectionMode === 'swipe'}
-                    onClick={() => setSelectionMode('swipe')}
-                    title={
-                      settings.preferences.pencilOnlyModes.swipe
-                        ? 'Swipe mode (Apple Pencil locked: finger scrolls & taps links)'
-                        : 'Swipe highlight mode'
-                    }
-                    className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-l-md py-1 pl-2 pr-1 text-xs font-medium"
-                  >
-                    <Highlighter className="h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
-                    <span className="hidden lg:inline">Swipe</span>
-                  </button>
-                  <button
-                    type="button"
-                    id="mode-pencil-lock-swipe"
-                    aria-pressed={settings.preferences.pencilOnlyModes.swipe}
-                    aria-label={
-                      settings.preferences.pencilOnlyModes.swipe
-                        ? 'Unlock Swipe mode from Apple Pencil only'
-                        : 'Lock Swipe mode to Apple Pencil only'
-                    }
-                    title={
-                      settings.preferences.pencilOnlyModes.swipe
-                        ? 'Swipe locked to Apple Pencil (finger scrolls & taps links) · Click to unlock'
-                        : 'Lock Swipe mode to Apple Pencil (finger scrolls natively)'
-                    }
-                    onClick={() => handleTogglePencilLock('swipe')}
-                    className={`mr-0.5 inline-flex shrink-0 items-center justify-center rounded px-1 py-0.5 transition-colors ${
-                      settings.preferences.pencilOnlyModes.swipe
-                        ? 'bg-[#0f766e] text-white'
-                        : 'text-[var(--text-muted)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]'
-                    }`}
-                  >
-                    <PenTool className="h-2.5 w-2.5 shrink-0" />
-                  </button>
-                </div>
-
-                {/* Text Box mode */}
-                <button
-                  type="button"
-                  id="mode-textbox-btn"
-                  aria-pressed={selectionMode === 'textbox'}
-                  onClick={() => setSelectionMode('textbox')}
-                  title="Text Box: drag a rectangle to highlight selectable text only (no image/OCR)"
-                  className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md px-2 py-1 text-xs font-medium ${
-                    selectionMode === 'textbox'
-                      ? 'bg-amber-500/20 text-amber-800 shadow-xs ring-1 ring-amber-500/40 dark:bg-amber-400/20 dark:text-amber-200'
-                      : 'text-[var(--text-secondary)]'
-                  }`}
-                >
-                  <ScanText className="h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
-                  <span className="hidden lg:inline">Text Box</span>
-                </button>
-
-                {/* Box mode + 1-tap Pencil lock */}
-                <div
-                  className={`inline-flex shrink-0 items-center rounded-md ${
-                    selectionMode === 'box'
-                      ? 'bg-[#0f766e] text-white shadow-xs'
-                      : 'text-[var(--text-secondary)]'
-                  }`}
-                >
-                  <button
-                    type="button"
-                    id="mode-box-btn"
-                    aria-pressed={selectionMode === 'box'}
-                    onClick={() => setSelectionMode('box')}
-                    title={
-                      settings.preferences.pencilOnlyModes.box
-                        ? 'Box mode (Apple Pencil locked: finger scrolls & taps links)'
-                        : 'Box region capture mode'
-                    }
-                    className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-l-md py-1 pl-2 pr-1 text-xs font-medium"
-                  >
-                    <SquareDashedMousePointer className="h-3.5 w-3.5 shrink-0" />
-                    <span className="hidden lg:inline">Box</span>
-                  </button>
-                  <button
-                    type="button"
-                    id="mode-pencil-lock-box"
-                    aria-pressed={settings.preferences.pencilOnlyModes.box}
-                    aria-label={
-                      settings.preferences.pencilOnlyModes.box
-                        ? 'Unlock Box mode from Apple Pencil only'
-                        : 'Lock Box mode to Apple Pencil only'
-                    }
-                    title={
-                      settings.preferences.pencilOnlyModes.box
-                        ? 'Box locked to Apple Pencil (finger scrolls & taps links) · Click to unlock'
-                        : 'Lock Box mode to Apple Pencil (finger scrolls natively)'
-                    }
-                    onClick={() => handleTogglePencilLock('box')}
-                    className={`mr-0.5 inline-flex shrink-0 items-center justify-center rounded px-1 py-0.5 transition-colors ${
-                      settings.preferences.pencilOnlyModes.box
-                        ? selectionMode === 'box'
-                          ? 'bg-white/25 text-white ring-1 ring-white/50'
-                          : 'bg-[#0f766e] text-white'
-                        : selectionMode === 'box'
-                          ? 'text-white/70 hover:bg-white/15 hover:text-white'
-                          : 'text-[var(--text-muted)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]'
-                    }`}
-                  >
-                    <PenTool className="h-2.5 w-2.5 shrink-0" />
-                  </button>
-                </div>
-              </div>
+              {!narrowToolbar && zoomControls}
+              {!phoneToolbar && renderHighlightTools()}
 
               {/* Unified Search Toggle Button (PDF / Annotations / Both · Cmd/Ctrl+F) */}
               <button
@@ -5067,145 +5138,45 @@ export function App() {
                 <Search className="h-3.5 w-3.5 shrink-0" />
               </button>
 
-              {/* Eye Visibility Menu (Highlights + Margin Badges + AI Context Shading + Connector Lines) */}
-              {tbVis.showHighlightsToggle && (
-                <div className="relative shrink-0">
-                  <button
-                    type="button"
-                    id="toolbar-toggle-highlights-btn"
-                    aria-expanded={isEyeMenuOpen}
-                    onClick={() => setIsEyeMenuOpen((v) => !v)}
-                    title="Visibility: Highlights, Margin Badges, AI Context Shading & Connector Lines"
-                    className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border px-2 py-1 text-xs font-medium ${
-                      hideAllHighlights || !settings.preferences.showThreadBadges
-                        ? 'border-amber-500/50 bg-amber-500/15 text-amber-800 dark:text-amber-200'
-                        : settings.preferences.showAiContextOnPage
-                          ? 'border-sky-500/50 bg-sky-500/12 text-sky-700 dark:text-sky-300'
-                          : 'border-[var(--border-subtle)] bg-[var(--bg-subtle)] text-[var(--text-secondary)]'
-                    }`}
-                  >
-                    {hideAllHighlights ? (
-                      <EyeOff className="h-3.5 w-3.5 shrink-0" />
-                    ) : (
-                      <Eye className="h-3.5 w-3.5 shrink-0" />
-                    )}
-                    <ChevronDown className="h-3 w-3 opacity-70" />
-                  </button>
-                  {isEyeMenuOpen && (
-                    <>
-                      <div className="fixed inset-0 z-40" onClick={() => setIsEyeMenuOpen(false)} />
-                      <div className="animate-popup-in absolute top-full right-0 z-50 mt-1.5 w-60 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-1.5 shadow-xl text-xs">
-                        <label className="flex cursor-pointer items-center justify-between rounded-lg px-2.5 py-1.5 hover:bg-[var(--bg-subtle)]">
-                          <span>Show highlights</span>
-                          <input
-                            type="checkbox"
-                            checked={!hideAllHighlights}
-                            onChange={(e) => setHideAllHighlights(!e.target.checked)}
-                            className="accent-[#0f766e]"
-                          />
-                        </label>
-                        <label className="flex cursor-pointer items-center justify-between rounded-lg px-2.5 py-1.5 hover:bg-[var(--bg-subtle)]">
-                          <span>Show margin badges</span>
-                          <input
-                            type="checkbox"
-                            checked={settings.preferences.showThreadBadges}
-                            onChange={(e) =>
-                              setSettings((prev) => ({
-                                ...prev,
-                                preferences: {
-                                  ...prev.preferences,
-                                  showThreadBadges: e.target.checked,
-                                  updatedAt: Date.now(),
-                                },
-                              }))
-                            }
-                            className="accent-[#0f766e]"
-                          />
-                        </label>
-                        <label
-                          htmlFor="eye-ai-context-shading-toggle"
-                          className="flex cursor-pointer items-center justify-between rounded-lg px-2.5 py-1.5 hover:bg-[var(--bg-subtle)]"
-                        >
-                          <span className="inline-flex items-center gap-1.5">
-                            <span className="inline-block h-2 w-2 rounded-full bg-sky-500/80" />
-                            <span>AI context shading</span>
-                          </span>
-                          <input
-                            id="eye-ai-context-shading-toggle"
-                            type="checkbox"
-                            checked={settings.preferences.showAiContextOnPage}
-                            onChange={handleToggleAiContextOnPage}
-                            className="accent-[#0f766e]"
-                          />
-                        </label>
-                        <div className="my-1 border-t border-[var(--border-subtle)]" />
-                        <div className="space-y-1.5 px-2 py-1">
-                          <span className="block text-[10.5px] font-semibold text-[var(--text-muted)]">
-                            Connector Lines
-                          </span>
-                          <div
-                            role="group"
-                            aria-label="Connector Lines"
-                            className="grid grid-cols-3 rounded-lg bg-[var(--bg-subtle)] p-0.5 text-[11px]"
-                          >
-                            {(
-                              [
-                                { id: 'hover_tap', label: 'Active only' },
-                                { id: 'off', label: 'Off' },
-                                { id: 'always', label: 'Always' },
-                              ] as ReadonlyArray<{ id: BadgeConnectorBehavior; label: string }>
-                            ).map((opt) => {
-                              const selected = settings.preferences.badgeConnector === opt.id;
-                              return (
-                                <button
-                                  key={opt.id}
-                                  type="button"
-                                  id={`eye-connector-${opt.id}`}
-                                  aria-pressed={selected}
-                                  onClick={() =>
-                                    setSettings((prev) => ({
-                                      ...prev,
-                                      preferences: {
-                                        ...prev.preferences,
-                                        badgeConnector: opt.id,
-                                        updatedAt: Date.now(),
-                                      },
-                                    }))
-                                  }
-                                  className={`rounded-md px-1.5 py-1 text-center font-medium transition-colors ${
-                                    selected
-                                      ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-xs'
-                                      : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-                                  }`}
-                                >
-                                  {opt.label}
-                                </button>
-                              );
-                            })}
-                          </div>
-                        </div>
-                      </div>
-                    </>
-                  )}
-                </div>
-              )}
+              {!narrowToolbar && visibilityControls}
 
               {/* Quiet PDF Tools Overflow Menu (Manual Force OCR without cluttering readable pages) */}
-              <div className="relative shrink-0">
+              <div className="tools-anchor relative shrink-0">
                 <button
                   type="button"
                   id="toolbar-pdf-tools-menu-btn"
+                  aria-expanded={isToolsMenuOpen}
+                  aria-controls="pdf-tools-menu"
                   onClick={() => setIsToolsMenuOpen((v) => !v)}
-                  title="PDF Page Tools (Force OCR, Reading Filter)"
+                  title="More reading tools, topic, input and OCR"
                   aria-label="PDF Page Tools"
                   className="inline-flex shrink-0 items-center rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)] p-1.5 text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
                 >
-                  <MoreHorizontal className="h-3.5 w-3.5" />
+                  {pendingRequests.length || ocrJob?.active
+                    ? <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    : <MoreHorizontal className="h-3.5 w-3.5" />}
                 </button>
                 {isToolsMenuOpen && (
                   <>
                     <div className="fixed inset-0 z-40" onClick={() => setIsToolsMenuOpen(false)} />
-                    <div className="animate-popup-in absolute top-full right-0 z-50 mt-1.5 w-56 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-1.5 shadow-xl text-xs">
+                    <div id="pdf-tools-menu" className="absolute top-full right-0 z-50 mt-1.5 w-72 max-w-[calc(100vw-12px)] overflow-y-auto overscroll-contain rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2 text-xs shadow-xl">
+                      <div className="flex flex-col items-start gap-2 border-b border-[var(--border-subtle)] pb-2">
+                        {narrowToolbar && (
+                          <>
+                            <div className="flex flex-wrap items-center gap-2">
+                              {zoomControls}
+                              {themeButton}
+                              {openPdfButton}
+                              {phoneToolbar && syncButton}
+                            </div>
+                            {visibilityControls}
+                          </>
+                        )}
+                        {!showInlineTopic && renderTopicPill()}
+                        {renderInputToggle()}
+                        {renderPendingPill('left')}
+                        {renderOcrToolbarPill()}
+                      </div>
                       <p className="px-2 py-1 text-[10px] font-semibold tracking-wide text-[var(--text-muted)] uppercase">
                         Manual OCR Tools
                       </p>
@@ -5247,14 +5218,11 @@ export function App() {
                 )}
               </div>
 
-              {!isCompactToolbar && renderOcrToolbarPill()}
-              {!isCompactToolbar && renderSwipeInputToggle('inline')}
             </div>
           )}
 
-          {/* Right: Pending Pill + Relay Presence (when ON) + Open PDF + Export/Import + Theme + Cloud Sync + Settings */}
-          <div className="flex shrink-0 items-center gap-1">
-            {!isCompactToolbar && renderPendingPill('right')}
+          {/* Right: Relay Presence (when ON) + Open PDF + Export/Import + Theme + Cloud Sync + Settings */}
+          <div className="toolbar-group flex min-w-0 shrink-0 items-center">
             {settings.preferences.pcRelay.enabled && (
               <button
                 type="button"
@@ -5263,7 +5231,7 @@ export function App() {
                   setIsSettingsOpen(true);
                 }}
                 title={`PC Remote Relay: ${relayPresence}`}
-                className="hidden shrink-0 items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-2 py-1 text-[10.5px] font-medium xl:inline-flex"
+                className="hidden shrink-0 items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-2 py-1 text-[10.5px] font-medium min-[1600px]:inline-flex"
               >
                 <span
                   className={`h-2 w-2 rounded-full ${
@@ -5277,17 +5245,7 @@ export function App() {
                 <Radio className="h-3 w-3 text-[var(--accent)]" />
               </button>
             )}
-            {pdfState && (
-              <button
-                type="button"
-                id="toolbar-open-pdf-btn"
-                onClick={() => fileInputRef.current?.click()}
-                title={`Current file: ${pdfState.name} (Click to open another PDF)`}
-                className="shrink-0 rounded-lg p-1.5 text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)]"
-              >
-                <FileUp className="h-4 w-4" />
-              </button>
-            )}
+            {!narrowToolbar && openPdfButton}
             {tbVis.showExportImport && (
               <>
                 <button
@@ -5310,34 +5268,8 @@ export function App() {
                 </button>
               </>
             )}
-            <button
-              type="button"
-              id="theme-toggle-btn"
-              onClick={toggleTheme}
-              title={settings.theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
-              className="shrink-0 rounded-lg p-1.5 text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)]"
-            >
-              {settings.theme === 'dark' ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
-            </button>
-            <button
-              type="button"
-              id="toolbar-cloud-sync-btn"
-              onClick={() => setIsCloudSyncOpen(true)}
-              className={`relative inline-flex shrink-0 items-center gap-1.5 rounded-lg border px-2 py-1.5 text-xs font-medium whitespace-nowrap transition-colors lg:px-2.5 ${
-                cloudUser
-                  ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
-                  : 'border-[var(--border-subtle)] bg-[var(--bg-subtle)] text-[var(--text-primary)]'
-              }`}
-            >
-              {cloudSyncStatus === 'syncing' ? (
-                <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
-              ) : !supabaseConfig.isConfigured ? (
-                <CloudOff className="h-3.5 w-3.5 shrink-0 opacity-75" />
-              ) : (
-                <Cloud className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />
-              )}
-              <span className="hidden lg:inline">Cloud Sync</span>
-            </button>
+            {(!pdfState || !narrowToolbar) && themeButton}
+            {(!pdfState || !phoneToolbar) && syncButton}
             <button
               type="button"
               id="open-settings-btn"
@@ -5360,18 +5292,9 @@ export function App() {
           </div>
         </header>
 
-        {/* Secondary Compact Sub-Bar on iPad / Tablet */}
-        {pdfState && isCompactToolbar && (
-          <div
-            id="toolbar-topic-subbar"
-            className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-3 py-1.5"
-          >
-            {renderTopicPill('subbar')}
-            <div className="flex shrink-0 items-center gap-2">
-              {renderOcrToolbarPill()}
-              {renderSwipeInputToggle('subbar')}
-              {renderPendingPill('right')}
-            </div>
+        {pdfState && phoneToolbar && (
+          <div className="scrollbar-none flex overflow-x-auto border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1">
+            {renderHighlightTools()}
           </div>
         )}
       </div>
@@ -5430,44 +5353,7 @@ export function App() {
                   <span className="hidden text-[var(--text-muted)] sm:inline">
                     · Select text or draw a box
                   </span>
-                  <div
-                    role="group"
-                    aria-label="Append capture mode"
-                    className="inline-flex items-center rounded-full border border-[var(--border-subtle)] bg-[var(--bg-subtle)] p-0.5"
-                  >
-                    {(
-                      [
-                        { id: 'text', label: 'Text' },
-                        { id: 'swipe', label: 'Swipe' },
-                        { id: 'box', label: 'Box' },
-                      ] as const
-                    ).map((opt) => {
-                      const active = selectionMode === opt.id;
-                      const locked = settings.preferences.pencilOnlyModes[opt.id];
-                      return (
-                        <button
-                          key={opt.id}
-                          type="button"
-                          id={`append-mode-${opt.id}`}
-                          aria-pressed={active}
-                          onClick={() => setSelectionMode(opt.id)}
-                          className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium transition-colors ${
-                            active
-                              ? 'bg-[#0f766e] text-white shadow-xs'
-                              : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-                          }`}
-                        >
-                          <span>{opt.label}</span>
-                          {locked && (
-                            <PenTool
-                              className="h-2.5 w-2.5 shrink-0 opacity-90"
-                              aria-label="Apple Pencil locked"
-                            />
-                          )}
-                        </button>
-                      );
-                    })}
-                  </div>
+                  {renderHighlightTools(true)}
                   <button
                     type="button"
                     id="append-area-cancel-btn"
