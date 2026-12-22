@@ -46,7 +46,9 @@ export default async function handler(req: IncomingMessage & { body?: unknown },
     }
     const data = typeof body === 'string' ? JSON.parse(body) : body;
     query = typeof data?.query === 'string' ? data.query.trim() : '';
-    num = [8, 12, 16].includes(data?.num) ? data.num : 12;
+    // Enforce the one-credit limit here even for older clients and relay fallbacks.
+    const requestedNum = Number.isFinite(data?.num) ? Math.trunc(data.num) : 10;
+    num = Math.min(Math.max(1, requestedNum), 10);
     if (!query || query.length > 240) return send(400, { code: 'INVALID_QUERY' });
   } catch {
     return send(400, { code: 'INVALID_QUERY' });

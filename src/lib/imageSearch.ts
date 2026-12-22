@@ -1,5 +1,5 @@
 import { openDB } from 'idb';
-import type { ImageGrid, ImageLibrary, PreferencesConfig, RelayPresenceStatus, SearchImage } from '../types';
+import type { ImageGrid, ImageLibrary, ImageProvider, PreferencesConfig, RelayPresenceStatus, SearchImage } from '../types';
 import { executePcRelayJob } from './pcRelay';
 
 export type UpdateImages = (
@@ -7,7 +7,21 @@ export type UpdateImages = (
 ) => Promise<void>;
 
 export const providerName = { serper: 'Serper', pc_relay: 'PC Relay' };
-export const queryKey = (q: string) => q.trim().replace(/\s+/g, ' ').toLowerCase();
+export function effectiveCount(provider: ImageProvider, num: ImageGrid['num']) {
+  return provider === 'serper' ? 10 : num;
+}
+
+// New grids record the effective request size, even if fewer results were available.
+// Keep old pinned grids (including 8 and 12) readable under their original counts.
+export function gridKey({ provider, num, query }: Omit<ImageGrid, 'images'>) {
+  return `${provider}:${num}:${query.trim().replace(/\s+/g, ' ').toLowerCase()}`;
+}
+
+export function rememberGrid(recent: ImageGrid[], grid: ImageGrid) {
+  const key = gridKey(grid);
+  return [grid, ...recent.filter(item => gridKey(item) !== key)].slice(0, 12);
+}
+
 export const proxyUrl = (url: string) => '/api/image-resolve?url=' + encodeURIComponent(url);
 
 // Recent searches are local and disposable. Pinning stores the same URL-only grid in the thread.
@@ -31,7 +45,7 @@ export async function cacheGrid(key: string, grid: ImageGrid) {
   try {
     const tx = db.transaction('recent', 'readwrite');
     const old: ImageGrid[] = (await tx.store.get(key)) ?? [];
-    await tx.store.put([grid, ...old.filter(g => queryKey(g.query) !== queryKey(grid.query))].slice(0, 6), key);
+    await tx.store.put(rememberGrid(old, grid), key);
     await tx.done;
   } finally {
     db.close();
@@ -40,7 +54,7 @@ export async function cacheGrid(key: string, grid: ImageGrid) {
 
 async function serper(query: string, num: number, signal: AbortSignal) {
   const response = await fetch('/api/image-search', {
-    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    method: 'POST', cache: 'no-store', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ query, num }), signal,
   });
   const data = await response.json().catch(() => null);
@@ -62,21 +76,36 @@ export function secureUrl(value: unknown): value is string {
 
 export async function searchImages(
   query: string, prefs: PreferencesConfig, presence: RelayPresenceStatus, signal: AbortSignal,
-  onProvider: (provider: string) => void
+  onProvider: (provider: ImageProvider) => void,
+  options: {
+    provider?: ImageProvider;
+    forceRefresh?: boolean;
+    grids?: ReadonlyMap<string, ImageGrid>;
+  } = {}
 ): Promise<ImageGrid> {
-  const { primary, autoFallback, num } = prefs.imageSearch;
-  const providers = [primary];
-  if (autoFallback) providers.push(primary === 'serper' ? 'pc_relay' : 'serper');
+  const { primary, autoFallback } = prefs.imageSearch;
+  const providers = [options.provider ?? primary];
+  // An explicit provider selection or refresh must never spend credits on another provider.
+  if (!options.provider && !options.forceRefresh && autoFallback) {
+    providers.push(primary === 'serper' ? 'pc_relay' : 'serper');
+  }
   const errors: string[] = [];
   for (const provider of providers) {
     signal.throwIfAborted();
-    onProvider(providerName[provider]);
+    const num = effectiveCount(provider, prefs.imageSearch.num);
+    if (!options.forceRefresh) {
+      const key = gridKey({ provider, query, num });
+      const cached = options.grids?.get(key);
+      if (cached) return cached;
+    }
+    onProvider(provider);
     try {
       let data;
       if (provider === 'serper') {
         data = await serper(query, num, AbortSignal.any([signal, AbortSignal.timeout(16000)]));
       } else {
-        if (!prefs.pcRelay.enabled || presence === 'offline') throw new Error('PC Relay is offline.');
+        if (!prefs.pcRelay.enabled) throw new Error('Enable PC Relay in Settings to search on your PC.');
+        if (presence === 'offline') throw new Error('PC Relay is offline. Check the extension on your PC.');
         const result = await executePcRelayJob({
           prompt: query, imageSearch: { num }, relaySettings: prefs.pcRelay, presenceStatus: presence,
           signal: AbortSignal.any([signal, AbortSignal.timeout(35000)]),
@@ -90,7 +119,9 @@ export async function searchImages(
       return { query, num, provider, images };
     } catch (err) {
       signal.throwIfAborted();
-      errors.push(err instanceof Error ? err.message : 'Search unavailable.');
+      const detail = err instanceof Error ? err.message : 'Search unavailable.';
+      const name = providerName[provider];
+      errors.push(detail.includes(name) ? detail : `${name} · ${detail}`);
     }
   }
   throw new Error(errors.join(' '));

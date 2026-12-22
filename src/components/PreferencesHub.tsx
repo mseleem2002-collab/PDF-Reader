@@ -53,6 +53,7 @@ import {
   normalizeNativeRelayThinking,
 } from '../lib/smartRouter';
 import { getSupabasePublicCredentials } from '../lib/supabase';
+import { IMAGE_RESULT_COUNTS } from '../types';
 import type {
   AppSettings,
   BadgeConnectorBehavior,
@@ -3285,10 +3286,10 @@ function ImageSearchPreferences({ value, relay, onChange }: {
         <input type="checkbox" className="h-4 w-4 shrink-0 accent-[#0f766e]" checked={value.autoFallback}
           onChange={e => onChange({ ...value, autoFallback: e.target.checked })} />
       </label>
-      <div className="flex items-center justify-between gap-2">
+      <div className="flex flex-wrap items-center justify-between gap-2">
         Results per search
         <div className="flex gap-1">
-          {([8, 12, 16] as const).map(num => (
+          {IMAGE_RESULT_COUNTS.map(num => (
             <button type="button" key={num} aria-pressed={num === value.num}
               className="rounded-lg border border-[var(--border-subtle)] px-3 py-1.5 aria-pressed:bg-[#0f766e] aria-pressed:text-white"
               onClick={() => onChange({ ...value, num })}>{num}</button>
@@ -3296,7 +3297,8 @@ function ImageSearchPreferences({ value, relay, onChange }: {
         </div>
       </div>
       <p className="text-[11px] text-[var(--text-muted)]">
-        PC search requires Relay 1.4.0 or later. Saved copies use your Cloud Sync storage.
+        PC Relay 1.4.1 or later returns up to the selected count for free, including 24 or 36.
+        Serper caps each search at 10 images for 1 credit. Requests for 11 or more cost 2 credits.
       </p>
     </div>
   );

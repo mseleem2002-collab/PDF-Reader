@@ -2,6 +2,7 @@ import type { RealtimeChannel } from '@supabase/supabase-js';
 import type {
   BridgeJobRecord,
   BridgeJobRetentionHours,
+  ImageSearchSettings,
   PcRelaySettings,
   RelayModelChoice,
   RelayPartitionMode,
@@ -477,7 +478,7 @@ export async function executePcRelayJob(params: {
   presenceStatus: RelayPresenceStatus;
   prompt: string;
   turn?: RelayTurn;
-  imageSearch?: { num: 8 | 12 | 16 };
+  imageSearch?: Pick<ImageSearchSettings, 'num'>;
   /** Compact highlight+page+prompt summary written back to `bridge_jobs.prompt` after completion to prevent context bloat */
   compactPromptSummary?: string;
   requestedModel?: RelayModelChoice;
@@ -565,10 +566,13 @@ export async function executePcRelayJob(params: {
           .select('response_markdown,updated_at').eq('pairing_token_hash', tokenHash)
           .eq('prompt', RELAY_PRESENCE_MARKER).limit(1).maybeSingle();
         const version = data && JSON.parse(data.response_markdown || '{}')?.version;
-        const [major, minor] = String(version).split('.').map(Number);
+        const [major, minor, patch = 0] = String(version).split('.').map(Number);
         if (!(major > 1 || (major === 1 && minor >= 4)) ||
             !(Date.parse(data?.updated_at || '') >= Date.now() - RELAY_HEARTBEAT_TTL_MS)) {
           throw new Error('Image search requires an online PC Relay v1.4.0 or later.');
+        }
+        if (imageSearch.num > 16 && major === 1 && minor === 4 && patch < 1) {
+          throw new Error('Update PC Relay to v1.4.1 or later to search for more than 16 images.');
         }
       }
       if (signal?.aborted) throw new AiPipelineError('Request cancelled.', 'aborted');

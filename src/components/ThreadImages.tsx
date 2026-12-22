@@ -1,11 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { ArrowLeft, Download, ExternalLink, Images, Loader2, Pin, Search, X } from 'lucide-react';
-import type { ImageGrid, ImageLibrary, PreferencesConfig, RelayPresenceStatus, SearchImage } from '../types';
+import { ArrowLeft, Download, ExternalLink, Images, Loader2, Pin, RefreshCw, Search, X } from 'lucide-react';
+import type { ImageGrid, ImageLibrary, ImageProvider, PreferencesConfig, RelayPresenceStatus, SearchImage } from '../types';
 import { uploadSearchImage } from '../lib/cloudSync';
 import { blurActiveInput } from '../lib/device';
 import {
-  cacheGrid, compressSearchImage, providerName, proxyUrl, queryKey, recentGrids,
+  cacheGrid, compressSearchImage, effectiveCount, gridKey, providerName, proxyUrl, recentGrids, rememberGrid,
   searchImages, secureUrl, type UpdateImages,
 } from '../lib/imageSearch';
 
@@ -49,8 +49,8 @@ export function ThreadImages(props: Props) {
         <Images size={13} className="text-[var(--accent)]" /> Images
       </button>
       {grids.map(grid => (
-        <button key={grid.query} type="button" className={chip} onClick={() => show({ grid })} title={grid.query}>
-          <Pin size={11} /><span className="max-w-32 truncate">{grid.query}</span>
+        <button key={gridKey(grid)} type="button" className={chip} onClick={() => show({ grid })} title={grid.query}>
+          <Pin size={11} /><span className="max-w-32 truncate">{grid.query}</span> · {providerName[grid.provider]} {grid.num}
         </button>
       ))}
       {attachments.map(image => (
@@ -73,18 +73,29 @@ function ImageBrowser({ id, side = false, excerpt, library = empty, preferences,
   const cacheKey = (side ? 'side:' : 'main:') + id;
   const [loadingCache, setLoadingCache] = useState(true);
   const [recent, setRecent] = useState<ImageGrid[]>([]);
-  const [grid, setGrid] = useState(initial.grid ?? library.grids[0]);
+  const [result, setResult] = useState(initial.grid);
+  const [manualProvider, setManualProvider] = useState(initial.grid?.provider);
   const [query, setQuery] = useState(initial.grid?.query ?? excerpt.replace(/\s+/g, ' ').trim().slice(0, 160));
   const [preview, setPreview] = useState(initial.image);
-  const [searching, setSearching] = useState('');
+  const [searching, setSearching] = useState<ImageProvider>();
   const [saving, setSaving] = useState('');
   const [error, setError] = useState('');
   const [cached, setCached] = useState(true);
-  const { num } = preferences.imageSearch;
+  const { primary, num } = preferences.imageSearch;
   const { grids, attachments } = library;
   const activeImage = preview && (attachments.find(a => a.imageUrl === preview.imageUrl) ?? preview);
-  const pinned = grid && grids.some(g => queryKey(g.query) === queryKey(grid.query));
-  const thumbnailGrids = [...grids, ...recent.filter(g => !grids.some(p => queryKey(p.query) === queryKey(g.query)))];
+  const saved = new Map(grids.map(item => [gridKey(item), item]));
+  // A synced pin may have been refreshed more recently on another device.
+  const available = new Map(saved);
+  for (const item of recent) {
+    const key = gridKey(item);
+    if (!saved.has(key)) available.set(key, item);
+  }
+  const selected = manualProvider ?? primary;
+  const grid = result ?? available.get(gridKey({ query, provider: selected, num: effectiveCount(selected, num) }));
+  const activeProvider = searching ?? grid?.provider ?? selected;
+  const pinned = grid && saved.has(gridKey(grid));
+  const busy = loadingCache || !!searching || !!saving;
 
   useEffect(() => {
     const modal = dialog.current!;
@@ -93,7 +104,6 @@ function ImageBrowser({ id, side = false, excerpt, library = empty, preferences,
     void recentGrids(cacheKey).then(list => {
       if (!live || controller.current) return;
       setRecent(list);
-      if (list.length) setGrid(prev => prev ?? list[0]);
     }).catch(() => {}).finally(() => { if (live) setLoadingCache(false); });
     return () => {
       live = false;
@@ -103,34 +113,55 @@ function ImageBrowser({ id, side = false, excerpt, library = empty, preferences,
   }, [cacheKey]);
 
   function selectGrid(next: ImageGrid) {
+    blurActiveInput();
     setQuery(next.query);
-    setGrid(next);
+    setManualProvider(next.provider);
+    setResult(next);
     setCached(true);
     setError('');
   }
 
-  async function search() {
-    const q = query.trim();
-    if (!q || searching || loadingCache) return;
+  async function search({ provider = manualProvider, forceRefresh = false }: {
+    provider?: ImageProvider; forceRefresh?: boolean;
+  } = {}) {
     blurActiveInput();
-    const hit = thumbnailGrids.find(g => queryKey(g.query) === queryKey(q) && g.num === num);
-    if (hit) return selectGrid(hit);
+    const q = query.trim();
+    if (!q || busy || controller.current) return;
     const request = new AbortController();
     controller.current = request;
     setError('');
     try {
-      const result = await searchImages(q, preferences, presence, request.signal, setSearching);
+      const next = await searchImages(q, preferences, presence, request.signal, setSearching, {
+        provider, forceRefresh, grids: available,
+      });
       if (request.signal.aborted) return;
-      setCached(false);
-      setGrid(result);
-      setRecent(old => [result, ...old.filter(g => queryKey(g.query) !== queryKey(q))].slice(0, 6));
-      void cacheGrid(cacheKey, result).catch(() => {});
+      const key = gridKey(next);
+      const hit = available.get(key) === next;
+      setCached(hit);
+      setResult(next);
+      if (!hit) {
+        setRecent(old => rememberGrid(old, next));
+        void cacheGrid(cacheKey, next).catch(() => {});
+        if (saved.has(key)) {
+          await onUpdate(id, side, current => ({
+            ...current, grids: current.grids.map(item => gridKey(item) === key ? next : item),
+          }));
+        }
+      }
     } catch (err) {
       if (!request.signal.aborted) setError(err instanceof Error ? err.message : 'Search failed.');
     } finally {
       controller.current = null;
-      setSearching('');
+      setSearching(undefined);
     }
+  }
+
+  function switchProvider(provider: ImageProvider) {
+    setManualProvider(provider);
+    setResult(undefined);
+    setCached(true);
+    setError('');
+    void search({ provider });
   }
 
   async function save(key: string, task: () => Promise<void>) {
@@ -148,7 +179,7 @@ function ImageBrowser({ id, side = false, excerpt, library = empty, preferences,
 
   function togglePin(target: ImageGrid) {
     void save('pin', () => onUpdate(id, side, current => {
-      const rest = current.grids.filter(g => queryKey(g.query) !== queryKey(target.query));
+      const rest = current.grids.filter(g => gridKey(g) !== gridKey(target));
       return { ...current, grids: pinned ? rest : [target, ...rest] };
     }));
   }
@@ -212,35 +243,61 @@ function ImageBrowser({ id, side = false, excerpt, library = empty, preferences,
           </div>
         ) : (
           <>
-            <form className="flex gap-2 px-4" onSubmit={event => { event.preventDefault(); void search(); }}>
-              <input type="search" aria-label="Image search query" value={query} maxLength={240} disabled={!!searching}
-                placeholder="Search a medical concept" onChange={e => setQuery(e.target.value)}
-                className="min-w-0 flex-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-3 py-2 text-base outline-[var(--accent)]" />
-              <button type="submit" className={action} disabled={loadingCache || !!searching || !query.trim()}>
-                {searching ? <Loader2 className="animate-spin" size={16} /> : <Search size={16} />} Search
-              </button>
+            <form className="flex shrink-0 flex-wrap items-center gap-2 px-4"
+              onSubmit={event => { event.preventDefault(); void search(); }}>
+              <div className="flex min-w-0 flex-[1_1_20rem] gap-2">
+                <input type="search" aria-label="Image search query" value={query} maxLength={240} disabled={!!searching}
+                  placeholder="Search a medical concept" onChange={e => {
+                    setQuery(e.target.value);
+                    setResult(undefined);
+                    setCached(true);
+                    setError('');
+                  }}
+                  className="min-w-0 flex-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-3 py-2 text-base outline-[var(--accent)]" />
+                <button type="submit" className={action} disabled={busy || !query.trim()}>
+                  <Search size={16} /> Search
+                </button>
+              </div>
+              <div className="flex grow items-center justify-between gap-2 text-xs sm:grow-0">
+                <div role="group" aria-label="Image search provider"
+                  className="flex rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)] p-0.5">
+                  {(['pc_relay', 'serper'] as const).map(provider => (
+                    <button type="button" key={provider} aria-pressed={activeProvider === provider}
+                      onClick={() => switchProvider(provider)} disabled={busy}
+                      className="min-h-10 touch-manipulation rounded-lg px-3 font-semibold text-[var(--text-secondary)] aria-pressed:bg-[#0f766e] aria-pressed:text-white disabled:opacity-70">
+                      {providerName[provider]}
+                    </button>
+                  ))}
+                </div>
+                <button type="button" className={`${chip} min-h-10 touch-manipulation`}
+                  disabled={busy || !query.trim()} title={`Fetch fresh results from ${providerName[activeProvider]}`}
+                  onClick={() => void search({ provider: activeProvider, forceRefresh: true })}>
+                  {searching ? <Loader2 className="animate-spin" size={14} /> : <RefreshCw size={14} />} Refresh
+                </button>
+              </div>
             </form>
-            {thumbnailGrids.length > 1 && <div className="flex shrink-0 gap-1.5 overflow-x-auto px-4 pt-2 text-xs">
-              {thumbnailGrids.map(g => (
-                <button type="button" className={chip} key={g.query} disabled={!!searching} onClick={() => selectGrid(g)}>
-                  {grids.includes(g) && <Pin size={12} />}<span className="max-w-40 truncate">{g.query}</span>
+            {available.size > (grid ? 1 : 0) && <div className="flex shrink-0 gap-1.5 overflow-x-auto px-4 pt-2 text-xs">
+              {[...available].map(([key, g]) => (
+                <button type="button" className={chip} key={key} disabled={busy} onClick={() => selectGrid(g)}>
+                  {saved.has(key) && <Pin size={12} />}<span className="max-w-40 truncate">{g.query}</span>
+                  · {providerName[g.provider]} {g.num}
                 </button>
               ))}
             </div>}
             <div className="flex shrink-0 items-center gap-2 px-4 py-3 text-xs text-[var(--text-muted)]" role="status">
-              {searching ? `Searching with ${searching}…` : grid ? (
+              {searching ? `Searching with ${providerName[searching]}…` : grid ? (
                 <>
                   <span className="min-w-0 flex-1 truncate" title={grid.query}>
-                    {cached ? 'Cached' : providerName[grid.provider]} · {grid.images.length} for “{grid.query}”
+                    {providerName[grid.provider]}{cached && ' · Cached'} · {grid.images.length} for “{grid.query}”
                   </span>
                   <button type="button" className={chip} disabled={!!saving} onClick={() => togglePin(grid)}>
                     <Pin size={12} />{pinned ? 'Unpin' : 'Pin grid'}
                   </button>
                 </>
-              ) : `${providerName[preferences.imageSearch.primary]} · Up to ${num} images. Edit your query before searching.`}
+              ) : `${providerName[activeProvider]} · Up to ${effectiveCount(activeProvider, num)} images. Edit your query before searching.`}
             </div>
             {grid && !searching && (
-              <div className="grid min-h-0 auto-rows-max grid-cols-2 gap-2 overflow-y-auto overscroll-contain px-3 pb-4 sm:grid-cols-3 lg:grid-cols-4">
+              <div key={gridKey(grid)} className="grid min-h-0 auto-rows-max grid-cols-2 gap-2 overflow-y-auto overscroll-contain px-3 pb-4 sm:grid-cols-3 lg:grid-cols-4">
                 {grid.images.map(image => (
                   <article key={image.imageUrl} className="flex min-w-0 flex-col overflow-hidden rounded-xl border border-[var(--border-subtle)]">
                     <button type="button" className="flex h-32 w-full shrink-0 cursor-zoom-in items-center justify-center bg-[var(--bg-subtle)] sm:h-40"

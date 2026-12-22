@@ -1,3 +1,4 @@
+import { IMAGE_RESULT_COUNTS } from '../types';
 import type {
   AppSettings,
   BridgeJobRetentionHours,
@@ -446,7 +447,7 @@ export function getDefaultPreferences(
     limits: getDefaultLimitsSettings(),
     fallback: getDefaultFallbackSettings(),
     pcRelay: getDefaultPcRelaySettings(),
-    imageSearch: { primary: 'serper', autoFallback: true, num: 12 },
+    imageSearch: { primary: 'serper', autoFallback: true, num: 10 },
     externalBridge: {
       visibility: 'always',
       splitViewMode: false,
@@ -1168,7 +1169,8 @@ export function mergePreferencesWithDefaults(
     imageSearch: {
       primary: raw.imageSearch?.primary === 'pc_relay' ? 'pc_relay' : 'serper',
       autoFallback: raw.imageSearch?.autoFallback !== false,
-      num: raw.imageSearch?.num === 8 || raw.imageSearch?.num === 16 ? raw.imageSearch.num : 12,
+      // Both legacy choices (8 and 12) migrate to 10 on local load and cloud sync.
+      num: IMAGE_RESULT_COUNTS.find(n => n === raw.imageSearch?.num) ?? def.imageSearch.num,
     },
     externalBridge,
     palette,

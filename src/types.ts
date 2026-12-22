@@ -687,10 +687,13 @@ export interface ToolbarVisibilitySettings {
   showHighlightsToggle: boolean;
 }
 
+export const IMAGE_RESULT_COUNTS = [10, 16, 24, 36] as const;
+export type ImageProvider = 'serper' | 'pc_relay';
+
 export interface ImageSearchSettings {
-  primary: 'serper' | 'pc_relay';
+  primary: ImageProvider;
   autoFallback: boolean;
-  num: 8 | 12 | 16;
+  num: (typeof IMAGE_RESULT_COUNTS)[number];
 }
 
 export interface SearchImage {
