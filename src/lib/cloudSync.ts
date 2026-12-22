@@ -197,6 +197,7 @@ const IMAGES_BUCKET = 'relay-images';
 export async function uploadBoxCropToCloud(params: {
   threadId: string;
   storageId?: string;
+  folder?: 'box-crops' | 'saved-search-images';
   blob: Blob;
   mimeType?: string;
 }): Promise<{ publicUrl: string; storagePath: string } | null> {
@@ -207,7 +208,7 @@ export async function uploadBoxCropToCloud(params: {
   const mime = params.mimeType || params.blob.type || 'image/webp';
   const ext = mime.includes('webp') ? 'webp' : mime.includes('png') ? 'png' : 'jpg';
   const safeId = (params.storageId || params.threadId).replace(/[^a-zA-Z0-9._-]/g, '_');
-  const storagePath = `${auth.userId}/box-crops/${safeId}.${ext}`;
+  const storagePath = `${auth.userId}/${params.folder ?? 'box-crops'}/${safeId}.${ext}`;
 
   try {
     const { error } = await supabase.storage.from(IMAGES_BUCKET).upload(storagePath, params.blob, {
@@ -221,6 +222,14 @@ export async function uploadBoxCropToCloud(params: {
   } catch {
     return null;
   }
+}
+
+export async function uploadSearchImage(blob: Blob) {
+  const result = await uploadBoxCropToCloud({
+    threadId: crypto.randomUUID(), folder: 'saved-search-images', blob, mimeType: 'image/webp',
+  });
+  if (!result) throw new Error('Copy upload failed. Check your Cloud Sync sign-in and storage, or use + Link.');
+  return result.publicUrl;
 }
 
 /**

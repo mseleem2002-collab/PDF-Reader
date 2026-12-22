@@ -12,6 +12,7 @@
  * - Background-driven 1s polling loop with layered completion detection & 120s default timeout.
  */
 
+import { searchGoogleImages } from './imageSearch.js';
 import { RealtimeClient } from './vendor/realtime-js.js';
 
 const DEFAULT_SELECTORS = {
@@ -54,7 +55,7 @@ const DEFAULT_THINKING_LABELS = {
 };
 
 const EXTENSION_VERSION =
-  (chrome.runtime && chrome.runtime.getManifest && chrome.runtime.getManifest().version) || '1.3.1';
+  (chrome.runtime && chrome.runtime.getManifest && chrome.runtime.getManifest().version) || '1.4.0';
 const PRESENCE_MARKER = '__marginmd_presence__';
 const IMAGE_MAX_WIDTH = 1400;
 const IMAGE_QUALITY = 0.82;
@@ -732,7 +733,10 @@ function readRelaySession(job) {
   if (!job.routing_mode?.startsWith('{')) return null;
   try {
     const data = JSON.parse(job.routing_mode);
-    if (data.protocol !== 2 || !data.threadKey || !data.replyMessageId ||
+    if (data.protocol === 2 && data.task === 'image_search') return data;
+    data.assistantMessageId ??= data.replyMessageId;
+    data.expectedParentRelayJobId ??= data.expectedJobId;
+    if (data.protocol !== 2 || !data.threadKey || !data.assistantMessageId ||
         !['reuse_active', 'fresh_per_turn'].includes(data.sessionMode)) return null;
     return data;
   } catch {
@@ -740,17 +744,12 @@ function readRelaySession(job) {
   }
 }
 
-let activeSession;
 async function getActiveSession() {
-  if (activeSession === undefined) {
-    const stored = await chrome.storage.session.get('relaySession');
-    activeSession = stored.relaySession ?? null;
-  }
-  return activeSession;
+  const { relaySession } = await chrome.storage.session.get('relaySession');
+  return relaySession ?? null;
 }
 
 async function setActiveSession(next) {
-  activeSession = next;
   if (next) await chrome.storage.session.set({ relaySession: next });
   else await chrome.storage.session.remove('relaySession');
 }
@@ -779,53 +778,76 @@ function liveFollowUp(request, previous, fallback) {
   return [state, change, request.followUp].filter(Boolean).join('\n');
 }
 
+async function checkSession(job, request, previous) {
+  if (!previous) return { reason: 'no_saved_session' };
+  if (previous.threadKey !== request.threadKey || previous.tokenHash !== job.pairing_token_hash) {
+    return { reason: 'thread_changed' };
+  }
+  if (request.previousWasRelay === false) return { reason: 'provider_switched' };
+  if (request.isUpgrade && (!request.isLatest || request.upgradeBehavior !== 'in_place')) {
+    return { reason: 'stateless_mode' };
+  }
+  const { expectedParentMessageId, expectedParentRelayJobId } = request;
+  if (!expectedParentMessageId && !expectedParentRelayJobId) return { reason: 'missing_metadata' };
+  const sameMessage = expectedParentMessageId && previous.lastMessageId === expectedParentMessageId;
+  const sameJob = expectedParentRelayJobId &&
+    (previous.lastRelayJobId ?? previous.jobId) === expectedParentRelayJobId;
+  if (!sameMessage && !sameJob) return { reason: 'id_mismatch' };
+
+  const limit = previous.chatMode === 'notebook' ? config.notebookRotateEvery
+    : previous.chatMode === 'bound_rotate' ? config.boundRotateEvery : 10;
+  if (previous.turnCount >= Math.min(10, limit || 10)) return { reason: 'turn_cap' };
+  const tab = await chrome.tabs.get(previous.tabId).catch(() => null);
+  if (!tab || !isGeminiUrl(tab.url)) return { reason: 'tab_missing' };
+  // Temporary Chat has no stable URL or content-script lifetime.
+  if (tab.status === 'loading') await waitForTabLoadComplete(tab.id);
+  if (await ensureContentScriptReady(tab.id)) {
+    for (let n = 0; n < 6; n++) {
+      const check = await chrome.tabs.sendMessage(tab.id, {
+        type: 'CHECK_RELAY_SESSION', selectors: config.selectors,
+      }).catch(() => null);
+      if (check?.ok) return { tab, reason: 'reused' };
+      await sleep(200);
+    }
+  }
+  return { reason: 'no_dom_turns' };
+}
+
 async function prepareRelaySession(job, request) {
   const previous = await getActiveSession();
-  // A failed, cancelled or interrupted submission may have changed the page.
-  // Only a completed response can promote a chat back to the active session.
+  // Interrupted sends must not leave a reusable receipt for a changed conversation.
   await setActiveSession(null);
-  if (!request) return { ...await ensureDedicatedRelayTabForJob(), prompt: job.prompt };
+  if (!request) return {
+    ...await ensureDedicatedRelayTabForJob(), prompt: job.prompt,
+    sessionAction: 'handoff_new_chat', sessionReason: 'missing_metadata',
+  };
   if (request.sessionMode === 'fresh_per_turn') {
-    return { ...await openFreshSession('temporary'), prompt: job.prompt, sessionAction: 'fresh_stateless' };
+    return {
+      ...await openFreshSession('temporary'), prompt: job.prompt,
+      sessionAction: 'fresh_stateless', sessionReason: 'stateless_mode',
+      turnCount: 1, chatMode: 'temporary',
+    };
   }
 
   const partition = config.allowAppOverride && ['temporary', 'notebook', 'bound_rotate'].includes(request.chatMode)
     ? request.chatMode : config.partitionMode;
-  const canUpgrade = request.isLatest && request.upgradeBehavior === 'in_place';
-  const matches = previous && request.previousWasRelay &&
-    previous.threadKey === request.threadKey && previous.jobId === request.expectedJobId &&
-    previous.lastMessageId === request.expectedParentMessageId &&
-    previous.partition === partition && previous.tokenHash === job.pairing_token_hash &&
-    previous.turnIndex === request.turnIndex - (request.isUpgrade ? 0 : 1) &&
-    (!request.isUpgrade || canUpgrade);
-  if (matches) {
-    const limit = previous.chatMode === 'notebook' ? config.notebookRotateEvery
-      : previous.chatMode === 'bound_rotate' ? config.boundRotateEvery : 10;
-    const tab = await getBoundRelayTab();
-    if (previous.turnCount < Math.min(10, limit) && tab?.id === previous.tabId &&
-        tab.url === previous.url && !tab.pendingUrl &&
-        (previous.chatMode !== 'notebook' || previous.notebookUrl === config.notebookUrl)) {
-      const check = await chrome.tabs.sendMessage(tab.id, {
-        type: 'CHECK_RELAY_SESSION', jobId: previous.jobId, selectors: config.selectors,
-      }).catch(() => null);
-      if (check?.ok) {
-        return {
-          tab, useTemporaryChat: false, partition, chatMode: previous.chatMode,
-          turnCount: previous.turnCount + 1,
-          sessionAction: request.isUpgrade ? 'upgraded_in_place' : 'reused',
-          prompt: request.isUpgrade
-            ? `Re-answer the previous question from scratch. Check the draft above for gaps and errors and correct them independently.\n\n${job.prompt}`
-            : liveFollowUp(request, previous, job.prompt),
-        };
-      }
-    }
+  const { tab, reason } = await checkSession(job, request, previous);
+  if (tab) {
+    return {
+      tab, useTemporaryChat: false, partition, chatMode: previous.chatMode,
+      turnCount: previous.turnCount + 1, sessionReason: reason,
+      sessionAction: request.isUpgrade ? 'upgraded_in_place' : 'reused',
+      prompt: request.isUpgrade
+        ? `Re-answer the previous question from scratch. Check the draft above for gaps and errors and correct them independently.\n\n${job.prompt}`
+        : liveFollowUp(request, previous, job.prompt),
+    };
   }
 
   const chatMode = request.isUpgrade ? 'temporary' : partition;
   const transcript = String(request.handoffTranscript || '').slice(-12000).trim();
   return {
     ...await openFreshSession(chatMode), partition, chatMode, turnCount: 1,
-    sessionAction: 'handoff_new_chat',
+    sessionAction: 'handoff_new_chat', sessionReason: reason,
     prompt: transcript
       ? `Prior MarginMD conversation (background only):\n${transcript}\n\nCurrent request:\n${job.prompt}`
       : job.prompt,
@@ -833,15 +855,12 @@ async function prepareRelaySession(job, request) {
 }
 
 async function promoteRelaySession(job, request, plan) {
-  if (request?.sessionMode !== 'reuse_active') return;
-  const tab = await getBoundRelayTab();
-  if (tab?.id !== plan.tab.id || tab.pendingUrl) return;
+  if (!request) return;
   await setActiveSession({
-    studyLens: request.studyLens,
-    threadKey: request.threadKey, lastMessageId: request.replyMessageId,
-    turnCount: plan.turnCount, turnIndex: request.turnIndex, chatMode: plan.chatMode,
-    partition: plan.partition, notebookUrl: config.notebookUrl,
-    tabId: tab.id, url: tab.url, jobId: job.id, tokenHash: job.pairing_token_hash,
+    studyLens: request.studyLens, threadKey: request.threadKey,
+    lastMessageId: request.assistantMessageId, lastRelayJobId: job.id,
+    turnCount: plan.turnCount, chatMode: plan.chatMode,
+    tabId: plan.tab.id, windowId: plan.tab.windowId, tokenHash: job.pairing_token_hash,
   });
 }
 
@@ -1085,6 +1104,7 @@ async function isJobCancelledRemotely(jobId) {
 }
 
 const OPTIONAL_DIAGNOSTIC_COLUMNS = [
+  'routing_mode',
   'actual_model',
   'actual_thinking',
   'error_code',
@@ -1527,7 +1547,20 @@ async function handleBridgeJob(job) {
       void touchRunningJobHeartbeat(job.id);
     }, 4000);
 
+    // Image jobs share the queue and heartbeat, never Gemini's session or tab.
     const request = readRelaySession(claimed);
+    if (request?.task === 'image_search') {
+      const bound = await getBoundRelayTab();
+      const images = await searchGoogleImages(claimed.prompt, request.num, bound?.windowId);
+      stopJobHeartbeat();
+      if (!await isJobCancelledRemotely(job.id)) {
+        await updateJob(job.id, {
+          status: 'completed', response_markdown: JSON.stringify({ images }), resolved_model: 'Google Images',
+        });
+      }
+      completedJobIds.add(job.id);
+      return;
+    }
     const plan = await prepareRelaySession(claimed, request);
     const { tab, useTemporaryChat, sessionAction } = plan;
     if (!tab || !tab.id) {
@@ -1576,7 +1609,7 @@ async function handleBridgeJob(job) {
       type: 'SUBMIT_GEMINI_PROMPT',
       jobId: job.id,
       prompt: plan.prompt,
-      requireFresh: sessionAction === 'handoff_new_chat' || sessionAction === 'fresh_stateless',
+      requireFresh: Boolean(request) && (sessionAction === 'handoff_new_chat' || sessionAction === 'fresh_stateless'),
       requestedModel,
       requestedThinking,
       useTemporaryChat,
@@ -1695,12 +1728,14 @@ async function handleBridgeJob(job) {
         }
       }
 
+      // Publish the receipt before the client can enqueue a follow-up.
+      await promoteRelaySession(claimed, request, plan).catch(() => {});
       stopJobHeartbeat();
       await updateJob(job.id, {
         status: 'completed',
         response_markdown: finalMarkdown,
         ...(sessionAction ? {
-          routing_mode: JSON.stringify({ protocol: 2, routingMode: request.routingMode, sessionAction }),
+          routing_mode: JSON.stringify({ protocol: 2, routingMode: request?.routingMode, sessionAction, sessionReason: plan.sessionReason }),
         } : {}),
         resolved_model: reportedModel,
         resolved_thinking: reportedThinking,
@@ -1710,8 +1745,6 @@ async function handleBridgeJob(job) {
         error_detail: null,
         error_message: null,
       });
-      // Failure to cache a tab must never invalidate an already delivered answer.
-      await promoteRelaySession(claimed, request, plan).catch(() => {});
       await appendJobLog({
         jobId: job.id,
         sessionAction,
@@ -1781,7 +1814,6 @@ async function handleBridgeJob(job) {
 
 if (chrome.tabs && chrome.tabs.onRemoved) {
   chrome.tabs.onRemoved.addListener((tabId) => {
-    if (activeSession?.tabId === tabId) void setActiveSession(null);
     if (tabId === config.boundTabId) {
       void persistConfigPatch({ boundTabId: null, threadJobCount: 0 }).then(() => {
         currentActiveModel = '';
@@ -1795,8 +1827,6 @@ if (chrome.tabs && chrome.tabs.onRemoved) {
 
 if (chrome.tabs && chrome.tabs.onUpdated) {
   chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
-    if (activeSession?.tabId === tabId && (changeInfo.status === 'loading' ||
-        (changeInfo.url && changeInfo.url !== activeSession.url))) void setActiveSession(null);
     if (
       tabId === config.boundTabId &&
       config.partitionMode === 'bound_rotate' &&

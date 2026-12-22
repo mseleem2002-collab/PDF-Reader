@@ -1,3 +1,4 @@
+import type { UpdateImages } from './lib/imageSearch';
 import { buildSideQuestionContext, sideQuestionTrail } from './lib/sideQuestionContext';
 import { blurActiveInput } from './lib/device';
 import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -3132,7 +3133,6 @@ export function App() {
                   history: historyForAi,
                   question: threadWithUserMsg.messages[historyForAi.length],
                   replyMessageId,
-                  versionId,
                   isUpgrade: Boolean(targetMessageId),
                 },
                 compactPromptSummary: compactSummary,
@@ -3645,6 +3645,28 @@ export function App() {
   );
 
   // --- Side-Questions Handlers (Persisted in IndexedDB + Supabase, isolated from main threads) ---
+  // Resolve the current record after the download/upload finishes. Image metadata
+  // stays outside the AI transcript and cannot change a relay parent ID.
+  const updateImages = useCallback<UpdateImages>(async (id, side, edit) => {
+    if (side) {
+      const sq = activeSideQuestionsRef.current.find(item => item.id === id) ?? await dbGetSideQuestion(id);
+      if (!sq) throw new Error('Side question unavailable.');
+      const updated = { ...sq, updatedAt: Date.now(), imageLibrary: edit(sq.imageLibrary ?? { grids: [], attachments: [] }) };
+      await dbSaveSideQuestion(updated);
+      activeSideQuestionsRef.current = activeSideQuestionsRef.current.map(item => item.id === id ? updated : item);
+      setActiveSideQuestions(prev => prev.map(item => item.id === id ? updated : item));
+      void pushSideQuestionToCloud(updated);
+    } else {
+      const thread = threadsRef.current.find(item => item.id === id) ?? await dbGetThread(id);
+      if (!thread) throw new Error('Highlight unavailable.');
+      const updated = { ...thread, updatedAt: Date.now(), imageLibrary: edit(thread.imageLibrary ?? { grids: [], attachments: [] }) };
+      await dbSaveThread(updated);
+      threadsRef.current = threadsRef.current.map(item => item.id === id ? updated : item);
+      setThreads(prev => prev.map(item => item.id === id ? updated : item));
+      void pushThreadToCloud(updated);
+    }
+  }, []);
+
   const handleCreateSideQuestion = useCallback(
     async (params: {
       parentThread: HighlightThread;
@@ -4940,6 +4962,7 @@ export function App() {
 
   const chatSidebarElement = activeThread ? (
     <ChatPopup
+      onUpdateImages={updateImages}
       key={activeThread.id}
       thread={activeThread}
       overlappingThreads={overlappingThreads}

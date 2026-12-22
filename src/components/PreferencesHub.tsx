@@ -8,6 +8,7 @@ import {
   Cpu,
   Download,
   HardDrive,
+  Images,
   ExternalLink,
   Layers,
   MessageSquare,
@@ -100,6 +101,7 @@ export type PreferencesSectionId =
   | 'limits'
   | 'fallback'
   | 'pc_relay'
+  | 'image_search'
   | 'external_bridge'
   | 'presets_modes'
   | 'side_questions'
@@ -171,6 +173,12 @@ const SECTIONS: SectionMeta[] = [
     label: 'PC Remote Relay',
     keywords: 'pc relay chrome extension gemini web pairing token presence queue prune bridge',
     icon: <Radio className="h-3.5 w-3.5" />,
+  },
+  {
+    id: 'image_search',
+    label: 'Google Image Search',
+    keywords: 'serper pc relay images provider fallback results',
+    icon: <Images className="h-3.5 w-3.5" />,
   },
   {
     id: 'external_bridge',
@@ -334,6 +342,9 @@ export const PreferencesHub: React.FC<PreferencesHubProps> = ({
         break;
       case 'pc_relay':
         updatePrefs({ pcRelay: getDefaultPcRelaySettings() });
+        break;
+      case 'image_search':
+        updatePrefs({ imageSearch: def.imageSearch });
         break;
       case 'external_bridge':
         updatePrefs({ externalBridge: def.externalBridge });
@@ -1157,6 +1168,19 @@ export const PreferencesHub: React.FC<PreferencesHubProps> = ({
                 fallback={prefs.fallback}
                 agentOptions={agentOptions}
                 onChange={(fallback) => updatePrefs({ fallback })}
+              />
+            </div>
+          )}
+
+          {effectiveSection === 'image_search' && (
+            <div className="space-y-4">
+              {renderSectionHeader('Google Image Search',
+                'Review the excerpt before searching. Only the editable query goes to the search provider.',
+                'image_search')}
+              <ImageSearchPreferences
+                value={prefs.imageSearch}
+                relay={prefs.pcRelay.enabled ? relayPresence : 'disabled'}
+                onChange={(imageSearch) => updatePrefs({ imageSearch })}
               />
             </div>
           )}
@@ -3221,3 +3245,59 @@ export const PreferencesHub: React.FC<PreferencesHubProps> = ({
 };
 
 export default PreferencesHub;
+
+function ImageSearchPreferences({ value, relay, onChange }: {
+  value: PreferencesConfig['imageSearch'];
+  relay: RelayPresenceStatus | 'disabled';
+  onChange: (next: PreferencesConfig['imageSearch']) => void;
+}) {
+  const [status, setStatus] = useState('Checking…');
+  React.useEffect(() => {
+    let live = true;
+    fetch('/api/image-search', { cache: 'no-store', signal: AbortSignal.timeout(6000) })
+      .then(async res => {
+        const data = await res.json();
+        if (live) setStatus(res.ok && data.configured ? 'Ready' : 'Not configured');
+      })
+      .catch(() => { if (live) setStatus('Unreachable'); });
+    return () => { live = false; };
+  }, []);
+  return (
+    <div className="space-y-4 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)] p-4 text-xs">
+      <div className="flex flex-wrap gap-3 text-[11px] text-[var(--text-secondary)]" role="status">
+        {[['Serper proxy', status], ['PC Relay', relay]].map(([name, state]) => (
+          <span key={name} className="inline-flex items-center gap-1.5">
+            <span className={`h-2 w-2 rounded-full ${['Ready', 'online'].includes(state) ? 'bg-emerald-500' : 'bg-amber-500'}`} />
+            {name} · {state}
+          </span>
+        ))}
+      </div>
+      <label className="flex items-center justify-between gap-2">
+        Primary provider
+        <select className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1.5"
+          value={value.primary} onChange={e => onChange({ ...value, primary: e.target.value === 'pc_relay' ? 'pc_relay' : 'serper' })}>
+          <option value="serper">Serper</option>
+          <option value="pc_relay">PC Relay</option>
+        </select>
+      </label>
+      <label className="flex items-center justify-between gap-2">
+        Fall back to the other provider if the primary fails or is offline
+        <input type="checkbox" className="h-4 w-4 shrink-0 accent-[#0f766e]" checked={value.autoFallback}
+          onChange={e => onChange({ ...value, autoFallback: e.target.checked })} />
+      </label>
+      <div className="flex items-center justify-between gap-2">
+        Results per search
+        <div className="flex gap-1">
+          {([8, 12, 16] as const).map(num => (
+            <button type="button" key={num} aria-pressed={num === value.num}
+              className="rounded-lg border border-[var(--border-subtle)] px-3 py-1.5 aria-pressed:bg-[#0f766e] aria-pressed:text-white"
+              onClick={() => onChange({ ...value, num })}>{num}</button>
+          ))}
+        </div>
+      </div>
+      <p className="text-[11px] text-[var(--text-muted)]">
+        PC search requires Relay 1.4.0 or later. Saved copies use your Cloud Sync storage.
+      </p>
+    </div>
+  );
+}

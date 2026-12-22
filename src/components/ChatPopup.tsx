@@ -95,6 +95,8 @@ import { ChatComposer, type ChatComposerHandle } from './ChatComposer';
 import { ChatMessageBubble, type QuoteJumpPayload } from './ChatMessageBubble';
 import type { ManualJumpChoice } from './MessageVersionControls';
 import type { AnchorBox } from './PdfPage';
+import { ThreadImages } from './ThreadImages';
+import type { UpdateImages } from '../lib/imageSearch';
 import { ContextPreview, ContextToggle } from './ContextPreview';
 import { SideQuestionPanel } from './SideQuestionPanel';
 
@@ -238,6 +240,7 @@ interface ChatPopupProps {
   activeMode: StudyMode;
   presets: readonly QuestionPreset[];
   agentOptions: UnifiedAgentOption[];
+  onUpdateImages: UpdateImages;
   relayPresence: RelayPresenceStatus;
   sideQuestions: SideQuestionThread[];
   sideQuestionRequestStates: Record<string, ThreadRequestState>;
@@ -396,6 +399,7 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
   activeMode,
   presets,
   agentOptions,
+  onUpdateImages,
   relayPresence,
   sideQuestions,
   sideQuestionRequestStates,
@@ -1427,6 +1431,7 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
         {showDockedSideFull && activeSideQuestion ? (
           <div className="flex h-full min-w-0 flex-1 flex-col">
             <SideQuestionPanel
+              onUpdateImages={onUpdateImages}
               key={activeSideQuestion.id}
               sideQuestion={activeSideQuestion}
               parentThread={thread}
@@ -1932,6 +1937,9 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
                   </button>
                 )}
               </div>
+
+              <ThreadImages key={thread.id} id={thread.id} excerpt={thread.selectedText || thread.contextSnapshot?.topic || ''}
+                library={thread.imageLibrary} preferences={prefs} presence={relayPresence} onUpdate={onUpdateImages} />
 
               {/* Compact Appended Areas Chips (always visible when extraAreas exist, with 1-tap remove ×) */}
               {Array.isArray(thread.extraAreas) && thread.extraAreas.length > 0 && (
@@ -2923,6 +2931,7 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
         {showDockedSideSplit && activeSideQuestion && (
           <div className="flex h-full w-[340px] shrink-0 flex-col border-l border-[var(--border-subtle)]">
             <SideQuestionPanel
+              onUpdateImages={onUpdateImages}
               key={activeSideQuestion.id}
               sideQuestion={activeSideQuestion}
               parentThread={thread}
@@ -2986,6 +2995,7 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
       {/* Floating Window Side-Question (draggable/resizable on desktop, modal/sheet on iPad) */}
       {activeSideQuestion && sideQuestionLayout === 'floating' && (
         <SideQuestionPanel
+          onUpdateImages={onUpdateImages}
           key={activeSideQuestion.id}
           sideQuestion={activeSideQuestion}
           parentThread={thread}

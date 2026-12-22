@@ -446,6 +446,7 @@ export function getDefaultPreferences(
     limits: getDefaultLimitsSettings(),
     fallback: getDefaultFallbackSettings(),
     pcRelay: getDefaultPcRelaySettings(),
+    imageSearch: { primary: 'serper', autoFallback: true, num: 12 },
     externalBridge: {
       visibility: 'always',
       splitViewMode: false,
@@ -1164,6 +1165,11 @@ export function mergePreferencesWithDefaults(
     limits,
     fallback,
     pcRelay,
+    imageSearch: {
+      primary: raw.imageSearch?.primary === 'pc_relay' ? 'pc_relay' : 'serper',
+      autoFallback: raw.imageSearch?.autoFallback !== false,
+      num: raw.imageSearch?.num === 8 || raw.imageSearch?.num === 16 ? raw.imageSearch.num : 12,
+    },
     externalBridge,
     palette,
     pdfRenderSharpness,

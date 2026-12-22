@@ -806,6 +806,9 @@ export async function mergeIncomingThread(incoming: HighlightThread): Promise<{
     const mergedCropUrl = existing.cropImageUrl || incoming.cropImageUrl || null;
     const mergedThread: HighlightThread = {
       ...existing,
+      imageLibrary: incomingIsNewer
+        ? incoming.imageLibrary ?? existing.imageLibrary
+        : existing.imageLibrary ?? incoming.imageLibrary,
       selectedText: resolvedSelectedText,
       ...(resolvedBaseSelectedText !== undefined
         ? { baseSelectedText: resolvedBaseSelectedText }
@@ -827,6 +830,7 @@ export async function mergeIncomingThread(incoming: HighlightThread): Promise<{
 
     const localChanged =
       messagesChanged ||
+      (!existing.imageLibrary && Boolean(incoming.imageLibrary)) ||
       incomingAddedDeletes ||
       hiddenChangedLocally ||
       extraAreasChangedLocally ||
@@ -1203,6 +1207,9 @@ export async function mergeIncomingSideQuestion(incoming: SideQuestionThread): P
       : existing.parentSideQuestionId ?? incoming.parentSideQuestionId;
     const mergedSq: SideQuestionThread = {
       ...existing,
+      imageLibrary: incomingIsNewer
+        ? incoming.imageLibrary ?? existing.imageLibrary
+        : existing.imageLibrary ?? incoming.imageLibrary,
       ...(parentSideQuestionId ? { parentSideQuestionId } : {}),
       ...(mergedAnchor ? { anchor: mergedAnchor } : {}),
       messages: merged,
@@ -1210,6 +1217,7 @@ export async function mergeIncomingSideQuestion(incoming: SideQuestionThread): P
       deletedMessageIds: effectiveDeleted.size > 0 ? Array.from(effectiveDeleted) : undefined,
     };
     const localChanged = changed || anchorAddedLocally ||
+      (!existing.imageLibrary && Boolean(incoming.imageLibrary)) ||
       parentSideQuestionId !== existing.parentSideQuestionId || newerUpdatedAt > existing.updatedAt;
     if (localChanged) {
       const tx = db.transaction('side_questions', 'readwrite');

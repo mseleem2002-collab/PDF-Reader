@@ -3,16 +3,22 @@
 This unpacked Manifest V3 extension pairs an active `https://gemini.google.com` tab on your PC with **MarginMD** on your iPad or desktop via Supabase Realtime.
 
 ## Features
-- **Zero DB heartbeat overhead:** Publishes `Online / Busy / Offline` status via Supabase Realtime Presence (`marginmd-relay-presence:<tokenHash>`).
+- **Relay status** uses Supabase Realtime Presence and a heartbeat row in `bridge_jobs`. The app checks the extension version before queuing an image search.
 - **CSP-safe background execution:** Maintains WebSocket & Supabase REST connections inside the extension service worker (outside `gemini.google.com`'s page CSP).
 - **Dedicated Relay Tab + 3 Partition Modes:** Never injects into unbound personal Gemini tabs. Choose **Temporary Chat** (default — zero sidebar clutter & lowest context overhead), **Dedicated Gemini Notebook** (auto-rotates every `N` jobs inside your chosen Notebook URL), or **Bound Chat with Auto-Rotate** (rotates every `N` jobs). If the bound Relay tab was closed, the extension automatically re-opens a dedicated Relay tab.
 - **Native Model & Thinking Controls + Structured Diagnostics:** Set default Model (`Tab Default`, `Auto`, `Hydrogen`, `Neon`, `Carbon`) and Thinking Level (`Tab Default`, `Low`, `Medium`, `High`) in the popup, with **Allow MarginMD app to override** (ON by default). Verifies active model/thinking pills after menu selection (with 1 automatic retry), leaves Gemini Web's thinking menu untouched when `Auto` is selected, and writes `actual_model`, `actual_thinking`, `error_code` (`MODEL_UNAVAILABLE` | `RATE_LIMIT` | `TIMEOUT` | `DOM_SWITCH_FAILED`), and `error_detail` back to `bridge_jobs`.
 - **High-Fidelity Markdown, Math & Inline Image Capture:** Runs a DOM-to-Markdown serializer directly on the new Gemini response (zero clipboard hijacking), preserving headings, bold/italic/strikethrough, nested lists, GFM tables, blockquotes, fenced code blocks (including `mermaid`), hyperlinks, and KaTeX/MathJax/Gemini raw TeX math (`$...$` / `$$...$$`). The relay walks the assistant response, including open shadow roots and accessible frames, for images, diagrams and canvases. It embeds compressed images (up to 1400 px on the longest edge) or keeps the HTTPS source when capture fails.
 - **Sessions** default to reusing a verified conversation for up to ten sends. In MarginMD's PC Relay settings, select **Fresh chat per turn** for stateless requests. **Clean-Slate Handoff** excludes the superseded answer and any later turns. **Upgrade in Place** revisits the latest answer only if the saved conversation still matches the tab.
-- **Protocol compatibility** uses the existing optional `routing_mode` text column for a versioned JSON request. The extension replaces this with a small receipt containing `routingMode` and `sessionAction` on success. Legacy string routes still use the original partition rules. No additional SQL migration is needed. Chrome session storage holds tab and turn identifiers.
+- **Protocol compatibility** uses the existing optional `routing_mode` text column for a versioned JSON request. The extension replaces this with a small receipt containing `routingMode`, `sessionAction` and `sessionReason` on success. Legacy string routes still use the original partition rules. No additional SQL migration is needed. Chrome session storage holds tab and turn identifiers.
 - **Future-proof Selector Overrides:** Edit timeout, CSS selectors, model labels, and thinking labels directly in the extension popup's **Advanced** drawer without modifying code.
 
 ---
+
+## Google Image Search in 1.4.0
+
+Reload the unpacked extension, accept the `www.google.com` site permission, and refresh the Gemini relay tab. In **Settings → Google Image Search**, choose the provider, fallback behavior and result count. The PC provider opens Google Images in an inactive tab, reads result metadata, and closes the tab. A Google consent or verification screen can prevent extraction. Image searches leave the saved Gemini session intact.
+
+For Serper, set `SERPER_API_KEY` in the Vercel server environment and redeploy. The status check reads the proxy configuration without spending a search credit. The two providers share the same grid. Recent grids stay on the device. **Pin grid** and **+ Link** sync URL metadata with the thread. **Save copy** requires Cloud Sync sign-in and writes a WebP to the existing public `relay-images` bucket. Anyone with a copy URL can view that image.
 
 ## Setup (3 Minutes)
 

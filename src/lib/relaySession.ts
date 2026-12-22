@@ -1,5 +1,5 @@
 import { formatUserTurnForApi } from './presets';
-import type { ChatMessage, PcRelaySettings, RelaySessionAction } from '../types';
+import type { ChatMessage, PcRelaySettings, RelaySessionAction, RelaySessionReason } from '../types';
 
 export interface RelayTurn {
   threadKey: string;
@@ -9,24 +9,10 @@ export interface RelayTurn {
   history: ChatMessage[];
   question: ChatMessage | undefined;
   replyMessageId: string;
-  versionId?: string;
   isUpgrade: boolean;
   studyLens: string;
   briefMode: boolean;
   useWebSearch: boolean;
-}
-
-export async function relayHistoryKey(messages: ChatMessage[]): Promise<string> {
-  // Match the branch by its contents too. Edits, deletions and version changes
-  // can leave the ID of the last answer unchanged.
-  // Force a handoff on HTTP origins where Web Crypto is unavailable.
-  if (!globalThis.crypto?.subtle) return '';
-  const json = JSON.stringify(messages.map((m) => [
-    m.id, m.role, m.text, m.quotedText, m.presets, m.providerId, m.versionId,
-  ]));
-  const bytes = new TextEncoder().encode(json);
-  const digest = await crypto.subtle.digest('SHA-256', bytes);
-  return Array.from(new Uint8Array(digest), (v) => v.toString(16).padStart(2, '0')).join('');
 }
 
 function compactTranscript(history: ChatMessage[]) {
@@ -49,12 +35,12 @@ export function relayBasePrompt(prompt: string) {
 }
 
 export async function buildRelaySession(turn: RelayTurn, settings: PcRelaySettings) {
-  const parent = turn.messages.at(-1);
-  const latest = !turn.isUpgrade || parent?.id === turn.replyMessageId;
+  // A retry can leave an unanswered reader message at the end of the branch.
+  const parent = turn.messages.findLast(message => message.role === 'model');
+  const latest = !turn.isUpgrade || turn.messages.at(-1)?.id === turn.replyMessageId;
   const receipt = parent?.relaySession;
-  const previousWasRelay = parent?.role === 'model' && parent.providerId === 'pc_relay';
-  const canResume = settings.sessionMode === 'reuse_active' && latest && previousWasRelay &&
-    receipt?.historyKey && receipt.historyKey === await relayHistoryKey(turn.messages);
+  const previousWasRelay = parent?.providerId === 'pc_relay' ||
+    (!parent?.providerId && Boolean(receipt || parent?.agentId === 'relay:gemini_web' || parent?.costTier === 'relay'));
   return {
     // Only the worker knows if the live tab still matches at submission time.
     // Keep job.prompt self-contained for a late rollover or a legacy worker.
@@ -66,8 +52,11 @@ export async function buildRelaySession(turn: RelayTurn, settings: PcRelaySettin
     upgradeBehavior: settings.upgradeBehavior,
     chatMode: settings.partitionMode,
     threadKey: turn.threadKey,
-    expectedParentMessageId: canResume ? parent.id : null,
-    expectedJobId: canResume ? receipt.jobId : null,
+    expectedParentMessageId: latest ? parent?.id ?? null : null,
+    expectedParentRelayJobId: latest ? receipt?.jobId ?? null : null,
+    assistantMessageId: turn.replyMessageId,
+    // Older workers use the original field names.
+    expectedJobId: latest ? receipt?.jobId ?? null : null,
     replyMessageId: turn.replyMessageId,
     previousWasRelay,
     turnIndex: 1 + turn.history.filter((m) => m.role === 'model').length,
@@ -88,5 +77,17 @@ export function readSessionAction(raw?: string | null): RelaySessionAction | und
     }
   } catch {
     // Legacy route label.
+  }
+}
+
+export function readSessionReason(raw?: string | null): RelaySessionReason | undefined {
+  if (!raw?.startsWith('{')) return;
+  try {
+    const { sessionReason } = JSON.parse(raw);
+    if (['reused', 'no_saved_session', 'id_mismatch', 'thread_changed', 'tab_missing',
+      'no_dom_turns', 'turn_cap', 'provider_switched', 'stateless_mode', 'missing_metadata']
+      .includes(sessionReason)) return sessionReason;
+  } catch {
+    // Older workers only return an action.
   }
 }

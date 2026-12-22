@@ -25,7 +25,6 @@
   window.__MARGINMD_RELAY_CONTENT_LOADED__ = true;
 
   const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-  let completedTurn = null;
   const submittedJobIds = new Set();
   const lockedSendMetaByJobId = new Map();
 
@@ -3762,12 +3761,6 @@
       capturedImages = await captureInlineImages(allImages);
     }
 
-    if (shouldCollect && jobId) {
-      completedTurn = {
-        jobId, url: location.href, count: wrappers.length,
-        hash: quickHash(bodyEl.textContent || ''),
-      };
-    }
     const snapshotBasis = `${fullMd}|imgs:${imgState.hasLoadedImages ? 1 : 0}|vis:${imgState.hasVisuals ? 1 : 0}|pend:${imgState.hasPendingImages ? 1 : 0}`;
 
     return {
@@ -3834,11 +3827,14 @@
     }
 
     if (msg.type === 'CHECK_RELAY_SESSION') {
-      const wrappers = getResponseWrappers(msg.selectors);
-      const body = resolveAnswerBodyElement(wrappers.at(-1), msg.selectors);
-      sendResponse({ ok: Boolean(body && completedTurn?.jobId === msg.jobId &&
-        completedTurn.url === location.href && completedTurn.count === wrappers.length &&
-        completedTurn.hash === quickHash(body.textContent || '') && !isGenerating(msg.selectors)) });
+      const selectors = msg.selectors || {};
+      const composer = queryFirstVisible(selectors.composer);
+      const hasAnswer = getResponseWrappers(selectors).some((el) => {
+        const body = resolveAnswerBodyElement(el, selectors);
+        return (isElementVisible(el) || isElementVisible(body)) &&
+          Boolean(body.textContent?.trim() || el.querySelector('img, svg, canvas, generated-image'));
+      });
+      sendResponse({ ok: Boolean(composer && hasAnswer) });
       return false;
     }
 

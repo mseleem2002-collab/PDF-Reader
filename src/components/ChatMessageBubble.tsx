@@ -106,10 +106,23 @@ function formatTime(ts: number): string {
 }
 
 const SESSION_LABELS = {
-  reused: 'Live chat',
+  reused: 'Reused',
   handoff_new_chat: 'New chat',
-  fresh_stateless: 'Fresh turn',
+  fresh_stateless: 'New chat',
   upgraded_in_place: 'Upgraded in place',
+};
+
+const SESSION_REASONS = {
+  reused: '',
+  no_saved_session: 'no saved session',
+  id_mismatch: 'different reply',
+  thread_changed: 'thread changed',
+  tab_missing: 'tab unavailable',
+  no_dom_turns: 'no visible reply',
+  turn_cap: 'turn limit',
+  provider_switched: 'provider changed',
+  stateless_mode: 'fresh mode',
+  missing_metadata: 'missing session data',
 };
 
 function allowMarkdownUrl(url: string, key: string): string {
@@ -944,9 +957,13 @@ export const ChatMessageBubble: React.FC<ChatMessageBubbleProps> = React.memo(
                 {showModel && (
                   <span data-msg-model-name="true" className="truncate font-mono-code">
                     {displayProviderModel}
-                    {isRelayMsg && msg.relaySession && (
-                      <span className="font-normal opacity-75"> · {SESSION_LABELS[msg.relaySession.sessionAction]}</span>
-                    )}
+                  </span>
+                )}
+                {isRelayMsg && msg.relaySession && (
+                  <span data-session-reason={msg.relaySession.sessionReason} className="rounded bg-[var(--bg-subtle)] px-1.5 py-0.5 text-[10px]" data-relay-session={msg.relaySession.sessionAction}>
+                    {SESSION_LABELS[msg.relaySession.sessionAction]}
+                    {msg.relaySession.sessionReason && msg.relaySession.sessionReason !== 'reused' &&
+                      ` · ${SESSION_REASONS[msg.relaySession.sessionReason]}`}
                   </span>
                 )}
                 {showModel && showTimestamp && <span aria-hidden="true">·</span>}

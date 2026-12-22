@@ -1,4 +1,6 @@
 import fs from 'node:fs'
+import imageSearch from './api/image-search.ts'
+import imageResolve from './api/image-resolve.ts'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -114,11 +116,15 @@ function localAiProxyPlugin(): Plugin {
   return {
     name: 'local-ai-proxy',
     configureServer(server) {
+      server.middlewares.use('/api/image-search', imageSearch)
+      server.middlewares.use('/api/image-resolve', imageResolve)
       server.middlewares.use('/api/ai-proxy', (req, res) => {
         void handleLocalAiProxy(req, res)
       })
     },
     configurePreviewServer(server) {
+      server.middlewares.use('/api/image-search', imageSearch)
+      server.middlewares.use('/api/image-resolve', imageResolve)
       server.middlewares.use('/api/ai-proxy', (req, res) => {
         void handleLocalAiProxy(req, res)
       })

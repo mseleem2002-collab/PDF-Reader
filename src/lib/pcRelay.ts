@@ -10,7 +10,7 @@ import type {
   RelaySessionAction,
   ThinkingSelection,
 } from '../types';
-import { buildRelaySession, relayBasePrompt, readSessionAction, relayHistoryKey, type RelayTurn } from './relaySession';
+import { buildRelaySession, relayBasePrompt, readSessionAction, readSessionReason, type RelayTurn } from './relaySession';
 import { compactRelayImages } from './relayImages';
 import { AiPipelineError } from './aiPipeline';
 import { getSupabaseClient } from './supabase';
@@ -459,6 +459,7 @@ interface RelayJobResult {
   resolvedThinking?: string;
   jobId: string;
   sessionAction?: RelaySessionAction;
+  sessionReason?: RelaySessionReceipt['sessionReason'];
   relaySession?: RelaySessionReceipt;
 }
 
@@ -476,6 +477,7 @@ export async function executePcRelayJob(params: {
   presenceStatus: RelayPresenceStatus;
   prompt: string;
   turn?: RelayTurn;
+  imageSearch?: { num: 8 | 12 | 16 };
   /** Compact highlight+page+prompt summary written back to `bridge_jobs.prompt` after completion to prevent context bloat */
   compactPromptSummary?: string;
   requestedModel?: RelayModelChoice;
@@ -498,7 +500,8 @@ export async function executePcRelayJob(params: {
     onJobId,
   } = params;
 
-  const prompt = relayBasePrompt(basePrompt);
+  const { imageSearch } = params;
+  const prompt = imageSearch ? basePrompt : relayBasePrompt(basePrompt);
 
   // Guard: null thinking when Gemini Auto or PC/extension/tab default manages thinking
   const effectiveRequestedThinking =
@@ -548,7 +551,7 @@ export async function executePcRelayJob(params: {
 
     try {
       // Sync current partition mode config to PC extension right before queuing (zero DB writes)
-      void broadcastRelayPartitionConfig({
+      if (!imageSearch) void broadcastRelayPartitionConfig({
         pairingToken: relaySettings.pairingToken,
         partitionMode: relaySettings.partitionMode,
         notebookUrl: relaySettings.notebookUrl,
@@ -556,6 +559,19 @@ export async function executePcRelayJob(params: {
         boundRotateEvery: relaySettings.boundRotateEvery,
       });
 
+      if (imageSearch) {
+        // Older workers would interpret a search job as a Gemini prompt.
+        const { data } = await supabase.from('bridge_jobs')
+          .select('response_markdown,updated_at').eq('pairing_token_hash', tokenHash)
+          .eq('prompt', RELAY_PRESENCE_MARKER).limit(1).maybeSingle();
+        const version = data && JSON.parse(data.response_markdown || '{}')?.version;
+        const [major, minor] = String(version).split('.').map(Number);
+        if (!(major > 1 || (major === 1 && minor >= 4)) ||
+            !(Date.parse(data?.updated_at || '') >= Date.now() - RELAY_HEARTBEAT_TTL_MS)) {
+          throw new Error('Image search requires an online PC Relay v1.4.0 or later.');
+        }
+      }
+      if (signal?.aborted) throw new AiPipelineError('Request cancelled.', 'aborted');
       onStatusNotice?.('PC Relay: Queued for PC…');
       let inserted: BridgeJobRecord | null = null;
       let insertErr: { message?: string } | null = null;
@@ -572,12 +588,14 @@ export async function executePcRelayJob(params: {
           prompt,
           requested_model: requestedModel,
           requested_thinking: effectiveRequestedThinking,
-          routing_mode: session ? JSON.stringify({ protocol: 2, routingMode, ...session }) : routingMode,
+          routing_mode: imageSearch
+            ? JSON.stringify({ protocol: 2, task: 'image_search', num: imageSearch.num })
+            : session ? JSON.stringify({ protocol: 2, routingMode, ...session }) : routingMode,
         })
         .select('*')
         .single();
 
-      if (fullInsert.error && /column .* does not exist/i.test(fullInsert.error.message || '')) {
+      if (!imageSearch && fullInsert.error && /column .* does not exist/i.test(fullInsert.error.message || '')) {
         // Graceful fallback if user has not yet run the thinking/routing_mode SQL migration
         usesSessionEnvelope = false;
         const legacyInsert = await supabase
@@ -703,6 +721,7 @@ export async function executePcRelayJob(params: {
               resolvedThinking,
               jobId,
               sessionAction: readSessionAction(updated.routing_mode),
+              sessionReason: readSessionReason(updated.routing_mode),
             }));
             return;
           }
@@ -819,24 +838,13 @@ export async function executePcRelayJob(params: {
         pollTimer = window.setInterval(pollJob, 1500);
       });
 
+      if (imageSearch) return result;
       const text = await compactRelayImages(result.text);
       if (!turn || !result.sessionAction) return { ...result, text };
-      const historyKey = await relayHistoryKey([
-        ...turn.history,
-        ...(turn.question ? [turn.question] : []),
-        {
-          id: turn.replyMessageId,
-          role: 'model',
-          text,
-          providerId: 'pc_relay',
-          timestamp: Date.now(),
-          versionId: turn.versionId,
-        },
-      ]);
       return {
         ...result,
         text,
-        relaySession: { jobId, historyKey, sessionAction: result.sessionAction },
+        relaySession: { jobId, sessionAction: result.sessionAction, sessionReason: result.sessionReason },
       };
     } finally {
       activeRelayJobCount = Math.max(0, activeRelayJobCount - 1);

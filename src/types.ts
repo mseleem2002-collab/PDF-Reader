@@ -195,6 +195,7 @@ export interface HighlightExtraArea {
 }
 
 export interface HighlightThread {
+  imageLibrary?: ImageLibrary;
   id: string;
   pdfFingerprint: string;
   pdfName: string;
@@ -241,6 +242,7 @@ export interface SideQuestionAnchor {
  * Isolated tangent side-question thread linked to a specific AI reply inside a parent HighlightThread.
  */
 export interface SideQuestionThread {
+  imageLibrary?: ImageLibrary;
   id: string;
   parentThreadId: string;
   /** Immediate parent within this PDF thread. Absent for replies in the main chat. */
@@ -531,10 +533,15 @@ export type BridgeJobRetentionHours = 24 | 48 | 168 | 336 | 720;
 
 export type RelaySessionAction = 'reused' | 'handoff_new_chat' | 'fresh_stateless' | 'upgraded_in_place';
 
+export type RelaySessionReason =
+  | 'reused' | 'no_saved_session' | 'id_mismatch' | 'thread_changed' | 'tab_missing'
+  | 'no_dom_turns' | 'turn_cap' | 'provider_switched' | 'stateless_mode' | 'missing_metadata';
+
 export interface RelaySessionReceipt {
+  sessionReason?: RelaySessionReason;
   sessionAction: RelaySessionAction;
   jobId: string;
-  historyKey: string;
+  historyKey?: string;
 }
 
 export interface PcRelaySettings {
@@ -680,7 +687,38 @@ export interface ToolbarVisibilitySettings {
   showHighlightsToggle: boolean;
 }
 
+export interface ImageSearchSettings {
+  primary: 'serper' | 'pc_relay';
+  autoFallback: boolean;
+  num: 8 | 12 | 16;
+}
+
+export interface SearchImage {
+  id: string;
+  title: string;
+  imageUrl: string;
+  thumbnailUrl: string;
+  width: number;
+  height: number;
+  source: string;
+  domain: string;
+  link: string;
+}
+
+export interface ImageGrid {
+  query: string;
+  provider: ImageSearchSettings['primary'];
+  num: ImageSearchSettings['num'];
+  images: SearchImage[];
+}
+
+export interface ImageLibrary {
+  grids: ImageGrid[];
+  attachments: (SearchImage & { copyUrl?: string })[];
+}
+
 export interface PreferencesConfig {
+  imageSearch: ImageSearchSettings;
   /** Section 1: APIs, Pipeline & Prompts */
   providers: ProviderConfig[];
   activeAgentId: string;

@@ -14,6 +14,8 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
+import { ThreadImages } from './ThreadImages';
+import type { UpdateImages } from '../lib/imageSearch';
 import { ContextPreview, ContextToggle } from './ContextPreview';
 import { buildSideQuestionContext, sideQuestionTrail } from '../lib/sideQuestionContext';
 import { blurActiveInput, detectTouchDevice } from '../lib/device';
@@ -59,6 +61,7 @@ interface SideQuestionPanelProps {
   presets: readonly QuestionPreset[];
   agentOptions: UnifiedAgentOption[];
   activeAgentId: string;
+  onUpdateImages: UpdateImages;
   relayPresence: RelayPresenceStatus;
   onToggleLayout: () => void;
   onToggleSplit?: () => void;
@@ -105,6 +108,7 @@ export const SideQuestionPanel: React.FC<SideQuestionPanelProps> = ({
   presets,
   agentOptions,
   activeAgentId,
+  onUpdateImages,
   relayPresence,
   onToggleLayout,
   onToggleSplit,
@@ -507,6 +511,8 @@ export const SideQuestionPanel: React.FC<SideQuestionPanelProps> = ({
           }}
         />
       </div>
+      <ThreadImages side key={sideQuestion.id} id={sideQuestion.id} excerpt={sideQuestion.quotedText}
+        library={sideQuestion.imageLibrary} preferences={prefs} presence={relayPresence} onUpdate={onUpdateImages} />
       {contextOpen && (
         <ContextPreview
           thread={parentThread}
