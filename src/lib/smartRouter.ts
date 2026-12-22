@@ -55,6 +55,7 @@ const DEEP_PRESET_IDS = new Set([
   'compare',
   'diagram',
   'summary_figure',
+  'illustration',
   'pathophysiology',
   'clinical_case',
 ]);

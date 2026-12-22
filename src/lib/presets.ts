@@ -28,7 +28,8 @@ export type BuiltInPresetId =
   | 'test_me'
   | 'organize_text'
   | 'diagram'
-  | 'summary_figure';
+  | 'summary_figure'
+  | 'illustration';
 
 export type PresetId = BuiltInPresetId | (string & {});
 
@@ -60,8 +61,11 @@ const DIAGRAM_FORMAT_RULES = [
   'Use plain Unicode symbols (α, β, γ, →, ↑, ↓, ≥, ≤) with NO `$` LaTeX inside diagrams. For Mermaid flowchart/graph nodes, always wrap labels in double quotes like `A["Destruction complex"]`.',
 ].join('\n');
 
+const ILLUSTRATION_RULES =
+  'Generate an actual image of a high-yield medical illustration or infographic. Choose anatomy, pathophysiology, a mechanism, or a diagnostic pathway to fit the subject. Use a clear visual hierarchy, crisp legible labels, and minimal accompanying text. Do not use Mermaid, ASCII art, or a description in place of the image.';
+
 /**
- * Exact 22-item flat, chronologically logical preset sequence (1 -> 22).
+ * Flat, chronologically logical preset sequence.
  * Completely unbiased and decoupled from any Mode (zero hardcoded MRCP or UK/NICE references).
  * Do NOT split into category buckets; multi-select preserves order.
  */
@@ -307,6 +311,16 @@ export const QUESTION_PRESETS: readonly QuestionPreset[] = [
     highlightInstruction: `Create a compact, high-density one-glance revision figure summarizing the entire highlighted excerpt, followed by a crisp 2–3 bullet revision legend underneath.\n${DIAGRAM_FORMAT_RULES}`,
     quoteInstruction: `Create a compact, high-density one-glance revision figure summarizing the quoted excerpt in context, followed by a crisp 2–3 bullet revision legend underneath.\n${DIAGRAM_FORMAT_RULES}`,
   },
+  {
+    id: 'illustration',
+    label: 'Illustration',
+    heading: 'Illustration',
+    isDiagram: true,
+    isBuiltIn: true,
+    order: 22,
+    highlightInstruction: `Illustrate the selected passage or region. ${ILLUSTRATION_RULES}`,
+    quoteInstruction: `Illustrate the selected AI excerpt in the context of the original highlight. ${ILLUSTRATION_RULES}`,
+  },
 ] as const;
 
 const LEGACY_PRESET_ALIASES: Record<string, BuiltInPresetId> = {
@@ -368,7 +382,7 @@ export function isBuiltInPresetModified(preset: QuestionPreset): boolean {
 }
 
 /**
- * Merges stored custom/edited presets with the 22 built-in defaults, respecting custom ordering,
+ * Merges stored custom/edited presets with the built-in defaults, respecting custom ordering,
  * visibility flags, and per-preset overrides.
  */
 export function resolveOrderedPresets(storedPresets: StoredPresetConfig[]): QuestionPreset[] {
@@ -457,7 +471,7 @@ export function getPresetById(id: string, list?: readonly QuestionPreset[]): Que
 }
 
 /**
- * Sorts preset IDs strictly by their active display order (default 1 -> 22, or user's custom order).
+ * Sorts preset IDs strictly by their active display order.
  */
 export function sortPresetsChronologically(
   presetIds: readonly string[],

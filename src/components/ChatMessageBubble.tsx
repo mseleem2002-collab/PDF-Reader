@@ -319,6 +319,14 @@ const MemoizedMarkdownBody: React.FC<MemoizedMarkdownBodyProps> = React.memo(
     );
     const effectiveDiagramTheme = hasMermaid ? theme : 'light';
 
+    // Parent panels pass inline callbacks. Keep the Markdown component types
+    // stable so unrelated panel updates never restart an in-flight diagram.
+    const retryRef = useRef(onRetryDiagram);
+    useLayoutEffect(() => {
+      retryRef.current = onRetryDiagram;
+    }, [onRetryDiagram]);
+    const retryDiagram = useCallback(() => retryRef.current(), []);
+
     const markdownComponents = useMemo<Components>(
       () => ({
         img({ src, alt }) {
@@ -358,7 +366,7 @@ const MemoizedMarkdownBody: React.FC<MemoizedMarkdownBodyProps> = React.memo(
                 <MermaidDiagram
                   code={codeText}
                   theme={effectiveDiagramTheme}
-                  onRetryDiagram={onRetryDiagram}
+                  onRetryDiagram={retryDiagram}
                 />
               );
             }
@@ -371,7 +379,7 @@ const MemoizedMarkdownBody: React.FC<MemoizedMarkdownBodyProps> = React.memo(
                   </pre>
                 );
               }
-              return <SvgDiagram code={svgText} onRetryDiagram={onRetryDiagram} />;
+              return <SvgDiagram code={svgText} onRetryDiagram={retryDiagram} />;
             }
           }
           return <pre>{children}</pre>;
@@ -386,7 +394,7 @@ const MemoizedMarkdownBody: React.FC<MemoizedMarkdownBodyProps> = React.memo(
               <MermaidDiagram
                 code={codeText}
                 theme={effectiveDiagramTheme}
-                onRetryDiagram={onRetryDiagram}
+                onRetryDiagram={retryDiagram}
               />
             );
           }
@@ -395,7 +403,7 @@ const MemoizedMarkdownBody: React.FC<MemoizedMarkdownBodyProps> = React.memo(
             if (deferDiagrams) {
               return <code className={className}>{svgText}</code>;
             }
-            return <SvgDiagram code={svgText} onRetryDiagram={onRetryDiagram} />;
+            return <SvgDiagram code={svgText} onRetryDiagram={retryDiagram} />;
           }
           return (
             <code className={className} {...rest}>
@@ -404,7 +412,7 @@ const MemoizedMarkdownBody: React.FC<MemoizedMarkdownBodyProps> = React.memo(
           );
         },
       }),
-      [effectiveDiagramTheme, onRetryDiagram, deferDiagrams]
+      [effectiveDiagramTheme, retryDiagram, deferDiagrams]
     );
 
     return (

@@ -3124,6 +3124,9 @@ export function App() {
                 presenceStatus: relayPresenceRef.current,
                 prompt: relayWrapped || compiledPrompt,
                 turn: {
+                  studyLens: modeNameSnapshot,
+                  briefMode: briefFlag,
+                  useWebSearch,
                   threadKey: `main:${threadId}`,
                   messages: targetMessageId ? targetThread.messages : historyForAi,
                   history: historyForAi,
@@ -3840,6 +3843,9 @@ export function App() {
                 presenceStatus: relayPresenceRef.current,
                 prompt: compiledPrompt,
                 turn: {
+                  studyLens: resolvedMode.name,
+                  briefMode: briefFlag,
+                  useWebSearch,
                   threadKey: `side:${parentThread.id}:${sq.id}`,
                   messages: sq.messages,
                   history: sq.messages,

@@ -54,7 +54,7 @@ const DEFAULT_THINKING_LABELS = {
 };
 
 const EXTENSION_VERSION =
-  (chrome.runtime && chrome.runtime.getManifest && chrome.runtime.getManifest().version) || '1.3.0';
+  (chrome.runtime && chrome.runtime.getManifest && chrome.runtime.getManifest().version) || '1.3.1';
 const PRESENCE_MARKER = '__marginmd_presence__';
 const IMAGE_MAX_WIDTH = 1400;
 const IMAGE_QUALITY = 0.82;
@@ -769,6 +769,16 @@ async function openFreshSession(chatMode) {
   return { tab, useTemporaryChat: chatMode === 'temporary' };
 }
 
+function liveFollowUp(request, previous, fallback) {
+  if (!request.followUp?.trim() || !request.studyLens) return fallback;
+  const flag = (enabled) => enabled ? 'ON' : 'OFF';
+  const state = `[Study Lens: ${request.studyLens} · Brief: ${flag(request.briefMode)} · Web Search: ${flag(request.useWebSearch)}]`;
+  const change = previous.studyLens && previous.studyLens !== request.studyLens
+    ? `Study mode changed from ${previous.studyLens} to ${request.studyLens}. Apply the new lens from now on.`
+    : '';
+  return [state, change, request.followUp].filter(Boolean).join('\n');
+}
+
 async function prepareRelaySession(job, request) {
   const previous = await getActiveSession();
   // A failed, cancelled or interrupted submission may have changed the page.
@@ -805,7 +815,7 @@ async function prepareRelaySession(job, request) {
           sessionAction: request.isUpgrade ? 'upgraded_in_place' : 'reused',
           prompt: request.isUpgrade
             ? `Re-answer the previous question from scratch. Check the draft above for gaps and errors and correct them independently.\n\n${job.prompt}`
-            : job.prompt,
+            : liveFollowUp(request, previous, job.prompt),
         };
       }
     }
@@ -827,6 +837,7 @@ async function promoteRelaySession(job, request, plan) {
   const tab = await getBoundRelayTab();
   if (tab?.id !== plan.tab.id || tab.pendingUrl) return;
   await setActiveSession({
+    studyLens: request.studyLens,
     threadKey: request.threadKey, lastMessageId: request.replyMessageId,
     turnCount: plan.turnCount, turnIndex: request.turnIndex, chatMode: plan.chatMode,
     partition: plan.partition, notebookUrl: config.notebookUrl,

@@ -148,9 +148,15 @@ function toSubscript(str: string): string {
 }
 
 function replaceInsideProse(prose: string): string {
+  // Escape price markers before remark-math pairs "$50 to $100" as TeX.
+  // Keep numeric formulas such as $2 + 3$ and $5\times 10^2$ intact.
+  prose = prose.replace(
+    /(?<![\\$])\$(?=\d[\d,]*(?:\.\d+)?(?:[ \t]+[A-Za-z$]|[-–—]\s*\$|[.,!?;:](?!\d)|[)\]]|[ \t]*$))/gm,
+    '\\$'
+  );
   // Process single-dollar inline math `$...$` while leaving display math `$$...$$` untouched.
   // Allow attached word/hyphen boundaries like `GSK-3$\beta$` or `$\beta$-catenin`.
-  return prose.replace(/(?<!\$)\$(?!\$)([^\n$]+?)\$(?!\$)/g, (fullMatch, rawInner: string) => {
+  return prose.replace(/(?<![\\$])\$(?!\$)([^\n$]+?)(?<!\\)\$(?!\$)/g, (fullMatch, rawInner: string) => {
     const inner = rawInner.trim();
     if (!inner) return fullMatch;
 

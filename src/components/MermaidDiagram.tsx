@@ -1,4 +1,5 @@
 import React, { useEffect, useId, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   AlertCircle,
   Download,
@@ -97,6 +98,7 @@ async function renderMermaidSvg(code: string, theme: ThemeMode): Promise<{ svg: 
     const { default: mermaid } = await import('mermaid');
     mermaid.initialize({
       startOnLoad: false,
+      suppressErrorRendering: true,
       securityLevel: 'strict',
       theme: theme === 'dark' ? 'dark' : 'base',
       themeVariables:
@@ -179,6 +181,20 @@ export const MermaidDiagram: React.FC<MermaidDiagramProps> = React.memo(
       };
     }, [code, theme]);
 
+    const openPreview = () => {
+      setZoom(1);
+      setIsExpanded(true);
+    };
+
+    useEffect(() => {
+      if (!isExpanded) return;
+      const close = (event: KeyboardEvent) => {
+        if (event.key === 'Escape') setIsExpanded(false);
+      };
+      window.addEventListener('keydown', close);
+      return () => window.removeEventListener('keydown', close);
+    }, [isExpanded]);
+
     const handleDownloadSvg = () => {
       if (!svg) return;
       const blob = new Blob([svg], { type: 'image/svg+xml;charset=utf-8' });
@@ -220,6 +236,7 @@ export const MermaidDiagram: React.FC<MermaidDiagramProps> = React.memo(
               </button>
             )}
           </div>
+          <pre className="mt-2 max-h-56 overflow-auto whitespace-pre-wrap select-text"><code>{code}</code></pre>
         </div>
       );
     }
@@ -241,15 +258,12 @@ export const MermaidDiagram: React.FC<MermaidDiagramProps> = React.memo(
                 type="button"
                 data-mermaid-expand-btn="true"
                 disabled={renderState !== 'ready'}
-                onClick={() => {
-                  setZoom(1);
-                  setIsExpanded(true);
-                }}
+                onClick={openPreview}
                 title="Expand diagram fullscreen with zoom"
                 className="inline-flex items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-0.5 text-[10.5px] font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--accent)] hover:text-[var(--accent)] disabled:opacity-40"
               >
                 <Maximize2 className="h-3 w-3" />
-                <span>Expand</span>
+                <span>Tap to zoom</span>
               </button>
               <button
                 type="button"
@@ -273,9 +287,12 @@ export const MermaidDiagram: React.FC<MermaidDiagramProps> = React.memo(
                 <span>Rendering diagram…</span>
               </div>
             ) : (
-              <div
+              <button
+                type="button"
                 data-mermaid-svg-container="true"
-                className="mermaid-svg-wrapper flex justify-center [&>svg]:h-auto [&>svg]:max-w-full"
+                aria-label="Tap to zoom diagram"
+                onClick={openPreview}
+                className="mermaid-svg-wrapper flex w-full min-w-0 cursor-zoom-in justify-center [&>svg]:h-auto [&>svg]:max-w-full"
                 dangerouslySetInnerHTML={{ __html: svg }}
               />
             )}
@@ -283,13 +300,13 @@ export const MermaidDiagram: React.FC<MermaidDiagramProps> = React.memo(
         </div>
 
         {/* Fullscreen Zoom Modal */}
-        {isExpanded && svg && (
+        {isExpanded && svg && createPortal(
           <div
             data-mermaid-modal="true"
             role="dialog"
             aria-modal="true"
             aria-label={`Expanded ${figureLabel}`}
-            className="fixed inset-0 z-[75] flex flex-col bg-black/75 p-3 sm:p-6"
+            className="fixed inset-0 z-[9999] flex flex-col bg-black/75 p-3 sm:p-6"
             onClick={() => setIsExpanded(false)}
           >
             <div
@@ -326,7 +343,7 @@ export const MermaidDiagram: React.FC<MermaidDiagramProps> = React.memo(
                     className="ml-1 inline-flex items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1 text-xs font-medium text-[var(--text-primary)] hover:border-[var(--accent)] hover:text-[var(--accent)]"
                   >
                     <Download className="h-3.5 w-3.5" />
-                    <span>Download SVG</span>
+                    <span className="hidden sm:inline">Download SVG</span>
                   </button>
                   <button
                     type="button"
@@ -347,7 +364,8 @@ export const MermaidDiagram: React.FC<MermaidDiagramProps> = React.memo(
                 />
               </div>
             </div>
-          </div>
+          </div>,
+          document.body
         )}
       </>
     );

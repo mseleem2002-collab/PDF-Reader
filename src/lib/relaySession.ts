@@ -1,3 +1,4 @@
+import { formatUserTurnForApi } from './presets';
 import type { ChatMessage, PcRelaySettings, RelaySessionAction } from '../types';
 
 export interface RelayTurn {
@@ -10,6 +11,9 @@ export interface RelayTurn {
   replyMessageId: string;
   versionId?: string;
   isUpgrade: boolean;
+  studyLens: string;
+  briefMode: boolean;
+  useWebSearch: boolean;
 }
 
 export async function relayHistoryKey(messages: ChatMessage[]): Promise<string> {
@@ -35,6 +39,15 @@ function compactTranscript(history: ChatMessage[]) {
   return lines.join('\n').slice(-12000);
 }
 
+export function relayBasePrompt(prompt: string) {
+  // Older saved wrappers can label the already-labelled surrounding_block.
+  const clean = prompt.replace(
+    /^### Surrounding Context(?:[^\n]*)\n(?:[ \t]*\n)*(?=### Surrounding Context\b)/gim,
+    ''
+  );
+  return `Format quizzes, comparisons and study notes in standard Markdown. Never use interactive Canvas or quiz widgets.\n\n${clean}`;
+}
+
 export async function buildRelaySession(turn: RelayTurn, settings: PcRelaySettings) {
   const parent = turn.messages.at(-1);
   const latest = !turn.isUpgrade || parent?.id === turn.replyMessageId;
@@ -43,6 +56,12 @@ export async function buildRelaySession(turn: RelayTurn, settings: PcRelaySettin
   const canResume = settings.sessionMode === 'reuse_active' && latest && previousWasRelay &&
     receipt?.historyKey && receipt.historyKey === await relayHistoryKey(turn.messages);
   return {
+    // Only the worker knows if the live tab still matches at submission time.
+    // Keep job.prompt self-contained for a late rollover or a legacy worker.
+    studyLens: turn.studyLens.replace(/\s+/g, ' ').trim(),
+    briefMode: turn.briefMode,
+    useWebSearch: turn.useWebSearch,
+    followUp: turn.question ? formatUserTurnForApi(turn.question) : '',
     sessionMode: settings.sessionMode,
     upgradeBehavior: settings.upgradeBehavior,
     chatMode: settings.partitionMode,

@@ -213,7 +213,7 @@ export const PresetManagerPanel: React.FC<PresetManagerPanelProps> = ({
     <div data-preset-manager="true" className="space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <p className="text-[11px] leading-relaxed text-[var(--text-muted)]">
-          Inspect or edit all 22 built-in presets, add custom presets, reorder, hide, or pin optional
+          Inspect or edit all built-in presets, add custom presets, reorder, hide, or pin optional
           per-preset overrides (Agent, Brief, Web Search). Presets stay global &amp; independent of Modes.
         </p>
         <div className="flex flex-wrap items-center gap-1.5">

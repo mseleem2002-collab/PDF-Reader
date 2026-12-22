@@ -7,6 +7,7 @@ import {
   CornerDownRight,
   Cpu,
   GitBranch,
+  ImagePlus,
   Globe,
   Layers,
   Pencil,
@@ -618,6 +619,23 @@ export const ChatComposer = React.memo(
           : null;
       const activeHealth = getHealthDot(displayAgentObj);
 
+      const illustration = visiblePresets.find((p) => p.id === 'illustration');
+      const compactPresets = visiblePresets.filter((p) => p.id !== illustration?.id).slice(0, 7);
+      const illustrationButton = illustration && (
+        <button
+          type="button"
+          id="quick-preset-illustration-btn"
+          data-quick-preset="illustration"
+          disabled={isSending}
+          onClick={() => dispatchSend([illustration.id])}
+          title={quotedText ? illustration.quoteInstruction : illustration.highlightInstruction}
+          className="inline-flex shrink-0 items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-2 py-0.5 text-[11px] font-medium text-[var(--text-secondary)] hover:border-[var(--accent)] hover:text-[var(--accent)] disabled:opacity-45"
+        >
+          <ImagePlus className="h-3 w-3 shrink-0" />
+          <span>{illustration.label}</span>
+        </button>
+      );
+
       const renderPresetChip = (preset: QuestionPreset) => {
         const isSelected = selectedPresets.includes(preset.id);
         const wasUsed = usedPresetIds.has(preset.id);
@@ -653,7 +671,9 @@ export const ChatComposer = React.memo(
             {isAuto ? (
               <Sparkles className="h-2.5 w-2.5 shrink-0" />
             ) : isDiagram ? (
-              isSelected ? (
+              preset.id === 'illustration' ? (
+                <ImagePlus className="h-3 w-3 shrink-0" />
+              ) : isSelected ? (
                 <Check className="h-2.5 w-2.5 shrink-0" />
               ) : (
                 <GitBranch className="h-2.5 w-2.5 shrink-0" />
@@ -778,6 +798,8 @@ export const ChatComposer = React.memo(
                   <span>Summary figure</span>
                 </button>
 
+                {illustrationButton}
+
                 {onOpenPresetManager && (
                   <button
                     type="button"
@@ -793,7 +815,9 @@ export const ChatComposer = React.memo(
             ) : !hasMessages && !isExpandedDrawer ? (
               <div className="flex items-center gap-1.5">
                 <div className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto pb-0.5">
-                  {visiblePresets.slice(0, 7).map(renderPresetChip)}
+                  {compactPresets.slice(0, 1).map(renderPresetChip)}
+                  {illustrationButton}
+                  {compactPresets.slice(1).map(renderPresetChip)}
                 </div>
                 <button
                   type="button"

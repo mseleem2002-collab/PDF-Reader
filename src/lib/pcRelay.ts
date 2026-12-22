@@ -10,7 +10,7 @@ import type {
   RelaySessionAction,
   ThinkingSelection,
 } from '../types';
-import { buildRelaySession, readSessionAction, relayHistoryKey, type RelayTurn } from './relaySession';
+import { buildRelaySession, relayBasePrompt, readSessionAction, relayHistoryKey, type RelayTurn } from './relaySession';
 import { compactRelayImages } from './relayImages';
 import { AiPipelineError } from './aiPipeline';
 import { getSupabaseClient } from './supabase';
@@ -488,7 +488,7 @@ export async function executePcRelayJob(params: {
   const {
     relaySettings,
     presenceStatus,
-    prompt,
+    prompt: basePrompt,
     compactPromptSummary,
     requestedModel = relaySettings.defaultModelChoice,
     requestedThinking = relaySettings.defaultThinkingChoice,
@@ -497,6 +497,8 @@ export async function executePcRelayJob(params: {
     onStatusNotice,
     onJobId,
   } = params;
+
+  const prompt = relayBasePrompt(basePrompt);
 
   // Guard: null thinking when Gemini Auto or PC/extension/tab default manages thinking
   const effectiveRequestedThinking =

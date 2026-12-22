@@ -2044,7 +2044,7 @@
     for (const sel of RESPONSE_WRAPPER_FALLBACKS) {
       try {
         const els = Array.from(document.querySelectorAll(sel)).filter(
-          (el) => !el.closest('model-thoughts, .thoughts-container, user-query, [data-message-author-role="user"]')
+          (el) => !inThoughts(el) && !el.closest('user-query, [data-message-author-role="user"]')
         );
         if (els.length > 0) return els;
       } catch {
@@ -2053,7 +2053,7 @@
     }
     if (selectors && selectors.responseContainer) {
       return queryAllCombined(selectors.responseContainer).filter(
-        (el) => !el.closest('model-thoughts, .thoughts-container, user-query, [data-message-author-role="user"]')
+        (el) => !inThoughts(el) && !el.closest('user-query, [data-message-author-role="user"]')
       );
     }
     return [];
@@ -2063,14 +2063,14 @@
     if (!wrapper) return null;
     if (selectors && selectors.responseContainer) {
       const innerCustom = queryAllCombined(selectors.responseContainer, wrapper).filter(
-        (el) => !el.closest('model-thoughts, .thoughts-container, user-query, [data-message-author-role="user"]')
+        (el) => !inThoughts(el) && !el.closest('user-query, [data-message-author-role="user"]')
       );
       if (innerCustom.length > 0) return innerCustom[innerCustom.length - 1];
     }
     for (const sel of ANSWER_BODY_SELECTORS) {
       try {
         const matches = Array.from(wrapper.querySelectorAll(sel)).filter(
-          (el) => !el.closest('model-thoughts, .thoughts-container, user-query, [data-message-author-role="user"]')
+          (el) => !inThoughts(el) && !el.closest('user-query, [data-message-author-role="user"]')
         );
         if (matches.length > 0) {
           matches.sort(
@@ -2155,6 +2155,205 @@
     return (node.shadowRoot || node).childNodes;
   }
 
+  const THOUGHTS = [
+    'model-thoughts', 'thinking-accordion', '.thoughts', '.thoughts-container', '.thought-content',
+    '.thinking', '.thinking-container', '.thinking-accordion', '.thinking-panel', '.thinking-content',
+    '[data-test-id*="model-thought"]', '[data-test-id*="thoughts"]',
+    '[data-test-id*="thinking-accordion"]', '[aria-label^="Show thinking" i]',
+    '[aria-label^="Hide thinking" i]',
+  ].join(',');
+  const SOURCES = [
+    'source-footnote', 'sources-carousel', 'citation-chip', 'source-chip', 'sources-drawer',
+    'source-list', 'sources-list', 'source-drawer', 'sources', 'inline-citation', 'citation', 'grounding-source',
+    '.sources', '[class*="citation"]', '[class*="source-chip"]', '[class*="sources-"]',
+    '[class*="source-list"]', '[class*="source-link"]', '[class*="source-card"]',
+    '[data-test-id*="citation"]', '[data-test-id^="source"]', '[aria-label^="source" i]',
+    '[aria-label*="citation" i]', '[role="doc-noteref"]',
+  ].join(',');
+  const CONTROL = 'button, [role="button"], [role="tab"], summary, mat-button-toggle';
+
+  function controlLabel(el) {
+    return (el.getAttribute('aria-label') || el.getAttribute('title') || el.textContent || '')
+      .replace(/\s+/g, ' ').trim();
+  }
+
+  function isThought(el) {
+    if (el.matches(THOUGHTS)) return true;
+    if (el.matches(CONTROL) && /^(?:show|hide) thinking\b/i.test(controlLabel(el))) return true;
+    const preceding = el.previousElementSibling;
+    if (el.id && preceding?.getAttribute('aria-controls') === el.id &&
+        /^(?:show|hide) thinking\b/i.test(controlLabel(preceding))) return true;
+    const labelId = el.getAttribute('aria-labelledby');
+    if (labelId) {
+      const toggle = el.getRootNode().getElementById?.(labelId);
+      if (toggle && /^(?:show|hide) thinking\b/i.test(controlLabel(toggle))) return true;
+    }
+    if (el.matches('details, mat-expansion-panel, [class*="accordion"], [class*="expansion-panel"]')) {
+      const toggle = el.querySelector('summary, mat-expansion-panel-header, button, [role="button"]');
+      return Boolean(toggle && /^(?:show|hide) thinking\b/i.test(controlLabel(toggle)));
+    }
+    return false;
+  }
+
+  function inThoughts(el) {
+    for (let current = el; current; current = current.parentElement) {
+      if (isThought(current)) return true;
+    }
+    return false;
+  }
+
+  // Respect slots and open shadow roots. Never inspect the contents of a
+  // thinking panel, even when it contains an otherwise valid code block.
+  function turnElements(root) {
+    const elements = [];
+    function visit(el) {
+      if (el.nodeType !== Node.ELEMENT_NODE || isThought(el) ||
+          el.matches('script, style, noscript, user-query, [data-message-author-role="user"]')) return;
+      elements.push(el);
+      if (el.matches('svg, canvas, iframe')) return;
+      for (const child of composedChildren(el)) visit(child);
+    }
+    visit(root);
+    return elements;
+  }
+
+  function mermaidHeader(el) {
+    return /mermaid/i.test(el.localName) || el.matches('[data-test-id*="mermaid" i], .mermaid-card') ||
+      /^mermaid(?: diagram)?$/i.test(el.getAttribute('aria-label') || '') ||
+      Array.prototype.some.call(el.childNodes, (child) =>
+        child.nodeType === Node.TEXT_NODE && /^mermaid$/i.test(child.textContent.trim()));
+  }
+
+  function mermaidSource(elements) {
+    const blocks = elements.filter((el) => el.matches('pre, code, .cm-content, textarea'));
+    for (const block of blocks) {
+      const code = block.querySelector('code') || block;
+      const lines = code.querySelectorAll('.cm-line, .view-line');
+      const raw = lines.length
+        ? Array.from(lines, (line) => line.textContent).join('\n')
+        : code.value || code.textContent || '';
+      const source = raw.trim().replace(/^```mermaid\s*\n/i, '').replace(/\n```$/, '');
+      if (source && !/^(?:Code|Mermaid|Copy code)$/i.test(source)) return source;
+    }
+    return '';
+  }
+
+  async function readMermaidCards(wrapper, elements) {
+    const cards = new Map();
+    const parentOf = (el) => el.assignedSlot || el.parentElement || el.getRootNode().host;
+    const boundary = (el) => !el || el === wrapper || el.matches('.markdown, .markdown-main-panel, message-content');
+    for (const header of elements.filter(mermaidHeader)) {
+      // Use the smallest ancestor containing the widget, never a surrounding
+      // prose container that happens to mention Mermaid.
+      for (let card = header; !boundary(card); card = parentOf(card)) {
+        if (cards.has(card)) break;
+        const parts = turnElements(card);
+        const tab = (name) => parts.find((el) => el.matches(CONTROL) && name.test(controlLabel(el)));
+        const code = tab(/^(?:view |show )?code$/i);
+        const diagram = tab(/^(?:view |show )?diagram$/i);
+        let source = mermaidSource(parts);
+        if (!source && !(code && diagram)) continue;
+        // A toolbar often wraps all three labels. Its panel is a sibling,
+        // so look for a hidden code block there before changing tabs.
+        if (!source && !boundary(parentOf(card)) &&
+            !parts.some((el) => el.matches('svg, canvas, iframe, [role="tabpanel"]') && !el.closest(CONTROL)) &&
+            !card.shadowRoot && !card.matches('.mermaid-card, mermaid-card, diagram-card')) continue;
+        if (!source) {
+          try {
+            code.click();
+            for (let i = 0; i < 12 && !source; i++) {
+              await sleep(50);
+              source = mermaidSource(turnElements(card));
+            }
+          } catch {
+            // The widget may have been replaced while switching tabs.
+          } finally {
+            const current = turnElements(card).find((el) => el.matches(CONTROL) &&
+              /^(?:view |show )?diagram$/i.test(controlLabel(el)));
+            if (current || diagram.isConnected) (current || diagram).click();
+          }
+        }
+        if (source) cards.set(card, source);
+        break;
+      }
+    }
+    return cards;
+  }
+
+  function sourceLinks(elements) {
+    const links = new Map();
+    for (const el of elements) {
+      if (!el.matches('a[href]')) continue;
+      try {
+        const url = new URL(el.getAttribute('href'), el.baseURI);
+        if (!/^https?:$/.test(url.protocol) || el.getAttribute('href').startsWith('#')) continue;
+        const label = (el.getAttribute('title') || el.textContent || el.getAttribute('aria-label') || '')
+          .replace(/[[\]\\\r\n]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 150);
+        const title = !label || /^\d+$/.test(label) ? url.hostname : label;
+        if (!links.has(url.href) || links.get(url.href) === url.hostname) links.set(url.href, title);
+      } catch { /* Malformed citation. */ }
+    }
+    return links;
+  }
+
+  async function collectSources(elements) {
+    const anchors = new Set();
+    const add = (root) => {
+      for (const el of turnElements(root)) if (el.matches('a[href]')) anchors.add(el);
+    };
+    for (const el of elements) {
+      if (el.matches(SOURCES)) {
+        const link = el.closest('a[href]');
+        if (link) anchors.add(link);
+        else add(el);
+      }
+      if (!el.matches(CONTROL) || !/^(?:show |view |all )?(?:\d+ )?sources\b/i.test(controlLabel(el))) continue;
+      const id = el.getAttribute('aria-controls');
+      const controlled = () => id && (el.getRootNode().getElementById(id) || document.getElementById(id));
+      const panel = () => controlled() || el.closest('details') || el.parentElement;
+      const implicitToggle = !el.hasAttribute('aria-expanded') && el.matches('button, [role="button"]') &&
+        !el.closest('a[href]') && (!controlled() || controlled().hidden);
+      const collapsed = el.getAttribute('aria-expanded') === 'false' ||
+        (el.localName === 'summary' && !el.parentElement.open);
+      const read = () => {
+        const root = panel();
+        if (root && !root.matches('model-response, message-content, .markdown')) add(root);
+      };
+      const before = anchors.size;
+      read();
+      if (el.matches('a') || (!collapsed && (!implicitToggle || anchors.size > before))) continue;
+      try {
+        el.click();
+        for (let i = 0; i < 6; i++) {
+          await sleep(60);
+          const count = anchors.size;
+          read();
+          if (anchors.size > count) break;
+        }
+      } finally {
+        if (el.getAttribute('aria-expanded') === 'true' || el.closest('details[open]') ||
+            (implicitToggle && el.isConnected && anchors.size > before)) el.click();
+      }
+    }
+    return { sources: sourceLinks(anchors), anchors };
+  }
+
+  async function extractFinalTurn(wrapper, selectors) {
+    const elements = turnElements(wrapper);
+    const diagrams = await readMermaidCards(wrapper, elements);
+    const { sources, anchors } = await collectSources(elements);
+    const { visuals } = inspectTurnImages(wrapper, diagrams);
+    const result = extractResponseMarkdown(wrapper, {
+      visuals, diagrams, anchors, answerBody: resolveAnswerBodyElement(wrapper, selectors),
+    });
+    if (sources.size) {
+      const lines = Array.from(sources, ([url, title]) =>
+        `- [${title}](${url.replace(/\(/g, '%28').replace(/\)/g, '%29')})`);
+      result.markdown = [result.markdown, '### Sources', lines.join('\n')].filter(Boolean).join('\n\n');
+    }
+    return result;
+  }
+
   function rasterSources(img) {
     const candidates = [];
     for (const value of [img.getAttribute('srcset'), img.getAttribute('data-srcset')]) {
@@ -2185,16 +2384,22 @@
     return [...result];
   }
 
-  function inspectTurnImages(wrapper) {
+  function inspectTurnImages(wrapper, diagrams) {
     const visuals = new Map();
     let hasPendingImages = false;
     let hasLoadedImages = false;
+    let diagramCount = 0;
     function visit(el) {
-      if (el.nodeType !== Node.ELEMENT_NODE || el.matches(VISUAL_EXCLUDE_ANCESTORS)) return;
+      if (el.nodeType !== Node.ELEMENT_NODE || el.matches(VISUAL_EXCLUDE_ANCESTORS) || isThought(el)) return;
+      if (diagrams?.has(el)) {
+        diagramCount++;
+        return;
+      }
+      if (mermaidHeader(el)) hasLoadedImages = true;
       const tag = el.localName;
       if (tag === 'script' || tag === 'style' || tag === 'noscript') return;
       if ((el.shadowRoot || tag === 'iframe') && getComputedStyle(el).display === 'none') return;
-      const before = visuals.size;
+      const before = visuals.size + diagramCount;
       let kind;
       let sources;
       if (tag === 'img') {
@@ -2212,7 +2417,7 @@
         kind = tag;
       } else {
         for (const child of composedChildren(el)) visit(child);
-        if (before !== visuals.size) return;
+        if (before !== visuals.size + diagramCount) return;
         if (el.matches('generated-image, single-image, .generated-image-container')) hasPendingImages = true;
         if (!el.matches(VISUAL_CARD_SELECTOR) || !isMeaningfulVisualCard(el)) return;
         kind = 'card';
@@ -2224,7 +2429,7 @@
       visuals.set(el, { el, kind, sources, src: sources?.[0] || '', alt });
     }
     visit(wrapper);
-    return { visuals, hasPendingImages, hasLoadedImages, hasVisuals: hasPendingImages || visuals.size > 0 };
+    return { visuals, hasPendingImages, hasLoadedImages, hasVisuals: hasPendingImages || hasLoadedImages || visuals.size > 0 };
   }
 
   function detectGeminiRuntimeError(responseText = '') {
@@ -2410,7 +2615,10 @@
       el.getAttribute('display') === 'true' ||
       (tag === 'div' && (el.hasAttribute('data-math') || el.hasAttribute('data-latex')));
 
+    // KaTeX emits both MathML and a styled HTML copy. Read the source once
+    // at the outermost formula before recursing into either representation.
     let tex =
+      el.querySelector('annotation[encoding="application/x-tex"]')?.textContent?.trim() ||
       el.getAttribute('data-math') ||
       el.getAttribute('data-latex') ||
       el.getAttribute('data-tex') ||
@@ -2525,6 +2733,8 @@
     return text
       .replace(/\|/g, '\\|')
       .replace(/\r?\n+/g, '<br>')
+      .replace(/(?:<br>\s*)+/gi, '<br>')
+      .replace(/^(?:\s*<br>)+|(?:<br>\s*)+$/gi, '')
       .replace(/\s{2,}/g, ' ')
       .trim();
   }
@@ -2567,7 +2777,9 @@
       el.classList.contains('search-chip') ||
       el.classList.contains('search-status') ||
       el.classList.contains('tool-status') ||
-      el.classList.contains('katex-html')
+      el.classList.contains('katex-html') ||
+      el.classList.contains('katex-mathml') ||
+      el.matches(SOURCES)
     ) {
       return true;
     }
@@ -2594,7 +2806,7 @@
 
   function serializeTable(tableEl, ctx) {
     const rows = Array.from(tableEl.querySelectorAll('tr')).filter(
-      (tr) => tr.closest('table') === tableEl
+      (tr) => tr.closest('table') === tableEl && !tr.closest('.table-footer, .table-actions, [data-test-id*="table-action"]')
     );
     if (rows.length === 0) return '';
 
@@ -2714,6 +2926,10 @@
     const el = node;
     const tag = el.tagName.toLowerCase();
 
+    if (isThought(el) || ctx.anchors?.has(el)) return '';
+    if (ctx.diagrams?.has(el)) {
+      return `\n\n__MARGINMD_MERMAID_${ctx.blocks.push(ctx.diagrams.get(el)) - 1}__\n\n`;
+    }
     if (ctx.visuals) {
       if (el === ctx.answerBody) ctx = { ...ctx, visualOnly: false };
       const visual = ctx.visuals.get(el);
@@ -2726,6 +2942,10 @@
       if (ctx.visualOnly || tag === 'iframe') return serializeChildren(el, { ...ctx, visualOnly: true });
     }
     if (tag === 'iframe') return '';
+    if (tag === 'table-block') {
+      const tables = turnElements(el).filter((node) => node.localName === 'table' && !node.parentElement?.closest('table'));
+      if (tables.length) return tables.map((table) => serializeTable(table, ctx)).join('');
+    }
 
     // 1. Check Math BEFORE shouldSkipNode so KaTeX/MathJax/Gemini math nodes are extracted verbatim
     const math = detectAndExtractMath(el);
@@ -2740,6 +2960,10 @@
       return ctx.visuals ? serializeChildren(el, { ...ctx, visualOnly: true }) : '';
     }
 
+    if (ctx.inTable && ['div', 'p', 'li', 'ul', 'ol'].includes(tag)) {
+      const cellText = serializeChildren(el, ctx).trim();
+      return cellText ? `${cellText}<br>` : '';
+    }
     if (tag === 'br') return ctx.inTable ? '<br>' : '\n';
     if (tag === 'hr') return '\n\n---\n\n';
 
@@ -2824,10 +3048,13 @@
     return serializeChildren(el, ctx);
   }
 
-  function extractResponseMarkdown(containerEl, { visuals, answerBody = containerEl } = {}) {
+  function extractResponseMarkdown(containerEl, { visuals, diagrams, anchors, answerBody = containerEl } = {}) {
     if (!containerEl) return { markdown: '', images: [] };
     const ctx = {
       visuals,
+      diagrams,
+      anchors,
+      blocks: [],
       answerBody,
       visualOnly: containerEl !== answerBody,
       images: [],
@@ -2839,7 +3066,9 @@
     const markdown = raw
       .replace(/[ \t]+\n/g, '\n')
       .replace(/\n{3,}/g, '\n\n')
-      .trim();
+      .trim()
+      .replace(/__MARGINMD_MERMAID_(\d+)__/g, (token, index) =>
+        ctx.blocks[index] ? '```mermaid\n' + ctx.blocks[index] + '\n```' : token);
     return { markdown, images: ctx.images };
   }
 
@@ -2981,8 +3210,13 @@
         const cs = svgEl.ownerDocument.defaultView.getComputedStyle(origNodes[i]);
         const target = cloneNodes[i];
         if (!cs || !target || !target.style) continue;
+        // Avoid repeating every inherited property on every path. The XML
+        // fallback shares the same per-image budget as a compressed bitmap.
+        const parentStyle = i && svgEl.ownerDocument.defaultView.getComputedStyle(origNodes[i].parentElement);
         for (const prop of SVG_STYLE_PROPS) {
           const val = cs.getPropertyValue(prop);
+          if (parentStyle && prop !== 'opacity' && !target.hasAttribute(prop) &&
+              val === parentStyle.getPropertyValue(prop)) continue;
           if (val && val !== 'none' && val !== 'normal' && val !== 'auto') {
             target.style.setProperty(prop, val);
           } else if ((prop === 'fill' || prop === 'stroke') && val === 'none') {
@@ -2994,8 +3228,22 @@
       // Best-effort style inlining
     }
 
+    // The XML fallback is a standalone image. Exclude scripts, embedded frames
+    // and event handlers even if the user downloads the image as a document.
+    clone.querySelectorAll('script, iframe, object, embed').forEach((el) => el.remove());
+    for (const node of [clone, ...clone.querySelectorAll('*')]) {
+      for (const attr of Array.from(node.attributes)) {
+        if (/^on/i.test(attr.name) || (attr.localName === 'href' && !/^#|^data:image\//i.test(attr.value))) {
+          node.removeAttributeNode(attr);
+        }
+      }
+    }
     const svgXml = new XMLSerializer().serializeToString(clone);
     const svgBlob = new Blob([svgXml], { type: 'image/svg+xml;charset=utf-8' });
+    const standalone = async () => ({
+      base64: await blobToBase64(svgBlob), mimeType: 'image/svg+xml',
+      width: origW, height: origH, byteLength: svgBlob.size,
+    });
     const blobUrl = URL.createObjectURL(svgBlob);
     try {
       let img;
@@ -3012,11 +3260,14 @@
       canvas.width = targetW;
       canvas.height = targetH;
       const ctx2d = canvas.getContext('2d');
-      if (!ctx2d) return null;
+      if (!ctx2d) return standalone();
       ctx2d.fillStyle = '#ffffff';
       ctx2d.fillRect(0, 0, targetW, targetH);
       ctx2d.drawImage(img, 0, 0, targetW, targetH);
-      return await compressSourceToTargetBudget(canvas, { fillLightBg: true });
+      return (await compressSourceToTargetBudget(canvas, { fillLightBg: true })) || standalone();
+    } catch {
+      // A foreignObject can taint the canvas or prevent rasterization entirely.
+      return standalone();
     } finally {
       URL.revokeObjectURL(blobUrl);
     }
@@ -3497,7 +3748,7 @@
     const shouldCollect = Boolean(includeMarkdown && includeImages);
     const imgState = inspectTurnImages(targetWrapper);
     const { markdown: fullMd, images: allImages } = shouldCollect
-      ? extractResponseMarkdown(targetWrapper, { visuals: imgState.visuals, answerBody: bodyEl })
+      ? await extractFinalTurn(targetWrapper, selectors)
       : extractResponseMarkdown(bodyEl);
 
     const isTransient =
@@ -3549,10 +3800,7 @@
       };
     }
     const lastWrapper = wrappers[wrappers.length - 1];
-    const bodyEl = resolveAnswerBodyElement(lastWrapper, selectors);
-    const { markdown, images: allImages } = extractResponseMarkdown(lastWrapper, {
-      visuals: inspectTurnImages(lastWrapper).visuals, answerBody: bodyEl,
-    });
+    const { markdown, images: allImages } = await extractFinalTurn(lastWrapper, selectors);
 
     if (!markdown) {
       return {
