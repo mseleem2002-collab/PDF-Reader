@@ -55,7 +55,7 @@ const DEFAULT_THINKING_LABELS = {
 };
 
 const EXTENSION_VERSION =
-  (chrome.runtime && chrome.runtime.getManifest && chrome.runtime.getManifest().version) || '1.4.1';
+  (chrome.runtime && chrome.runtime.getManifest && chrome.runtime.getManifest().version) || '1.4.2';
 const PRESENCE_MARKER = '__marginmd_presence__';
 const IMAGE_MAX_WIDTH = 1400;
 const IMAGE_QUALITY = 0.82;

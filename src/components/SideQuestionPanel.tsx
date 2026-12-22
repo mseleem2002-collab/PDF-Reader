@@ -685,6 +685,7 @@ export const SideQuestionPanel: React.FC<SideQuestionPanelProps> = ({
   if (isTouchDevice) {
     return (
       <div
+        data-side-sheet
         className="fixed inset-0 z-[60] flex items-end justify-center bg-black/40 p-2 sm:items-center sm:p-6"
         onClick={onClose}
       >

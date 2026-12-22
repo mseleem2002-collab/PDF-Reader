@@ -1,14 +1,11 @@
+import { ImageViewer } from './ImageViewer';
 import React, { useEffect, useId, useState } from 'react';
-import { createPortal } from 'react-dom';
 import {
   AlertCircle,
   Download,
   Loader2,
   Maximize2,
   RefreshCw,
-  X,
-  ZoomIn,
-  ZoomOut,
 } from 'lucide-react';
 import { sanitizeMedicalMarkdown } from '../lib/markdownSanitizer';
 import type { ThemeMode } from '../types';
@@ -160,7 +157,6 @@ export const MermaidDiagram: React.FC<MermaidDiagramProps> = React.memo(
     const [figureLabel, setFigureLabel] = useState<string>('Visual Figure');
     const [renderState, setRenderState] = useState<'loading' | 'ready' | 'error'>('loading');
     const [isExpanded, setIsExpanded] = useState(false);
-    const [zoom, setZoom] = useState(1);
 
     useEffect(() => {
       let cancelled = false;
@@ -181,19 +177,7 @@ export const MermaidDiagram: React.FC<MermaidDiagramProps> = React.memo(
       };
     }, [code, theme]);
 
-    const openPreview = () => {
-      setZoom(1);
-      setIsExpanded(true);
-    };
-
-    useEffect(() => {
-      if (!isExpanded) return;
-      const close = (event: KeyboardEvent) => {
-        if (event.key === 'Escape') setIsExpanded(false);
-      };
-      window.addEventListener('keydown', close);
-      return () => window.removeEventListener('keydown', close);
-    }, [isExpanded]);
+    const openPreview = () => setIsExpanded(true);
 
     const handleDownloadSvg = () => {
       if (!svg) return;
@@ -259,7 +243,7 @@ export const MermaidDiagram: React.FC<MermaidDiagramProps> = React.memo(
                 data-mermaid-expand-btn="true"
                 disabled={renderState !== 'ready'}
                 onClick={openPreview}
-                title="Expand diagram fullscreen with zoom"
+                title="Expand diagram with zoom"
                 className="inline-flex items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-0.5 text-[10.5px] font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--accent)] hover:text-[var(--accent)] disabled:opacity-40"
               >
                 <Maximize2 className="h-3 w-3" />
@@ -299,73 +283,16 @@ export const MermaidDiagram: React.FC<MermaidDiagramProps> = React.memo(
           </div>
         </div>
 
-        {/* Fullscreen Zoom Modal */}
-        {isExpanded && svg && createPortal(
-          <div
-            data-mermaid-modal="true"
-            role="dialog"
-            aria-modal="true"
-            aria-label={`Expanded ${figureLabel}`}
-            className="fixed inset-0 z-[9999] flex flex-col bg-black/75 p-3 sm:p-6"
-            onClick={() => setIsExpanded(false)}
-          >
-            <div
-              className="mx-auto flex h-full w-full max-w-5xl flex-col overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] shadow-xl"
-              onClick={(e) => e.stopPropagation()}
-            >
-              <div className="flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-4 py-2.5">
-                <span className="text-xs font-semibold text-[var(--text-primary)]">
-                  {figureLabel}
-                </span>
-                <div className="flex items-center gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => setZoom((z) => Math.max(0.6, Number((z - 0.2).toFixed(2))))}
-                    aria-label="Zoom out diagram"
-                    className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-1.5 text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-                  >
-                    <ZoomOut className="h-3.5 w-3.5" />
-                  </button>
-                  <span className="min-w-[44px] text-center font-mono-code text-[11px] text-[var(--text-primary)]">
-                    {Math.round(zoom * 100)}%
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => setZoom((z) => Math.min(2.6, Number((z + 0.2).toFixed(2))))}
-                    aria-label="Zoom in diagram"
-                    className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-1.5 text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-                  >
-                    <ZoomIn className="h-3.5 w-3.5" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={handleDownloadSvg}
-                    className="ml-1 inline-flex items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1 text-xs font-medium text-[var(--text-primary)] hover:border-[var(--accent)] hover:text-[var(--accent)]"
-                  >
-                    <Download className="h-3.5 w-3.5" />
-                    <span className="hidden sm:inline">Download SVG</span>
-                  </button>
-                  <button
-                    type="button"
-                    data-mermaid-modal-close="true"
-                    onClick={() => setIsExpanded(false)}
-                    aria-label="Close expanded diagram"
-                    className="ml-1 rounded-md p-1.5 text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
-                  >
-                    <X className="h-4 w-4" />
-                  </button>
-                </div>
-              </div>
-              <div className="flex-1 overflow-auto p-6">
-                <div
-                  className="mx-auto inline-block min-w-full origin-top-left transition-transform duration-150"
-                  style={{ transform: `scale(${zoom})` }}
-                  dangerouslySetInnerHTML={{ __html: svg }}
-                />
-              </div>
-            </div>
-          </div>,
-          document.body
+        {isExpanded && svg && (
+          <ImageViewer title={figureLabel} close={() => setIsExpanded(false)}
+            actions={
+              <button type="button" onClick={handleDownloadSvg} aria-label="Download SVG"
+                className="inline-flex min-h-10 items-center gap-1 rounded-lg px-2 hover:bg-[var(--accent-soft)]">
+                <Download size={16} /> SVG
+              </button>
+            }>
+            <div className="size-full" dangerouslySetInnerHTML={{ __html: svg }} />
+          </ImageViewer>
         )}
       </>
     );

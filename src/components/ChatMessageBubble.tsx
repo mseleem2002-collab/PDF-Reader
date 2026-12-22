@@ -1,5 +1,5 @@
-import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { createPortal } from 'react-dom';
+import React, { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { ImageViewer } from './ImageViewer';
 import 'katex/dist/katex.min.css';
 import ReactMarkdown, { type Components } from 'react-markdown';
 import rehypeKatex from 'rehype-katex';
@@ -16,9 +16,6 @@ import {
   RefreshCw,
   Sparkles,
   Trash2,
-  X,
-  ZoomIn,
-  ZoomOut,
 } from 'lucide-react';
 import {
   applySideQuestionHighlights,
@@ -145,21 +142,11 @@ function hasUnclosedFence(text: string): boolean {
 
 /**
  * Self-contained inline Markdown image with responsive sizing, dark-mode readable light backing,
- * graceful error fallback, and portal-rendered tap-to-zoom fullscreen lightbox (touch/iPad friendly).
+ * graceful error fallback, and shared tap-to-zoom viewer (touch/iPad friendly).
  */
 const MarkdownInlineImage: React.FC<{ src?: string; alt?: string }> = React.memo(({ src, alt }) => {
   const [isOpen, setIsOpen] = useState(false);
-  const [zoom, setZoom] = useState(1);
   const [loadFailed, setLoadFailed] = useState(false);
-
-  useEffect(() => {
-    if (!isOpen) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setIsOpen(false);
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [isOpen]);
 
   if (!src) return null;
 
@@ -195,10 +182,7 @@ const MarkdownInlineImage: React.FC<{ src?: string; alt?: string }> = React.memo
       <span className="chat-inline-image-wrap my-2 block">
         <button
           type="button"
-          onClick={() => {
-            setZoom(1);
-            setIsOpen(true);
-          }}
+          onClick={() => setIsOpen(true)}
           title="Tap to zoom image"
           aria-label={displayAlt ? `Zoom image: ${displayAlt}` : 'Zoom image'}
           className="group/img relative my-2 block max-w-full overflow-hidden rounded-lg border border-black/10 bg-white/95 p-1 text-left transition-colors hover:border-[var(--accent)] focus:outline-none focus:ring-2 focus:ring-[var(--accent)] dark:border-white/10"
@@ -223,90 +207,18 @@ const MarkdownInlineImage: React.FC<{ src?: string; alt?: string }> = React.memo
         )}
       </span>
 
-      {isOpen &&
-        typeof document !== 'undefined' &&
-        createPortal(
-          <div
-            data-image-lightbox="true"
-            role="dialog"
-            aria-modal="true"
-            aria-label={cleanAlt || 'Expanded image'}
-            className="fixed inset-0 z-[90] flex flex-col bg-black/85 backdrop-blur-xs"
-            onClick={() => setIsOpen(false)}
-          >
-            <div
-              className="flex shrink-0 items-center justify-between gap-2 border-b border-white/10 bg-black/50 px-4 py-2.5 text-white"
-              onClick={(e) => e.stopPropagation()}
-            >
-              <span className="min-w-0 flex-1 truncate text-xs font-medium text-white/90">
-                {cleanAlt || 'Image Preview'}
-              </span>
-              <div className="flex shrink-0 items-center gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => setZoom((z) => Math.max(0.5, Number((z - 0.25).toFixed(2))))}
-                  aria-label="Zoom out"
-                  className="inline-flex h-8 w-8 items-center justify-center rounded-lg bg-white/10 text-white hover:bg-white/20"
-                >
-                  <ZoomOut className="h-4 w-4" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setZoom(1)}
-                  className="rounded-lg bg-white/10 px-2 py-1 font-mono-code text-[11px] text-white hover:bg-white/20"
-                >
-                  {Math.round(zoom * 100)}%
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setZoom((z) => Math.min(4, Number((z + 0.25).toFixed(2))))}
-                  aria-label="Zoom in"
-                  className="inline-flex h-8 w-8 items-center justify-center rounded-lg bg-white/10 text-white hover:bg-white/20"
-                >
-                  <ZoomIn className="h-4 w-4" />
-                </button>
-                <a
-                  href={src}
-                  download={cleanAlt ? `${cleanAlt.slice(0, 40).replace(/[^a-z0-9_-]+/gi, '_')}.webp` : 'relay-image.webp'}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  aria-label="Download or open image"
-                  className="inline-flex h-8 w-8 items-center justify-center rounded-lg bg-white/10 text-white hover:bg-white/20"
-                >
-                  <Download className="h-4 w-4" />
-                </a>
-                <button
-                  type="button"
-                  data-image-lightbox-close="true"
-                  onClick={() => setIsOpen(false)}
-                  aria-label="Close image preview"
-                  className="inline-flex h-8 w-8 items-center justify-center rounded-lg bg-white/15 text-white hover:bg-white/25"
-                >
-                  <X className="h-4 w-4" />
-                </button>
-              </div>
-            </div>
-
-            <div
-              className="flex flex-1 items-center justify-center overflow-auto p-4"
-              onClick={() => setIsOpen(false)}
-            >
-              <img
-                src={src}
-                alt={cleanAlt || 'Expanded image'}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  setZoom((z) => (z > 1.05 ? 1 : 2));
-                }}
-                style={{ transform: `scale(${zoom})`, transformOrigin: 'center center' }}
-                className={`max-h-[82vh] max-w-[92vw] rounded-lg bg-white/95 p-1 object-contain shadow-2xl transition-transform duration-150 ${
-                  zoom > 1.05 ? 'cursor-zoom-out' : 'cursor-zoom-in'
-                }`}
-              />
-            </div>
-          </div>,
-          document.body
-        )}
+      {isOpen && (
+        <ImageViewer singleTapZoom title={cleanAlt || 'Image preview'} close={() => setIsOpen(false)}
+          actions={
+            <a href={src} target="_blank" rel="noopener noreferrer" aria-label="Download or open image"
+              download={cleanAlt ? `${cleanAlt.slice(0, 40).replace(/[^a-z0-9_-]+/gi, '_')}.webp` : 'relay-image.webp'}
+              className="grid size-10 place-items-center rounded-lg hover:bg-[var(--accent-soft)]">
+              <Download size={17} />
+            </a>
+          }>
+          <img src={src} alt={cleanAlt || 'Expanded image'} className="bg-white" />
+        </ImageViewer>
+      )}
     </>
   );
 });

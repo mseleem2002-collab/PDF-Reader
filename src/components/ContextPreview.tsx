@@ -1,4 +1,5 @@
-import { useLayoutEffect, useRef } from 'react';
+import { ImageViewer } from './ImageViewer';
+import { useLayoutEffect, useRef, useState } from 'react';
 import { Layers } from 'lucide-react';
 import { formatContextBudgetReadout } from '../lib/context';
 import { blurActiveInput } from '../lib/device';
@@ -72,12 +73,20 @@ function ReplyExcerpt({ context }: { context: SideQuestionContext }) {
 
 function RootHighlight({ thread }: { thread: HighlightThread }) {
   const cropUrl = useThreadCropUrl(thread);
+  const [expanded, setExpanded] = useState(false);
   return (
     <>
       <h4 className="mt-2 font-semibold text-[var(--text-primary)]">
         Root PDF highlight · p.{thread.pageNumber}
       </h4>
-      {cropUrl && <img src={cropUrl} alt="Captured PDF region" className="my-1 max-h-36 max-w-full" />}
+      {cropUrl && <>
+        <button type="button" className="my-1 cursor-zoom-in" onClick={() => setExpanded(true)}>
+          <img src={cropUrl} alt="Captured PDF region" className="max-h-36 max-w-full" />
+        </button>
+        {expanded && <ImageViewer title="Captured PDF region" close={() => setExpanded(false)}>
+          <img src={cropUrl} alt="Captured PDF region" />
+        </ImageViewer>}
+      </>}
       <p className="whitespace-pre-wrap">{thread.selectedText.trim() || (!cropUrl && 'Captured region')}</p>
     </>
   );

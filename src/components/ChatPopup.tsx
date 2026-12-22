@@ -1,3 +1,5 @@
+import { ImageViewerLayout } from '../lib/imageViewerLayout';
+import { ImageViewer } from './ImageViewer';
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
@@ -466,7 +468,6 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
   const [isFilterOpen, setIsFilterOpen] = useState(false);
   const [isAutoSendMenuOpen, setIsAutoSendMenuOpen] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
-  const [lightboxOpen, setLightboxOpen] = useState(false);
   const [lightboxImageUrl, setLightboxImageUrl] = useState<string | null>(null);
   const [isResizing, setIsResizing] = useState(false);
   const [deliveredMessageId, setDeliveredMessageId] = useState<string | null>(null);
@@ -1390,9 +1391,9 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
       errorState.errorCode === 'dom_switch_failed');
 
   return (
-    <>
+    <ImageViewerLayout value={prefs.imageSearch.viewerLayout}>
       {layoutMode === 'drawer' && (
-        <div
+        <div data-chat-scrim
           className="fixed inset-0 z-40 bg-black/35"
           onClick={onClose}
           aria-hidden="true"
@@ -1992,10 +1993,7 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
                         src={resolvedCropUrl ?? undefined}
                         alt="Cropped PDF region"
                         className="max-h-36 w-full cursor-zoom-in object-contain"
-                        onClick={() => {
-                          setLightboxImageUrl(resolvedCropUrl);
-                          setLightboxOpen(true);
-                        }}
+                        onClick={() => setLightboxImageUrl(resolvedCropUrl)}
                       />
                     </div>
                   )}
@@ -2008,10 +2006,7 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
                             <ExtraAreaBoxThumbnail
                               key={area.id}
                               area={area}
-                              onClickImage={(url) => {
-                                setLightboxImageUrl(url);
-                                setLightboxOpen(true);
-                              }}
+                              onClickImage={setLightboxImageUrl}
                             />
                           ))}
                       </div>
@@ -2400,7 +2395,7 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
                             src={resolvedCropUrl ?? undefined}
                             alt="Cropped PDF region"
                             className="max-h-36 w-full cursor-zoom-in object-contain"
-                            onClick={() => setLightboxOpen(true)}
+                            onClick={() => setLightboxImageUrl(resolvedCropUrl)}
                           />
                         </div>
                       )}
@@ -3041,38 +3036,11 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
         />
       )}
 
-      {/* Optional Lightbox for Cropped Region Image */}
-      {lightboxOpen && (lightboxImageUrl || resolvedCropUrl) && (
-        <div
-          className="fixed inset-0 z-[70] flex items-center justify-center bg-black/75 p-4"
-          onClick={() => {
-            setLightboxOpen(false);
-            setLightboxImageUrl(null);
-          }}
-        >
-          <div
-            className="relative max-h-[90vh] max-w-[90vw] overflow-hidden rounded-xl bg-white p-2 shadow-xl"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <button
-              type="button"
-              onClick={() => {
-                setLightboxOpen(false);
-                setLightboxImageUrl(null);
-              }}
-              className="absolute top-3 right-3 rounded-full bg-black/70 p-1.5 text-white hover:bg-black"
-              aria-label="Close expanded preview"
-            >
-              <X className="h-4 w-4" />
-            </button>
-            <img
-              src={(lightboxImageUrl || resolvedCropUrl) ?? undefined}
-              alt="Expanded cropped PDF region"
-              className="max-h-[85vh] max-w-[85vw] object-contain"
-            />
-          </div>
-        </div>
+      {lightboxImageUrl && (
+        <ImageViewer title="Cropped PDF region" close={() => setLightboxImageUrl(null)}>
+          <img src={lightboxImageUrl} alt="Expanded cropped PDF region" />
+        </ImageViewer>
       )}
-    </>
+    </ImageViewerLayout>
   );
 };

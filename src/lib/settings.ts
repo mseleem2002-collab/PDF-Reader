@@ -447,7 +447,10 @@ export function getDefaultPreferences(
     limits: getDefaultLimitsSettings(),
     fallback: getDefaultFallbackSettings(),
     pcRelay: getDefaultPcRelaySettings(),
-    imageSearch: { primary: 'serper', autoFallback: true, num: 10 },
+    imageSearch: {
+      primary: 'serper', autoFallback: true, num: 10,
+      searchLayout: 'docked', viewerLayout: 'fullscreen',
+    },
     externalBridge: {
       visibility: 'always',
       splitViewMode: false,
@@ -1167,6 +1170,8 @@ export function mergePreferencesWithDefaults(
     fallback,
     pcRelay,
     imageSearch: {
+      searchLayout: raw.imageSearch?.searchLayout === 'floating' ? 'floating' : def.imageSearch.searchLayout,
+      viewerLayout: raw.imageSearch?.viewerLayout === 'floating' ? 'floating' : def.imageSearch.viewerLayout,
       primary: raw.imageSearch?.primary === 'pc_relay' ? 'pc_relay' : 'serper',
       autoFallback: raw.imageSearch?.autoFallback !== false,
       // Both legacy choices (8 and 12) migrate to 10 on local load and cloud sync.

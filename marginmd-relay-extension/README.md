@@ -14,13 +14,15 @@ This unpacked Manifest V3 extension pairs an active `https://gemini.google.com` 
 
 ---
 
-## Google Image Search in 1.4.1
+## Google Image Search in 1.4.2
 
 Reload the unpacked extension, accept the `www.google.com` site permission, and refresh the Gemini relay tab. In **Settings → Google Image Search**, choose the provider, fallback behavior and result count. The PC provider opens Google Images in an inactive tab, reads result metadata, and closes the tab. A Google consent or verification screen can prevent extraction. Image searches leave the saved Gemini session intact.
 
 For Serper, set `SERPER_API_KEY` in the Vercel server environment and redeploy. The status check reads the proxy configuration without spending a search credit. Serper requests at most 10 results per search to keep each request at one credit. PC Relay supports 10, 16, 24 or 36 results.
 
 Choose **PC Relay** or **Serper** in the search toolbar to switch for this dialog only. Each provider keeps its own recent results on the device. **Refresh** runs a new search with the active provider and updates the matching grid, including a pinned copy. Manual searches and refreshes skip automatic fallback. **Pin grid** and **+ Link** sync URL metadata with the thread. **Save copy** requires Cloud Sync sign-in and writes a WebP to the existing public `relay-images` bucket. Anyone with a copy URL can view that image.
+
+Choose the default search and viewer layouts independently in **Settings → Google Image Search**. **Float** opens a movable window over the reader. Drag its title to move it and its lower-right corner to resize it. The layout defaults sync with your preferences. Window positions stay on this device. In the viewer, pinch or scroll to zoom, drag to pan and double-tap to reset.
 
 ## Setup (3 Minutes)
 

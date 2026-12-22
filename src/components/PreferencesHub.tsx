@@ -3300,6 +3300,18 @@ function ImageSearchPreferences({ value, relay, onChange }: {
         PC Relay 1.4.1 or later returns up to the selected count for free, including 24 or 36.
         Serper caps each search at 10 images for 1 credit. Requests for 11 or more cost 2 credits.
       </p>
+      {(['searchLayout', 'viewerLayout'] as const).map(key => (
+        <label key={key} className="flex flex-wrap items-center justify-between gap-2">
+          {key === 'searchLayout' ? 'Google Image Search Layout' : 'Single Image Viewer Layout'}
+          <select className="min-h-10 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2"
+            value={value[key]} onChange={e => onChange({ ...value, [key]: e.target.value })}>
+            {key === 'searchLayout'
+              ? <option value="docked">Docked (current)</option>
+              : <option value="fullscreen">Fullscreen (current)</option>}
+            <option value="floating">Floating window</option>
+          </select>
+        </label>
+      ))}
     </div>
   );
 }

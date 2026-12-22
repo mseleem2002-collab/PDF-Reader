@@ -694,6 +694,8 @@ export interface ImageSearchSettings {
   primary: ImageProvider;
   autoFallback: boolean;
   num: (typeof IMAGE_RESULT_COUNTS)[number];
+  searchLayout: 'docked' | 'floating';
+  viewerLayout: 'fullscreen' | 'floating';
 }
 
 export interface SearchImage {
