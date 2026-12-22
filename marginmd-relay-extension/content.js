@@ -162,6 +162,29 @@
   const TRANSIENT_STATUS_REGEX =
     /^(?:searching(?:\s+the\s+web)?|thinking|show\s+thinking|hide\s+thinking|analyzing|generating\s+image|creating\s+image|just\s+a\s+sec|loading|working\s+on\s+it|checking(?:\s+sources)?|looking\s+up|reading(?:\s+sources)?)(?:[\s.…·•:-]*(?:searching(?:\s+the\s+web)?|thinking|show\s+thinking|analyzing|generating\s+image|creating\s+image|just\s+a\s+sec|loading))?[\s.…]*$/i;
 
+  const IMAGE_READY_TEXT_REGEX =
+    /your image is ready|here(?:'|’)?s (?:your|the) (?:image|illustration|diagram|figure|visual)|here is (?:your|the) (?:image|illustration|diagram|figure|visual)|generating|creating your image|i(?:'|’)?ve (?:created|generated) (?:an?|the|your) (?:image|illustration|diagram|figure|visual)/i;
+
+  const IMAGE_PLACEHOLDER_SELECTOR = [
+    'generated-image',
+    'single-image',
+    'image-generation-card',
+    'generated-image-card',
+    '.generated-image-container',
+    '[class*="generated-image"]',
+    '[class*="image-generation"]',
+    '[class*="image-loader"]',
+    '[class*="image-placeholder"]',
+    '[data-test-id*="generated-image"]',
+    '[data-test-id*="image-gen"]',
+    '[data-test-id*="image-loader"]',
+    '.shimmer',
+    '[class*="shimmer"]',
+    '[class*="skeleton"]',
+  ].join(', ');
+
+  const MIN_GENERATED_IMAGE_WIDTH = 120;
+
   function splitSelectorList(selectorList) {
     if (!selectorList) return [];
     return String(selectorList)
@@ -2151,7 +2174,13 @@
       const assigned = node.assignedNodes({ flatten: true });
       if (assigned.length) return assigned;
     }
-    return (node.shadowRoot || node).childNodes;
+    if (node.shadowRoot) {
+      if (node.shadowRoot.querySelector('slot')) {
+        return node.shadowRoot.childNodes;
+      }
+      return [...node.shadowRoot.childNodes, ...node.childNodes];
+    }
+    return node.childNodes;
   }
 
   const THOUGHTS = [
@@ -2337,12 +2366,43 @@
     return { sources: sourceLinks(anchors), anchors };
   }
 
+  function resolveTurnRoot(wrapper) {
+    if (!wrapper || wrapper.nodeType !== Node.ELEMENT_NODE) return wrapper;
+    const turnContainer = wrapper.closest(
+      'response-container, .response-container, article[data-turn="model"], [data-message-author-role="model"], .model-response-container'
+    );
+    if (turnContainer && turnContainer !== wrapper) {
+      // Never expand into an ancestor that wraps multiple turns on reused sessions.
+      const modelResponses = turnContainer.querySelectorAll('model-response');
+      if (modelResponses.length <= 1) {
+        return turnContainer;
+      }
+    }
+    return wrapper;
+  }
+
+  function hasFencedVisualCode(markdown) {
+    return /```(?:mermaid|svg)\b/i.test(String(markdown || ''));
+  }
+
+  function isImageExpectedText(markdown) {
+    const raw = String(markdown || '');
+    if (!raw || raw.includes('__MARGINMD_IMG_') || hasFencedVisualCode(raw)) return false;
+    const clean = raw
+      .replace(/[*_`~#>]/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (!clean || clean.length > 480) return false;
+    return IMAGE_READY_TEXT_REGEX.test(clean);
+  }
+
   async function extractFinalTurn(wrapper, selectors) {
-    const elements = turnElements(wrapper);
-    const diagrams = await readMermaidCards(wrapper, elements);
+    const turnRoot = resolveTurnRoot(wrapper);
+    const elements = turnElements(turnRoot);
+    const diagrams = await readMermaidCards(turnRoot, elements);
     const { sources, anchors } = await collectSources(elements);
-    const { visuals } = inspectTurnImages(wrapper, diagrams);
-    const result = extractResponseMarkdown(wrapper, {
+    const { visuals } = inspectTurnImages(turnRoot, diagrams);
+    const result = extractResponseMarkdown(turnRoot, {
       visuals, diagrams, anchors, answerBody: resolveAnswerBodyElement(wrapper, selectors),
     });
     if (sources.size) {
@@ -2383,18 +2443,35 @@
     return [...result];
   }
 
+  function isResponseElementImagePlaceholder(el) {
+    if (el.localName !== 'response-element') return false;
+    const text = (el.textContent || '').replace(/\s+/g, ' ').trim();
+    if (el.querySelector('generated-image, single-image, img, canvas, mat-spinner, mat-progress-spinner, mat-progress-bar, [role="progressbar"], [class*="shimmer"], [class*="skeleton"]')) {
+      return true;
+    }
+    return text.length === 0 && el.getBoundingClientRect().height >= 80;
+  }
+
   function inspectTurnImages(wrapper, diagrams) {
+    const turnRoot = resolveTurnRoot(wrapper);
     const visuals = new Map();
     let hasPendingImages = false;
     let hasLoadedImages = false;
+    let hasReadyImages = false;
+    let hasImagePlaceholder = false;
     let diagramCount = 0;
+
     function visit(el) {
       if (el.nodeType !== Node.ELEMENT_NODE || el.matches(VISUAL_EXCLUDE_ANCESTORS) || isThought(el)) return;
       if (diagrams?.has(el)) {
         diagramCount++;
+        hasReadyImages = true;
         return;
       }
-      if (mermaidHeader(el)) hasLoadedImages = true;
+      if (mermaidHeader(el)) {
+        hasLoadedImages = true;
+        hasReadyImages = true;
+      }
       const tag = el.localName;
       if (tag === 'script' || tag === 'style' || tag === 'noscript') return;
       if ((el.shadowRoot || tag === 'iframe') && getComputedStyle(el).display === 'none') return;
@@ -2406,18 +2483,36 @@
         if (!isMeaningfulContentImage(el, sources[0])) return;
         if (!el.complete) {
           hasPendingImages = true;
+          hasImagePlaceholder = true;
           if (el.loading === 'lazy') el.loading = 'eager';
-        } else if (el.naturalWidth) hasLoadedImages = true;
+        } else if (el.naturalWidth >= MIN_GENERATED_IMAGE_WIDTH) {
+          hasLoadedImages = true;
+          hasReadyImages = true;
+        } else if (el.naturalWidth > 0) {
+          // Small loaded image (64..119px): keep as visual if meaningful, but do not treat as full generated image yet
+          hasLoadedImages = true;
+        } else {
+          hasPendingImages = true;
+          hasImagePlaceholder = true;
+        }
         kind = 'img';
       } else if (tag === 'svg' || tag === 'canvas') {
         const rect = el.getBoundingClientRect();
         if (rect.width < 80 || rect.height < 80 || !isElementVisible(el) ||
             el.closest('button, [role="button"]') || isBranding(el)) return;
         kind = tag;
+        if (tag === 'svg' || (rect.width >= MIN_GENERATED_IMAGE_WIDTH && rect.height >= 80)) {
+          hasReadyImages = true;
+        }
       } else {
+        if (el.matches(IMAGE_PLACEHOLDER_SELECTOR) || isResponseElementImagePlaceholder(el)) {
+          hasImagePlaceholder = true;
+        }
         for (const child of composedChildren(el)) visit(child);
         if (before !== visuals.size + diagramCount) return;
-        if (el.matches('generated-image, single-image, .generated-image-container')) hasPendingImages = true;
+        if (el.matches(IMAGE_PLACEHOLDER_SELECTOR) || isResponseElementImagePlaceholder(el)) {
+          hasPendingImages = true;
+        }
         if (!el.matches(VISUAL_CARD_SELECTOR) || !isMeaningfulVisualCard(el)) return;
         kind = 'card';
       }
@@ -2427,8 +2522,110 @@
       const alt = (label || '').replace(/[\r\n[\]\\|]+/g, ' ').trim().slice(0, 160) || 'Gemini visual';
       visuals.set(el, { el, kind, sources, src: sources?.[0] || '', alt });
     }
-    visit(wrapper);
-    return { visuals, hasPendingImages, hasLoadedImages, hasVisuals: hasPendingImages || hasLoadedImages || visuals.size > 0 };
+    visit(turnRoot);
+    if (hasImagePlaceholder && !hasReadyImages) {
+      hasPendingImages = true;
+    }
+    return {
+      visuals,
+      hasPendingImages,
+      hasLoadedImages,
+      hasReadyImages,
+      hasImagePlaceholder,
+      hasVisuals: hasPendingImages || hasLoadedImages || hasReadyImages || visuals.size > 0,
+    };
+  }
+
+  async function waitForTurnImageReady(wrapper, maxWaitMs = 20_000) {
+    const turnRoot = resolveTurnRoot(wrapper);
+    const startedAt = Date.now();
+    const budget = Math.max(0, Math.min(20_000, Number(maxWaitMs) || 20_000));
+    const initial = inspectTurnImages(turnRoot);
+    if (initial.hasReadyImages || budget === 0) {
+      return { found: initial.hasReadyImages, waitedMs: 0, reason: initial.hasReadyImages ? 'already_ready' : 'no_budget' };
+    }
+
+    return new Promise((resolve) => {
+      let settled = false;
+      const observers = new Set();
+      const observedRoots = new WeakSet();
+      let intervalId = null;
+      let timeoutId = null;
+
+      const finish = async (found, reason) => {
+        if (settled) return;
+        settled = true;
+        if (intervalId) clearInterval(intervalId);
+        if (timeoutId) clearTimeout(timeoutId);
+        for (const obs of observers) {
+          try { obs.disconnect(); } catch { /* ignore */ }
+        }
+        observers.clear();
+
+        if (found) {
+          // Ensure decoded pixels are ready on any newly mounted <img>
+          const latest = inspectTurnImages(turnRoot);
+          const decodePromises = [];
+          for (const entry of latest.visuals.values()) {
+            if (entry.kind === 'img' && entry.el && typeof entry.el.decode === 'function') {
+              decodePromises.push(entry.el.decode().catch(() => {}));
+            }
+          }
+          if (decodePromises.length > 0) {
+            await Promise.race([Promise.all(decodePromises), sleep(1200)]);
+          }
+        }
+        resolve({ found, waitedMs: Date.now() - startedAt, reason });
+      };
+
+      const attachObservers = (root) => {
+        if (!root || observedRoots.has(root)) return;
+        observedRoots.add(root);
+        try {
+          const obs = new MutationObserver(() => {
+            checkNow();
+          });
+          obs.observe(root, {
+            childList: true,
+            subtree: true,
+            attributes: true,
+            attributeFilter: ['src', 'srcset', 'data-src', 'class', 'style'],
+          });
+          observers.add(obs);
+        } catch {
+          // Ignore observer error on detached roots
+        }
+        try {
+          for (const el of turnElements(root)) {
+            if (el.shadowRoot && !observedRoots.has(el.shadowRoot)) {
+              attachObservers(el.shadowRoot);
+            }
+          }
+        } catch {
+          // Ignore traversal error
+        }
+      };
+
+      const checkNow = () => {
+        if (settled) return;
+        if (!turnRoot.isConnected) {
+          void finish(false, 'Turn DOM node disconnected while waiting for image');
+          return;
+        }
+        attachObservers(turnRoot);
+        const state = inspectTurnImages(turnRoot);
+        if (state.hasReadyImages) {
+          void finish(true, 'rendered_and_decoded');
+        }
+      };
+
+      attachObservers(turnRoot);
+      intervalId = setInterval(checkNow, 300);
+      timeoutId = setTimeout(() => {
+        void finish(false, `No rendered image (>=${MIN_GENERATED_IMAGE_WIDTH}px) appeared within ${Math.round(budget / 1000)}s`);
+      }, budget);
+      checkNow();
+    });
   }
 
   function detectGeminiRuntimeError(responseText = '') {
@@ -3353,36 +3550,78 @@
   }
 
   async function captureRaster(entry) {
-    const { el, sources } = entry;
-    // Object URLs are scoped to the page that created them. Resolve those here;
-    // the worker handles authenticated Google hosts and public HTTPS sources.
-    for (const src of sources.slice(0, 4)) {
+    const { el, sources: initialSources = [] } = entry;
+    // Re-read live sources at capture time in case lazy src/srcset just resolved
+    const liveSources = Array.from(new Set([...rasterSources(el), ...initialSources]));
+    const failureReasons = [];
+
+    // 1. Try local blob:/data: sources directly in content script first
+    for (const src of liveSources.filter((s) => !s.startsWith('https:')).slice(0, 4)) {
       try {
-        if (src.startsWith('https:')) {
-          const res = await chrome.runtime.sendMessage({ type: 'FETCH_IMAGE_AS_DATA_URL', url: src });
-          if (res?.ok && res.base64) return { base64: res.base64, mimeType: res.mimeType, src };
+        const response = await fetch(src, { signal: AbortSignal.timeout(8000) });
+        if (!response.ok) {
+          failureReasons.push(`local fetch HTTP ${response.status}`);
           continue;
         }
-        const response = await fetch(src, { signal: AbortSignal.timeout(4000) });
-        if (!response.ok) continue;
         const blob = await response.blob();
+        if (!blob.size) {
+          failureReasons.push('local fetch empty blob');
+          continue;
+        }
         if (blob.size <= VISUAL_TARGET_MAX_BYTES && /^image\/(png|jpe?g|webp|gif)$/i.test(blob.type) &&
             el.naturalWidth && Math.max(el.naturalWidth, el.naturalHeight) <= 1400) {
-          return { base64: await blobToBase64(blob), mimeType: blob.type };
+          return { base64: await blobToBase64(blob), mimeType: blob.type, byteLength: blob.size };
         }
         const bitmap = await createImageBitmap(blob);
         try {
           const result = await compressSourceToTargetBudget(bitmap);
-          if (result) return result;
+          if (result && result.base64) return result;
         } finally {
           bitmap.close();
         }
-      } catch { /* Try another source or the rendered image. */ }
+      } catch (err) {
+        failureReasons.push(`local fetch: ${err instanceof Error ? err.message : 'failed'}`);
+      }
     }
+
+    // 2. Try direct canvas draw of rendered <img> (fast when same-origin/CORS-clean)
     if (el.complete && (el.naturalWidth >= 64 || el.naturalHeight >= 64)) {
-      return compressSourceToTargetBudget(el);
+      try {
+        const canvasResult = await compressSourceToTargetBudget(el);
+        if (canvasResult && canvasResult.base64) {
+          return { ...canvasResult, src: liveSources.find((s) => s.startsWith('https:')) || '' };
+        }
+      } catch (err) {
+        failureReasons.push(`canvas tainted/failed: ${err instanceof Error ? err.message : 'CORS error'}`);
+      }
     }
-    return null;
+
+    // 3. Reliable CORS-free capture via MV3 background service worker (credentials: 'include')
+    for (const src of liveSources.filter((s) => s.startsWith('https:')).slice(0, 4)) {
+      try {
+        const res = await chrome.runtime.sendMessage({ type: 'FETCH_IMAGE_AS_DATA_URL', url: src });
+        if (res?.ok && res.base64) {
+          return { base64: res.base64, mimeType: res.mimeType, byteLength: res.byteLength, src };
+        }
+        failureReasons.push(`background fetch: ${(res && res.error) || 'empty response'}`);
+      } catch (err) {
+        failureReasons.push(`background message: ${err instanceof Error ? err.message : 'failed'}`);
+      }
+    }
+
+    // 4. Last-resort visual viewport crop of the rendered <img> if visible and non-trivial
+    try {
+      const cardShot = await captureVisualCardElement(el);
+      if (cardShot && cardShot.base64) {
+        return { ...cardShot, src: liveSources.find((s) => s.startsWith('https:')) || '' };
+      }
+    } catch (err) {
+      failureReasons.push(`viewport capture: ${err instanceof Error ? err.message : 'failed'}`);
+    }
+
+    const reason = failureReasons.filter(Boolean).slice(0, 3).join('; ') || 'No readable image bytes available';
+    console.warn('[MarginMD Relay] Image capture failed:', { alt: entry.alt, sources: liveSources, reason });
+    return { captureError: reason };
   }
 
   async function captureInlineImages(imageEntries) {
@@ -3402,14 +3641,24 @@
         else if (kind === 'canvas') Object.assign(item, await captureCanvasVisualElement(el));
         else if (kind === 'card') Object.assign(item, await captureVisualCardElement(el));
         else Object.assign(item, await captureRaster(entry));
-      } catch {
-        // Cross-origin pixels may taint a canvas. Keep the URL or a visible
-        // caption instead of failing the whole turn.
-        if (kind === 'svg' && el.ownerDocument === document) {
+      } catch (err) {
+        const errMsg = err instanceof Error ? err.message : 'Visual capture failed';
+        // Cross-origin pixels may taint a canvas. Try viewport capture fallback and record reason.
+        if ((kind === 'svg' || kind === 'canvas') && el.ownerDocument === document) {
           try {
             Object.assign(item, await captureVisualCardElement(el));
-          } catch { /* A screenshot isn't always available. */ }
+          } catch {
+            item.captureError = errMsg;
+          }
+        } else {
+          item.captureError = errMsg;
         }
+        if (!item.base64) {
+          console.warn('[MarginMD Relay] Visual capture warning:', { kind, alt, src, error: item.captureError || errMsg });
+        }
+      }
+      if (!item.base64 && !item.captureError) {
+        item.captureError = `Could not extract ${kind} bytes`;
       }
       out.push(item);
     }
@@ -3698,6 +3947,8 @@
     prevLastTextHash,
     includeMarkdown,
     includeImages,
+    expectsImage = false,
+    imageWaitBudgetMs = 20_000,
   }) {
     const wrappers = getResponseWrappers(selectors);
     let targetWrapper = wrappers.findLast((el) => el.getAttribute('data-mmd-seen') !== '1') || null;
@@ -3732,6 +3983,9 @@
         isGenerating: generating,
         isTransientStatus: false,
         hasPendingImages: false,
+        hasReadyImages: false,
+        hasImagePlaceholder: false,
+        imageExpected: false,
         hasImages: false,
         hasVisuals: false,
         hasActionButtons: false,
@@ -3743,12 +3997,31 @@
       };
     }
 
+    const turnRoot = resolveTurnRoot(targetWrapper);
     const bodyEl = resolveAnswerBodyElement(targetWrapper, selectors);
     const shouldCollect = Boolean(includeMarkdown && includeImages);
-    const imgState = inspectTurnImages(targetWrapper);
+    let imgState = inspectTurnImages(turnRoot);
+    const previewMd = extractResponseMarkdown(bodyEl).markdown;
+    const textSuggestsImage = isImageExpectedText(previewMd);
+    const presetExpectsRaster = Boolean(expectsImage) && !hasFencedVisualCode(previewMd);
+    const imageExpected = Boolean(
+      imgState.hasImagePlaceholder || textSuggestsImage || presetExpectsRaster
+    );
+
+    let waitResult = null;
+    if (shouldCollect && imageExpected && !imgState.hasReadyImages && imageWaitBudgetMs > 0) {
+      waitResult = await waitForTurnImageReady(turnRoot, imageWaitBudgetMs);
+      imgState = inspectTurnImages(turnRoot);
+    }
+
     const { markdown: fullMd, images: allImages } = shouldCollect
       ? await extractFinalTurn(targetWrapper, selectors)
-      : extractResponseMarkdown(bodyEl);
+      : { markdown: previewMd, images: [] };
+
+    const finalTextSuggestsImage = isImageExpectedText(fullMd);
+    const finalImageExpected = Boolean(
+      imageExpected || finalTextSuggestsImage || (Boolean(expectsImage) && !hasFencedVisualCode(fullMd))
+    );
 
     const isTransient =
       !imgState.hasLoadedImages && !imgState.hasVisuals && isTransientStatusText(fullMd);
@@ -3757,11 +4030,36 @@
     const runtimeErr = !generating ? detectGeminiRuntimeError(fullMd) : null;
 
     let capturedImages;
-    if (shouldCollect && allImages.length > 0) {
-      capturedImages = await captureInlineImages(allImages);
+    let imageDiagnostics;
+    if (shouldCollect) {
+      if (allImages.length > 0) {
+        capturedImages = await captureInlineImages(allImages);
+      } else {
+        capturedImages = [];
+      }
+      const capturedCount = capturedImages.filter((img) => !img.duplicate && Boolean(img.base64)).length;
+      const failureReasons = capturedImages
+        .filter((img) => !img.duplicate && !img.base64 && img.captureError)
+        .map((img) => img.captureError);
+      if (waitResult && !waitResult.found && waitResult.reason) {
+        failureReasons.push(waitResult.reason);
+      }
+      imageDiagnostics = {
+        imageExpected: finalImageExpected,
+        textSuggestsImage: finalTextSuggestsImage,
+        hasImagePlaceholder: imgState.hasImagePlaceholder,
+        hasReadyImages: imgState.hasReadyImages,
+        detectedCount: allImages.length,
+        capturedCount,
+        waitedMs: waitResult ? waitResult.waitedMs : 0,
+        failureReasons,
+      };
+      if (finalImageExpected && capturedCount === 0 && !hasFencedVisualCode(fullMd)) {
+        console.warn('[MarginMD Relay] Expected generated image was not captured:', imageDiagnostics);
+      }
     }
 
-    const snapshotBasis = `${fullMd}|imgs:${imgState.hasLoadedImages ? 1 : 0}|vis:${imgState.hasVisuals ? 1 : 0}|pend:${imgState.hasPendingImages ? 1 : 0}`;
+    const snapshotBasis = `${fullMd}|imgs:${imgState.hasLoadedImages ? 1 : 0}|rdy:${imgState.hasReadyImages ? 1 : 0}|vis:${imgState.hasVisuals ? 1 : 0}|pend:${imgState.hasPendingImages ? 1 : 0}`;
 
     return {
       ok: true,
@@ -3771,6 +4069,9 @@
       isGenerating: generating,
       isTransientStatus: isTransient,
       hasPendingImages: imgState.hasPendingImages,
+      hasReadyImages: imgState.hasReadyImages,
+      hasImagePlaceholder: imgState.hasImagePlaceholder,
+      imageExpected: finalImageExpected,
       hasImages: imgState.hasLoadedImages || imgState.hasPendingImages,
       hasVisuals: Boolean(imgState.hasVisuals),
       hasActionButtons: hasActions,
@@ -3780,6 +4081,7 @@
       actualThinking: lockedThinking,
       markdown: includeMarkdown ? fullMd : undefined,
       images: capturedImages,
+      imageDiagnostics,
       ...(runtimeErr || {}),
     };
   }

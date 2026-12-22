@@ -611,7 +611,7 @@ export const PdfViewer = React.forwardRef<PdfViewerHandle, PdfViewerProps>(
         {returnFromPage !== null && (
           <div
             data-pdf-link-return-chip="true"
-            className="animate-popup-in pointer-events-auto absolute bottom-5 left-1/2 z-40 flex -translate-x-1/2 items-center gap-1 rounded-full border border-white/15 bg-[#171b20]/92 py-1 pr-1.5 pl-3 text-xs font-medium text-white shadow-lg backdrop-blur-xs"
+            className="animate-popup-in pointer-events-auto absolute bottom-5 left-1/2 z-30 flex -translate-x-1/2 items-center gap-1 rounded-full border border-white/15 bg-[#171b20]/92 py-1 pr-1.5 pl-3 text-xs font-medium text-white shadow-lg backdrop-blur-xs"
           >
             <button
               type="button"

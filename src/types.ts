@@ -204,6 +204,10 @@ export interface HighlightThread {
   rects: NormalizedRect[];
   box: NormalizedRect | null;
   selectedText: string;
+  /** Original raw extracted text retained alongside the geometrically organized selectedText */
+  rawSelectedText?: string;
+  /** When true, display and AI prompts use rawSelectedText instead of organized selectedText */
+  useRawExcerpt?: boolean;
   /** Original base excerpt before any appended extraAreas (allows clean removal of individual extra areas) */
   baseSelectedText?: string;
   /** Optional appended text or box areas extending this highlight (may span multiple pages) */
@@ -251,6 +255,10 @@ export interface SideQuestionThread {
   pdfFingerprint: string;
   pageNumber: number;
   quotedText: string;
+  /** Original raw quoted excerpt retained alongside organized/edited quotedText */
+  rawQuotedText?: string;
+  /** When true, display and AI prompts use rawQuotedText instead of organized quotedText */
+  useRawExcerpt?: boolean;
   quotedPrefix?: string;
   quotedSuffix?: string;
   /** Resilient text-quote anchor for re-hydrating inline <mark> spans across reloads & devices */

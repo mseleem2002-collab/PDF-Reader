@@ -1,4 +1,5 @@
 import React, { Suspense } from 'react';
+import { createPortal } from 'react-dom';
 import { Loader2, SlidersHorizontal, X } from 'lucide-react';
 import type { PreferencesHubProps } from './PreferencesHub';
 
@@ -18,9 +19,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 }) => {
   if (!isOpen) return null;
 
-  return (
+  return createPortal(
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-2 backdrop-blur-[2px] sm:p-4"
+      data-app-modal="true"
+      className="fixed inset-0 z-[60] flex items-center justify-center bg-black/50 p-2 backdrop-blur-[2px] sm:p-4"
       onClick={onClose}
     >
       <div
@@ -83,6 +85,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           </button>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body
   );
 };

@@ -1,4 +1,5 @@
 import type { HighlightThread, SideQuestionThread } from '../types';
+import { getEffectiveSideQuestionExcerpt } from './pdfTextOrganizer';
 import { surroundingReplyExcerpt } from './quoteJump';
 
 export function sideQuestionTrail(question: SideQuestionThread, questions: SideQuestionThread[]) {
@@ -27,26 +28,33 @@ export function buildSideQuestionContext(
   trail: SideQuestionThread[]
 ): SideQuestionContext {
   const question = trail[trail.length - 1];
-  const quote = question.quotedText.replace(/…$/, '').trim();
+  const effectiveQuote = getEffectiveSideQuestionExcerpt(question);
+  const locateQuote = (question.rawQuotedText || question.quotedText).replace(/…$/, '').trim();
+  const quote = effectiveQuote.replace(/…$/, '').trim();
   const prefix = question.anchor?.prefix ?? question.quotedPrefix ?? '';
   const suffix = question.anchor?.suffix ?? question.quotedSuffix ?? '';
   function locate(text: string) {
-    if (!quote) return -1;
-    const first = text.indexOf(quote);
-    if (!prefix && !suffix) return first;
-    let best = first;
-    let bestScore = 0;
-    for (let i = first; i >= 0; i = text.indexOf(quote, i + quote.length)) {
-      // Anchors trim the spaces either side of the selection.
-      const before = prefix && text.slice(0, i).trimEnd().endsWith(prefix);
-      const after = suffix && text.slice(i + quote.length).trimStart().startsWith(suffix);
-      const score = Number(before) + Number(after);
-      if (score > bestScore) {
-        best = i;
-        bestScore = score;
+    const needles = locateQuote && locateQuote !== quote ? [quote, locateQuote] : [quote];
+    for (const needle of needles) {
+      if (!needle) continue;
+      const first = text.indexOf(needle);
+      if (first < 0) continue;
+      if (!prefix && !suffix) return first;
+      let best = first;
+      let bestScore = 0;
+      for (let i = first; i >= 0; i = text.indexOf(needle, i + needle.length)) {
+        // Anchors trim the spaces either side of the selection.
+        const before = prefix && text.slice(0, i).trimEnd().endsWith(prefix);
+        const after = suffix && text.slice(i + needle.length).trimStart().startsWith(suffix);
+        const score = Number(before) + Number(after);
+        if (score > bestScore) {
+          best = i;
+          bestScore = score;
+        }
       }
+      return best;
     }
-    return best;
+    return -1;
   }
 
   let reply = question.parentReplyExcerpt?.trim() ?? '';
@@ -57,13 +65,13 @@ export function buildSideQuestionContext(
     const original = message?.versions?.find((v) => v.id === question.anchor?.versionId);
     const fullText = original?.markdown ?? message?.text ?? '';
     if (fullText && locate(fullText) >= 0) reply = fullText;
-    else if (prefix || suffix) reply = [prefix, question.quotedText, suffix].filter(Boolean).join(' ');
+    else if (prefix || suffix) reply = [prefix, effectiveQuote, suffix].filter(Boolean).join(' ');
   }
   const excerpt = surroundingReplyExcerpt(reply, quote, Math.max(0, locate(reply)));
   return {
-    quotedText: question.quotedText,
+    quotedText: effectiveQuote,
     parentReplyExcerpt: excerpt,
     quoteOffset: locate(excerpt),
-    ancestorQuotes: trail.slice(0, -1).map((ancestor) => ancestor.quotedText),
+    ancestorQuotes: trail.slice(0, -1).map((ancestor) => getEffectiveSideQuestionExcerpt(ancestor)),
   };
 }

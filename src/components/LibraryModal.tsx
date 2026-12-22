@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   BookMarked,
   Clock,
@@ -244,9 +245,10 @@ export const LibraryModal: React.FC<LibraryModalProps> = ({
 
   const totalBytes = pdfs.reduce((sum, p) => sum + (p.size || 0), 0);
 
-  return (
+  return createPortal(
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-[2px]"
+      data-app-modal="true"
+      className="fixed inset-0 z-[60] flex items-center justify-center bg-black/50 p-4 backdrop-blur-[2px]"
       onClick={onClose}
     >
       <div
@@ -355,6 +357,7 @@ export const LibraryModal: React.FC<LibraryModalProps> = ({
           </button>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body
   );
 };

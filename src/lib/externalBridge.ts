@@ -7,6 +7,7 @@ import type {
 } from '../types';
 import { CORE_FORMATTING_RULES } from './aiPipeline';
 import { BRIEF_MODE_DIRECTIVE } from './modes';
+import { getEffectiveThreadExcerpt } from './pdfTextOrganizer';
 import { formatUserTurnForApi } from './presets';
 import { getAllExternalTargets } from './settings';
 
@@ -108,7 +109,7 @@ export function compileWrappedPrompt(params: {
   const question = `${assembledTurn}${briefAdd}`.trim();
 
   const highlight =
-    thread.selectedText.trim() ||
+    getEffectiveThreadExcerpt(thread).trim() ||
     (thread.type === 'box' ? `[Boxed diagram/region on Page ${thread.pageNumber}]` : '');
   const topic = studyContext?.topic || thread.pdfName.replace(/\.pdf$/i, '');
 

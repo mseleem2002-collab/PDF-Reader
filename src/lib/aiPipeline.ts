@@ -21,6 +21,7 @@ import type {
   ThinkingSelection,
 } from '../types';
 import { BRIEF_MODE_DIRECTIVE } from './modes';
+import { getEffectiveThreadExcerpt } from './pdfTextOrganizer';
 import {
   clampThinkingForCapability,
   estimateMessageCostUsd,
@@ -470,10 +471,11 @@ export function buildDynamicContextBlock(
       ? `Pages ${spannedPages.join(', ')}`
       : `Page ${thread.pageNumber}`;
 
+  const effectiveExcerpt = getEffectiveThreadExcerpt(thread).trim();
   const targetLines: string[] = ['### 1. SELECTED TARGET'];
-  if (thread.selectedText.trim()) {
+  if (effectiveExcerpt) {
     targetLines.push(
-      `Highlighted text on ${pageLabel}:\n"""\n${thread.selectedText.trim()}\n"""`
+      `Highlighted text on ${pageLabel}:\n"""\n${effectiveExcerpt}\n"""`
     );
   } else if (thread.type === 'box' || (extraCropImages && extraCropImages.length > 0)) {
     targetLines.push(
@@ -2189,7 +2191,7 @@ export async function dispatchAiPipeline(
 
   const localTriage = classifyQuestionTier({
     briefMode,
-    selectedText: thread.selectedText,
+    selectedText: getEffectiveThreadExcerpt(thread),
     userText,
     presets,
     hasImage: requiresVision,

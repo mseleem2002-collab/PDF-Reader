@@ -391,7 +391,7 @@ export const SelectionActionBar: React.FC<SelectionActionBarProps> = React.memo(
             e.stopPropagation();
             triggerConfirmAskGemini();
           }}
-          className="animate-popup-in fixed z-50 flex items-center gap-1.5 rounded-full bg-[#0f766e] px-3.5 py-2 text-xs font-semibold text-white shadow-[0_10px_28px_rgba(15,23,42,0.28)] ring-1 ring-white/20 transition-colors hover:bg-[#0d645d] active:scale-[0.98]"
+          className="animate-popup-in fixed z-30 flex items-center gap-1.5 rounded-full bg-[#0f766e] px-3.5 py-2 text-xs font-semibold text-white shadow-[0_10px_28px_rgba(15,23,42,0.28)] ring-1 ring-white/20 transition-colors hover:bg-[#0d645d] active:scale-[0.98]"
           style={{
             left: `${preview.buttonX}px`,
             top: `${preview.buttonY}px`,
@@ -421,7 +421,7 @@ export const SelectionActionBar: React.FC<SelectionActionBarProps> = React.memo(
         onPointerCancel={() => {
           interactingRef.current = false;
         }}
-        className="animate-sheet-in fixed inset-x-3 z-50 mx-auto flex max-w-lg items-center gap-2.5 rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 py-2 shadow-lg"
+        className="animate-sheet-in fixed inset-x-3 z-30 mx-auto flex max-w-lg items-center gap-2.5 rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 py-2 shadow-lg"
         style={{
           bottom: `calc(16px + env(safe-area-inset-bottom, 0px) + ${keyboardOffset}px)`,
         }}

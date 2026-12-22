@@ -98,7 +98,7 @@ export const ThreadsSidebar: React.FC<ThreadsSidebarProps> = ({
     <>
       {/* Mobile backdrop */}
       <div
-        className="fixed inset-0 z-30 bg-black/30 md:hidden"
+        className="fixed inset-0 z-20 bg-black/30 md:hidden"
         onClick={onClose}
         aria-hidden="true"
       />
@@ -106,7 +106,7 @@ export const ThreadsSidebar: React.FC<ThreadsSidebarProps> = ({
       <aside
         id="saved-threads-sidebar"
         aria-label="Saved Threads"
-        className="fixed inset-y-0 left-0 z-40 flex w-[310px] max-w-[86vw] flex-col border-r border-[var(--border-subtle)] bg-[var(--bg-surface)] shadow-xl md:static md:z-auto md:w-[300px] md:shrink-0 md:shadow-none"
+        className="fixed inset-y-0 left-0 z-30 flex w-[310px] max-w-[86vw] flex-col border-r border-[var(--border-subtle)] bg-[var(--bg-surface)] shadow-xl md:static md:z-auto md:w-[300px] md:shrink-0 md:shadow-none"
       >
         <div className="flex items-center justify-between border-b border-[var(--border-subtle)] px-3.5 py-3">
           <div>

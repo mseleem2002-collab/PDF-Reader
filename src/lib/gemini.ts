@@ -6,6 +6,7 @@ import type {
   ResolvedStudyContext,
 } from '../types';
 import { BRIEF_MODE_DIRECTIVE } from './modes';
+import { getEffectiveThreadExcerpt } from './pdfTextOrganizer';
 import { formatUserTurnForApi } from './presets';
 import { sanitizeApiKey } from './settings';
 
@@ -191,10 +192,11 @@ function buildContextParts(
   const sections: string[] = [];
 
   // Layer 1: Selected Target
+  const effectiveExcerpt = getEffectiveThreadExcerpt(thread).trim();
   const targetLines: string[] = ['### 1. SELECTED TARGET'];
-  if (thread.selectedText.trim()) {
+  if (effectiveExcerpt) {
     targetLines.push(
-      `Highlighted text on Page ${thread.pageNumber}:\n"""\n${thread.selectedText.trim()}\n"""`
+      `Highlighted text on Page ${thread.pageNumber}:\n"""\n${effectiveExcerpt}\n"""`
     );
   } else if (thread.type === 'box') {
     targetLines.push(

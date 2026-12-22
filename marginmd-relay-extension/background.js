@@ -55,7 +55,7 @@ const DEFAULT_THINKING_LABELS = {
 };
 
 const EXTENSION_VERSION =
-  (chrome.runtime && chrome.runtime.getManifest && chrome.runtime.getManifest().version) || '1.4.2';
+  (chrome.runtime && chrome.runtime.getManifest && chrome.runtime.getManifest().version) || '1.4.3';
 const PRESENCE_MARKER = '__marginmd_presence__';
 const IMAGE_MAX_WIDTH = 1400;
 const IMAGE_QUALITY = 0.82;
@@ -1225,6 +1225,8 @@ async function compressBlobToTargetSize(rawBlob, maxBytes = DATA_URI_SINGLE_MAX_
     { maxWidth: 1000, quality: 0.6 },
     { maxWidth: 1000, quality: 0.5 },
     { maxWidth: 600, quality: 0.65 },
+    { maxWidth: 480, quality: 0.55 },
+    { maxWidth: 360, quality: 0.5 },
   ];
   let best = null;
   for (const step of attempts) {
@@ -1253,68 +1255,209 @@ function canonicalImageUrl(src) {
 
 async function fetchImageUrlCompressed(src) {
   const url = canonicalImageUrl(src);
-  if (!url) return null;
+  if (!url) return { error: 'Invalid or non-HTTPS image URL' };
   const host = new URL(url).hostname;
-  const gated = /(^|\.)(googleusercontent\.com|ggpht\.com|usercontent\.google\.com|gemini\.google\.com)$/i.test(host);
-  const signal = AbortSignal.timeout(4000);
-  for (const credentials of gated ? ['include', 'omit'] : ['omit']) {
+  const gated = /(^|\.)(googleusercontent\.com|ggpht\.com|usercontent\.google\.com|google\.com)$/i.test(host);
+  let lastReason = 'Image fetch failed';
+  for (const credentials of gated ? ['include', 'omit'] : ['omit', 'include']) {
+    const signal = AbortSignal.timeout(15_000);
     try {
       const res = await fetch(url, { credentials, signal });
-      if (!res.ok || Number(res.headers.get('content-length')) > 32 * 1024 * 1024) continue;
+      if (!res.ok) {
+        lastReason = `HTTP ${res.status} (${credentials})`;
+        continue;
+      }
+      const ct = (res.headers.get('content-type') || '').toLowerCase();
+      if (ct && !ct.startsWith('image/') && !ct.includes('octet-stream')) {
+        lastReason = `Unexpected content-type ${ct.split(';')[0]}`;
+        continue;
+      }
+      if (Number(res.headers.get('content-length')) > 32 * 1024 * 1024) {
+        lastReason = 'Image exceeded 32 MB limit';
+        continue;
+      }
       const blob = await res.blob();
-      if (!blob.size || blob.size > 32 * 1024 * 1024) continue;
-      return await compressBlobToTargetSize(blob);
-    } catch {
-      if (signal.aborted) break;
+      if (!blob.size || blob.size > 32 * 1024 * 1024) {
+        lastReason = blob.size ? 'Image blob exceeded 32 MB limit' : 'Empty image response';
+        continue;
+      }
+      const compressed = await compressBlobToTargetSize(blob);
+      if (compressed && compressed.bytes && compressed.bytes.byteLength > 0) {
+        return compressed;
+      }
+      lastReason = 'Image decode/compression returned empty payload';
+    } catch (err) {
+      lastReason = err instanceof Error ? err.message : 'Fetch error';
     }
   }
-  return null;
+  console.warn('[MarginMD Relay] Background image fetch failed:', { url, reason: lastReason });
+  return { error: lastReason };
+}
+
+async function uploadRelayImageToSupabase({ bytes, mimeType, jobId, index }) {
+  if (!config.supabaseUrl || !config.supabaseAnonKey || !bytes || !bytes.byteLength) {
+    return { error: 'Supabase not configured' };
+  }
+  const normMime = String(mimeType || '').toLowerCase();
+  if (!/^image\/(webp|jpeg|png)$/.test(normMime)) {
+    return { error: `Unsupported storage mimeType ${normMime}` };
+  }
+  if (bytes.byteLength > 2 * 1024 * 1024) {
+    return { error: 'Image exceeds 2 MB bucket limit' };
+  }
+  const ext = normMime === 'image/png' ? 'png' : normMime === 'image/jpeg' ? 'jpg' : 'webp';
+  const prefix = (tokenHash || 'relay').slice(0, 16);
+  const safeJob = String(jobId || Date.now()).replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 40) || 'job';
+  const rand = Math.random().toString(36).slice(2, 8);
+  const storagePath = `${prefix}/${safeJob}/img_${index}_${rand}.${ext}`;
+  const base = normalizeBaseUrl(config.supabaseUrl);
+
+  try {
+    const res = await fetch(`${base}/storage/v1/object/relay-images/${storagePath}`, {
+      method: 'POST',
+      headers: {
+        apikey: config.supabaseAnonKey,
+        Authorization: `Bearer ${config.supabaseAnonKey}`,
+        'Content-Type': normMime,
+        'x-upsert': 'true',
+      },
+      body: bytes,
+      signal: AbortSignal.timeout(15_000),
+    });
+    if (!res.ok) {
+      const txt = await res.text().catch(() => '');
+      return { error: `Storage HTTP ${res.status}${txt ? `: ${txt.slice(0, 80)}` : ''}` };
+    }
+    return { publicUrl: `${base}/storage/v1/object/public/relay-images/${storagePath}` };
+  } catch (err) {
+    return { error: err instanceof Error ? err.message : 'Storage upload failed' };
+  }
 }
 
 async function prepareInlineImage(entry) {
   if (!entry.base64 || !/^image\/(?:png|jpe?g|gif|webp|svg\+xml)$/i.test(entry.mimeType)) return null;
-  if (entry.base64.length <= DATA_URI_SINGLE_MAX_BYTES * 4 / 3) return entry;
-  const blob = new Blob([base64ToUint8Array(entry.base64)], { type: entry.mimeType });
+  const rawBytes = base64ToUint8Array(entry.base64);
+  if (entry.base64.length <= DATA_URI_SINGLE_MAX_BYTES * 4 / 3) {
+    return { mimeType: entry.mimeType, base64: entry.base64, bytes: rawBytes };
+  }
+  const blob = new Blob([rawBytes], { type: entry.mimeType });
   const result = await compressBlobToTargetSize(blob);
-  if (!result || result.bytes.byteLength > DATA_URI_SINGLE_MAX_BYTES) return null;
-  return { mimeType: result.mimeType, base64: uint8ArrayToBase64(result.bytes) };
+  if (!result || !result.bytes || result.bytes.byteLength === 0) return null;
+  return {
+    mimeType: result.mimeType,
+    base64: uint8ArrayToBase64(result.bytes),
+    bytes: result.bytes,
+  };
 }
 
-async function processAndEmbedResponseImages({ markdown, images }) {
-  if (!images?.length) return markdown || '';
+async function processAndEmbedResponseImages({ markdown, images, jobId, imageDiagnostics }) {
   const urls = new Set();
   const hashes = new Set();
   let used = 0;
+  let embeddedCount = 0;
+  const warnings = [];
   let output = markdown || '';
-  for (const img of images) {
+
+  for (const img of images || []) {
     const token = `__MARGINMD_IMG_${img.index}__`;
     const alt = (img.alt || 'Gemini visual').replace(/[\r\n[\]\\|]+/g, ' ').trim();
     const placeholder = `![${alt}](${token})`;
     const src = canonicalImageUrl(img.src);
     let duplicate = img.duplicate || (src && urls.has(src));
-    // Escape parentheses so public source URLs remain well-formed Markdown.
-    let url = src.replace(/\(/g, '%28').replace(/\)/g, '%29');
     if (src) urls.add(src);
+
+    let resolvedUrl = '';
+    let itemFailure = img.captureError || '';
+
     if (!duplicate) {
       try {
-        const prepared = await prepareInlineImage(img);
+        let prepared = await prepareInlineImage(img);
+        // Last-chance rescue: if content script failed to extract bytes, fetch via background worker now
+        if (!prepared && src) {
+          const rescued = await fetchImageUrlCompressed(src);
+          if (rescued && rescued.bytes && rescued.bytes.byteLength > 0) {
+            prepared = {
+              mimeType: rescued.mimeType,
+              base64: uint8ArrayToBase64(rescued.bytes),
+              bytes: rescued.bytes,
+            };
+            itemFailure = '';
+          } else if (rescued && rescued.error) {
+            itemFailure = rescued.error;
+          }
+        }
+
         if (prepared) {
           const hash = await sha256Hex(prepared.base64);
           duplicate = hashes.has(hash);
-          if (!duplicate && used + prepared.base64.length <= DATA_URI_TOTAL_MAX_BYTES) {
-            url = `data:${prepared.mimeType};base64,${prepared.base64}`;
-            used += prepared.base64.length;
+          if (!duplicate) {
             hashes.add(hash);
+            // 1. Prefer uploading to Supabase `relay-images` bucket for crisp, lightweight sync
+            const uploaded = await uploadRelayImageToSupabase({
+              bytes: prepared.bytes,
+              mimeType: prepared.mimeType,
+              jobId,
+              index: img.index,
+            });
+            if (uploaded.publicUrl) {
+              resolvedUrl = uploaded.publicUrl;
+              embeddedCount += 1;
+            } else if (
+              prepared.bytes.byteLength <= DATA_URI_SINGLE_MAX_BYTES &&
+              used + prepared.base64.length <= DATA_URI_TOTAL_MAX_BYTES
+            ) {
+              // 2. Fallback to compressed inline data URI if `relay-images` upload is unavailable
+              resolvedUrl = `data:${prepared.mimeType};base64,${prepared.base64}`;
+              used += prepared.base64.length;
+              embeddedCount += 1;
+            } else {
+              itemFailure = uploaded.error || 'Image exceeded inline data-URI size budget';
+            }
           }
+        } else if (!itemFailure) {
+          itemFailure = 'Empty image payload';
         }
-      } catch { /* Retain the canonical HTTPS source on any decode error. */ }
+      } catch (err) {
+        itemFailure = err instanceof Error ? err.message : 'Image processing error';
+      }
     }
-    const replacement = duplicate ? '' : url
-      ? `![${alt}](${url})` : `*[Inline visual "${alt}" could not be captured]*`;
+
+    if (!duplicate && !resolvedUrl) {
+      const reason = itemFailure || 'Image extraction/upload failed';
+      warnings.push(reason);
+      console.warn('[MarginMD Relay] Image embed failed:', { jobId, alt, src, reason });
+    }
+
+    const replacement = duplicate
+      ? ''
+      : resolvedUrl
+        ? `![${alt}](${resolvedUrl})`
+        : `*[Image capture warning: ${itemFailure || 'image could not be extracted'}]*`;
+
     if (output.includes(placeholder)) output = output.split(placeholder).join(replacement);
-    else if (output.includes(token)) output = output.split(token).join(duplicate ? '' : url);
+    else if (output.includes(token)) output = output.split(token).join(duplicate ? '' : resolvedUrl);
     else if (replacement) output += `\n\n${replacement}`;
   }
+
+  const hasFencedVisual = /```(?:mermaid|svg)\b/i.test(output);
+  if (imageDiagnostics?.imageExpected && embeddedCount === 0 && !hasFencedVisual) {
+    const diagReasons = [
+      ...warnings,
+      ...(Array.isArray(imageDiagnostics.failureReasons) ? imageDiagnostics.failureReasons : []),
+    ].filter(Boolean);
+    const uniqueReason =
+      Array.from(new Set(diagReasons)).slice(0, 2).join('; ') ||
+      'Gemini indicated an image was ready, but no rendered image (>=120px) was captured within 20s';
+    console.warn('[MarginMD Relay] Expected generated image missing from final reply:', {
+      jobId,
+      imageDiagnostics,
+      warnings,
+    });
+    if (!output.includes('[Image capture warning:')) {
+      output = `${output.trim()}\n\n[Image capture warning: ${uniqueReason}]`.trim();
+    }
+  }
+
   return output.trim();
 }
 
@@ -1326,6 +1469,7 @@ async function waitForGeminiCompletion({
   timeoutMs,
   lockedSendTimeModel = '',
   lockedSendTimeThinking = null,
+  expectsImage = false,
 }) {
   const deadline = Date.now() + timeoutMs;
   let lastSnapshotHash = '';
@@ -1339,7 +1483,7 @@ async function waitForGeminiCompletion({
     ? lockedSendTimeThinking
     : currentActiveThinking || null;
 
-  const IMAGE_LOAD_MAX_WAIT_MS = 4_000;
+  const IMAGE_LOAD_MAX_WAIT_MS = 20_000;
   const VISUAL_SETTLE_AFTER_TEXT_MS = 1200;
 
   while (Date.now() < deadline) {
@@ -1362,6 +1506,7 @@ async function waitForGeminiCompletion({
         prevLastTextHash,
         includeMarkdown: false,
         includeImages: false,
+        expectsImage,
       });
     } catch {
       await ensureContentScriptReady(tabId);
@@ -1383,21 +1528,24 @@ async function waitForGeminiCompletion({
     }
 
     const now = Date.now();
-    const hasVisualOrImage = Boolean(poll.hasImages || poll.hasVisuals);
+    const hasVisualOrImage = Boolean(poll.hasImages || poll.hasVisuals || poll.hasReadyImages);
     const hasContent = poll.hasNewResponse && (poll.textLength > 0 || hasVisualOrImage);
     if (!hasContent) {
       actionButtonsSince = 0;
       continue;
     }
 
-    // Track pending image container load (wait up to 4s for complete && naturalWidth > 0)
-    if (poll.hasPendingImages) {
+    // Track pending or expected generated image load (wait up to 20s for complete && naturalWidth >= 120)
+    const needsImageWait = Boolean(
+      poll.hasPendingImages || (poll.imageExpected && !poll.hasReadyImages)
+    );
+    if (needsImageWait) {
       if (!pendingImageSince) pendingImageSince = now;
     } else {
       pendingImageSince = 0;
     }
     const waitingForImages =
-      Boolean(poll.hasPendingImages) && now - pendingImageSince < IMAGE_LOAD_MAX_WAIT_MS;
+      needsImageWait && now - pendingImageSince < IMAGE_LOAD_MAX_WAIT_MS;
 
     // Never finalize while generating indicators or transient status phrases are present
     if (poll.isGenerating || poll.isTransientStatus) {
@@ -1440,6 +1588,9 @@ async function waitForGeminiCompletion({
     const stabilityComplete = stableMs >= 2500;
 
     if (actionComplete || stabilityComplete) {
+      const remainingImageWaitMs = pendingImageSince
+        ? Math.max(0, IMAGE_LOAD_MAX_WAIT_MS - (Date.now() - pendingImageSince))
+        : IMAGE_LOAD_MAX_WAIT_MS;
       const finalPoll = await chrome.tabs.sendMessage(tabId, {
         type: 'POLL_GEMINI_RESPONSE',
         jobId,
@@ -1448,6 +1599,8 @@ async function waitForGeminiCompletion({
         prevLastTextHash,
         includeMarkdown: true,
         includeImages: true,
+        expectsImage,
+        imageWaitBudgetMs: remainingImageWaitMs,
       });
       if (finalPoll && finalPoll.errorCode === 'RATE_LIMIT') {
         return {
@@ -1469,6 +1622,7 @@ async function waitForGeminiCompletion({
           ok: true,
           markdown: finalPoll.markdown || '',
           images: Array.isArray(finalPoll.images) ? finalPoll.images : [],
+          imageDiagnostics: finalPoll.imageDiagnostics || null,
           actualModel: authoritativeModel,
           actualThinking: authoritativeThinking,
         };
@@ -1486,6 +1640,8 @@ async function waitForGeminiCompletion({
       prevLastTextHash,
       includeMarkdown: true,
       includeImages: true,
+      expectsImage,
+      imageWaitBudgetMs: 3000,
     });
     if (
       finalPoll &&
@@ -1499,6 +1655,7 @@ async function waitForGeminiCompletion({
         ok: true,
         markdown: finalPoll.markdown || '',
         images: Array.isArray(finalPoll.images) ? finalPoll.images : [],
+        imageDiagnostics: finalPoll.imageDiagnostics || null,
         actualModel: authoritativeModel,
         actualThinking: authoritativeThinking,
       };
@@ -1683,6 +1840,12 @@ async function handleBridgeJob(job) {
       await persistConfigPatch({ threadJobCount: (config.threadJobCount || 0) + 1 });
     }
 
+    const expectsImage = Boolean(
+      request?.expectsImage ||
+      /\b(?:generate an actual image|medical illustration|summary figure)\b/i.test(
+        `${plan.prompt || ''}\n${claimed.prompt || ''}`
+      )
+    );
     const timeoutMs = Math.max(30, Math.min(300, Number(config.timeoutSeconds) || 120)) * 1000;
     const result = await waitForGeminiCompletion({
       tabId: tab.id,
@@ -1692,6 +1855,7 @@ async function handleBridgeJob(job) {
       timeoutMs,
       lockedSendTimeModel: sendTimeModel,
       lockedSendTimeThinking: sendTimeThinking,
+      expectsImage,
     });
 
     if (result.cancelled) {
@@ -1706,10 +1870,12 @@ async function handleBridgeJob(job) {
     ) {
       completedJobIds.add(job.id);
 
-      // Compress and embed captured images as data:image/... URLs in response_markdown
+      // Upload captured images to Supabase `relay-images` (with compressed data-URI fallback)
       const finalMarkdown = await processAndEmbedResponseImages({
         markdown: result.markdown || '',
         images: result.images || [],
+        jobId: job.id,
+        imageDiagnostics: result.imageDiagnostics || null,
       });
 
       // Authoritative send-time model & thinking (never overwritten by post-completion snapshots)
@@ -1865,15 +2031,25 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (!msg || typeof msg !== 'object') return false;
 
   if (msg.type === 'FETCH_IMAGE_AS_DATA_URL') {
-    if (!isGeminiUrl(sender.tab?.url) || sender.tab.id !== config.boundTabId) {
-      sendResponse({ ok: false });
+    if (!isGeminiUrl(sender.tab?.url)) {
+      sendResponse({ ok: false, error: 'Unauthorized sender origin for image fetch.' });
       return false;
     }
     void (async () => {
       try {
+        if (config.boundTabId === null) {
+          await loadStoredConfig();
+        }
+        if (config.boundTabId !== null && sender.tab?.id !== config.boundTabId) {
+          sendResponse({ ok: false, error: 'Sender tab does not match bound Relay tab.' });
+          return;
+        }
         const prepared = await fetchImageUrlCompressed(msg.url);
         if (!prepared || !prepared.bytes || prepared.bytes.byteLength === 0) {
-          sendResponse({ ok: false, error: 'Image fetch or compression returned empty.' });
+          sendResponse({
+            ok: false,
+            error: (prepared && prepared.error) || 'Image fetch or compression returned empty.',
+          });
           return;
         }
         const base64 = uint8ArrayToBase64(prepared.bytes);

@@ -2663,7 +2663,7 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
             />
             <div
               data-tap-anchor-hint="true"
-              className="animate-popup-in absolute z-[32] flex items-center gap-1.5 rounded-full bg-[#171b20]/92 px-2.5 py-1 text-[10.5px] font-medium text-white shadow-md backdrop-blur-xs"
+              className="animate-popup-in absolute z-30 flex items-center gap-1.5 rounded-full bg-[#171b20]/92 px-2.5 py-1 text-[10.5px] font-medium text-white shadow-md backdrop-blur-xs"
               style={{
                 left: `${Math.min(Math.max(activeTapAnchor.rect.x * 100, 4), 60)}%`,
                 top:

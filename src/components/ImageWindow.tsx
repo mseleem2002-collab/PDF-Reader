@@ -39,9 +39,15 @@ function initialRect(kind: Kind) {
   return fit({ width, height, x: kind === 'search' ? v.x : v.right - width, y: (v.y + v.bottom - height) / 2 }, v);
 }
 
-let topLayer = 100;
+const FLOATING_Z_INACTIVE = 41;
+const FLOATING_Z_ACTIVE = 42;
+
 function raise(panel: HTMLElement) {
-  if (Number(panel.style.zIndex) !== topLayer) panel.style.zIndex = String(++topLayer);
+  const windows = Array.from(document.querySelectorAll<HTMLElement>('[data-image-window]'));
+  for (const win of windows) {
+    win.style.zIndex = win === panel ? String(FLOATING_Z_ACTIVE) : String(FLOATING_Z_INACTIVE);
+  }
+  panel.style.zIndex = String(FLOATING_Z_ACTIVE);
 }
 
 interface Props {
@@ -94,7 +100,7 @@ export function ImageWindow({ kind, title, floating, toggle, close, children }: 
   useLayoutEffect(() => {
     if (fullscreen) return;
     const dismiss = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape' || document.querySelector('dialog:modal')) return;
+      if (event.key !== 'Escape' || document.querySelector('dialog:modal, [data-app-modal]')) return;
       const windows = Array.from(document.querySelectorAll<HTMLElement>('[data-image-window]'));
       if (windows.some(w => Number(w.style.zIndex) > Number(panel.current?.style.zIndex))) return;
       if (floating && event.target instanceof HTMLElement && event.target.matches('input, textarea, [contenteditable]')) return;
@@ -103,7 +109,7 @@ export function ImageWindow({ kind, title, floating, toggle, close, children }: 
       close();
     };
     const outside = (event: globalThis.PointerEvent) => {
-      if (event.target instanceof Element && !event.target.closest('[data-image-window], dialog')) close();
+      if (event.target instanceof Element && !event.target.closest('[data-image-window], dialog, [data-app-modal]')) close();
     };
     window.addEventListener('keydown', dismiss, true);
     if (!floating) document.addEventListener('pointerdown', outside);
@@ -165,8 +171,8 @@ export function ImageWindow({ kind, title, floating, toggle, close, children }: 
   </>;
 
   if (fullscreen) return createPortal(
-    <dialog ref={modal} aria-label={title}
-      className="fixed inset-0 m-auto h-[94dvh] max-h-none w-[96vw] max-w-none rounded-2xl bg-transparent p-0 backdrop:bg-black/80"
+    <dialog ref={modal} aria-label={title} data-app-modal="true"
+      className="fixed inset-0 z-[60] m-auto h-[94dvh] max-h-none w-[96vw] max-w-none rounded-2xl bg-transparent p-0 backdrop:bg-black/80"
       onCancel={event => { event.preventDefault(); close(); }}
       onClick={event => { event.stopPropagation(); if (event.target === event.currentTarget) close(); }}>
       <div className={`${frame} h-full`}>{content}</div>
@@ -174,7 +180,7 @@ export function ImageWindow({ kind, title, floating, toggle, close, children }: 
 
   return createPortal(
     <section ref={panel} role="dialog" aria-label={title} data-image-window={kind} data-floating={floating}
-      className={`${frame} fixed ${floating ? '' : 'inset-0 m-auto h-fit max-h-[88dvh] w-[min(960px,96vw)]'}`}
+      className={`${frame} fixed z-[41] ${floating ? '' : 'inset-0 m-auto h-fit max-h-[88dvh] w-[min(960px,96vw)]'}`}
       style={floating ? { left: rect.x, top: rect.y, width: rect.width, height: rect.height } : undefined}
       onPointerDownCapture={event => raise(event.currentTarget)}
       onFocusCapture={event => raise(event.currentTarget)}

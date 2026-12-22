@@ -185,7 +185,7 @@ export const UnifiedSearchPanel: React.FC<UnifiedSearchPanelProps> = ({
     <section
       id="unified-search-panel"
       aria-label="Search PDF and annotations"
-      className="animate-popup-in absolute top-3 right-3 z-35 flex w-[min(420px,calc(100%-24px))] flex-col overflow-hidden rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface)]/98 shadow-xl backdrop-blur-md"
+      className="animate-popup-in absolute top-3 right-3 z-30 flex w-[min(420px,calc(100%-24px))] flex-col overflow-hidden rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface)]/98 shadow-xl backdrop-blur-md"
     >
       {/* Search Input Row */}
       <div className="flex items-center gap-1.5 border-b border-[var(--border-subtle)] px-2.5 py-2">

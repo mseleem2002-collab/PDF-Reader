@@ -2,12 +2,16 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   ArrowUpRight,
+  Check,
+  ChevronDown,
+  ChevronUp,
   Columns2,
   Copy,
   GripHorizontal,
   Loader2,
   MoreVertical,
   PanelRight,
+  Pencil,
   PictureInPicture2,
   Quote,
   Square,
@@ -17,6 +21,10 @@ import {
 import { ThreadImages } from './ThreadImages';
 import type { UpdateImages } from '../lib/imageSearch';
 import { ContextPreview, ContextToggle } from './ContextPreview';
+import {
+  getEffectiveSideQuestionExcerpt,
+  organizeRawExcerptFallback,
+} from '../lib/pdfTextOrganizer';
 import { buildSideQuestionContext, sideQuestionTrail } from '../lib/sideQuestionContext';
 import { blurActiveInput, detectTouchDevice } from '../lib/device';
 import type { QuestionPreset } from '../lib/presets';
@@ -62,6 +70,10 @@ interface SideQuestionPanelProps {
   agentOptions: UnifiedAgentOption[];
   activeAgentId: string;
   onUpdateImages: UpdateImages;
+  onUpdateExcerpt?: (
+    sqId: string,
+    patch: { quotedText?: string; useRawExcerpt?: boolean }
+  ) => void;
   relayPresence: RelayPresenceStatus;
   onToggleLayout: () => void;
   onToggleSplit?: () => void;
@@ -109,6 +121,7 @@ export const SideQuestionPanel: React.FC<SideQuestionPanelProps> = ({
   agentOptions,
   activeAgentId,
   onUpdateImages,
+  onUpdateExcerpt,
   relayPresence,
   onToggleLayout,
   onToggleSplit,
@@ -144,11 +157,29 @@ export const SideQuestionPanel: React.FC<SideQuestionPanelProps> = ({
     useReplySelection(panelRef, messagesRef, sideQuestion.messages, 'side');
   const [expandTrail, setExpandTrail] = useState(false);
   const [contextOpen, setContextOpen] = useState(false);
+  const [isExcerptExpanded, setIsExcerptExpanded] = useState(false);
+  const [isEditingExcerpt, setIsEditingExcerpt] = useState(false);
+  const [excerptDraft, setExcerptDraft] = useState('');
+  const excerptTextareaRef = useRef<HTMLTextAreaElement | null>(null);
   const trail = useMemo(
     () => sideQuestionTrail(sideQuestion, sideQuestions),
     [sideQuestion, sideQuestions]
   );
   const parent = trail.at(-2);
+  const organizedQuote = useMemo(
+    () =>
+      sideQuestion.rawQuotedText
+        ? sideQuestion.quotedText
+        : organizeRawExcerptFallback(sideQuestion.quotedText) || sideQuestion.quotedText,
+    [sideQuestion.quotedText, sideQuestion.rawQuotedText]
+  );
+  const rawQuote = sideQuestion.rawQuotedText ?? sideQuestion.quotedText;
+  const isRawMode = Boolean(sideQuestion.useRawExcerpt);
+  const effectiveQuote = getEffectiveSideQuestionExcerpt({
+    quotedText: organizedQuote,
+    rawQuotedText: rawQuote,
+    useRawExcerpt: isRawMode,
+  });
   const childrenByMessage = useMemo(() => {
     const groups = new Map<string, SideQuestionThread[]>();
     for (const child of sideQuestions) {
@@ -482,36 +513,174 @@ export const SideQuestionPanel: React.FC<SideQuestionPanelProps> = ({
         })}
       </nav>
 
-      {/* Pinned Click-to-Jump Quote Header */}
-      <div className="flex shrink-0 items-center border-b border-[var(--border-subtle)] bg-[var(--accent-soft)]/60 pr-3">
-        <button
-          type="button"
-          data-side-question-pinned-quote="true"
-          onClick={onJumpToParentQuote}
-          title="Click to jump back to this exact segment in the parent AI reply"
-          className="flex min-w-0 flex-1 items-start gap-2 px-3.5 py-2 text-left transition-colors hover:bg-[var(--accent-soft)]"
-        >
-          <Quote className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />
-          <div className="min-w-0 flex-1">
-            <p className="text-[10px] font-semibold tracking-wide text-[var(--accent)] uppercase">
-              Asking about AI excerpt · tap to jump to source
-            </p>
-            <p className="line-clamp-3 text-xs leading-snug italic text-[var(--text-primary)]">
-              “{sideQuestion.quotedText}”
-            </p>
+      {/* Pinned Click-to-Jump Quote Header + Expandable Excerpt Drawer */}
+      <div className="shrink-0 border-b border-[var(--border-subtle)] bg-[var(--accent-soft)]/60">
+        <div className="flex items-center pr-3">
+          <button
+            type="button"
+            data-side-question-pinned-quote="true"
+            onClick={onJumpToParentQuote}
+            title="Click to jump back to this exact segment in the parent AI reply"
+            className="flex min-w-0 flex-1 items-start gap-2 px-3.5 py-2 text-left transition-colors hover:bg-[var(--accent-soft)]"
+          >
+            <Quote className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />
+            <div className="min-w-0 flex-1">
+              <p className="text-[10px] font-semibold tracking-wide text-[var(--accent)] uppercase">
+                Asking about AI excerpt · tap to jump to source
+              </p>
+              <p className="line-clamp-3 text-xs leading-snug italic text-[var(--text-primary)]">
+                “{effectiveQuote}”
+              </p>
+            </div>
+          </button>
+          <div className="flex shrink-0 items-center gap-1">
+            <button
+              type="button"
+              id="side-excerpt-toggle"
+              aria-expanded={isExcerptExpanded}
+              onPointerDown={blurActiveInput}
+              onClick={() => {
+                blurActiveInput();
+                setIsExcerptExpanded((v) => {
+                  if (v) setIsEditingExcerpt(false);
+                  return !v;
+                });
+              }}
+              title={isExcerptExpanded ? 'Collapse Excerpt drawer' : 'Expand Excerpt (Organized / Raw / Edit)'}
+              className={`inline-flex shrink-0 items-center gap-0.5 rounded-md border px-1.5 py-1 text-[10px] font-medium transition-colors ${
+                isExcerptExpanded
+                  ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
+                  : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--accent)] hover:text-[var(--accent)]'
+              }`}
+            >
+              <span>Excerpt</span>
+              {isExcerptExpanded ? (
+                <ChevronUp className="h-3 w-3" />
+              ) : (
+                <ChevronDown className="h-3 w-3" />
+              )}
+            </button>
+            <ContextToggle
+              side
+              open={contextOpen}
+              onToggle={() => {
+                blurActiveInput();
+                if (!contextOpen) onRequestContext();
+                setContextOpen(!contextOpen);
+              }}
+            />
           </div>
-        </button>
-        <ContextToggle
-          side
-          open={contextOpen}
-          onToggle={() => {
-            blurActiveInput();
-            if (!contextOpen) onRequestContext();
-            setContextOpen(!contextOpen);
-          }}
-        />
+        </div>
+
+        {isExcerptExpanded && (
+          <div
+            data-side-excerpt-drawer="true"
+            className="space-y-1.5 border-t border-[var(--border-subtle)]/70 bg-[var(--bg-elevated)] px-3 py-2"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div
+                role="group"
+                aria-label="Side excerpt format"
+                data-side-excerpt-mode-toggle="true"
+                className="inline-flex items-center rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-0.5 text-[10px]"
+              >
+                <button
+                  type="button"
+                  aria-pressed={!isRawMode}
+                  onPointerDown={blurActiveInput}
+                  onClick={() => {
+                    setIsEditingExcerpt(false);
+                    onUpdateExcerpt?.(sideQuestion.id, { useRawExcerpt: false });
+                  }}
+                  className={`rounded px-1.5 py-0.5 font-medium transition-colors ${
+                    !isRawMode
+                      ? 'bg-[var(--accent)] text-white'
+                      : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                  }`}
+                >
+                  Organized
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={isRawMode}
+                  onPointerDown={blurActiveInput}
+                  onClick={() => {
+                    setIsEditingExcerpt(false);
+                    onUpdateExcerpt?.(sideQuestion.id, { useRawExcerpt: true });
+                  }}
+                  className={`rounded px-1.5 py-0.5 font-medium transition-colors ${
+                    isRawMode
+                      ? 'bg-[var(--accent)] text-white'
+                      : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                  }`}
+                >
+                  Raw
+                </button>
+              </div>
+
+              {onUpdateExcerpt && !isEditingExcerpt && (
+                <button
+                  type="button"
+                  id="side-excerpt-edit-btn"
+                  onClick={() => {
+                    setExcerptDraft(effectiveQuote);
+                    setIsEditingExcerpt(true);
+                    window.requestAnimationFrame(() => excerptTextareaRef.current?.focus());
+                  }}
+                  className="inline-flex items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-0.5 text-[10px] font-medium text-[var(--text-secondary)] hover:border-[var(--accent)] hover:text-[var(--accent)]"
+                >
+                  <Pencil className="h-2.5 w-2.5" />
+                  <span>Edit</span>
+                </button>
+              )}
+            </div>
+
+            {isEditingExcerpt ? (
+              <div className="space-y-1.5">
+                <textarea
+                  ref={excerptTextareaRef}
+                  value={excerptDraft}
+                  onChange={(e) => setExcerptDraft(e.target.value)}
+                  rows={4}
+                  aria-label="Edit side question excerpt"
+                  className="w-full resize-y rounded-md border border-[var(--accent)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs leading-relaxed text-[var(--text-primary)] focus:outline-none"
+                />
+                <div className="flex items-center justify-end gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setIsEditingExcerpt(false)}
+                    className="rounded-md px-2 py-1 text-[10.5px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)]"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const trimmed = excerptDraft.trim();
+                      if (trimmed) {
+                        onUpdateExcerpt?.(sideQuestion.id, {
+                          quotedText: trimmed,
+                          useRawExcerpt: false,
+                        });
+                      }
+                      setIsEditingExcerpt(false);
+                    }}
+                    className="inline-flex items-center gap-1 rounded-md bg-[#0f766e] px-2.5 py-1 text-[10.5px] font-semibold text-white hover:bg-[#0d645d]"
+                  >
+                    <Check className="h-3 w-3" />
+                    <span>Save</span>
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <p className="max-h-36 overflow-y-auto rounded-md border-l-2 border-[var(--accent)] bg-[var(--bg-subtle)] px-2.5 py-1.5 text-xs leading-relaxed whitespace-pre-wrap text-[var(--text-secondary)] select-text">
+                {effectiveQuote}
+              </p>
+            )}
+          </div>
+        )}
       </div>
-      <ThreadImages side key={sideQuestion.id} id={sideQuestion.id} excerpt={sideQuestion.quotedText}
+      <ThreadImages side key={sideQuestion.id} id={sideQuestion.id} excerpt={effectiveQuote}
         library={sideQuestion.imageLibrary} preferences={prefs} presence={relayPresence} onUpdate={onUpdateImages} />
       {contextOpen && (
         <ContextPreview
@@ -686,7 +855,7 @@ export const SideQuestionPanel: React.FC<SideQuestionPanelProps> = ({
     return (
       <div
         data-side-sheet
-        className="fixed inset-0 z-[60] flex items-end justify-center bg-black/40 p-2 sm:items-center sm:p-6"
+        className="fixed inset-0 z-[44] flex items-end justify-center bg-black/40 p-2 sm:items-center sm:p-6"
         onClick={onClose}
       >
         <div
@@ -707,7 +876,7 @@ export const SideQuestionPanel: React.FC<SideQuestionPanelProps> = ({
         width: `${floatingBounds.width}px`,
         height: `${floatingBounds.height}px`,
       }}
-      className="animate-popup-in fixed z-[60] flex flex-col overflow-hidden rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface)] shadow-2xl"
+      className="animate-popup-in fixed z-[43] flex flex-col overflow-hidden rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface)] shadow-2xl"
     >
       {content}
       {/* Bottom-right resize handle */}

@@ -215,6 +215,12 @@ import {
   threadHasBoxCropImage,
 } from './lib/storageManager';
 import { getSupabaseConfigStatus } from './lib/supabase';
+import {
+  extractOrganizedTextForRects,
+  getEffectiveSideQuestionExcerpt,
+  getEffectiveThreadExcerpt,
+  organizeRawExcerptFallback,
+} from './lib/pdfTextOrganizer';
 import { cleanPdfExcerptPreview } from './lib/textCleanup';
 import type {
   AppSettings,
@@ -1955,12 +1961,19 @@ export function App() {
       anchor: AnchorBox
     ) => {
       if (!pdfState) return;
+      const normalizeSpaces = settingsRef.current.preferences.normalizeSelectionSpaces;
+      const geometricText = await extractOrganizedTextForRects(pdfState.doc, pageNumber, rects, {
+        normalizeSpaces,
+      }).catch(() => null);
+      const organizedText =
+        geometricText || organizeRawExcerptFallback(selectedText, normalizeSpaces) || selectedText;
+
       const appendId = appendTargetThreadIdRef.current;
       if (appendId) {
         const handled = await handleAppendAreaToThread(appendId, {
           kind: 'text',
           pageNumber,
-          selectedText,
+          selectedText: organizedText,
           rects,
         });
         if (handled) return;
@@ -1974,7 +1987,9 @@ export function App() {
         type: 'text',
         rects,
         box: null,
-        selectedText,
+        selectedText: organizedText,
+        rawSelectedText: selectedText,
+        useRawExcerpt: false,
         cropDataUrl: null,
         createdAt: now,
         updatedAt: now,
@@ -2030,6 +2045,9 @@ export function App() {
       const now = Date.now();
       const threadId = generateId();
       const cleanNative = nativeBoxText?.trim() || '';
+      const organizedNative = cleanNative
+        ? organizeRawExcerptFallback(cleanNative, settingsRef.current.preferences.normalizeSelectionSpaces) || cleanNative
+        : '';
 
       // Offload compressed Box crop binary Blob into IndexedDB `images` + Supabase Storage
       const offloaded = await offloadBoxCropImage({
@@ -2046,7 +2064,8 @@ export function App() {
         type: 'box',
         rects: [],
         box,
-        selectedText: cleanNative,
+        selectedText: organizedNative,
+        ...(cleanNative ? { rawSelectedText: cleanNative, useRawExcerpt: false } : {}),
         cropDataUrl: offloaded.fallbackInlineDataUrl,
         cropImageId: offloaded.cropImageId,
         cropImageUrl: offloaded.cropImageUrl,
@@ -2774,10 +2793,11 @@ export function App() {
         historyForAi = targetThread.messages;
       }
 
+      const activeExcerpt = getEffectiveThreadExcerpt(threadWithUserMsg);
       const excerpt =
         threadWithUserMsg.type === 'box'
           ? `Region on p. ${threadWithUserMsg.pageNumber}`
-          : threadWithUserMsg.selectedText || `Highlight on p. ${threadWithUserMsg.pageNumber}`;
+          : activeExcerpt || `Highlight on p. ${threadWithUserMsg.pageNumber}`;
 
       if (!isRetryingLastUserTurn && !targetMessageId) {
         threadsRef.current = threadsRef.current.map((t) =>
@@ -3010,7 +3030,7 @@ export function App() {
             });
             triageTier = await runAiQuestionTriage({
               settings: curSettings,
-              selectedText: threadWithUserMsg.selectedText,
+              selectedText: activeExcerpt,
               userText: effectivePromptText,
               presets: effectivePresets,
               signal: controller.signal,
@@ -3019,7 +3039,7 @@ export function App() {
 
           const localClassification = classifyQuestionTier({
             briefMode: briefFlag,
-            selectedText: threadWithUserMsg.selectedText,
+            selectedText: activeExcerpt,
             userText: effectivePromptText,
             presets: effectivePresets,
             hasImage: Boolean(
@@ -3116,7 +3136,7 @@ export function App() {
               });
               const compactSummary = buildCompactBridgePromptSummary({
                 pageNumber: threadWithUserMsg.pageNumber,
-                selectedText: threadWithUserMsg.selectedText,
+                selectedText: activeExcerpt,
                 userText: effectivePromptText,
                 presets: effectivePresets,
               });
@@ -3679,6 +3699,11 @@ export function App() {
       parentReplyExcerpt: string;
     }): Promise<SideQuestionThread> => {
       const now = Date.now();
+      const organizedQuote =
+        organizeRawExcerptFallback(
+          params.quotedText,
+          settingsRef.current.preferences.normalizeSelectionSpaces
+        ) || params.quotedText;
       const sq: SideQuestionThread = {
         id: generateId(),
         parentThreadId: params.parentThread.id,
@@ -3686,7 +3711,9 @@ export function App() {
         parentMessageId: params.parentMessageId,
         pdfFingerprint: params.parentThread.pdfFingerprint,
         pageNumber: params.parentThread.pageNumber,
-        quotedText: params.quotedText,
+        quotedText: organizedQuote,
+        rawQuotedText: params.quotedText,
+        useRawExcerpt: false,
         quotedPrefix: params.quotedPrefix,
         quotedSuffix: params.quotedSuffix,
         ...(params.anchor ? { anchor: params.anchor } : {}),
@@ -3703,6 +3730,81 @@ export function App() {
         );
       }
       return sq;
+    },
+    []
+  );
+
+  const handleUpdateThreadExcerpt = useCallback(
+    (
+      threadId: string,
+      patch: { selectedText?: string; useRawExcerpt?: boolean }
+    ) => {
+      const target = threadsRef.current.find((t) => t.id === threadId);
+      if (!target) return;
+      const rawFallback = target.rawSelectedText ?? target.selectedText;
+      const nextSelectedText =
+        typeof patch.selectedText === 'string'
+          ? patch.selectedText
+          : target.rawSelectedText
+            ? target.selectedText
+            : organizeRawExcerptFallback(
+                target.selectedText,
+                settingsRef.current.preferences.normalizeSelectionSpaces
+              ) || target.selectedText;
+      const updated: HighlightThread = {
+        ...target,
+        selectedText: nextSelectedText,
+        rawSelectedText: rawFallback,
+        useRawExcerpt:
+          typeof patch.useRawExcerpt === 'boolean'
+            ? patch.useRawExcerpt
+            : target.useRawExcerpt ?? false,
+        ...(typeof patch.selectedText === 'string' && (!target.extraAreas || target.extraAreas.length === 0)
+          ? { baseSelectedText: patch.selectedText }
+          : {}),
+        updatedAt: Date.now(),
+      };
+      threadsRef.current = threadsRef.current.map((t) => (t.id === threadId ? updated : t));
+      setThreads((prev) => prev.map((t) => (t.id === threadId ? updated : t)));
+      void dbSaveThread(updated);
+      void pushThreadToCloud(updated);
+    },
+    []
+  );
+
+  const handleUpdateSideQuestionExcerpt = useCallback(
+    (
+      sqId: string,
+      patch: { quotedText?: string; useRawExcerpt?: boolean }
+    ) => {
+      const target = activeSideQuestionsRef.current.find((s) => s.id === sqId);
+      if (!target) return;
+      const rawFallback = target.rawQuotedText ?? target.quotedText;
+      const nextQuotedText =
+        typeof patch.quotedText === 'string'
+          ? patch.quotedText
+          : target.rawQuotedText
+            ? target.quotedText
+            : organizeRawExcerptFallback(
+                target.quotedText,
+                settingsRef.current.preferences.normalizeSelectionSpaces
+              ) || target.quotedText;
+      const updated: SideQuestionThread = {
+        ...target,
+        quotedText: nextQuotedText,
+        rawQuotedText: rawFallback,
+        useRawExcerpt:
+          typeof patch.useRawExcerpt === 'boolean'
+            ? patch.useRawExcerpt
+            : target.useRawExcerpt ?? false,
+        updatedAt: Date.now(),
+      };
+      activeSideQuestionsRef.current = activeSideQuestionsRef.current.map((s) =>
+        s.id === sqId ? updated : s
+      );
+      setActiveSideQuestions((prev) => prev.map((s) => (s.id === sqId ? updated : s)));
+      void dbSaveSideQuestion(updated);
+      void pushSideQuestionToCloud(updated);
     },
     []
   );
@@ -3757,13 +3859,14 @@ export function App() {
       const controller = new AbortController();
       activeControllersRef.current.set(`sq:${sqId}`, controller);
 
+      const effectiveSqQuote = getEffectiveSideQuestionExcerpt(sq);
       setSqRequestStates((prev) => ({
         ...prev,
         [sqId]: {
           threadId: sqId,
           pdfFingerprint: sq.pdfFingerprint,
           pageNumber: sq.pageNumber,
-          excerpt: sq.quotedText,
+          excerpt: effectiveSqQuote,
           status: 'pending',
           startedAt: now,
           model: requestedAgentId,
@@ -3813,7 +3916,7 @@ export function App() {
           const parsedSqAgent = parseAgentId(requestedAgentId);
           const sqClassification = classifyQuestionTier({
             briefMode: briefFlag,
-            selectedText: sq.quotedText,
+            selectedText: effectiveSqQuote,
             userText: trimmed,
             presets: chosenPresets,
             hasImage: false,
@@ -5039,6 +5142,8 @@ export function App() {
       onDeleteSideQuestionMessage={handleDeleteSideQuestionMessage}
       onDeleteSideQuestion={(sqId) => void handleDeleteSideQuestion(sqId)}
       onCopyOrMoveSideQuestionToMain={(sq, move) => void handleCopyOrMoveSideQuestionToMain(sq, move)}
+      onUpdateThreadExcerpt={handleUpdateThreadExcerpt}
+      onUpdateSideQuestionExcerpt={handleUpdateSideQuestionExcerpt}
       onNotify={showToast}
       onChangeAutoSendMode={handleChangeAutoSendMode}
       onSelectMode={handleSelectMode}
@@ -5089,7 +5194,7 @@ export function App() {
       />
 
       {/* Top Reading Toolbar */}
-      <div className="relative z-40 shrink-0">
+      <div className="relative z-30 shrink-0">
         <header className="reading-toolbar flex min-h-13 min-w-0 flex-wrap items-center justify-between border-b border-[var(--border-subtle)] bg-[var(--bg-surface)]">
           {/* Left: Brand + Library + Saved Threads + Inline Desktop Topic Pill */}
           <div className="toolbar-group flex min-w-0 shrink-0 items-center">
@@ -5431,7 +5536,7 @@ export function App() {
           <div className="relative flex min-w-0 flex-1 flex-col overflow-hidden">
             {/* Slim Floating Append Mode Banner (+ Add area) */}
             {appendTargetThreadId && (
-              <div className="pointer-events-none absolute top-3 right-3 left-3 z-40 flex justify-center">
+              <div className="pointer-events-none absolute top-3 right-3 left-3 z-30 flex justify-center">
                 <div
                   id="append-area-banner"
                   role="status"
@@ -5650,7 +5755,8 @@ export function App() {
       {/* OCR Page Range Dialog */}
       {isOcrRangeModalOpen && pdfState && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4"
+          data-app-modal="true"
+          className="fixed inset-0 z-[60] flex items-center justify-center bg-black/45 p-4"
           onClick={() => setIsOcrRangeModalOpen(false)}
         >
           <form
@@ -5716,7 +5822,7 @@ export function App() {
 
       {/* Drag-and-Drop Overlay */}
       {isDraggingFile && (
-        <div className="pointer-events-none fixed inset-0 z-[60] flex items-center justify-center bg-black/40">
+        <div className="pointer-events-none fixed inset-0 z-[65] flex items-center justify-center bg-black/40">
           <div className="rounded-2xl border-2 border-dashed border-[#2dd4bf] bg-[var(--bg-surface)] px-10 py-8 text-center shadow-2xl">
             <FileUp className="mx-auto h-8 w-8 text-[var(--accent)]" />
             <p className="mt-2 text-base font-semibold text-[var(--text-primary)]">
@@ -5732,7 +5838,7 @@ export function App() {
           role="status"
           id="app-toast"
           data-toast-position={toast.position ?? 'top'}
-          className={`animate-popup-in fixed left-1/2 z-[65] flex max-w-[92vw] -translate-x-1/2 items-center gap-2.5 rounded-full bg-[#171b20] py-2 pr-3 pl-4 text-xs font-medium text-white shadow-lg dark:bg-[#eaf0f4] dark:text-[#101418] ${
+          className={`animate-popup-in fixed left-1/2 z-[70] flex max-w-[92vw] -translate-x-1/2 items-center gap-2.5 rounded-full bg-[#171b20] py-2 pr-3 pl-4 text-xs font-medium text-white shadow-lg dark:bg-[#eaf0f4] dark:text-[#101418] ${
             toast.position === 'bottom'
               ? 'bottom-[max(1.25rem,calc(env(safe-area-inset-bottom)+0.75rem))]'
               : 'top-16'

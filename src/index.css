@@ -709,7 +709,7 @@ body:has(> [data-image-window][data-floating="true"]) [data-side-sheet] {
 body:has(> [data-image-window][data-floating="true"]) [data-side-sheet] > div {
   position: fixed;
   inset: auto 0 max(8px, var(--safe-bottom));
-  z-index: 60;
+  z-index: 44;
   width: min(32rem, 96vw);
   margin: auto;
 }

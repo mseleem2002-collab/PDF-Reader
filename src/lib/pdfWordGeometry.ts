@@ -1,6 +1,6 @@
 import type { NormalizedRect, SwipeSnapSensitivity } from '../types';
 import { pdfjsLib, type PDFDocumentProxy } from './pdf';
-import { normalizeMedicalSelectionSpaces } from './wordBoxes';
+import { organizeWordGeometrySelection } from './pdfTextOrganizer';
 
 export interface WordGeometry {
   text: string;
@@ -622,17 +622,7 @@ export function assembleWordGeometryText(
   normalizeSpaces = true
 ): string {
   if (selectedWords.length === 0) return '';
-  let out = selectedWords[0].text;
-  for (let i = 1; i < selectedWords.length; i++) {
-    const prev = selectedWords[i - 1];
-    const cur = selectedWords[i];
-    if (cur.lineIndex !== prev.lineIndex && out.endsWith('-') && /^[a-z]/.test(cur.text)) {
-      out = out.slice(0, -1) + cur.text;
-    } else {
-      out += ` ${cur.text}`;
-    }
-  }
-  return normalizeSpaces ? normalizeMedicalSelectionSpaces(out) : out.replace(/\s+/g, ' ').trim();
+  return organizeWordGeometrySelection(selectedWords, { normalizeSpaces });
 }
 
 export interface BoxNativeTextResult {
@@ -643,8 +633,8 @@ export interface BoxNativeTextResult {
 
 /**
  * Intersects a normalized `Box` rectangle with `WordGeometry[]` (including words whose center
- * or >= 40% area falls inside the box) and reconstructs clean text in visual row-by-row order,
- * joining wide same-row column gaps with ` | ` and lines with `\n`.
+ * or >= 40% area falls inside the box) and reconstructs clean text geometrically
+ * (tables row-by-row with ` | `, multi-column prose column-by-column, bullets & paragraphs preserved).
  */
 export function extractBoxNativeText(
   words: readonly WordGeometry[],
@@ -682,56 +672,7 @@ export function extractBoxNativeText(
     return { text: '', nonWhitespaceChars: 0, wordCount: 0 };
   }
 
-  // Group matched words strictly by visual row (lineIndex) top-to-bottom, left-to-right within each row
-  const rowsMap = new Map<number, WordGeometry[]>();
-  for (const w of matched) {
-    const list = rowsMap.get(w.lineIndex);
-    if (list) list.push(w);
-    else rowsMap.set(w.lineIndex, [w]);
-  }
-
-  const orderedRows = [...rowsMap.entries()]
-    .sort((a, b) => a[0] - b[0])
-    .map(([, rowWords]) => rowWords.sort((a, b) => a.normRect.x - b.normRect.x));
-
-  const rowStrings: string[] = [];
-  for (const row of orderedRows) {
-    if (row.length === 0) continue;
-    let avgHeight = 0;
-    for (const w of row) avgHeight += w.normRect.height;
-    avgHeight /= row.length;
-    const colGapThreshold = Math.max(0.032, avgHeight * 2.2);
-
-    const cells: string[] = [];
-    let currentCellWords: string[] = [row[0].text];
-
-    for (let i = 1; i < row.length; i++) {
-      const prev = row[i - 1];
-      const cur = row[i];
-      const gap = cur.normRect.x - (prev.normRect.x + prev.normRect.width);
-      if (gap >= colGapThreshold) {
-        const cellRaw = currentCellWords.join(' ');
-        cells.push(
-          normalizeSpaces ? normalizeMedicalSelectionSpaces(cellRaw) : cellRaw.replace(/\s+/g, ' ').trim()
-        );
-        currentCellWords = [cur.text];
-      } else {
-        currentCellWords.push(cur.text);
-      }
-    }
-
-    const lastCellRaw = currentCellWords.join(' ');
-    cells.push(
-      normalizeSpaces
-        ? normalizeMedicalSelectionSpaces(lastCellRaw)
-        : lastCellRaw.replace(/\s+/g, ' ').trim()
-    );
-
-    const lineText = cells.filter(Boolean).join(' | ');
-    if (lineText) rowStrings.push(lineText);
-  }
-
-  const text = rowStrings.join('\n').trim();
+  const text = organizeWordGeometrySelection(matched, { normalizeSpaces });
   const nonWhitespaceChars = text.replace(/\s+/g, '').length;
   return {
     text,
@@ -753,7 +694,7 @@ export interface TextBoxSelectionResult {
  * - Matches words whose center lies inside the rectangle or whose area overlaps by >= `overlapThreshold` (default 30%).
  * - Groups matched words by visual row (top-to-bottom, left-to-right) and splits across wide horizontal
  *   column gaps so multi-column tables highlight tightly around each cell without bridging empty whitespace.
- * - Produces both tight per-line/per-column highlight rects and clean reading-order text (` | ` across columns, `\n` across rows).
+ * - Produces both tight per-line/per-column highlight rects and geometrically organized reading-order text.
  */
 export function extractTextBoxSelection(
   words: readonly WordGeometry[],
@@ -809,11 +750,10 @@ export function extractTextBoxSelection(
     .map(([, rowWords]) => rowWords.sort((a, b) => a.normRect.x - b.normRect.x));
 
   const rects: NormalizedRect[] = [];
-  const rowStrings: string[] = [];
   const padX = 0.0012;
   const padY = 0.0006;
 
-  const pushCellRun = (cellWords: WordGeometry[], cellsOut: string[]) => {
+  const pushCellRun = (cellWords: WordGeometry[]) => {
     if (cellWords.length === 0) return;
     let minX = cellWords[0].normRect.x;
     let minY = cellWords[0].normRect.y;
@@ -833,12 +773,6 @@ export function extractTextBoxSelection(
     const rw = Math.max(0.002, Math.min(1 - rx, maxX - minX + padX * 2));
     const rh = Math.max(0.004, Math.min(1 - ry, maxY - minY + padY * 2));
     rects.push({ x: rx, y: ry, width: rw, height: rh });
-
-    const raw = cellWords.map((cw) => cw.text).join(' ');
-    const cleaned = normalizeSpaces
-      ? normalizeMedicalSelectionSpaces(raw)
-      : raw.replace(/\s+/g, ' ').trim();
-    if (cleaned) cellsOut.push(cleaned);
   };
 
   for (const row of orderedRows) {
@@ -848,7 +782,6 @@ export function extractTextBoxSelection(
     avgHeight /= row.length;
     const colGapThreshold = Math.max(0.032, avgHeight * 2.2);
 
-    const cells: string[] = [];
     let currentCellWords: WordGeometry[] = [row[0]];
 
     for (let i = 1; i < row.length; i++) {
@@ -856,20 +789,17 @@ export function extractTextBoxSelection(
       const cur = row[i];
       const gap = cur.normRect.x - (prev.normRect.x + prev.normRect.width);
       if (gap >= colGapThreshold) {
-        pushCellRun(currentCellWords, cells);
+        pushCellRun(currentCellWords);
         currentCellWords = [cur];
       } else {
         currentCellWords.push(cur);
       }
     }
 
-    pushCellRun(currentCellWords, cells);
-
-    const lineText = cells.join(' | ');
-    if (lineText) rowStrings.push(lineText);
+    pushCellRun(currentCellWords);
   }
 
-  const text = rowStrings.join('\n').trim();
+  const text = organizeWordGeometrySelection(matched, { normalizeSpaces });
   const nonWhitespaceChars = text.replace(/\s+/g, '').length;
   return {
     matchedWords: matched,

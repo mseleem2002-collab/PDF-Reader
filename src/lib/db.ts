@@ -798,6 +798,13 @@ export async function mergeIncomingThread(incoming: HighlightThread): Promise<{
     const resolvedSelectedText = incomingIsNewer
       ? incoming.selectedText || existing.selectedText || ''
       : existing.selectedText || incoming.selectedText || '';
+    const resolvedRawSelectedText =
+      (incomingIsNewer ? incoming.rawSelectedText : existing.rawSelectedText) ??
+      existing.rawSelectedText ??
+      incoming.rawSelectedText;
+    const resolvedUseRawExcerpt = incomingIsNewer
+      ? incoming.useRawExcerpt ?? existing.useRawExcerpt
+      : existing.useRawExcerpt ?? incoming.useRawExcerpt;
     const resolvedBaseSelectedText =
       (incomingIsNewer ? incoming.baseSelectedText : existing.baseSelectedText) ??
       existing.baseSelectedText ??
@@ -810,6 +817,12 @@ export async function mergeIncomingThread(incoming: HighlightThread): Promise<{
         ? incoming.imageLibrary ?? existing.imageLibrary
         : existing.imageLibrary ?? incoming.imageLibrary,
       selectedText: resolvedSelectedText,
+      ...(resolvedRawSelectedText !== undefined
+        ? { rawSelectedText: resolvedRawSelectedText }
+        : {}),
+      ...(resolvedUseRawExcerpt !== undefined
+        ? { useRawExcerpt: resolvedUseRawExcerpt }
+        : {}),
       ...(resolvedBaseSelectedText !== undefined
         ? { baseSelectedText: resolvedBaseSelectedText }
         : {}),

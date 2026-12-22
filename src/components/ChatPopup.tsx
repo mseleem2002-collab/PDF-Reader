@@ -24,6 +24,7 @@ import {
   Minimize2,
   Minus,
   PanelRight,
+  Pencil,
   PictureInPicture2,
   Plus,
   Quote,
@@ -57,6 +58,10 @@ import {
   sortOverlappingThreadsForSwitcher,
   type HighlightHierarchyNode,
 } from '../lib/hierarchy';
+import {
+  getEffectiveThreadExcerpt,
+  organizeRawExcerptFallback,
+} from '../lib/pdfTextOrganizer';
 import { useReplySelection, type ReplyTextSelection } from './useReplySelection';
 import {
   formatUserMessagePreview,
@@ -310,6 +315,14 @@ interface ChatPopupProps {
   onDeleteSideQuestionMessage: (sqId: string, messageId: string) => void;
   onDeleteSideQuestion: (sqId: string) => void;
   onCopyOrMoveSideQuestionToMain: (sq: SideQuestionThread, move: boolean) => void;
+  onUpdateThreadExcerpt?: (
+    threadId: string,
+    patch: { selectedText?: string; useRawExcerpt?: boolean }
+  ) => void;
+  onUpdateSideQuestionExcerpt?: (
+    sqId: string,
+    patch: { quotedText?: string; useRawExcerpt?: boolean }
+  ) => void;
   onNotify: (
     message: string,
     options?: { actionLabel?: string; onAction?: () => void; durationMs?: number }
@@ -435,6 +448,8 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
   onDeleteSideQuestionMessage,
   onDeleteSideQuestion,
   onCopyOrMoveSideQuestionToMain,
+  onUpdateThreadExcerpt,
+  onUpdateSideQuestionExcerpt,
   onNotify,
   onChangeAutoSendMode,
   onSelectMode,
@@ -456,6 +471,26 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
   const [isTouchDevice, setIsTouchDevice] = useState<boolean>(() => detectTouchDevice());
   const [quoteDraft, setQuoteDraft] = useState<ActiveQuoteDraft | null>(null);
   const [isPreviewExpanded, setIsPreviewExpanded] = useState(false);
+  const [editingExcerptThreadId, setEditingExcerptThreadId] = useState<string | null>(null);
+  const [excerptDraft, setExcerptDraft] = useState('');
+  const excerptTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const isEditingExcerpt = editingExcerptThreadId === thread.id;
+
+  const organizedExcerpt = useMemo(
+    () =>
+      thread.rawSelectedText
+        ? thread.selectedText
+        : organizeRawExcerptFallback(thread.selectedText) || thread.selectedText,
+    [thread.selectedText, thread.rawSelectedText]
+  );
+  const rawExcerpt = thread.rawSelectedText ?? thread.selectedText;
+  const isRawExcerptMode = Boolean(thread.useRawExcerpt);
+  const effectiveExcerpt = getEffectiveThreadExcerpt({
+    selectedText: organizedExcerpt,
+    rawSelectedText: rawExcerpt,
+    useRawExcerpt: isRawExcerptMode,
+  });
+
   const [drawerOpen, setDrawerOpen] = useState(false);
   const isContextOpen = drawerOpen && showAiContextOnPage;
   const toggleContext = () => {
@@ -1344,10 +1379,10 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
 
   const containerClasses =
     layoutMode === 'drawer'
-      ? `fixed inset-y-0 ${sidebarOnLeft ? 'left-0 border-r' : 'right-0 border-l'} z-50 flex w-[min(92vw,440px)] flex-col border-[var(--border-subtle)] bg-[var(--bg-surface)] pb-[env(safe-area-inset-bottom,0px)] shadow-xl ${densityClass}`
+      ? `fixed inset-y-0 ${sidebarOnLeft ? 'left-0 border-r' : 'right-0 border-l'} z-30 flex w-[min(92vw,440px)] flex-col border-[var(--border-subtle)] bg-[var(--bg-surface)] pb-[env(safe-area-inset-bottom,0px)] shadow-xl ${densityClass}`
       : layoutMode === 'sidebar'
-        ? `relative flex h-full shrink-0 flex-row ${sidebarOnLeft ? 'border-r' : 'border-l'} border-[var(--border-subtle)] bg-[var(--bg-surface)] ${densityClass}`
-        : `animate-popup-in fixed z-50 flex flex-col overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] shadow-xl ${densityClass}`;
+        ? `relative z-20 flex h-full shrink-0 flex-row ${sidebarOnLeft ? 'border-r' : 'border-l'} border-[var(--border-subtle)] bg-[var(--bg-surface)] ${densityClass}`
+        : `animate-popup-in fixed z-30 flex flex-col overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] shadow-xl ${densityClass}`;
 
   const containerStyle: React.CSSProperties | undefined =
     layoutMode === 'sidebar'
@@ -1394,7 +1429,7 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
     <ImageViewerLayout value={prefs.imageSearch.viewerLayout}>
       {layoutMode === 'drawer' && (
         <div data-chat-scrim
-          className="fixed inset-0 z-40 bg-black/35"
+          className="fixed inset-0 z-[29] bg-black/35"
           onClick={onClose}
           aria-hidden="true"
         />
@@ -1422,7 +1457,7 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
             onPointerCancel={handleResizePointerUp}
             className={`absolute inset-y-0 ${
               sidebarOnLeft ? '-right-1.5' : '-left-1.5'
-            } z-30 w-3 cursor-col-resize touch-none transition-colors ${
+            } z-20 w-3 cursor-col-resize touch-none transition-colors ${
               isResizing ? 'bg-[var(--accent)]/35' : 'hover:bg-[var(--accent)]/20'
             }`}
           />
@@ -1433,6 +1468,7 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
           <div className="flex h-full min-w-0 flex-1 flex-col">
             <SideQuestionPanel
               onUpdateImages={onUpdateImages}
+              onUpdateExcerpt={onUpdateSideQuestionExcerpt}
               key={activeSideQuestion.id}
               sideQuestion={activeSideQuestion}
               parentThread={thread}
@@ -1868,9 +1904,9 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
                       {getContextExtentMeta(contextOverride).shortLabel}
                     </span>
                   )}
-                  {!isPreviewExpanded && thread.selectedText && (
+                  {!isPreviewExpanded && effectiveExcerpt && (
                     <span className="truncate font-normal text-[var(--text-muted)]">
-                      — “{cleanPdfExcerptPreview(thread.selectedText)}”
+                      — “{cleanPdfExcerptPreview(effectiveExcerpt)}”
                     </span>
                   )}
                   {isPreviewExpanded ? (
@@ -1939,7 +1975,7 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
                 )}
               </div>
 
-              <ThreadImages key={thread.id} id={thread.id} excerpt={thread.selectedText || thread.contextSnapshot?.topic || ''}
+              <ThreadImages key={thread.id} id={thread.id} excerpt={effectiveExcerpt || thread.contextSnapshot?.topic || ''}
                 library={thread.imageLibrary} preferences={prefs} presence={relayPresence} onUpdate={onUpdateImages} />
 
               {/* Compact Appended Areas Chips (always visible when extraAreas exist, with 1-tap remove ×) */}
@@ -2011,18 +2047,118 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
                           ))}
                       </div>
                     )}
-                  {thread.selectedText && (
-                    <button
-                      type="button"
-                      onClick={() => onJumpToPdfHighlight?.(thread)}
-                      title="Click to jump to this highlight in the PDF"
-                      className="block w-full rounded-md border-l-2 bg-[var(--bg-subtle)] px-2.5 py-1.5 text-left text-xs leading-relaxed text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-                      style={{ borderLeftColor: threadColor.accent }}
-                    >
-                      <span className="line-clamp-4 whitespace-pre-line">
-                        “{cleanPdfExcerptPreview(thread.selectedText)}”
-                      </span>
-                    </button>
+                  {(effectiveExcerpt || rawExcerpt || isEditingExcerpt) && (
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <div
+                          role="group"
+                          aria-label="Excerpt format"
+                          data-excerpt-mode-toggle="true"
+                          className="inline-flex items-center rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-0.5 text-[10px]"
+                        >
+                          <button
+                            type="button"
+                            aria-pressed={!isRawExcerptMode}
+                            onPointerDown={blurActiveInput}
+                            onClick={() => {
+                              setEditingExcerptThreadId(null);
+                              onUpdateThreadExcerpt?.(thread.id, { useRawExcerpt: false });
+                            }}
+                            className={`rounded px-1.5 py-0.5 font-medium transition-colors ${
+                              !isRawExcerptMode
+                                ? 'bg-[var(--accent)] text-white'
+                                : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                            }`}
+                          >
+                            Organized
+                          </button>
+                          <button
+                            type="button"
+                            aria-pressed={isRawExcerptMode}
+                            onPointerDown={blurActiveInput}
+                            onClick={() => {
+                              setEditingExcerptThreadId(null);
+                              onUpdateThreadExcerpt?.(thread.id, { useRawExcerpt: true });
+                            }}
+                            className={`rounded px-1.5 py-0.5 font-medium transition-colors ${
+                              isRawExcerptMode
+                                ? 'bg-[var(--accent)] text-white'
+                                : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                            }`}
+                          >
+                            Raw
+                          </button>
+                        </div>
+
+                        {onUpdateThreadExcerpt && !isEditingExcerpt && (
+                          <button
+                            type="button"
+                            id="excerpt-edit-btn"
+                            onClick={() => {
+                              setExcerptDraft(effectiveExcerpt);
+                              setEditingExcerptThreadId(thread.id);
+                              window.requestAnimationFrame(() => excerptTextareaRef.current?.focus());
+                            }}
+                            className="inline-flex items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-0.5 text-[10px] font-medium text-[var(--text-secondary)] hover:border-[var(--accent)] hover:text-[var(--accent)]"
+                          >
+                            <Pencil className="h-2.5 w-2.5" />
+                            <span>Edit</span>
+                          </button>
+                        )}
+                      </div>
+
+                      {isEditingExcerpt ? (
+                        <div className="space-y-1.5">
+                          <textarea
+                            ref={excerptTextareaRef}
+                            value={excerptDraft}
+                            onChange={(e) => setExcerptDraft(e.target.value)}
+                            rows={4}
+                            aria-label="Edit highlight excerpt"
+                            className="w-full resize-y rounded-md border border-[var(--accent)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs leading-relaxed text-[var(--text-primary)] focus:outline-none"
+                          />
+                          <div className="flex items-center justify-end gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => setEditingExcerptThreadId(null)}
+                              className="rounded-md px-2 py-1 text-[10.5px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)]"
+                            >
+                              Cancel
+                            </button>
+                            <button
+                              type="button"
+                              id="excerpt-save-btn"
+                              onClick={() => {
+                                const trimmed = excerptDraft.trim();
+                                if (trimmed) {
+                                  onUpdateThreadExcerpt?.(thread.id, {
+                                    selectedText: trimmed,
+                                    useRawExcerpt: false,
+                                  });
+                                }
+                                setEditingExcerptThreadId(null);
+                              }}
+                              className="inline-flex items-center gap-1 rounded-md bg-[#0f766e] px-2.5 py-1 text-[10.5px] font-semibold text-white hover:bg-[#0d645d]"
+                            >
+                              <Check className="h-3 w-3" />
+                              <span>Save</span>
+                            </button>
+                          </div>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => onJumpToPdfHighlight?.(thread)}
+                          title="Click to jump to this highlight in the PDF"
+                          className="block max-h-40 w-full overflow-y-auto rounded-md border-l-2 bg-[var(--bg-subtle)] px-2.5 py-1.5 text-left text-xs leading-relaxed text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                          style={{ borderLeftColor: threadColor.accent }}
+                        >
+                          <span className="block whitespace-pre-wrap">
+                            {effectiveExcerpt}
+                          </span>
+                        </button>
+                      )}
+                    </div>
                   )}
 
                   {/* Per-Highlight Quick Context-Range Override (temporary; leaves global default unchanged) */}
@@ -2927,6 +3063,7 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
           <div className="flex h-full w-[340px] shrink-0 flex-col border-l border-[var(--border-subtle)]">
             <SideQuestionPanel
               onUpdateImages={onUpdateImages}
+              onUpdateExcerpt={onUpdateSideQuestionExcerpt}
               key={activeSideQuestion.id}
               sideQuestion={activeSideQuestion}
               parentThread={thread}
@@ -2991,6 +3128,7 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
       {activeSideQuestion && sideQuestionLayout === 'floating' && (
         <SideQuestionPanel
           onUpdateImages={onUpdateImages}
+          onUpdateExcerpt={onUpdateSideQuestionExcerpt}
           key={activeSideQuestion.id}
           sideQuestion={activeSideQuestion}
           parentThread={thread}

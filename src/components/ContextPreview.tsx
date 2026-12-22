@@ -3,6 +3,7 @@ import { useLayoutEffect, useRef, useState } from 'react';
 import { Layers } from 'lucide-react';
 import { formatContextBudgetReadout } from '../lib/context';
 import { blurActiveInput } from '../lib/device';
+import { getEffectiveThreadExcerpt } from '../lib/pdfTextOrganizer';
 import { useThreadCropUrl } from '../lib/useThreadCropUrl';
 import type { SideQuestionContext } from '../lib/sideQuestionContext';
 import type { HighlightThread, ThreadContextSnapshot } from '../types';
@@ -74,6 +75,7 @@ function ReplyExcerpt({ context }: { context: SideQuestionContext }) {
 function RootHighlight({ thread }: { thread: HighlightThread }) {
   const cropUrl = useThreadCropUrl(thread);
   const [expanded, setExpanded] = useState(false);
+  const activeExcerpt = getEffectiveThreadExcerpt(thread).trim();
   return (
     <>
       <h4 className="mt-2 font-semibold text-[var(--text-primary)]">
@@ -87,7 +89,7 @@ function RootHighlight({ thread }: { thread: HighlightThread }) {
           <img src={cropUrl} alt="Captured PDF region" />
         </ImageViewer>}
       </>}
-      <p className="whitespace-pre-wrap">{thread.selectedText.trim() || (!cropUrl && 'Captured region')}</p>
+      <p className="whitespace-pre-wrap">{activeExcerpt || (!cropUrl && 'Captured region')}</p>
     </>
   );
 }
