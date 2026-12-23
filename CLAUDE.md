@@ -20,7 +20,7 @@ Env vars: `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY` (public, built into t
 ## Rules
 
 - **The repo is public.** Never commit book text, PDFs, keys or `.env`. `mrcp-lessons.json` holds the full text of two copyrighted books: it is git-ignored and must stay so. Do not paste book passages into code, comments, tests or commit messages.
-- **Pushing to `main` publishes the live app.** Work on a branch, and ask before pushing to or merging into `main`.
+- **Pushing to `main` publishes the live app.** Work on a branch. The owner's standing instruction (December 2026) is to always push finished work, so once it is built and checked, merge it into `main` without asking again, then tell them what went live. Still ask first if a change could lose data, costs money, or needs SQL run before it works.
 - **Keep the repo public unless the owner decides otherwise.** On Vercel's Hobby plan, a private repo only deploys commits written by the Vercel account's owner, and past commits were written by AI tools.
 - **Supabase SQL is run by hand** in the SQL Editor. For a schema change, add a new file to `supabase/migrations/`, make it safe to run twice, enable row level security, and tell the owner to run it. Never edit a migration that has already been run.
 - **Never put the Supabase service role key** in the app, the extension or Vercel `VITE_` variables.
