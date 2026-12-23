@@ -501,6 +501,7 @@ export function getDefaultPreferences(
     ipadNativeTextStabilization: true,
     boxNativeTextExtraction: true,
     ocr: getDefaultOcrSettings(),
+    passmed: { enabled: false, books: {} },
     updatedAt: 0,
   };
 }
@@ -1200,6 +1201,10 @@ export function mergePreferencesWithDefaults(
         ? raw.boxNativeTextExtraction
         : def.boxNativeTextExtraction,
     ocr,
+    passmed: {
+      enabled: raw.passmed?.enabled === true,
+      books: raw.passmed?.books ?? def.passmed.books,
+    },
     updatedAt: typeof raw.updatedAt === 'number' ? raw.updatedAt : def.updatedAt,
   };
 }

@@ -803,8 +803,24 @@ export interface PreferencesConfig {
   /** Section 10: OCR */
   ocr: OcrSettings;
 
+  /** Section 11: PassMedicine Compare (off = no UI and no requests) */
+  passmed: PassmedSettings;
+
   /** Timestamp for cloud sync conflict resolution */
   updatedAt: number;
+}
+
+export interface PassmedBookConfig {
+  /** Essentials of MRCP volume, 1 to 4 */
+  volume: number;
+  /** PDF page number minus the page number printed in the book */
+  offset: number;
+}
+
+export interface PassmedSettings {
+  enabled: boolean;
+  /** Keyed by PDF fingerprint */
+  books: Record<string, PassmedBookConfig>;
 }
 
 export type ThemeMode = 'light' | 'dark';

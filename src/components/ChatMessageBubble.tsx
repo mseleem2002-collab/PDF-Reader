@@ -236,7 +236,7 @@ interface MemoizedMarkdownBodyProps {
  * Strictly memoized Markdown body so updating side-question state, hover state, or jump-highlight
  * rings never causes ReactMarkdown to re-reconcile text nodes underneath active `<mark>` spans.
  */
-const MemoizedMarkdownBody: React.FC<MemoizedMarkdownBodyProps> = React.memo(
+export const MemoizedMarkdownBody: React.FC<MemoizedMarkdownBodyProps> = React.memo(
   ({ sanitizedText, theme, deferDiagrams, onRetryDiagram }) => {
     const hasMermaid = useMemo(
       () => /```mermaid\b/i.test(sanitizedText),
