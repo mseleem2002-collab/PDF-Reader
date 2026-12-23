@@ -718,3 +718,105 @@ body:has(> [data-image-window][data-floating="true"]) [data-side-sheet] > div {
     inset-block: 0;
   }
 }
+
+/* Keep controls clear of the notch, clock and home bar, and above the on-screen keyboard. */
+.reading-toolbar {
+  min-height: calc(3.25rem + var(--safe-top));
+  padding-top: var(--safe-top);
+}
+[data-chat-layout="drawer"] {
+  top: var(--visible-top, 0px);
+  bottom: auto;
+  height: var(--visible-height, 100dvh);
+  padding: var(--safe-top) var(--safe-right) var(--safe-bottom) var(--safe-left);
+}
+[data-threads-sidebar] {
+  padding-top: var(--safe-top);
+  padding-bottom: var(--safe-bottom);
+}
+[data-keyboard-open] [data-chat-layout="drawer"] {
+  padding-bottom: 0;
+}
+[data-keyboard-open] [data-app-modal],
+[data-keyboard-open] [data-side-sheet] {
+  top: var(--visible-top);
+  bottom: auto;
+  height: var(--visible-height);
+}
+[data-keyboard-open] [data-app-modal] > *,
+[data-keyboard-open] [data-side-sheet] > * {
+  max-height: 100%;
+}
+
+/* While typing on a small screen, leave the room to the conversation. */
+@media (width < 640px), (height < 500px) {
+  [data-keyboard-open] #gemini-chat-popup:has(#chat-input-textarea:focus) :is([data-chat-excerpt], #preset-chips-bar) {
+    display: none;
+  }
+}
+
+/* iOS zooms the whole page when a focused field's text is smaller than 16px. */
+@media (width < 640px), (height < 500px) {
+  input:not([type="checkbox"], [type="radio"], [type="range"], [type="color"]),
+  textarea,
+  select {
+    font-size: 16px !important;
+  }
+  textarea::placeholder {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+}
+
+/* Phones */
+@media (width < 640px) {
+  #jump-to-page-input {
+    width: 40px;
+    min-height: 32px;
+  }
+  .toolbar-group > button,
+  .tools-anchor > button,
+  .page-stepper button {
+    min-width: 36px;
+    min-height: 40px;
+    justify-content: center;
+  }
+  .page-stepper button {
+    display: inline-flex;
+    align-items: center;
+  }
+  .toolbar-group > button svg,
+  .tools-anchor > button svg,
+  .page-stepper button svg {
+    width: 18px;
+    height: 18px;
+  }
+  .phone-tools-row .highlight-tools {
+    flex: 1 0 auto;
+  }
+  .phone-tools-row .highlight-tools > div {
+    flex: 1 0 auto;
+    justify-content: center;
+  }
+  .phone-tools-row .highlight-tools button {
+    min-height: 38px;
+    justify-content: center;
+  }
+  .phone-tools-row .highlight-tools > div > button:first-child {
+    flex: 1;
+    padding-inline: 6px;
+  }
+  :is(#gemini-chat-popup, #pdf-tools-menu, [data-side-sheet], [data-app-modal], [data-threads-sidebar])
+    button:not([role="switch"], .chat-markdown *) {
+    min-width: 36px;
+    min-height: 36px;
+  }
+  :is(#gemini-chat-popup, [data-side-sheet]) button:not(.w-full, .chat-markdown *) {
+    align-items: center;
+    justify-content: center;
+  }
+  [data-app-modal] {
+    padding: max(8px, var(--safe-top)) 8px max(8px, var(--safe-bottom));
+  }
+}

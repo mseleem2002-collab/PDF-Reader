@@ -16,7 +16,11 @@ import {
   X,
 } from 'lucide-react';
 import {
+  PRESET_GROUPS,
+  getPresetGroup,
   isBuiltInPresetModified,
+  isStandardPresetOrder,
+  toStandardPresetOrder,
   type QuestionPreset,
 } from '../lib/presets';
 import type {
@@ -157,13 +161,9 @@ export const PresetManagerPanel: React.FC<PresetManagerPanelProps> = ({
     });
   };
 
-  const handleMove = async (index: number, delta: -1 | 1) => {
-    const targetIdx = index + delta;
-    if (targetIdx < 0 || targetIdx >= presets.length) return;
-    const copy = [...presets];
-    const [item] = copy.splice(index, 1);
-    copy.splice(targetIdx, 0, item);
-    await onReorderPresets(copy);
+  /** Swaps a preset with its nearest neighbour in the same group, since groups are shown separately. */
+  const handleMove = async (from: QuestionPreset, to: QuestionPreset) => {
+    await onReorderPresets(presets.map((p) => (p.id === from.id ? to : p.id === to.id ? from : p)));
   };
 
   const handleSubmitDraft = async (e: React.FormEvent) => {
@@ -250,6 +250,17 @@ export const PresetManagerPanel: React.FC<PresetManagerPanelProps> = ({
                 Reset built-ins
               </button>
             ))}
+
+          {!isStandardPresetOrder(presets) && (
+            <button
+              type="button"
+              onClick={() => void onReorderPresets(toStandardPresetOrder(presets))}
+              className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-subtle)] px-2.5 py-1.5 text-[11px] font-medium text-[var(--text-secondary)] hover:border-[var(--accent)]"
+            >
+              <RotateCcw className="h-3 w-3" />
+              Use standard order
+            </button>
+          )}
 
           {!draft && (
             <button
@@ -452,8 +463,15 @@ export const PresetManagerPanel: React.FC<PresetManagerPanelProps> = ({
       />
 
       {/* Preset List */}
-      <div className="space-y-1.5">
-        {filteredPresets.map((preset) => {
+      {PRESET_GROUPS.map((group) => {
+        const groupPresets = filteredPresets.filter((p) => getPresetGroup(p) === group.id);
+        if (groupPresets.length === 0) return null;
+        return (
+      <section key={group.id} aria-label={group.label} className="space-y-1.5">
+        <h3 className="pt-1 text-xs font-semibold text-[var(--text-secondary)]">{group.label}</h3>
+        {groupPresets.map((preset, groupIdx) => {
+          const previous = groupPresets[groupIdx - 1];
+          const next = groupPresets[groupIdx + 1];
           const fullIdx = presets.findIndex((p) => p.id === preset.id);
           const modified = Boolean(preset.isBuiltIn && isBuiltInPresetModified(preset));
           const hasOverride =
@@ -472,12 +490,9 @@ export const PresetManagerPanel: React.FC<PresetManagerPanelProps> = ({
                   : 'border-[var(--border-subtle)] bg-[var(--bg-subtle)]'
               }`}
             >
-              <div className="flex items-start justify-between gap-2">
+              <div className="flex flex-col items-start justify-between gap-2 sm:flex-row">
                 <div className="min-w-0 flex-1">
                   <div className="flex flex-wrap items-center gap-1.5">
-                    <span className="font-mono-code text-[10px] text-[var(--text-muted)]">
-                      #{fullIdx + 1}
-                    </span>
                     <span className="text-xs font-semibold text-[var(--text-primary)]">
                       {preset.label}
                     </span>
@@ -505,21 +520,23 @@ export const PresetManagerPanel: React.FC<PresetManagerPanelProps> = ({
                     <>
                       <button
                         type="button"
-                        disabled={fullIdx <= 0}
-                        onClick={() => void handleMove(fullIdx, -1)}
+                        disabled={!previous}
+                        onClick={() => void handleMove(preset, previous)}
                         title="Move up"
-                        className="inline-flex h-6 w-6 items-center justify-center rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--accent)] disabled:opacity-30"
+                    aria-label={`Move up: ${preset.label}`}
+                        className="inline-flex h-9 w-9 items-center justify-center rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--accent)] disabled:opacity-30"
                       >
-                        <ArrowUp className="h-3 w-3" />
+                        <ArrowUp className="h-3.5 w-3.5" />
                       </button>
                       <button
                         type="button"
-                        disabled={fullIdx >= presets.length - 1}
-                        onClick={() => void handleMove(fullIdx, 1)}
+                        disabled={!next}
+                        onClick={() => void handleMove(preset, next)}
                         title="Move down"
-                        className="inline-flex h-6 w-6 items-center justify-center rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--accent)] disabled:opacity-30"
+                    aria-label={`Move down: ${preset.label}`}
+                        className="inline-flex h-9 w-9 items-center justify-center rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--accent)] disabled:opacity-30"
                       >
-                        <ArrowDown className="h-3 w-3" />
+                        <ArrowDown className="h-3.5 w-3.5" />
                       </button>
                     </>
                   )}
@@ -527,32 +544,35 @@ export const PresetManagerPanel: React.FC<PresetManagerPanelProps> = ({
                     type="button"
                     onClick={() => void handleToggleHidden(preset, fullIdx)}
                     title={preset.hidden ? 'Show in preset drawer' : 'Hide from preset drawer'}
-                    className="inline-flex h-6 w-6 items-center justify-center rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--accent)]"
+                    aria-label={`${preset.hidden ? 'Show' : 'Hide'}: ${preset.label}`}
+                    className="inline-flex h-9 w-9 items-center justify-center rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--accent)]"
                   >
-                    {preset.hidden ? <Eye className="h-3 w-3" /> : <EyeOff className="h-3 w-3" />}
+                    {preset.hidden ? <Eye className="h-3.5 w-3.5" /> : <EyeOff className="h-3.5 w-3.5" />}
                   </button>
                   <button
                     type="button"
                     onClick={() => openEdit(preset)}
                     title="Inspect / Edit preset"
-                    className="inline-flex h-6 w-6 items-center justify-center rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--accent)] hover:text-[var(--accent)]"
+                    aria-label={`Inspect / Edit preset: ${preset.label}`}
+                    className="inline-flex h-9 w-9 items-center justify-center rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--accent)] hover:text-[var(--accent)]"
                   >
-                    <Pencil className="h-3 w-3" />
+                    <Pencil className="h-3.5 w-3.5" />
                   </button>
                   <button
                     type="button"
                     onClick={() => void handleDuplicate(preset)}
                     title="Duplicate as custom preset"
-                    className="inline-flex h-6 w-6 items-center justify-center rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--accent)]"
+                    aria-label={`Duplicate as custom preset: ${preset.label}`}
+                    className="inline-flex h-9 w-9 items-center justify-center rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--accent)]"
                   >
-                    <Copy className="h-3 w-3" />
+                    <Copy className="h-3.5 w-3.5" />
                   </button>
                   {modified && (
                     <button
                       type="button"
                       onClick={() => void onResetBuiltInPreset(preset.id)}
                       title="Reset to built-in default"
-                      className="inline-flex h-6 items-center gap-0.5 rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 text-[10px] font-medium text-amber-700 hover:border-amber-500 dark:text-amber-300"
+                      className="inline-flex h-9 items-center gap-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 text-[11px] font-medium text-amber-700 hover:border-amber-500 dark:text-amber-300"
                     >
                       <RotateCcw className="h-2.5 w-2.5" />
                       Reset
@@ -563,9 +583,10 @@ export const PresetManagerPanel: React.FC<PresetManagerPanelProps> = ({
                       type="button"
                       onClick={() => void onDeleteCustomPreset(preset)}
                       title="Delete custom preset"
-                      className="inline-flex h-6 w-6 items-center justify-center rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-red-400 hover:text-red-600"
+                    aria-label={`Delete custom preset: ${preset.label}`}
+                      className="inline-flex h-9 w-9 items-center justify-center rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-red-400 hover:text-red-600"
                     >
-                      <Trash2 className="h-3 w-3" />
+                      <Trash2 className="h-3.5 w-3.5" />
                     </button>
                   )}
                 </div>
@@ -573,7 +594,9 @@ export const PresetManagerPanel: React.FC<PresetManagerPanelProps> = ({
             </div>
           );
         })}
-      </div>
+      </section>
+        );
+      })}
     </div>
   );
 };

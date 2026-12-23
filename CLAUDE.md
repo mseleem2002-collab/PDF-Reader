@@ -46,6 +46,10 @@ Env vars: `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY` (public, built into t
 
 To add a setting: add it to `PreferencesConfig`, its default in `getDefaultPreferences`, its merge in `mergePreferencesWithDefaults`, and its control in `PreferencesHub.tsx`. When you change preferences in code, set `updatedAt: Date.now()`, because the newest copy wins when devices sync.
 
+Presets live in `src/lib/presets.ts`: prompts, order, groups (the drawer tabs) and which ones appear in the unexpanded bar. Hiding or moving a preset stores a full copy of its text on the reader's devices, so **when you change a built-in prompt, add `hashPrompt` of the old highlight and quote text to `RETIRED_PROMPT_HASHES`**, or those devices keep the old wording. Do not name an exam or national guideline in a preset; Modes do that.
+
+iPhone: `trackVisibleViewport` in `src/lib/device.ts` keeps the chat above the keyboard, and pencil-only locks synced from the iPad are ignored. Inputs need 16px text on phones, or Safari zooms the page.
+
 Colours come from CSS variables such as `var(--bg-surface)`, so both light and dark mode work. Touch targets should be at least 36px high.
 
 ## PassMedicine Compare

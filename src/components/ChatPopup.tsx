@@ -387,6 +387,8 @@ function computeAnchoredPosition(anchor: AnchorBox | null, width: number, height
 function isNarrowOrPortraitViewport(): boolean {
   if (typeof window === 'undefined') return false;
   if (window.innerWidth < 768) return true;
+  // A phone held sideways: too short for a floating window.
+  if (window.innerHeight < 500 && detectTouchDevice()) return true;
   return window.innerWidth < 900 && window.innerHeight > window.innerWidth;
 }
 
@@ -1379,7 +1381,7 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
 
   const containerClasses =
     layoutMode === 'drawer'
-      ? `fixed inset-y-0 ${sidebarOnLeft ? 'left-0 border-r' : 'right-0 border-l'} z-30 flex w-[min(92vw,440px)] flex-col border-[var(--border-subtle)] bg-[var(--bg-surface)] pb-[env(safe-area-inset-bottom,0px)] shadow-xl ${densityClass}`
+      ? `fixed inset-y-0 ${sidebarOnLeft ? 'left-0 border-r' : 'right-0 border-l'} z-30 flex w-full flex-col border-[var(--border-subtle)] bg-[var(--bg-surface)] sm:w-[min(92vw,440px)] shadow-xl ${densityClass}`
       : layoutMode === 'sidebar'
         ? `relative z-20 flex h-full shrink-0 flex-row ${sidebarOnLeft ? 'border-r' : 'border-l'} border-[var(--border-subtle)] bg-[var(--bg-surface)] ${densityClass}`
         : `animate-popup-in fixed z-30 flex flex-col overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] shadow-xl ${densityClass}`;
@@ -1865,7 +1867,7 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
             )}
 
             {/* Collapsible Highlight / Cropped Region Preview (Click PDF quote to jump!) */}
-            <div className="shrink-0 border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)]">
+            <div data-chat-excerpt className="shrink-0 border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)]">
               <div className="flex items-center justify-between gap-1 px-3 py-1.5">
                 <button
                   type="button"

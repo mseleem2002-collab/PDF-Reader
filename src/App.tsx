@@ -1,6 +1,6 @@
 import type { UpdateImages } from './lib/imageSearch';
 import { buildSideQuestionContext, sideQuestionTrail } from './lib/sideQuestionContext';
-import { blurActiveInput } from './lib/device';
+import { blurActiveInput, isIPhone } from './lib/device';
 import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { User } from '@supabase/supabase-js';
 import {
@@ -269,6 +269,7 @@ const MAX_SCALE = 3.0;
 const ZOOM_STEP = 0.15;
 
 const TOOL_LABELS = { text: 'Text', swipe: 'Swipe', textbox: 'Text Box', box: 'Box' } as const;
+const NO_PENCIL_LOCKS: PencilOnlyModes = { text: false, swipe: false, textbox: false, box: false };
 const HIGHLIGHT_TOOLS = [
   { id: 'text', Icon: Type, title: 'Text selection mode' },
   { id: 'swipe', Icon: Highlighter, title: 'Swipe highlight mode' },
@@ -420,6 +421,9 @@ export function App() {
   const [toast, setToast] = useState<AppToast | null>(null);
   const [toolbarWidth, setToolbarWidth] = useState(() => window.innerWidth);
   const phoneToolbar = toolbarWidth < 640;
+  // Pencil-only locks sync from the iPad, but no iPhone supports Apple Pencil: ignore them there.
+  const pencilAvailable = !isIPhone();
+  const pencilOnlyModes = pencilAvailable ? settings.preferences.pencilOnlyModes : NO_PENCIL_LOCKS;
   const narrowToolbar = toolbarWidth < 900;
   const wideToolbar = toolbarWidth >= 1280;
   const showInlineTopic = toolbarWidth >= 1780;
@@ -843,6 +847,7 @@ export function App() {
         hidden: Boolean(p.hidden),
         order: idx,
         overrideAgentId: p.overrideAgentId ?? null,
+        overrideThinking: p.overrideThinking ?? 'follow',
         overrideBrief: p.overrideBrief ?? 'current',
         overrideWebSearch: p.overrideWebSearch ?? 'current',
         updatedAt: now,
@@ -4622,7 +4627,7 @@ export function App() {
   };
 
   const renderInputToggle = () => {
-    if (!pdfState) return null;
+    if (!pdfState || !pencilAvailable) return null;
     const modeKey: keyof PencilOnlyModes = selectionMode;
     const isPenOnly = settings.preferences.pencilOnlyModes[modeKey];
     const modeLabel = TOOL_LABELS[modeKey];
@@ -4825,7 +4830,7 @@ export function App() {
     >
       {HIGHLIGHT_TOOLS.map(({ id, Icon, title }) => {
         const selected = selectionMode === id;
-        const locked = settings.preferences.pencilOnlyModes[id];
+        const locked = pencilOnlyModes[id];
         const label = TOOL_LABELS[id];
         const lockLabel = locked ? `Unlock ${label} mode from Apple Pencil only` : `Lock ${label} mode to Apple Pencil only`;
         const amber = id === 'swipe' || id === 'textbox';
@@ -4847,7 +4852,7 @@ export function App() {
               <Icon className={`h-3.5 w-3.5 ${amber ? 'text-amber-600 dark:text-amber-400' : ''}`} />
               {(wideToolbar || (!append && phoneToolbar)) && <span>{label}</span>}
             </button>
-            <button
+            {pencilAvailable && <button
               type="button"
               id={`${append ? 'append-' : ''}mode-pencil-lock-${id}`}
               aria-pressed={locked}
@@ -4859,7 +4864,7 @@ export function App() {
               }`}
             >
               <PenTool className="h-3 w-3" />
-            </button>
+            </button>}
           </div>
         );
       })}
@@ -5507,7 +5512,7 @@ export function App() {
         </header>
 
         {pdfState && phoneToolbar && (
-          <div className="scrollbar-none flex overflow-x-auto border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1">
+          <div className="phone-tools-row scrollbar-none flex overflow-x-auto border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1">
             {renderHighlightTools()}
           </div>
         )}
@@ -5593,9 +5598,9 @@ export function App() {
               scale={scale}
               initialPage={pdfState.initialPage}
               selectionMode={selectionMode}
-              swipeInputMode={settings.swipeInputMode}
+              swipeInputMode={pencilAvailable ? settings.swipeInputMode : 'touch-and-pen'}
               pdfRenderSharpness={settings.preferences.pdfRenderSharpness}
-              pencilOnlyModes={settings.preferences.pencilOnlyModes}
+              pencilOnlyModes={pencilOnlyModes}
               highlightPalette={settings.preferences.palette}
               hierarchyMap={hierarchyMap}
               aiContextGeometry={activeContextPreview?.contextGeometry}

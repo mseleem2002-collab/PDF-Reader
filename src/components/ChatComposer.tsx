@@ -19,9 +19,13 @@ import {
 } from 'lucide-react';
 import {
   MAX_PRESETS_PER_MESSAGE,
+  PRESET_GROUPS,
   QUESTION_PRESETS,
+  getPresetGroup,
+  isBarPreset,
   resolvePresetOverrides,
   sortPresetsChronologically,
+  type PresetGroupId,
   type PresetId,
   type QuestionPreset,
 } from '../lib/presets';
@@ -160,6 +164,78 @@ function formatChainEntryShortName(
   return entry.label || 'Model';
 }
 
+function PresetGroupTabs({ groups, openGroupId, selectedIds, onOpen }: {
+  groups: ReadonlyArray<{ id: PresetGroupId; label: string; presets: QuestionPreset[] }>;
+  openGroupId?: PresetGroupId;
+  selectedIds: readonly PresetId[];
+  onOpen: (id: PresetGroupId) => void;
+}) {
+  return (
+    <div
+      role="group"
+      aria-label="Preset groups"
+      className="flex gap-0.5 rounded-lg bg-[var(--bg-subtle)] p-0.5"
+    >
+      {groups.map((group) => {
+        const isOpen = group.id === openGroupId;
+        const picked = group.presets.filter((p) => selectedIds.includes(p.id)).length;
+        return (
+          <button
+            key={group.id}
+            type="button"
+            data-preset-group={group.id}
+            aria-pressed={isOpen}
+            onClick={() => onOpen(group.id)}
+            className={`inline-flex min-h-9 min-w-0 flex-1 items-center justify-center gap-1 rounded-md px-1 text-[11.5px] font-medium transition-colors ${
+              isOpen
+                ? 'bg-[var(--bg-surface)] text-[var(--accent)] shadow-xs'
+                : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+            }`}
+          >
+            <span className="truncate">{group.label}</span>
+            {picked > 0 && (
+              <span className="rounded-full bg-[#0f766e] px-1.5 text-[9.5px] font-semibold text-white">
+                {picked}
+              </span>
+            )}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+/** One tap sends the preset. Used in the bar under an answer. */
+function QuickPresetButton({ preset, disabled, onSend }: {
+  preset: QuestionPreset;
+  disabled: boolean;
+  onSend: (id: PresetId) => void;
+}) {
+  return (
+    <button
+      type="button"
+      data-quick-preset={preset.id}
+      disabled={disabled}
+      onClick={() => onSend(preset.id)}
+      title={`Send ${preset.label} right away`}
+      className={`inline-flex min-h-9 shrink-0 items-center gap-1 rounded-full border px-3 py-0.5 text-[12px] font-medium whitespace-nowrap transition-colors hover:border-[var(--accent)] disabled:opacity-45 ${
+        preset.isAuto
+          ? 'border-[var(--accent)]/40 bg-[var(--accent-soft)] text-[var(--accent)]'
+          : 'border-[var(--border-subtle)] bg-[var(--bg-subtle)] text-[var(--text-secondary)] hover:bg-[var(--accent-soft)] hover:text-[var(--accent)]'
+      }`}
+    >
+      {preset.isAuto ? (
+        <Sparkles className="h-2.5 w-2.5 shrink-0" />
+      ) : preset.id === 'illustration' ? (
+        <ImagePlus className="h-3 w-3 shrink-0" />
+      ) : preset.isDiagram ? (
+        <GitBranch className="h-2.5 w-2.5 shrink-0" />
+      ) : null}
+      <span>{preset.label}</span>
+    </button>
+  );
+}
+
 /**
  * Isolated chat composer + customizable collapsible preset drawer
  * + independent mid-chat Mode picker, Unified Agent/Model picker (with Auto Chain #1, PC Relay #2,
@@ -205,6 +281,7 @@ export const ChatComposer = React.memo(
     ) => {
       const [inputText, setInputText] = useState('');
       const [selectedPresets, setSelectedPresets] = useState<PresetId[]>([]);
+      const [openPresetGroup, setOpenPresetGroup] = useState<PresetGroupId>('understand');
       const [presetCapHint, setPresetCapHint] = useState(false);
       const [useWebSearch, setUseWebSearch] = useState(defaultWebSearch);
       const [isPresetsExpanded, setIsPresetsExpanded] = useState(
@@ -348,6 +425,18 @@ export const ChatComposer = React.memo(
       const visiblePresets = useMemo(
         () => presets.filter((p) => !p.hidden),
         [presets]
+      );
+      const barPresets = useMemo(
+        () => visiblePresets.filter((p) => isBarPreset(p.id, hasMessages)),
+        [visiblePresets, hasMessages]
+      );
+      const presetGroups = useMemo(
+        () =>
+          PRESET_GROUPS.map((group) => ({
+            ...group,
+            presets: visiblePresets.filter((p) => !p.isAuto && getPresetGroup(p) === group.id),
+          })).filter((group) => group.presets.length > 0),
+        [visiblePresets]
       );
 
       const activeAgentObj = useMemo(
@@ -527,6 +616,8 @@ export const ChatComposer = React.memo(
         });
       };
 
+      const sendPreset = (id: PresetId) => dispatchSend([id]);
+
       const canSend = !isSending && (inputText.trim().length > 0 || selectedPresets.length > 0);
 
       const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
@@ -619,23 +710,6 @@ export const ChatComposer = React.memo(
           : null;
       const activeHealth = getHealthDot(displayAgentObj);
 
-      const illustration = visiblePresets.find((p) => p.id === 'illustration');
-      const compactPresets = visiblePresets.filter((p) => p.id !== illustration?.id).slice(0, 7);
-      const illustrationButton = illustration && (
-        <button
-          type="button"
-          id="quick-preset-illustration-btn"
-          data-quick-preset="illustration"
-          disabled={isSending}
-          onClick={() => dispatchSend([illustration.id])}
-          title={quotedText ? illustration.quoteInstruction : illustration.highlightInstruction}
-          className="inline-flex shrink-0 items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-2 py-0.5 text-[11px] font-medium text-[var(--text-secondary)] hover:border-[var(--accent)] hover:text-[var(--accent)] disabled:opacity-45"
-        >
-          <ImagePlus className="h-3 w-3 shrink-0" />
-          <span>{illustration.label}</span>
-        </button>
-      );
-
       const renderPresetChip = (preset: QuestionPreset) => {
         const isSelected = selectedPresets.includes(preset.id);
         const wasUsed = usedPresetIds.has(preset.id);
@@ -656,7 +730,7 @@ export const ChatComposer = React.memo(
                 ? `${preset.label}: ${preset.quoteInstruction}`
                 : `${preset.label}: ${preset.highlightInstruction}`
             }
-            className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border px-2 py-0.5 text-[11px] font-medium transition-colors disabled:opacity-45 ${
+            className={`inline-flex min-h-9 shrink-0 items-center gap-1 whitespace-nowrap rounded-full border px-3 py-0.5 text-[12px] font-medium transition-colors disabled:opacity-45 ${
               isSelected
                 ? 'border-[#0f766e] bg-[#0f766e] text-white'
                 : isAuto
@@ -685,6 +759,12 @@ export const ChatComposer = React.memo(
           </button>
         );
       };
+
+      const activePresetGroup =
+        presetGroups.find((group) => group.id === openPresetGroup) ?? presetGroups[0];
+      const openGroupPresets = visiblePresets.filter(
+        (p) => p.isAuto || getPresetGroup(p) === activePresetGroup?.id
+      );
 
       const isExpandedDrawer = isPresetsExpanded || presetDrawerBehavior === 'keep_expanded';
 
@@ -751,7 +831,7 @@ export const ChatComposer = React.memo(
                   id="presets-drawer-toggle"
                   aria-expanded={false}
                   onClick={() => setIsPresetsExpanded(true)}
-                  className="inline-flex shrink-0 items-center gap-1 rounded-full border border-[var(--border-strong)] bg-[var(--bg-subtle)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--text-primary)] transition-colors hover:border-[var(--accent)] hover:text-[var(--accent)]"
+                  className="inline-flex min-h-9 shrink-0 items-center gap-1 rounded-full border border-[var(--border-strong)] bg-[var(--bg-subtle)] px-3 py-0.5 text-[12px] font-medium text-[var(--text-primary)] transition-colors hover:border-[var(--accent)] hover:text-[var(--accent)]"
                 >
                   <span>Presets</span>
                   {selectedPresets.length > 0 && (
@@ -762,43 +842,14 @@ export const ChatComposer = React.memo(
                   <ChevronDown className="h-3 w-3 opacity-75" />
                 </button>
 
-                <button
-                  type="button"
-                  id="quick-preset-auto-btn"
-                  disabled={isSending}
-                  onClick={() => dispatchSend(['auto_decide'])}
-                  title="Send Auto right away"
-                  className="inline-flex shrink-0 items-center gap-1 rounded-full border border-[var(--accent)]/40 bg-[var(--accent-soft)] px-2 py-0.5 text-[11px] font-medium text-[var(--accent)] transition-colors hover:border-[var(--accent)] disabled:opacity-45"
-                >
-                  <Sparkles className="h-2.5 w-2.5 shrink-0" />
-                  <span>Auto</span>
-                </button>
-
-                <button
-                  type="button"
-                  id="quick-preset-diagram-btn"
-                  disabled={isSending}
-                  onClick={() => dispatchSend(['diagram'])}
-                  title="Generate a matching visual diagram right away"
-                  className="inline-flex shrink-0 items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-2 py-0.5 text-[11px] font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--accent)] hover:bg-[var(--accent-soft)] hover:text-[var(--accent)] disabled:opacity-45"
-                >
-                  <GitBranch className="h-2.5 w-2.5 shrink-0" />
-                  <span>Diagram</span>
-                </button>
-
-                <button
-                  type="button"
-                  id="quick-preset-figure-btn"
-                  disabled={isSending}
-                  onClick={() => dispatchSend(['summary_figure'])}
-                  title="Generate a concise summary revision figure right away"
-                  className="inline-flex shrink-0 items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-2 py-0.5 text-[11px] font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--accent)] hover:bg-[var(--accent-soft)] hover:text-[var(--accent)] disabled:opacity-45"
-                >
-                  <GitBranch className="h-2.5 w-2.5 shrink-0" />
-                  <span>Summary figure</span>
-                </button>
-
-                {illustrationButton}
+                {barPresets.map((preset) => (
+                  <QuickPresetButton
+                    key={preset.id}
+                    preset={preset}
+                    disabled={isSending}
+                    onSend={sendPreset}
+                  />
+                ))}
 
                 {onOpenPresetManager && (
                   <button
@@ -806,7 +857,7 @@ export const ChatComposer = React.memo(
                     onClick={onOpenPresetManager}
                     title="Edit / customize presets"
                     aria-label="Edit presets"
-                    className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full border border-[var(--border-subtle)] bg-[var(--bg-subtle)] text-[var(--text-muted)] hover:border-[var(--accent)] hover:text-[var(--accent)]"
+                    className="hidden h-9 w-9 shrink-0 sm:inline-flex items-center justify-center rounded-full border border-[var(--border-subtle)] bg-[var(--bg-subtle)] text-[var(--text-muted)] hover:border-[var(--accent)] hover:text-[var(--accent)]"
                   >
                     <Pencil className="h-2.5 w-2.5" />
                   </button>
@@ -815,16 +866,14 @@ export const ChatComposer = React.memo(
             ) : !hasMessages && !isExpandedDrawer ? (
               <div className="flex items-center gap-1.5">
                 <div className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto pb-0.5">
-                  {compactPresets.slice(0, 1).map(renderPresetChip)}
-                  {illustrationButton}
-                  {compactPresets.slice(1).map(renderPresetChip)}
+                  {barPresets.map(renderPresetChip)}
                 </div>
                 <button
                   type="button"
                   id="presets-drawer-toggle"
                   aria-expanded={false}
                   onClick={() => setIsPresetsExpanded(true)}
-                  className="inline-flex shrink-0 items-center gap-0.5 rounded-full border border-[var(--border-strong)] bg-[var(--bg-subtle)] px-2 py-0.5 text-[10.5px] font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--accent)] hover:text-[var(--accent)]"
+                  className="inline-flex min-h-9 shrink-0 items-center gap-0.5 rounded-full border border-[var(--border-strong)] bg-[var(--bg-subtle)] px-3 py-0.5 text-[12px] font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--accent)] hover:text-[var(--accent)]"
                 >
                   <span>All</span>
                   <ChevronDown className="h-3 w-3" />
@@ -835,7 +884,7 @@ export const ChatComposer = React.memo(
                     onClick={onOpenPresetManager}
                     title="Edit / customize presets"
                     aria-label="Edit presets"
-                    className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full border border-[var(--border-subtle)] bg-[var(--bg-subtle)] text-[var(--text-muted)] hover:border-[var(--accent)] hover:text-[var(--accent)]"
+                    className="hidden h-9 w-9 shrink-0 sm:inline-flex items-center justify-center rounded-full border border-[var(--border-subtle)] bg-[var(--bg-subtle)] text-[var(--text-muted)] hover:border-[var(--accent)] hover:text-[var(--accent)]"
                   >
                     <Pencil className="h-2.5 w-2.5" />
                   </button>
@@ -852,7 +901,7 @@ export const ChatComposer = React.memo(
                       <button
                         type="button"
                         onClick={onOpenPresetManager}
-                        className="inline-flex items-center gap-0.5 text-[10.5px] font-medium text-[var(--accent)] hover:underline"
+                        className="inline-flex min-h-9 items-center gap-1 px-1 text-[11px] font-medium text-[var(--accent)] hover:underline"
                       >
                         <Pencil className="h-2.5 w-2.5" />
                         <span>Edit presets</span>
@@ -864,7 +913,7 @@ export const ChatComposer = React.memo(
                         id="presets-drawer-toggle"
                         aria-expanded={true}
                         onClick={() => setIsPresetsExpanded(false)}
-                        className="inline-flex items-center gap-0.5 text-[10.5px] font-medium text-[var(--text-secondary)] hover:text-[var(--accent)]"
+                        className="inline-flex min-h-9 items-center gap-1 px-1 text-[11px] font-medium text-[var(--text-secondary)] hover:text-[var(--accent)]"
                       >
                         <span>Hide</span>
                         <ChevronUp className="h-3 w-3" />
@@ -872,8 +921,16 @@ export const ChatComposer = React.memo(
                     )}
                   </div>
                 </div>
-                <div className="max-h-36 overflow-y-auto pr-0.5">
-                  <div className="flex flex-wrap gap-1">{visiblePresets.map(renderPresetChip)}</div>
+                <PresetGroupTabs
+                  groups={presetGroups}
+                  openGroupId={activePresetGroup?.id}
+                  selectedIds={selectedPresets}
+                  onOpen={setOpenPresetGroup}
+                />
+                <div className="preset-chip-list max-h-48 overflow-y-auto pt-0.5 pr-0.5">
+                  <div className="flex flex-wrap gap-1.5">
+                    {openGroupPresets.map(renderPresetChip)}
+                  </div>
                 </div>
               </div>
             )}
