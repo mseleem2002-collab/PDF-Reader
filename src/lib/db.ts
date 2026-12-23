@@ -816,6 +816,15 @@ export async function mergeIncomingThread(incoming: HighlightThread): Promise<{
       imageLibrary: incomingIsNewer
         ? incoming.imageLibrary ?? existing.imageLibrary
         : existing.imageLibrary ?? incoming.imageLibrary,
+      // The eraser can change a highlight's shape, so the newest shape wins too
+      ...(incomingIsNewer && Array.isArray(incoming.rects)
+        ? {
+            type: incoming.type ?? existing.type,
+            pageNumber: incoming.pageNumber ?? existing.pageNumber,
+            rects: incoming.rects,
+            box: incoming.box ?? null,
+          }
+        : {}),
       selectedText: resolvedSelectedText,
       ...(resolvedRawSelectedText !== undefined
         ? { rawSelectedText: resolvedRawSelectedText }

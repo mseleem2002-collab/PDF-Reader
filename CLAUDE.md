@@ -42,6 +42,7 @@ Env vars: `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY` (public, built into t
 | `src/lib/db.ts` | IndexedDB storage on the device |
 | `src/lib/cloudSync.ts` | Sync between devices through Supabase |
 | `src/components/PdfViewer.tsx`, `PdfPage.tsx` | PDF rendering, highlights, Pencil input |
+| `src/components/EraseLayer.tsx`, `src/lib/eraseHighlight.ts` | The eraser. It only changes highlights with no chat and no pictures (`isUnusedHighlight` in `App.tsx`); keep it that way, so a conversation never loses its passage |
 | `src/lib/glyphWidths.ts` | Real letter positions, learnt from the drawn page, so highlight edges sit on the words. Reads a private PDF.js field, so check it after upgrading `pdfjs-dist` |
 | `src/components/ChatPopup.tsx`, `ChatMessageBubble.tsx` | Thread window and Markdown answers |
 | `api/` | Vercel functions: AI proxy and image search, both for signed-in users only (`api/_auth.ts`) |

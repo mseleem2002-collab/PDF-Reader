@@ -25,6 +25,7 @@ import {
   type PDFDocumentProxy,
   type PdfPageLinkAnnotation,
 } from '../lib/pdf';
+import type { ThreadErase } from '../lib/eraseHighlight';
 import { learnGlyphWidths, measureRange, registerTextLayerRuns } from '../lib/glyphWidths';
 import {
   assembleWordGeometryText,
@@ -68,6 +69,8 @@ import type {
   SwipeInputMode,
   SwipeSnapSensitivity,
 } from '../types';
+
+import { EraseLayer } from './EraseLayer';
 
 export interface AnchorBox {
   left: number;
@@ -117,6 +120,9 @@ interface PdfPageProps {
   pulsingThreadId?: string | null;
   pendingThreadIds: ReadonlySet<string>;
   unreadThreadIds: ReadonlySet<string>;
+  /** Highlights the eraser may change. Set only while the eraser is on. */
+  erasableThreadIds?: ReadonlySet<string> | null;
+  onEraseWords?: (edits: ThreadErase[]) => void;
   ocrPage?: StoredOcrPage | null;
   pdfReadingFilter?: PdfReadingFilter;
   badgePrefs: PageBadgePreferences;
@@ -823,6 +829,8 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
     pulsingThreadId,
     pendingThreadIds,
     unreadThreadIds,
+    erasableThreadIds = null,
+    onEraseWords,
     ocrPage,
     pdfReadingFilter = 'original',
     badgePrefs,
@@ -2762,6 +2770,20 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
               />
             )}
           </div>
+        )}
+
+        {erasableThreadIds && onEraseWords && (
+          <EraseLayer
+            pageNumber={pageNumber}
+            threads={threads}
+            erasableIds={erasableThreadIds}
+            penOnly={isPenOnlySwipe || pencilOnlyModes[selectionMode]}
+            sensitivity={selectionPrefs.swipeSnapSensitivity}
+            normalizeSpaces={selectionPrefs.normalizeSelectionSpaces}
+            getWords={ensureWordGeometryReady}
+            onErase={onEraseWords}
+            onNotify={onNotify}
+          />
         )}
 
         {/* Subtle page number watermark */}

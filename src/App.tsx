@@ -1,4 +1,5 @@
 import type { UpdateImages } from './lib/imageSearch';
+import { applyErase, type ThreadErase } from './lib/eraseHighlight';
 import { buildSideQuestionContext, sideQuestionTrail } from './lib/sideQuestionContext';
 import { blurActiveInput, isIPhone } from './lib/device';
 import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -14,6 +15,7 @@ import {
   Cloud,
   CloudOff,
   Download,
+  Eraser,
   Eye,
   EyeOff,
   FileUp,
@@ -271,6 +273,9 @@ const MAX_SCALE = 3.0;
 const ZOOM_STEP = 0.15;
 
 const TOOL_LABELS = { text: 'Text', swipe: 'Swipe', textbox: 'Text Box', box: 'Box' } as const;
+/** The eraser works only on highlights with nothing attached yet: no chat and no pictures. */
+const isUnusedHighlight = (t: HighlightThread) =>
+  t.messages.length === 0 && !t.lessonAnchor && !t.imageLibrary?.grids.length && !t.imageLibrary?.attachments.length;
 const NO_THREADS: HighlightThread[] = [];
 const NO_PENCIL_LOCKS: PencilOnlyModes = { text: false, swipe: false, textbox: false, box: false };
 const HIGHLIGHT_TOOLS = [
@@ -529,6 +534,7 @@ export function App() {
   const deletedThreadIdsRef = useRef<Set<string>>(new Set());
   const threadsRef = useRef<HighlightThread[]>(threads);
   const activeThreadIdRef = useRef<string | null>(activeThreadId);
+  const [isErasing, setIsErasing] = useState(false);
   const appendTargetThreadIdRef = useRef<string | null>(appendTargetThreadId);
   const pdfStateRef = useRef<LoadedPdfState | null>(pdfState);
   const settingsRef = useRef<AppSettings>(settings);
@@ -548,16 +554,17 @@ export function App() {
   }, [appendTargetThreadId]);
 
   useEffect(() => {
-    if (!appendTargetThreadId) return;
+    if (!appendTargetThreadId && !isErasing) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.preventDefault();
         setAppendTargetThreadId(null);
+        setIsErasing(false);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [appendTargetThreadId]);
+  }, [appendTargetThreadId, isErasing]);
 
   useEffect(() => {
     pdfStateRef.current = pdfState;
@@ -1344,6 +1351,7 @@ export function App() {
       setActiveSearchResultId(null);
       setFocusMessageRequest(null);
       setAppendTargetThreadId(null);
+      setIsErasing(false);
 
       setPdfState({
         doc,
@@ -2517,6 +2525,89 @@ export function App() {
       showToast('Highlight thread deleted.');
     },
     [setActiveThreadId, activeThreadId, clearUnread, refreshSavedPdfs, showToast]
+  );
+
+  const erasableThreadIds = useMemo(
+    () =>
+      isErasing
+        ? new Set(threads.filter((t) => isUnusedHighlight(t) && !pendingThreadIds.has(t.id)).map((t) => t.id))
+        : null,
+    [isErasing, threads, pendingThreadIds]
+  );
+
+  const handleEraseWords = useCallback(
+    async (edits: ThreadErase[]) => {
+      const replaceThread = (thread: HighlightThread) => {
+        threadsRef.current = threadsRef.current.map((t) => (t.id === thread.id ? thread : t));
+        setThreads((prev) => prev.map((t) => (t.id === thread.id ? thread : t)));
+      };
+      const before: HighlightThread[] = [];
+      const removals = new Map<string, Promise<void>>();
+
+      for (const { threadId, parts } of edits) {
+        if ((await getSideQuestionsForThread(threadId)).length > 0) continue;
+        // Checked again here, because a question may have been sent in the meantime
+        const thread = threadsRef.current.find((t) => t.id === threadId);
+        if (!thread || !isUnusedHighlight(thread) || activeControllersRef.current.has(threadId)) continue;
+
+        const next = applyErase(thread, parts);
+        before.push(thread);
+        if (next) {
+          replaceThread(next);
+          await dbSaveThread(next);
+          void pushThreadToCloud(next);
+          continue;
+        }
+        deletedThreadIdsRef.current.add(threadId);
+        threadsRef.current = threadsRef.current.filter((t) => t.id !== threadId);
+        setThreads((prev) => prev.filter((t) => t.id !== threadId));
+        setOverlappingThreadIds((prev) => prev.filter((id) => id !== threadId));
+        if (activeThreadIdRef.current === threadId) {
+          setActiveThreadId(null);
+          setPopupAnchor(null);
+        }
+        await dbDeleteThread(threadId);
+        removals.set(threadId, softDeleteThreadInCloud(threadId));
+      }
+      if (before.length === 0) {
+        showToast('Kept: this highlight already has a chat.');
+        return;
+      }
+      void refreshSavedPdfs();
+
+      showToast(removals.size > 0 ? 'Highlight erased' : 'Erased from highlight', {
+        actionLabel: 'Undo',
+        durationMs: 6000,
+        onAction: () => {
+          void (async () => {
+            for (const old of before) {
+              const current = threadsRef.current.find((t) => t.id === old.id);
+              if (!current && !removals.has(old.id)) continue;
+              // Keep anything added since, such as a question asked after erasing
+              const restored: HighlightThread = {
+                ...old,
+                messages: current?.messages ?? old.messages,
+                imageLibrary: current?.imageLibrary ?? old.imageLibrary,
+                contextSnapshot: current?.contextSnapshot ?? old.contextSnapshot,
+                updatedAt: Date.now(),
+              };
+              deletedThreadIdsRef.current.delete(old.id);
+              if (current) {
+                replaceThread(restored);
+              } else {
+                threadsRef.current = [...threadsRef.current, restored];
+                setThreads((prev) => [...prev, restored]);
+              }
+              await dbSaveThread(restored);
+              await removals.get(old.id);
+              void pushThreadToCloud(restored);
+            }
+            void refreshSavedPdfs();
+          })();
+        },
+      });
+    },
+    [refreshSavedPdfs, setActiveThreadId, showToast]
   );
 
   const handleDeleteMessage = useCallback(
@@ -4877,7 +4968,7 @@ export function App() {
       className="highlight-tools inline-flex shrink-0 items-center gap-0.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)] p-0.5"
     >
       {HIGHLIGHT_TOOLS.map(({ id, Icon, title }) => {
-        const selected = selectionMode === id;
+        const selected = selectionMode === id && !isErasing;
         const locked = pencilOnlyModes[id];
         const label = TOOL_LABELS[id];
         const lockLabel = locked ? `Unlock ${label} mode from Apple Pencil only` : `Lock ${label} mode to Apple Pencil only`;
@@ -4893,7 +4984,10 @@ export function App() {
               id={append ? `append-mode-${id}` : `mode-${id}-btn`}
               aria-label={label}
               aria-pressed={selected}
-              onClick={() => setSelectionMode(id)}
+              onClick={() => {
+                setIsErasing(false);
+                setSelectionMode(id);
+              }}
               title={locked ? `${title} · Pencil locked (finger scrolls & taps links)` : title}
               className="inline-flex items-center gap-1 rounded-l-md py-1 pr-1 pl-1.5 text-xs font-medium whitespace-nowrap"
             >
@@ -4916,6 +5010,30 @@ export function App() {
           </div>
         );
       })}
+      {!append && (
+        <div className={`inline-flex shrink-0 items-center rounded-md ${
+          isErasing
+            ? 'bg-red-500/15 text-red-700 ring-1 ring-red-500/40 dark:text-red-300'
+            : 'text-[var(--text-secondary)]'
+        }`}>
+          <button
+            type="button"
+            id="mode-erase-btn"
+            aria-label="Erase"
+            aria-pressed={isErasing}
+            onClick={() => {
+              setAppendTargetThreadId(null);
+              window.getSelection()?.removeAllRanges();
+              setIsErasing((on) => !on);
+            }}
+            title="Erase words from a highlight you have not asked about yet"
+            className="inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-xs font-medium whitespace-nowrap"
+          >
+            <Eraser className="h-3.5 w-3.5" />
+            {(wideToolbar || phoneToolbar) && <span>Erase</span>}
+          </button>
+        </div>
+      )}
     </div>
   );
 
@@ -5182,7 +5300,10 @@ export function App() {
       onRequestContext={() => setContextRequest((n) => n + 1)}
       contextFailed={contextFailed}
       isAppendTarget={appendTargetThreadId === activeThread.id}
-      onStartAppendArea={(threadId) => setAppendTargetThreadId(threadId)}
+      onStartAppendArea={(threadId) => {
+        setIsErasing(false);
+        setAppendTargetThreadId(threadId);
+      }}
       onCancelAppendArea={() => setAppendTargetThreadId(null)}
       onRemoveExtraArea={(threadId, areaId) => void handleRemoveExtraArea(threadId, areaId)}
       onClose={() => {
@@ -5669,6 +5790,8 @@ export function App() {
               onCurrentPageChange={setCurrentPage}
               onContainerWidthChange={setContainerWidth}
               onPageTextDensityDetected={handlePageTextDensityDetected}
+              erasableThreadIds={erasableThreadIds}
+              onEraseWords={handleEraseWords}
               onCreateTextThread={handleCreateTextThreadSync}
               onCreateBoxThread={handleCreateBoxThreadSync}
               onOpenThread={handleOpenThread}

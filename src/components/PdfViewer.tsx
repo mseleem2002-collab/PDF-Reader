@@ -23,6 +23,7 @@ import type {
   StoredOcrPage,
   SwipeInputMode,
 } from '../types';
+import type { ThreadErase } from '../lib/eraseHighlight';
 import {
   PdfPage,
   type AnchorBox,
@@ -58,6 +59,8 @@ interface PdfViewerProps {
   activeThreadId: string | null;
   pendingThreadIds: ReadonlySet<string>;
   unreadThreadIds: ReadonlySet<string>;
+  erasableThreadIds?: ReadonlySet<string> | null;
+  onEraseWords?: (edits: ThreadErase[]) => void;
   ocrPagesByPage?: ReadonlyMap<number, StoredOcrPage>;
   pdfReadingFilter?: PdfReadingFilter;
   badgePrefs: PageBadgePreferences;
@@ -133,6 +136,8 @@ export const PdfViewer = React.forwardRef<PdfViewerHandle, PdfViewerProps>(
       activeThreadId,
       pendingThreadIds,
       unreadThreadIds,
+      erasableThreadIds = null,
+      onEraseWords,
       ocrPagesByPage,
       pdfReadingFilter = 'original',
       badgePrefs,
@@ -564,6 +569,8 @@ export const PdfViewer = React.forwardRef<PdfViewerHandle, PdfViewerProps>(
                   pulsingThreadId={pulsingThreadId}
                   pendingThreadIds={pendingThreadIds}
                   unreadThreadIds={unreadThreadIds}
+                  erasableThreadIds={erasableThreadIds}
+                  onEraseWords={onEraseWords}
                   ocrPage={ocrPagesByPage?.get(pageNumber) ?? null}
                   pdfReadingFilter={pdfReadingFilter}
                   badgePrefs={badgePrefs}
