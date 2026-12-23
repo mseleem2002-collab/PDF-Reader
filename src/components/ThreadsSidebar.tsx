@@ -8,6 +8,7 @@ import {
   Image as ImageIcon,
   Loader2,
   MessageSquare,
+  NotebookPen,
   Quote,
   Search,
   Trash2,
@@ -17,6 +18,7 @@ import {
   buildSidebarHierarchyList,
   type HighlightHierarchyNode,
 } from '../lib/hierarchy';
+import { liveNotes } from '../lib/notes';
 import { formatUserMessagePreview } from '../lib/presets';
 import { cleanPdfExcerptPreview } from '../lib/textCleanup';
 import { formatMoment } from '../lib/time';
@@ -61,7 +63,7 @@ export const ThreadsSidebar: React.FC<ThreadsSidebarProps> = ({
   onDeleteThread,
   onToggleHideThread,
 }) => {
-  const [filterScope, setFilterScope] = useState<'page' | 'all' | 'hidden'>('all');
+  const [filterScope, setFilterScope] = useState<'page' | 'all' | 'notes' | 'hidden'>('all');
   const [query, setQuery] = useState('');
   const [confirmId, setConfirmId] = useState<string | null>(null);
 
@@ -75,7 +77,12 @@ export const ThreadsSidebar: React.FC<ThreadsSidebarProps> = ({
     [threads]
   );
 
-  const effectiveScope = filterScope === 'hidden' && hiddenCount === 0 ? 'all' : filterScope;
+  const notedCount = useMemo(() => threads.filter((t) => liveNotes(t).length > 0).length, [threads]);
+
+  const effectiveScope =
+    (filterScope === 'hidden' && hiddenCount === 0) || (filterScope === 'notes' && notedCount === 0)
+      ? 'all'
+      : filterScope;
 
   const orderedItems = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -83,11 +90,13 @@ export const ThreadsSidebar: React.FC<ThreadsSidebarProps> = ({
       .filter((t) => {
         if (effectiveScope === 'page') return t.pageNumber === currentPage;
         if (effectiveScope === 'hidden') return Boolean(t.isHidden);
+        if (effectiveScope === 'notes') return liveNotes(t).length > 0;
         return true;
       })
       .filter((t) => {
         if (!q) return true;
         if (t.selectedText.toLowerCase().includes(q)) return true;
+        if (liveNotes(t).some((n) => n.text.toLowerCase().includes(q))) return true;
         return t.messages.some((m) => m.text.toLowerCase().includes(q));
       });
     return buildSidebarHierarchyList(visible, hierarchyMap);
@@ -131,9 +140,7 @@ export const ThreadsSidebar: React.FC<ThreadsSidebarProps> = ({
         {/* Filter toggle: This Page vs All Pages (+ Hidden filter when any highlights are hidden) */}
         <div className="space-y-2 border-b border-[var(--border-subtle)] px-3 py-2.5">
           <div
-            className={`grid rounded-lg bg-[var(--bg-subtle)] p-0.5 text-xs ${
-              hiddenCount > 0 ? 'grid-cols-3' : 'grid-cols-2'
-            }`}
+            className="grid auto-cols-fr grid-flow-col rounded-lg bg-[var(--bg-subtle)] p-0.5 text-xs"
           >
             <button
               type="button"
@@ -159,6 +166,23 @@ export const ThreadsSidebar: React.FC<ThreadsSidebarProps> = ({
             >
               All ({threads.length})
             </button>
+            {notedCount > 0 && (
+              <button
+                type="button"
+                id="sidebar-filter-notes"
+                onClick={() => setFilterScope('notes')}
+                title="Highlights with my notes"
+                aria-label={`Highlights with my notes (${notedCount})`}
+                className={`inline-flex items-center justify-center gap-1 rounded-md py-1.5 font-medium transition-colors ${
+                  effectiveScope === 'notes'
+                    ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-xs'
+                    : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                }`}
+              >
+                <NotebookPen className="h-3 w-3 shrink-0" />
+                <span>{notedCount}</span>
+              </button>
+            )}
             {hiddenCount > 0 && (
               <button
                 type="button"
@@ -182,7 +206,7 @@ export const ThreadsSidebar: React.FC<ThreadsSidebarProps> = ({
               type="text"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder="Filter highlights or replies…"
+              placeholder="Filter highlights, replies or notes…"
               className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)] py-1.5 pr-2.5 pl-8 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none"
             />
           </div>
@@ -207,6 +231,7 @@ export const ThreadsSidebar: React.FC<ThreadsSidebarProps> = ({
             orderedItems.map(({ thread, depth, color, visualDepth }) => {
               const isActive = thread.id === activeThreadId;
               const lastMsg = thread.messages[thread.messages.length - 1];
+              const lastNote = liveNotes(thread).at(-1);
               const isConfirming = confirmId === thread.id;
               const reqState = requestStates[thread.id];
               const isPending = reqState?.status === 'pending';
@@ -335,6 +360,13 @@ export const ThreadsSidebar: React.FC<ThreadsSidebarProps> = ({
                       <p data-sidebar-created className="mt-1 text-[10px] text-[var(--text-muted)]">
                         Highlighted {formatMoment(thread.createdAt)}
                       </p>
+
+                      {lastNote && (
+                        <p className="mt-1 line-clamp-2 text-[11px] text-[var(--text-secondary)]">
+                          <span className="font-medium text-amber-800 dark:text-amber-300">My note: </span>
+                          {lastNote.text}
+                        </p>
+                      )}
 
                       {lastMsg && (
                         <p className="mt-1 line-clamp-1 text-[11px] text-[var(--text-secondary)]">

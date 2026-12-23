@@ -43,7 +43,7 @@ Env vars: `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY` (public, built into t
 | `src/lib/cloudSync.ts` | Sync between devices through Supabase |
 | `src/components/PdfViewer.tsx`, `PdfPage.tsx` | PDF rendering, highlights, Pencil input |
 | `src/lib/pdfTextOrganizer.ts`, `src/lib/smallCaps.ts` | Organized text: headings, bullets, tables, line joining. The book stores small-capital headings in a muddled case, so `readSmallCaps` takes the real case from the letter size |
-| `src/components/EraseLayer.tsx`, `src/lib/eraseHighlight.ts` | The eraser. It only changes highlights with no chat and no pictures (`isUnusedHighlight` in `App.tsx`); keep it that way, so a conversation never loses its passage |
+| `src/components/EraseLayer.tsx`, `src/lib/eraseHighlight.ts` | The eraser. It only changes highlights with no chat, no notes and no pictures (`isUnusedHighlight` in `App.tsx`); keep it that way, so a conversation never loses its passage |
 | `src/lib/glyphWidths.ts` | Real letter positions, learnt from the drawn page, so highlight edges sit on the words. Reads a private PDF.js field, so check it after upgrading `pdfjs-dist` |
 | `src/components/ChatPopup.tsx`, `ChatMessageBubble.tsx` | Thread window and Markdown answers |
 | `api/` | Vercel functions: AI proxy and image search, both for signed-in users only (`api/_auth.ts`) |
@@ -103,17 +103,20 @@ Files: `src/lib/passmed.ts` (logic), `src/components/PassmedCompare.tsx` (panel,
 
 - **Modes do not sync between devices.** `cloudSync.ts` reads and writes a `study_modes` table that does not exist in the live database, and skips it silently. Only Modes the owner created or edited are affected; the built-in ones are in the app. The fix is a new migration creating the table with owner-only row level security. The owner chose to leave it for now (December 2026), so do it only when asked.
 
-## Annotations plan (being discussed, nothing built)
+## Annotations plan
 
-Do not start until the owner says go. Proposed order, one step at a time:
+One step at a time. The owner tests each on the iPad (A2051, the 2nd generation Pencil, which has pressure) before the next starts. They may publish the app one day, so keep every Pencil model, fingers and the mouse working.
 
-1. **Typed notes** on a highlight, stored apart from AI messages, with an All / Chat / Notes filter. A highlight with a note counts as used, so the eraser leaves it alone.
-2. **Drawing on the page**, as its own ink layer: Read, Draw (highlights locked) and Both states, with separate show/hide switches for ink and highlights.
-   - **Remind the owner at this step:** they asked for shape recognition, an option to turn hand-drawn figures into real shapes (circle, square and so on).
-   - They asked for as many annotation options as possible and do not know what is available, so explain the choices, including Apple Pencil pressure, in plain words.
+1. **Typed notes: built** (December 2026). `HighlightThread.notes`, `src/lib/notes.ts`, `ThreadNotes.tsx`. Notes are never sent to the AI; "Use in chat" only fills the question box. A highlight with a note counts as used, so the eraser leaves it alone. Notes merge one by one between devices, and deleted ones stay as empty markers.
+2. **Drawing on the page**, as its own ink layer, never stored as highlights.
+   - 2a. Ink storage: one record per page of a PDF, strokes merged one by one. Needs a new device store and a new Supabase table, so the owner must run SQL first.
+   - 2b. Pen, marker, whole-stroke eraser, undo and redo. Read, Draw (highlights locked) and Both states, with separate show/hide switches for ink and highlights. Fingers still scroll.
+   - 2c. The owner tests the feel of the Pencil before more is added.
+   - 2d. **Remind the owner:** they asked for shape recognition, an option to turn hand-drawn figures into real shapes. Draw and hold, or convert afterwards. No AI.
+   - 2e. As many options as possible, explained in plain words because the owner does not know what is available: fountain pen (pressure), pencil (tilt), ruler, lasso, partial eraser, stamps, cover tape for self-testing, favourite pens. Keep extras under "More".
    - Safari gives web apps pressure, tilt and hover. Squeeze, double tap and barrel roll did not appear to be available in December 2026; check again.
-3. **Drawing board**, saved with the thread like image search. Sync each drawing as its own item, because `imageLibrary` syncs as one bundle where the newest copy wins.
-4. **AI enhancement** of a drawing, always keeping the original beside the AI version.
+3. **Drawing board**, using the same pen. Saved with a highlight like image search, or standalone and listed under the book. Sync each drawing as its own item, because `imageLibrary` syncs as one bundle where the newest copy wins.
+4. **AI enhancement.** The AI looks at the sketch and decides by itself whether it is a flowchart or pathway (rebuild as a diagram) or a picture such as anatomy (redraw as an image), with a way to override it. Always keep the original beside the AI version, marked as AI-made. Image models are not supported yet and may cost money, so ask before using a paid one.
 
 ## Working with the owner
 

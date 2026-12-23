@@ -1,4 +1,5 @@
 import { openDB, type DBSchema, type IDBPDatabase } from 'idb';
+import { mergeNotes, sameNotes } from './notes';
 import type {
   ChatMessage,
   ChatMessageVersion,
@@ -811,8 +812,10 @@ export async function mergeIncomingThread(incoming: HighlightThread): Promise<{
       incoming.baseSelectedText;
 
     const mergedCropUrl = existing.cropImageUrl || incoming.cropImageUrl || null;
+    const notes = mergeNotes(existing.notes, incoming.notes);
     const mergedThread: HighlightThread = {
       ...existing,
+      notes,
       imageLibrary: incomingIsNewer
         ? incoming.imageLibrary ?? existing.imageLibrary
         : existing.imageLibrary ?? incoming.imageLibrary,
@@ -852,6 +855,7 @@ export async function mergeIncomingThread(incoming: HighlightThread): Promise<{
 
     const localChanged =
       messagesChanged ||
+      !sameNotes(notes, existing.notes) ||
       (!existing.imageLibrary && Boolean(incoming.imageLibrary)) ||
       incomingAddedDeletes ||
       hiddenChangedLocally ||
@@ -871,6 +875,7 @@ export async function mergeIncomingThread(incoming: HighlightThread): Promise<{
 
     const remoteMissingData =
       localHasExtraMsgs ||
+      !sameNotes(notes, incoming.notes) ||
       localHasExtraDeletes ||
       hiddenChangedRemotely ||
       extraAreasChangedRemotely ||
@@ -952,8 +957,10 @@ export async function importAndMergeThreads(rawJson: string): Promise<ImportSumm
           incoming.messages
         );
         const newerUpdatedAt = Math.max(existing.updatedAt, incoming.updatedAt || 0);
+        const notes = mergeNotes(existing.notes, incoming.notes);
         const needsUpdate =
           changed ||
+          !sameNotes(notes, existing.notes) ||
           newerUpdatedAt > existing.updatedAt ||
           (!existing.cropDataUrl && Boolean(incoming.cropDataUrl)) ||
           (!existing.selectedText && Boolean(incoming.selectedText));
@@ -965,6 +972,7 @@ export async function importAndMergeThreads(rawJson: string): Promise<ImportSumm
             cropDataUrl: existing.cropDataUrl || incoming.cropDataUrl || null,
             updatedAt: newerUpdatedAt,
             messages: mergedMessages,
+            notes,
           });
           merged++;
         } else {

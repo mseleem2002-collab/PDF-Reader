@@ -136,6 +136,7 @@ import {
   playSoftCompletionChime,
 } from './lib/externalBridge';
 import { computePdfFingerprint } from './lib/fingerprint';
+import { liveNotes, putNote } from './lib/notes';
 import {
   computeHierarchyForAllPages,
   getDepthColorToken,
@@ -258,6 +259,7 @@ import type {
   ThinkingLevel,
   ThinkingSelection,
   ThreadContextSnapshot,
+  ThreadNote,
   ThreadRequestState,
   LiveRunInfo,
   TopicSource,
@@ -275,7 +277,7 @@ const ZOOM_STEP = 0.15;
 const TOOL_LABELS = { text: 'Text', swipe: 'Swipe', textbox: 'Text Box', box: 'Box' } as const;
 /** The eraser works only on highlights with nothing attached yet: no chat and no pictures. */
 const isUnusedHighlight = (t: HighlightThread) =>
-  t.messages.length === 0 && !t.lessonAnchor && !t.imageLibrary?.grids.length && !t.imageLibrary?.attachments.length;
+  t.messages.length === 0 && liveNotes(t).length === 0 && !t.lessonAnchor && !t.imageLibrary?.grids.length && !t.imageLibrary?.attachments.length;
 const NO_THREADS: HighlightThread[] = [];
 const NO_PENCIL_LOCKS: PencilOnlyModes = { text: false, swipe: false, textbox: false, box: false };
 const HIGHLIGHT_TOOLS = [
@@ -2570,7 +2572,7 @@ export function App() {
         removals.set(threadId, softDeleteThreadInCloud(threadId));
       }
       if (before.length === 0) {
-        showToast('Kept: this highlight already has a chat.');
+        showToast('Kept: this highlight already has a chat or a note.');
         return;
       }
       void refreshSavedPdfs();
@@ -2588,6 +2590,7 @@ export function App() {
                 ...old,
                 messages: current?.messages ?? old.messages,
                 imageLibrary: current?.imageLibrary ?? old.imageLibrary,
+                notes: current?.notes ?? old.notes,
                 contextSnapshot: current?.contextSnapshot ?? old.contextSnapshot,
                 updatedAt: Date.now(),
               };
@@ -2678,6 +2681,33 @@ export function App() {
       });
     },
     [showToast]
+  );
+
+  const handleSaveNote = useCallback(
+    (threadId: string, note: ThreadNote) => {
+      const target = threadsRef.current.find((t) => t.id === threadId);
+      if (!target) return;
+      const updated: HighlightThread = { ...target, updatedAt: Date.now(), notes: putNote(target.notes, note) };
+      threadsRef.current = threadsRef.current.map((t) => (t.id === threadId ? updated : t));
+      setThreads((prev) => prev.map((t) => (t.id === threadId ? updated : t)));
+      void dbSaveThread(updated)
+        .then(() => pushThreadToCloud(updated))
+        .catch(() => showToast('This note could not be saved on this device. Copy it before closing the app.'));
+    },
+    [showToast]
+  );
+
+  const handleDeleteNote = useCallback(
+    (threadId: string, note: ThreadNote) => {
+      handleSaveNote(threadId, { ...note, text: '', deleted: true, updatedAt: Date.now() });
+      showToast('Note deleted', {
+        actionLabel: 'Undo',
+        durationMs: 6000,
+        position: 'bottom',
+        onAction: () => handleSaveNote(threadId, { ...note, updatedAt: Date.now() }),
+      });
+    },
+    [handleSaveNote, showToast]
   );
 
   const handleToggleHideThread = useCallback(
@@ -5315,6 +5345,8 @@ export function App() {
       onDeleteThread={(id) => void handleDeleteThread(id)}
       onToggleHideThread={handleToggleHideThread}
       onDeleteMessage={handleDeleteMessage}
+      onSaveNote={handleSaveNote}
+      onDeleteNote={handleDeleteNote}
       onSwitchMessageVersion={handleSwitchMessageVersion}
       onKeepOnlyActiveVersion={handleKeepOnlyActiveVersion}
       onUpgradeMessage={handleUpgradeMessage}

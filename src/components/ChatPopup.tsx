@@ -1,5 +1,6 @@
 import { ImageViewerLayout } from '../lib/imageViewerLayout';
 import { ImageViewer } from './ImageViewer';
+import { flushSync } from 'react-dom';
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
@@ -68,6 +69,8 @@ import {
   resolveCanonicalPresetId,
   type QuestionPreset,
 } from '../lib/presets';
+import { liveNotes, readNoteDraft } from '../lib/notes';
+import { generateId } from '../lib/pdf';
 import { flashQuotedSpanInMessage } from '../lib/quoteJump';
 import {
   resolveExtraAreaCropDisplayUrl,
@@ -94,6 +97,7 @@ import type {
   StudyMode,
   ThinkingSelection,
   ThreadContextSnapshot,
+  ThreadNote,
   ThreadRequestState,
   LiveRunInfo,
   UnifiedAgentOption,
@@ -104,6 +108,7 @@ import { ChatMessageBubble, type QuoteJumpPayload } from './ChatMessageBubble';
 import type { ManualJumpChoice } from './MessageVersionControls';
 import type { AnchorBox } from './PdfPage';
 import { ThreadImages } from './ThreadImages';
+import { NewNote, NoteCard, ThreadViewBar, type ThreadView } from './ThreadNotes';
 import type { UpdateImages } from '../lib/imageSearch';
 import { ContextPreview, ContextToggle } from './ContextPreview';
 import { SideQuestionPanel } from './SideQuestionPanel';
@@ -269,6 +274,8 @@ interface ChatPopupProps {
   onDeleteThread: (threadId: string) => void;
   onToggleHideThread: (threadId: string) => void;
   onDeleteMessage: (threadId: string, messageId: string) => void;
+  onSaveNote: (threadId: string, note: ThreadNote) => void;
+  onDeleteNote: (threadId: string, note: ThreadNote) => void;
   onSwitchMessageVersion?: (threadId: string, messageId: string, index: number) => void;
   onKeepOnlyActiveVersion?: (threadId: string, messageId: string) => void;
   onUpgradeMessage?: (
@@ -433,6 +440,8 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
   onDeleteThread,
   onToggleHideThread,
   onDeleteMessage,
+  onSaveNote,
+  onDeleteNote,
   onSwitchMessageVersion,
   onKeepOnlyActiveVersion,
   onUpgradeMessage,
@@ -502,6 +511,10 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
     setDrawerOpen(!isContextOpen);
     onSetAiContextOnPage(!isContextOpen);
   };
+  const notes = useMemo(() => liveNotes(thread), [thread]);
+  const [view, setView] = useState<ThreadView>('all');
+  const [isAddingNote, setIsAddingNote] = useState(() => readNoteDraft(thread.id) !== '');
+  const isWritingNote = isAddingNote || view === 'notes';
   const [isChatLogOpen, setIsChatLogOpen] = useState(false);
   const [isFilterOpen, setIsFilterOpen] = useState(false);
   const [isAutoSendMenuOpen, setIsAutoSendMenuOpen] = useState(false);
@@ -845,6 +858,10 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
     const targetId = lastMsg.id;
     const rafId = requestAnimationFrame(() => {
       const container = messagesContainerRef.current;
+      if (container?.dataset.view === 'notes') {
+        setDeliveredMessageId(targetId);
+        return;
+      }
       const bubbleEl = container?.querySelector(
         `[data-assistant-bubble="${CSS.escape(targetId)}"]`
       ) as HTMLElement | null;
@@ -869,6 +886,8 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
     const targetId = deliveredMessageId;
     setDeliveredMessageId(null);
     if (!targetId) return;
+    // The reply is not on screen in the Notes view
+    flushSync(() => setView((v) => (v === 'notes' ? 'all' : v)));
     const container = messagesContainerRef.current;
     const bubbleEl = container?.querySelector(
       `[data-assistant-bubble="${CSS.escape(targetId)}"]`
@@ -1006,6 +1025,8 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
       }
     ) => {
       setIsChatLogOpen(false);
+      const isShown = messagesContainerRef.current?.querySelector(`[data-message-id="${CSS.escape(messageId)}"]`);
+      if (!isShown) setView('all');
       if (clearFiltersFirst) {
         setSelectedModeFilters([]);
         setSelectedModelFilters([]);
@@ -1047,7 +1068,7 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
         }
       };
 
-      if (clearFiltersFirst) {
+      if (clearFiltersFirst || !isShown) {
         requestAnimationFrame(() => requestAnimationFrame(performScroll));
       } else {
         requestAnimationFrame(performScroll);
@@ -1325,6 +1346,46 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
     },
     [deliveredMessageId, onDeleteMessage, thread.id]
   );
+
+  const saveNewNote = (text: string) => {
+    const now = Date.now();
+    onSaveNote(thread.id, { id: generateId(), text, createdAt: now, updatedAt: now });
+    setIsAddingNote(false);
+    if (view === 'chat') setView('all');
+    requestAnimationFrame(() => messagesEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' }));
+  };
+
+  // Only fills the question box. Nothing goes to the AI until the reader presses Send.
+  const putNoteInChat = (note: ThreadNote) => {
+    const draft = composerRef.current?.getDraftText().trimEnd();
+    composerRef.current?.setDraftText(draft ? `${draft}\n${note.text}` : note.text);
+    setIsAddingNote(false);
+    if (view === 'notes') setView('all');
+    onNotify('Note copied into the question box. Press Send when you are ready.');
+  };
+
+  const renderNote = (note: ThreadNote) => (
+    <NoteCard
+      key={note.id}
+      note={note}
+      highlighted={jumpHighlightId === note.id}
+      onSave={(text) => onSaveNote(thread.id, { ...note, text, updatedAt: Date.now() })}
+      onDelete={() => onDeleteNote(thread.id, note)}
+      onUseInChat={() => putNoteInChat(note)}
+    />
+  );
+
+  // In "All", a note sits by time between questions, but never between a question and its answer
+  const notesInChat = view === 'all' && !isFiltering ? notes : [];
+  const notesBefore = new Map<string, ThreadNote[]>();
+  let placed = 0;
+  turnVisibility.visibleMessages.forEach((msg, idx, all) => {
+    if (msg.role === 'model' && all[idx - 1]?.role === 'user') return;
+    const from = placed;
+    while (placed < notesInChat.length && notesInChat[placed].createdAt < msg.timestamp) placed++;
+    if (placed > from) notesBefore.set(msg.id, notesInChat.slice(from, placed));
+  });
+  const notesAtEnd = notesInChat.slice(placed);
 
   const handleClearQuote = useCallback(() => {
     setQuoteDraft(null);
@@ -1856,7 +1917,7 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
             {/* Inline Delete Confirmation */}
             {confirmDelete && (
               <div className="flex shrink-0 items-center justify-between gap-2 border-b border-red-200 bg-red-50 px-3 py-1.5 text-xs text-red-900 dark:border-red-900/50 dark:bg-red-950/50 dark:text-red-200">
-                <span>Delete this highlight &amp; all messages?</span>
+                <span>Delete this highlight, its chat and notes?</span>
                 <div className="flex items-center gap-1.5">
                   <button
                     type="button"
@@ -2354,6 +2415,14 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
               </div>
             )}
 
+            <ThreadViewBar
+              view={view}
+              noteCount={notes.length}
+              writing={isWritingNote}
+              onChangeView={setView}
+              onAddNote={() => setIsAddingNote(true)}
+            />
+
             {/* Independent Mode & Provider/Model Filter Panel */}
             {isFilterOpen && turnVisibility.totalReplies > 0 && (
               <div
@@ -2497,13 +2566,14 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
               <div
                 ref={messagesContainerRef}
                 id="chat-messages-scroll"
+                data-view={view}
                 onScroll={() => {
                   const el = messagesContainerRef.current;
                   if (el) {
                     const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
                     isNearBottomRef.current = distanceFromBottom <= 80;
 
-                    if (deliveredMessageId) {
+                    if (deliveredMessageId && view !== 'notes') {
                       const targetEl = el.querySelector(
                         `[data-assistant-bubble="${CSS.escape(deliveredMessageId)}"]`
                       ) as HTMLElement | null;
@@ -2525,7 +2595,14 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
                 className="min-h-0 flex-1 overflow-y-auto"
               >
                 <div className="space-y-3 px-3.5 py-3">
-                  {detachedQuestions.length > 0 && (
+                  {view === 'notes' && notes.length === 0 && (
+                    <p className="py-2 text-xs leading-relaxed text-[var(--text-secondary)]">
+                      No notes here yet. Write one below. The AI never sees your notes unless you tap
+                      &ldquo;Use in chat&rdquo;.
+                    </p>
+                  )}
+                  {view === 'notes' && notes.map(renderNote)}
+                  {view !== 'notes' && detachedQuestions.length > 0 && (
                     <div className="flex flex-wrap gap-1 text-xs text-[var(--text-muted)]">
                       Side questions with unavailable sources
                       {detachedQuestions.map((sq) => (
@@ -2536,7 +2613,7 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
                       ))}
                     </div>
                   )}
-                  {thread.messages.length === 0 && !streamingPreviewMsg ? (
+                  {view === 'notes' ? null : thread.messages.length === 0 && !streamingPreviewMsg ? (
                     <div className="flex flex-col items-start gap-2 py-2">
                       {resolvedCropUrl && !isPreviewExpanded && (
                         <div className="mb-1 w-full overflow-hidden rounded-lg border border-[var(--border-subtle)] bg-white">
@@ -2580,8 +2657,9 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
                         }
                       }
                       return (
+                        <React.Fragment key={msg.id}>
+                        {notesBefore.get(msg.id)?.map(renderNote)}
                         <ChatMessageBubble
-                          key={msg.id}
                           msg={msg}
                           previousUserMsg={previousUserMsg}
                           activeModel={activeModel}
@@ -2625,12 +2703,13 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
                               : undefined
                           }
                         />
+                        </React.Fragment>
                       );
                     })
                   )}
 
                   {/* Isolated Live Streaming Bubble (never re-renders completed messages!) */}
-                  {streamingPreviewMsg && (
+                  {view !== 'notes' && streamingPreviewMsg && (
                     <ChatMessageBubble
                       msg={streamingPreviewMsg}
                       activeModel={requestState?.model || activeModel}
@@ -2668,6 +2747,8 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
                       </button>
                     </div>
                   )}
+
+                  {notesAtEnd.map(renderNote)}
 
                   <div ref={messagesEndRef} />
                 </div>
@@ -3026,7 +3107,17 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
               </div>
             )}
 
-            {/* Isolated Composer */}
+            {isWritingNote && (
+              <NewNote
+                threadId={thread.id}
+                autoFocus={isAddingNote}
+                onSave={saveNewNote}
+                onClose={view === 'notes' ? undefined : () => setIsAddingNote(false)}
+              />
+            )}
+
+            {/* Isolated Composer. Hidden, not removed, while writing a note, so a half-typed question is kept. */}
+            <div className={isWritingNote ? 'hidden' : 'contents'}>
             <ChatComposer
               ref={composerRef}
               hasMessages={thread.messages.length > 0}
@@ -3069,6 +3160,7 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
               onClearQuote={handleClearQuote}
               onSubmit={handleSubmitFromComposer}
             />
+            </div>
           </div>
         )}
 

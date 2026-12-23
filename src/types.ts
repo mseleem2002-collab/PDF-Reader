@@ -207,7 +207,18 @@ export interface LessonAnchor {
   context: string;
 }
 
+/** The reader's own note on a highlight. Never sent to the AI unless the reader puts it in a question. */
+export interface ThreadNote {
+  id: string;
+  text: string;
+  createdAt: number;
+  updatedAt: number;
+  /** Kept as an empty marker, so the note is deleted on other devices too */
+  deleted?: boolean;
+}
+
 export interface HighlightThread {
+  notes?: ThreadNote[];
   lessonAnchor?: LessonAnchor;
   imageLibrary?: ImageLibrary;
   id: string;

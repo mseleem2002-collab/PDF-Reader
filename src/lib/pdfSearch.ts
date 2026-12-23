@@ -1,3 +1,4 @@
+import { liveNotes } from './notes';
 import type { HighlightThread } from '../types';
 import type { PDFDocumentProxy } from './pdf';
 import { cleanPdfExcerptPreview } from './textCleanup';
@@ -15,7 +16,7 @@ export interface PdfSearchMatch {
   matchLength: number;
 }
 
-export type AnnotationMatchSource = 'excerpt' | 'topic' | 'user' | 'model';
+export type AnnotationMatchSource = 'excerpt' | 'topic' | 'user' | 'model' | 'note';
 
 export interface AnnotationSearchMatch {
   id: string;
@@ -336,6 +337,23 @@ export function searchAnnotationsInstant(
           thread,
         });
       }
+    }
+
+    // 4. The reader's own notes
+    for (const note of liveNotes(thread)) {
+      const text = note.text.replace(/\s+/g, ' ').trim();
+      const noteIdx = text.toLowerCase().indexOf(lowerQuery);
+      if (noteIdx === -1) continue;
+      results.push({
+        id: `ann-${thread.id}-note-${note.id}`,
+        kind: 'annotation',
+        threadId: thread.id,
+        pageNumber: thread.pageNumber,
+        messageId: note.id,
+        source: 'note',
+        ...buildSnippetAround(text, noteIdx, lowerQuery.length, 48),
+        thread,
+      });
     }
   }
 

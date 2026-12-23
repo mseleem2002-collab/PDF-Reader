@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Loader2, MessageSquare, Sparkles } from 'lucide-react';
+import { Loader2, MessageSquare, NotebookPen, Sparkles } from 'lucide-react';
 import { computeMarginBadgeLayout } from '../lib/badgeLayout';
 import {
   computeHighlightHierarchy,
@@ -26,6 +26,7 @@ import {
   type PdfPageLinkAnnotation,
 } from '../lib/pdf';
 import type { ThreadErase } from '../lib/eraseHighlight';
+import { liveNotes } from '../lib/notes';
 import { learnGlyphWidths, measureRange, registerTextLayerRuns } from '../lib/glyphWidths';
 import {
   assembleWordGeometryText,
@@ -729,6 +730,7 @@ const HighlightOverlaysLayer: React.FC<HighlightOverlaysLayerProps> = React.memo
               const depth = resolveThreadDepth(thread);
               const { color } = resolveHighlightLevelStyle(depth, highlightPalette);
               const msgCount = thread.messages.length;
+              const noteCount = liveNotes(thread).length;
               const isMinimalDot = badgePrefs.badgeStyle === 'dot';
               const isStandardSize = badgePrefs.badgeSize === 'standard';
 
@@ -749,8 +751,10 @@ const HighlightOverlaysLayer: React.FC<HighlightOverlaysLayerProps> = React.memo
                       : isUnread
                         ? `New reply ready (${msgCount} message${msgCount === 1 ? '' : 's'})`
                         : msgCount > 0
-                          ? `Open conversation (${msgCount} message${msgCount === 1 ? '' : 's'})`
-                          : 'Open study note'
+                          ? `Open conversation (${msgCount} message${msgCount === 1 ? '' : 's'}${noteCount > 0 ? ', with notes' : ''})`
+                          : noteCount > 0
+                            ? 'Open my notes'
+                            : 'Open this highlight'
                   }
                   onClick={(e) => onBadgeClick(e, thread)}
                   className={`pointer-events-auto absolute z-30 flex items-center justify-center gap-1 rounded-full font-semibold leading-none text-white shadow-sm transition-transform hover:scale-110 ${
@@ -785,6 +789,12 @@ const HighlightOverlaysLayer: React.FC<HighlightOverlaysLayerProps> = React.memo
                         <>
                           <MessageSquare className="h-2.5 w-2.5" />
                           <span>{msgCount}</span>
+                          {noteCount > 0 && <NotebookPen className="h-2.5 w-2.5" />}
+                        </>
+                      ) : noteCount > 0 ? (
+                        <>
+                          <NotebookPen className="h-2.5 w-2.5" />
+                          <span>{noteCount}</span>
                         </>
                       ) : (
                         <Sparkles className="h-2.5 w-2.5" />

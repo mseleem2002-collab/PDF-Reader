@@ -40,6 +40,7 @@ const SOURCE_LABELS: Record<AnnotationMatchSource, string> = {
   topic: 'Topic',
   user: 'You',
   model: 'AI',
+  note: 'Note',
 };
 
 function renderHighlightedSnippet(

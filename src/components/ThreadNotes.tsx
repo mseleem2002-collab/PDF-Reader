@@ -1,0 +1,196 @@
+import React, { useState } from 'react';
+import { MessageSquarePlus, NotebookPen, Pencil, Trash2 } from 'lucide-react';
+import { readNoteDraft, writeNoteDraft } from '../lib/notes';
+import { formatMoment } from '../lib/time';
+import type { ThreadNote } from '../types';
+
+export type ThreadView = 'all' | 'chat' | 'notes';
+
+const actionClass =
+  'inline-flex min-h-9 items-center gap-1 rounded-lg px-2 text-[11px] font-medium text-[var(--text-secondary)] hover:bg-amber-500/15 hover:text-[var(--text-primary)]';
+const fieldClass =
+  'block max-h-60 w-full resize-none rounded-lg border border-amber-500/50 bg-[var(--bg-surface)] px-3 py-2 text-[14px] leading-relaxed text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-amber-500 focus:outline-none';
+
+/** Grows with the writing. Ctrl or Cmd + Enter saves; Enter alone starts a new line. */
+const NoteField: React.FC<{
+  label: string;
+  value: string;
+  autoFocus?: boolean;
+  onChange: (text: string) => void;
+  onSave: () => void;
+}> = ({ label, value, autoFocus, onChange, onSave }) => (
+  <textarea
+    aria-label={label}
+    value={value}
+    autoFocus={autoFocus}
+    rows={Math.min(8, Math.max(3, value.split('\n').length + 1))}
+    placeholder="Write a note. The AI does not see it."
+    onChange={(e) => onChange(e.target.value)}
+    onKeyDown={(e) => {
+      if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
+        e.preventDefault();
+        onSave();
+      }
+    }}
+    className={fieldClass}
+  />
+);
+
+const SaveButton: React.FC<{ disabled: boolean; onClick: () => void }> = ({ disabled, onClick }) => (
+  <button
+    type="button"
+    disabled={disabled}
+    onClick={onClick}
+    className="min-h-9 rounded-lg bg-amber-700 px-3.5 text-xs font-semibold text-white hover:bg-amber-800 disabled:opacity-40"
+  >
+    Save note
+  </button>
+);
+
+export const ThreadViewBar: React.FC<{
+  view: ThreadView;
+  noteCount: number;
+  writing: boolean;
+  onChangeView: (view: ThreadView) => void;
+  onAddNote: () => void;
+}> = ({ view, noteCount, writing, onChangeView, onAddNote }) => (
+  <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-3 py-1">
+    <div role="group" aria-label="Show in this thread" className="flex rounded-lg bg-[var(--bg-subtle)]">
+      {(['all', 'chat', 'notes'] as const).map((id) => (
+        <button
+          key={id}
+          type="button"
+          aria-pressed={view === id}
+          data-thread-view={id}
+          onClick={() => onChangeView(id)}
+          className={`min-h-9 rounded-lg px-3 text-xs font-medium ${
+            view === id
+              ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-sm ring-1 ring-[var(--border-strong)]'
+              : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+          }`}
+        >
+          {id === 'all' ? 'All' : id === 'chat' ? 'Chat' : `Notes${noteCount > 0 ? ` (${noteCount})` : ''}`}
+        </button>
+      ))}
+    </div>
+    {!writing && (
+      <button
+        type="button"
+        data-add-note
+        onClick={onAddNote}
+        className="inline-flex min-h-9 items-center gap-1.5 rounded-lg px-2.5 text-xs font-semibold text-amber-800 hover:bg-amber-500/15 dark:text-amber-300"
+      >
+        <NotebookPen className="h-3.5 w-3.5" />
+        Add note
+      </button>
+    )}
+  </div>
+);
+
+export const NoteCard: React.FC<{
+  note: ThreadNote;
+  highlighted: boolean;
+  onSave: (text: string) => void;
+  onDelete: () => void;
+  onUseInChat: () => void;
+}> = ({ note, highlighted, onSave, onDelete, onUseInChat }) => {
+  const [draft, setDraft] = useState<string | null>(null);
+  const save = () => {
+    const text = draft?.trim();
+    if (!text) return;
+    if (text !== note.text) onSave(text);
+    setDraft(null);
+  };
+
+  return (
+    <div
+      data-message-id={note.id}
+      data-note={note.id}
+      className={`rounded-xl border border-amber-500/40 bg-amber-500/10 px-3 pt-2 pb-1 ${
+        highlighted ? 'ring-2 ring-amber-500' : ''
+      }`}
+    >
+      <p className="mb-1 flex items-center gap-1.5 text-[11px] text-[var(--text-secondary)]">
+        <NotebookPen className="h-3 w-3 shrink-0 text-amber-700 dark:text-amber-300" />
+        <span className="font-semibold text-amber-800 dark:text-amber-300">My note</span>
+        <span>
+          {formatMoment(note.createdAt)}
+          {note.updatedAt > note.createdAt ? ' (edited)' : ''}
+        </span>
+      </p>
+      {draft === null ? (
+        <>
+          <p className="text-[13.5px] leading-relaxed break-words whitespace-pre-wrap text-[var(--text-primary)] select-text">
+            {note.text}
+          </p>
+          <div className="-ml-2 flex flex-wrap items-center">
+            <button type="button" onClick={onUseInChat} title="Copy this note into the question box" className={actionClass}>
+              <MessageSquarePlus className="h-3 w-3" />
+              Use in chat
+            </button>
+            <button type="button" onClick={() => setDraft(note.text)} className={actionClass}>
+              <Pencil className="h-3 w-3" />
+              Edit
+            </button>
+            <button type="button" onClick={onDelete} className={actionClass}>
+              <Trash2 className="h-3 w-3" />
+              Delete
+            </button>
+          </div>
+        </>
+      ) : (
+        <div className="pb-1.5">
+          <NoteField label="Edit note" value={draft} autoFocus onChange={setDraft} onSave={save} />
+          <div className="mt-1.5 flex justify-end gap-1.5">
+            <button type="button" onClick={() => setDraft(null)} className={actionClass}>
+              Cancel
+            </button>
+            <SaveButton disabled={!draft.trim()} onClick={save} />
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};
+
+/** Takes the question box's place while a note is being written, so the two are never confused. */
+export const NewNote: React.FC<{
+  threadId: string;
+  autoFocus: boolean;
+  onSave: (text: string) => void;
+  /** Left out in the Notes view, where the box stays open */
+  onClose?: () => void;
+}> = ({ threadId, autoFocus, onSave, onClose }) => {
+  const [text, setText] = useState(() => readNoteDraft(threadId));
+  const change = (next: string) => {
+    setText(next);
+    writeNoteDraft(threadId, next);
+  };
+  const save = () => {
+    if (!text.trim()) return;
+    onSave(text.trim());
+    change('');
+    onClose?.();
+  };
+
+  return (
+    <div data-new-note className="shrink-0 border-t border-amber-500/40 bg-amber-500/10 px-3 py-2">
+      <NoteField label="New note" value={text} autoFocus={autoFocus} onChange={change} onSave={save} />
+      <div className="mt-1.5 flex justify-end gap-1.5">
+        {onClose && (
+          <button
+            type="button"
+            onClick={() => {
+              change('');
+              onClose();
+            }}
+            className={actionClass}
+          >
+            Cancel
+          </button>
+        )}
+        <SaveButton disabled={!text.trim()} onClick={save} />
+      </div>
+    </div>
+  );
+};
