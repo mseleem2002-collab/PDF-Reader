@@ -12,6 +12,7 @@ import type {
   TopicSource,
 } from '../types';
 import { mergeSameLineRects } from './hierarchy';
+import { readSmallCaps } from './smallCaps';
 import { getThreadBoundingBox, pdfjsLib, type PDFDocumentProxy } from './pdf';
 
 export const PREV_PAGE_HEAD_CHARS = 1000;
@@ -317,9 +318,11 @@ async function getPageLayout(
 
   const styles = textContent.styles ?? {};
 
-  for (const rawItem of textContent.items) {
+  // Must read like the highlight's own text, or the highlight cannot be found on its page
+  const smallCaps = readSmallCaps(textContent.items);
+  for (const [index, rawItem] of textContent.items.entries()) {
     if (!('str' in rawItem)) continue;
-    const str = rawItem.str;
+    const str = smallCaps.get(index) ?? rawItem.str;
     const rawTransform = Array.isArray(rawItem.transform) ? rawItem.transform : [1, 0, 0, 1, 0, 0];
     const rawY = rawTransform[5];
 

@@ -1,7 +1,8 @@
 import type { NormalizedRect, SwipeSnapSensitivity } from '../types';
-import { getItemCharOffsets, measureTextNode } from './glyphWidths';
+import { getItemCharOffsets, measureTextNode, readTextNode } from './glyphWidths';
 import { pdfjsLib, type PDFDocumentProxy } from './pdf';
 import { organizeWordGeometrySelection } from './pdfTextOrganizer';
+import { readSmallCaps } from './smallCaps';
 
 export interface WordGeometry {
   text: string;
@@ -334,9 +335,10 @@ export async function getPageWordGeometry(
       const textContent = await page.getTextContent();
       const rawWords: RawWordRect[] = [];
 
-      for (const item of textContent.items) {
+      const smallCaps = readSmallCaps(textContent.items);
+      for (const [index, item] of textContent.items.entries()) {
         if (!('str' in item) || typeof item.str !== 'string') continue;
-        const str = item.str;
+        const str = smallCaps.get(index) ?? item.str;
         if (!str.trim() || !Array.isArray(item.transform) || item.transform.length < 6) continue;
 
         const tx = pdfjsLib.Util.transform(viewport.transform, item.transform);
@@ -416,7 +418,7 @@ export function buildWordGeometryFromTextLayer(
 
   let textNode: Node | null;
   while ((textNode = walker.nextNode())) {
-    const content = textNode.textContent ?? '';
+    const content = readTextNode(textNode);
     if (!content.trim()) continue;
 
     const regex = /\S+/g;
@@ -562,6 +564,30 @@ export function getContiguousBlockWords(
   if (wordIdx < 0 || wordIdx >= words.length) return [];
   const targetBlock = words[wordIdx].blockIndex;
   return words.filter((w) => w.blockIndex === targetBlock);
+}
+
+/**
+ * Moves the ends of a highlight's rects onto the nearest word edge when they are only slightly off.
+ * Highlights saved before the real letter widths were known sit a few points to one side.
+ */
+export function snapRectsToWords(
+  rects: readonly NormalizedRect[],
+  words: readonly WordGeometry[]
+): NormalizedRect[] {
+  const MAX_SHIFT = 0.009;
+  const nearest = (edge: number, options: number[]) => {
+    const best = options.reduce((a, b) => (Math.abs(b - edge) < Math.abs(a - edge) ? b : a), Infinity);
+    return Math.abs(best - edge) <= MAX_SHIFT ? best : edge;
+  };
+  return rects.map((rect) => {
+    const line = words.map((w) => w.normRect).filter((w) => {
+      const middle = w.y + w.height / 2;
+      return middle > rect.y && middle < rect.y + rect.height;
+    });
+    const x = nearest(rect.x, line.map((w) => w.x));
+    const right = nearest(rect.x + rect.width, line.map((w) => w.x + w.width));
+    return right > x ? { ...rect, x, width: right - x } : rect;
+  });
 }
 
 /**

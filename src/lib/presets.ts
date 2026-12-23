@@ -14,6 +14,7 @@ export type BuiltInPresetId =
   | 'analogy'
   | 'link_to_context'
   | 'compare'
+  | 'compare_prose'
   | 'why_it_matters'
   | 'how'
   | 'mechanism'
@@ -154,6 +155,13 @@ const BUILT_IN_PRESET_SPECS: readonly BuiltInPresetSpec[] = [
       `Compare the things named in ${t} with each other. If it names only one, compare it with its closest counterpart, and say in one line which you chose. Use a compact Markdown table with one column for each thing and one row for each feature. Include only features that differ or are often mixed up, with the most important first. Under the table, give one line on what they share and one line on the quickest way to tell them apart. Do not add other look-alikes.`,
   },
   {
+    id: 'compare_prose',
+    label: 'Compare (no table)',
+    group: 'understand',
+    prompt: (t) =>
+      `Compare the things named in ${t} with each other in words, without any table. If it names only one, compare it with its closest counterpart, and say in one line which you chose. Start with the difference that matters most, in one sentence. Then give one short bullet for each further difference, with the feature in bold and every item covered in the same bullet, such as "**Onset:** A is sudden, while B is gradual". Include only features that differ or are often mixed up. Finish with one line on what they share and one line on the quickest way to tell them apart. Do not add other look-alikes.`,
+  },
+  {
     id: 'why',
     label: 'Why?',
     group: 'understand',
@@ -290,14 +298,14 @@ export const QUESTION_PRESETS: readonly QuestionPreset[] = BUILT_IN_PRESET_SPECS
 
 /** Shown in the unexpanded bar before the first question: a few from each stage, in preset order. */
 const STARTER_BAR_IDS: ReadonlySet<string> = new Set<BuiltInPresetId>([
-  'auto_decide', 'what_is_this', 'clarify', 'compare', 'mechanism', 'differentials',
-  'management', 'exam_pearls', 'test_me', 'diagram', 'illustration',
+  'auto_decide', 'what_is_this', 'clarify', 'compare', 'compare_prose', 'mechanism',
+  'differentials', 'management', 'exam_pearls', 'test_me', 'diagram', 'illustration',
 ]);
 
 /** Shown in the unexpanded bar under an answer: ways to rework or check what was just explained. */
 const FOLLOW_UP_BAR_IDS: ReadonlySet<string> = new Set<BuiltInPresetId>([
-  'auto_decide', 'simplify', 'compare', 'differentials', 'exam_pearls', 'test_me',
-  'diagram', 'summary_figure', 'illustration',
+  'auto_decide', 'simplify', 'compare', 'compare_prose', 'differentials', 'exam_pearls',
+  'test_me', 'diagram', 'summary_figure', 'illustration',
 ]);
 
 /** Whether a preset belongs in the unexpanded bar. Custom presets always do. */
@@ -323,6 +331,13 @@ const PREVIOUS_ORDERS: ReadonlyArray<readonly string[]> = [
     'why', 'mechanism', 'how', 'why_it_matters', 'presentation', 'differentials',
     'investigations', 'management', 'red_flags', 'key_takeaways', 'exam_pearls', 'memory_hook',
     'test_me', 'organize_text', 'diagram', 'summary_figure', 'illustration',
+  ],
+  // Before Compare (no table) was added
+  [
+    'auto_decide', 'what_is_this', 'clarify', 'simplify', 'analogy', 'link_to_context',
+    'compare', 'why', 'mechanism', 'how', 'why_it_matters', 'presentation',
+    'differentials', 'investigations', 'management', 'red_flags', 'key_takeaways', 'exam_pearls',
+    'memory_hook', 'test_me', 'organize_text', 'diagram', 'summary_figure', 'illustration',
   ],
 ];
 

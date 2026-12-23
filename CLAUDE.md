@@ -42,6 +42,7 @@ Env vars: `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY` (public, built into t
 | `src/lib/db.ts` | IndexedDB storage on the device |
 | `src/lib/cloudSync.ts` | Sync between devices through Supabase |
 | `src/components/PdfViewer.tsx`, `PdfPage.tsx` | PDF rendering, highlights, Pencil input |
+| `src/lib/pdfTextOrganizer.ts`, `src/lib/smallCaps.ts` | Organized text: headings, bullets, tables, line joining. The book stores small-capital headings in a muddled case, so `readSmallCaps` takes the real case from the letter size |
 | `src/components/EraseLayer.tsx`, `src/lib/eraseHighlight.ts` | The eraser. It only changes highlights with no chat and no pictures (`isUnusedHighlight` in `App.tsx`); keep it that way, so a conversation never loses its passage |
 | `src/lib/glyphWidths.ts` | Real letter positions, learnt from the drawn page, so highlight edges sit on the words. Reads a private PDF.js field, so check it after upgrading `pdfjs-dist` |
 | `src/components/ChatPopup.tsx`, `ChatMessageBubble.tsx` | Thread window and Markdown answers |

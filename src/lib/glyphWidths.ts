@@ -1,4 +1,5 @@
 import { pdfjsLib, type PDFDocumentProxy } from './pdf';
+import { readSmallCaps } from './smallCaps';
 
 /**
  * Real letter positions inside a run of PDF text.
@@ -27,6 +28,7 @@ interface TextItemLike {
 
 const widthsByDoc = new WeakMap<PDFDocumentProxy, Map<string, FontWidths>>();
 const runBySpan = new WeakMap<Element, TextRun>();
+const correctedTextBySpan = new WeakMap<Element, string>();
 
 function getDocWidths(pdfDoc: PDFDocumentProxy): Map<string, FontWidths> {
   let fonts = widthsByDoc.get(pdfDoc);
@@ -140,11 +142,19 @@ export function registerTextLayerRuns(
   items: readonly unknown[]
 ): void {
   const textItems = (items as TextItemLike[]).filter((item) => item && item.str !== undefined);
+  const smallCaps = readSmallCaps(textItems);
   textDivs.forEach((div, i) => {
+    const corrected = smallCaps.get(i);
+    if (corrected?.length === div.textContent?.length) correctedTextBySpan.set(div, corrected!);
     const item = textItems[i];
     const run = item && div.textContent === item.str ? toRun(pdfDoc, item) : null;
     if (run) runBySpan.set(div, run);
   });
+}
+
+/** Text of a selectable span, with small-capital headings put back in their real case. */
+export function readTextNode(node: Node): string {
+  return (node.parentElement && correctedTextBySpan.get(node.parentElement)) || (node.textContent ?? '');
 }
 
 /** Screen box of characters `start` to `end` of a text node, using real glyph widths when known. */

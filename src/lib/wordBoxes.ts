@@ -1,5 +1,5 @@
 import type { NormalizedRect, SwipeSnapSensitivity } from '../types';
-import { measureTextNode } from './glyphWidths';
+import { measureTextNode, readTextNode } from './glyphWidths';
 
 export interface PageWordBox {
   text: string;
@@ -46,7 +46,7 @@ export function extractWordBoxesFromTextLayer(
 
   let textNode: Node | null;
   while ((textNode = walker.nextNode())) {
-    const content = textNode.textContent ?? '';
+    const content = readTextNode(textNode);
     if (!content.trim()) continue;
 
     const regex = /\S+/g;

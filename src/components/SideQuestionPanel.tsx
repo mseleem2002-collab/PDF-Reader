@@ -1,3 +1,4 @@
+import { formatMoment } from '../lib/time';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
@@ -373,6 +374,7 @@ export const SideQuestionPanel: React.FC<SideQuestionPanelProps> = ({
           </button>
           <span className="truncate text-[11px] text-[var(--text-muted)]">
             Side question · p.{parentThread.pageNumber}
+            {prefs.footerShowTimestamp && ` · ${formatMoment(sideQuestion.createdAt)}`}
           </span>
         </div>
 

@@ -30,6 +30,7 @@ import {
 } from '../lib/presets';
 import { rehypeSafeLineBreaks, remarkSafeLineBreaks } from '../lib/rehypeSafeBreaks';
 import { getActiveMessageVersion, getActiveVersionIndex } from '../lib/smartRouter';
+import { formatMoment } from '../lib/time';
 import type {
   ChatMessage,
   PreferencesConfig,
@@ -93,14 +94,6 @@ interface ChatMessageBubbleProps {
 
 const REMARK_PLUGINS = [remarkGfm, remarkMath, remarkSafeLineBreaks];
 const REHYPE_PLUGINS = [rehypeKatex, rehypeSafeLineBreaks];
-
-function formatTime(ts: number): string {
-  try {
-    return new Date(ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-  } catch {
-    return '';
-  }
-}
 
 const SESSION_LABELS = {
   reused: 'Reused',
@@ -640,6 +633,9 @@ export const ChatMessageBubble: React.FC<ChatMessageBubbleProps> = React.memo(
               </div>
             )}
             {msg.text && <div className="whitespace-pre-wrap">{msg.text}</div>}
+            {showTimestamp && (
+              <div data-user-msg-time className="mt-0.5 text-right text-[10px] text-white/75">{formatMoment(msg.timestamp)}</div>
+            )}
           </div>
         </div>
       );
@@ -879,7 +875,7 @@ export const ChatMessageBubble: React.FC<ChatMessageBubbleProps> = React.memo(
                   </span>
                 )}
                 {showModel && showTimestamp && <span aria-hidden="true">·</span>}
-                {showTimestamp && <span className="shrink-0">{formatTime(msg.timestamp)}</span>}
+                {showTimestamp && <span className="shrink-0">{formatMoment(msg.timestamp)}</span>}
                 {showBrief && msg.briefMode && (
                   <span
                     data-msg-brief-badge="true"

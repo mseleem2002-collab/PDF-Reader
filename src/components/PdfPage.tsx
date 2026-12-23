@@ -38,6 +38,7 @@ import {
   getPageWordGeometry,
   hitTestWordGeometry,
   mergeWordGeometryRects,
+  snapRectsToWords,
   sliceWordGeometryRange,
   type WordGeometry,
 } from '../lib/pdfWordGeometry';
@@ -824,7 +825,7 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
     highlightPalette,
     globalHierarchyMap,
     aiContextRects,
-    threads,
+    threads: savedThreads,
     activeThreadId,
     pulsingThreadId,
     pendingThreadIds,
@@ -909,6 +910,32 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
     const displayHeight = Math.max(1, Math.floor(baseHeight * scale));
 
     const activeRenderTaskRef = useRef<{ cancel: () => void; promise: Promise<void> } | null>(null);
+
+    // Older highlights were saved with slightly wrong ends. Correct them for display only.
+    const [snapWords, setSnapWords] = useState<WordGeometry[]>([]);
+    const hasTextHighlights = savedThreads.some((t) => getThreadTextRectsOnPage(t, pageNumber).length > 0);
+    const canSnap = hasTextHighlights && isVisible && isRendered && textLayerRenderTick > 0 && !ocrPage;
+    useEffect(() => {
+      const textDiv = textLayerRef.current;
+      const pageEl = containerRef.current;
+      if (!canSnap || !textDiv || !pageEl) return;
+      const frame = requestAnimationFrame(() => {
+        const words = buildWordGeometryFromTextLayer(textDiv, pageEl);
+        if (words.length > 0) setSnapWords((prev) => (prev.length > 0 ? prev : words));
+      });
+      return () => cancelAnimationFrame(frame);
+    }, [canSnap]);
+
+    const threads = useMemo(() => {
+      if (snapWords.length === 0 || !canSnap) return savedThreads;
+      return savedThreads.map((t) => ({
+        ...t,
+        rects: t.pageNumber === pageNumber && t.type === 'text' ? snapRectsToWords(t.rects, snapWords) : t.rects,
+        extraAreas: t.extraAreas?.map((a) =>
+          a.page === pageNumber && a.kind === 'text' ? { ...a, rects: snapRectsToWords(a.rects, snapWords) } : a
+        ),
+      }));
+    }, [savedThreads, snapWords, canSnap, pageNumber]);
 
     const { pageHierarchy, sortedForRender, overlappingIds } = useMemo(() => {
       const hierarchy = computeHighlightHierarchy(threads, pageNumber);

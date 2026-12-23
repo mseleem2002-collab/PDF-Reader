@@ -76,6 +76,7 @@ import {
 import { cleanPdfExcerptPreview } from '../lib/textCleanup';
 import { useThreadCropUrl } from '../lib/useThreadCropUrl';
 import { getActiveAgentId, getActiveModelId } from '../lib/settings';
+import { formatMoment } from '../lib/time';
 import type {
   AppSettings,
   AutoSendMode,
@@ -1561,8 +1562,18 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
                   title="Jump to this highlight in the PDF viewer"
                   className="inline-flex min-w-0 items-center gap-1 truncate text-xs font-semibold text-[var(--text-primary)] hover:text-[var(--accent)]"
                 >
-                  <span className="truncate">
+                  <span className="min-w-0 text-left leading-tight">
+                    <span className="block truncate">
                     p.{thread.pageNumber} · {thread.lessonAnchor ? '📗 Compare' : thread.type === 'box' ? 'Region' : 'Highlight'}
+                    </span>
+                    {prefs.footerShowTimestamp && (
+                      <span
+                        data-highlight-time
+                        className="block truncate text-[10px] font-normal text-[var(--text-muted)]"
+                      >
+                        {formatMoment(thread.createdAt)}
+                      </span>
+                    )}
                   </span>
                   <MapPin className="h-3 w-3 shrink-0 opacity-60" />
                 </button>

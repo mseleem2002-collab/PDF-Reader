@@ -19,6 +19,7 @@ import {
 } from '../lib/hierarchy';
 import { formatUserMessagePreview } from '../lib/presets';
 import { cleanPdfExcerptPreview } from '../lib/textCleanup';
+import { formatMoment } from '../lib/time';
 import type { HighlightThread, ThreadRequestState } from '../types';
 
 interface ThreadsSidebarProps {
@@ -330,6 +331,10 @@ export const ThreadsSidebar: React.FC<ThreadsSidebarProps> = ({
                           “{cleanPdfExcerptPreview(thread.selectedText) || 'Text highlight'}”
                         </p>
                       )}
+
+                      <p data-sidebar-created className="mt-1 text-[10px] text-[var(--text-muted)]">
+                        Highlighted {formatMoment(thread.createdAt)}
+                      </p>
 
                       {lastMsg && (
                         <p className="mt-1 line-clamp-1 text-[11px] text-[var(--text-secondary)]">

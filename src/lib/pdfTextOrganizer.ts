@@ -2,6 +2,7 @@ import type { HighlightThread, NormalizedRect, SideQuestionThread } from '../typ
 import { getItemCharOffsets } from './glyphWidths';
 import { pdfjsLib, type PDFDocumentProxy } from './pdf';
 import type { WordGeometry } from './pdfWordGeometry';
+import { readSmallCaps } from './smallCaps';
 import { normalizeMedicalSelectionSpaces } from './wordBoxes';
 
 export interface GeometricTextItem {
@@ -12,6 +13,9 @@ export interface GeometricTextItem {
   height: number;
   fontSize?: number;
   hasEOL?: boolean;
+  fontName?: string;
+  /** Printed in small capitals, which marks a heading */
+  isSmallCaps?: boolean;
   /** Where each character starts (0..1 of the width), when the font's real widths are known */
   getCharOffsets?: () => number[] | null;
 }
@@ -28,7 +32,10 @@ const pageGeometricItemsInFlight = new WeakMap<
 >();
 
 const BULLET_LINE_REGEX =
-  /^(?:[•▪▫◦‣⁃●○■□◆◇★☆✓✔→⇒➢➣➤·]\s*|[-–—*]\s+|\(?\d{1,2}[.)]\s+|[a-zA-Z][.)]\s+|\([a-zA-Z0-9]{1,3}\)\s+)/;
+  /^(?:[•▪▫◦‣⁃●○■□◆◇★☆✓✔→⇒\u2794-\u27BE·]\s*|[-–—*]\s+|\(?\d{1,2}[.)]\s+|[a-zA-Z][.)]\s+|\([a-zA-Z0-9]{1,3}\)\s+)/;
+
+/** A bullet on its own, printed well to the left of its text. Symbol fonts use private-use characters. */
+const LONE_BULLET_REGEX = /^(?:[•▪▫◦‣⁃●○■□◆◇★☆✓✔→⇒\u2794-\u27BE·\uE000-\uF8FF–—-]|\(?\d{1,2}[.)])$/;
 
 function clamp01(val: number): number {
   return Math.max(0, Math.min(1, val));
@@ -71,6 +78,7 @@ export function normalizePdfTextArtifacts(raw: string): string {
 
 function cleanSegmentSpacing(text: string, normalizeSpaces: boolean): string {
   let out = normalizePdfTextArtifacts(text)
+    .replace(/^\s*[\uE000-\uF8FF]\s*(?=\S)/, '• ')
     .replace(/[ \t]+/g, ' ')
     .replace(/\s+([,.;:!?%])/g, '$1')
     .replace(/([([{])\s+/g, '$1')
@@ -326,7 +334,9 @@ function clusterItemsIntoVisualLines(
       const prev = ln.items[i - 1];
       const curr = ln.items[i];
       const gap = curr.x - (prev.x + prev.width);
-      if (gap >= colGapThreshold) {
+      const isLoneBullet =
+        currentItems.length === 1 && LONE_BULLET_REGEX.test(normalizePdfTextArtifacts(prev.str).trim());
+      if (gap >= colGapThreshold && !isLoneBullet) {
         flushSegment();
         currentItems = [curr];
         segMinX = curr.x;
@@ -353,6 +363,30 @@ function clusterItemsIntoVisualLines(
       segments,
     };
   }).filter((ln) => ln.segments.length > 0);
+}
+
+const isSmallCapsLine = (seg: VisualSegment) => seg.items.every((item) => item.isSmallCaps);
+
+/** Font used by most of a line's letters. */
+function mainFont(seg: VisualSegment): string | undefined {
+  const letters = new Map<string | undefined, number>();
+  for (const { fontName, str } of seg.items) letters.set(fontName, (letters.get(fontName) ?? 0) + str.length);
+  return [...letters].sort((a, b) => b[1] - a[1])[0]?.[0];
+}
+
+/** True when the page itself starts a new line here, so the two lines must not be run together. */
+function isDeliberateBreak(prev: VisualSegment, curr: VisualSegment, colMaxX: number): boolean {
+  const prevIsHeading = isSmallCapsLine(prev);
+  const currIsHeading = isSmallCapsLine(curr);
+  if (prevIsHeading || currIsHeading) return prevIsHeading !== currIsHeading;
+  if (/^[a-z]/.test(curr.text) || /[,(\-‐‑–]$/.test(prev.text)) return false;
+
+  // The next word would have fitted on the line above, so the line ended on purpose
+  const firstWord = curr.text.split(/\s/, 1)[0].length;
+  const charWidth = (curr.maxX - curr.minX) / Math.max(1, curr.text.length);
+  const room = colMaxX - prev.maxX;
+  const fontChanged = mainFont(prev) !== mainFont(curr);
+  return room > (firstWord + (fontChanged ? 2 : 6)) * charWidth;
 }
 
 /**
@@ -386,7 +420,7 @@ function formatSingleColumnSegments(segments: readonly VisualSegment[]): string 
     if (isBullet) {
       paragraphs.push(current);
       current = curr.text;
-    } else if (isLargeGap || isIndentedStart || isHeadingLikeShortLine) {
+    } else if (isLargeGap || isIndentedStart || isHeadingLikeShortLine || isDeliberateBreak(prev, curr, colMaxX)) {
       paragraphs.push(current);
       current = curr.text;
     } else {
@@ -406,7 +440,7 @@ function formatSingleColumnSegments(segments: readonly VisualSegment[]): string 
     }
     const prevP = out[out.length - 1];
     const currIsBullet = BULLET_LINE_REGEX.test(p);
-    const prevIsBullet = BULLET_LINE_REGEX.test(prevP);
+    const prevIsBullet = BULLET_LINE_REGEX.test(prevP.split('\n').pop()!);
     if (currIsBullet && prevIsBullet) {
       out[out.length - 1] = `${prevP}\n${p}`;
     } else if (currIsBullet && /:$/.test(prevP)) {
@@ -671,7 +705,8 @@ export function extractGeometricTextItemsFromTextContent(
   const vpH = Math.max(1, viewport.height);
   const out: GeometricTextItem[] = [];
 
-  for (const raw of textContent.items) {
+  const smallCaps = readSmallCaps(textContent.items);
+  for (const [index, raw] of textContent.items.entries()) {
     if (!raw || typeof raw !== 'object' || !('str' in raw)) continue;
     const item = raw as {
       str?: string;
@@ -679,8 +714,9 @@ export function extractGeometricTextItemsFromTextContent(
       width?: number;
       height?: number;
       hasEOL?: boolean;
+      fontName?: string;
     };
-    const str = typeof item.str === 'string' ? item.str : '';
+    const str = smallCaps.get(index) ?? (typeof item.str === 'string' ? item.str : '');
     if (!str.trim() || !Array.isArray(item.transform) || item.transform.length < 6) continue;
 
     const tx = pdfjsLib.Util.transform(viewport.transform, item.transform);
@@ -713,6 +749,8 @@ export function extractGeometricTextItemsFromTextContent(
       height,
       fontSize,
       hasEOL: Boolean(item.hasEOL),
+      fontName: item.fontName,
+      isSmallCaps: smallCaps.has(index),
       ...(pdfDoc ? { getCharOffsets: () => getItemCharOffsets(pdfDoc, item) } : {}),
     });
   }
@@ -778,9 +816,9 @@ export async function extractOrganizedTextForRects(
   return text.trim() ? text : null;
 }
 
-/** Letters and digits only, in a fixed order, so layout, punctuation and reading order do not matter. */
+/** Letters and digits only, in a fixed order, so case, layout, punctuation and reading order do not matter. */
 function textFingerprint(text: string): string {
-  return [...normalizePdfTextArtifacts(text).normalize('NFKC').replace(/[^\p{L}\p{N}]/gu, '')].sort().join('');
+  return [...normalizePdfTextArtifacts(text).normalize('NFKC').replace(/[^\p{L}\p{N}]/gu, '').toLowerCase()].sort().join('');
 }
 
 /**

@@ -233,6 +233,9 @@ export function resolveHighlightLevelStyle(
   };
 }
 
+/** Shared area, as a fraction of the combined area, above which two highlights cover the same passage. */
+const SAME_PASSAGE = 0.85;
+
 export interface HighlightHierarchyNode {
   threadId: string;
   parentId: string | null;
@@ -445,7 +448,8 @@ export function pointHitsThread(
  * 1. Sort threads on the page by total area descending (tie-break by createdAt ascending, then id ascending)
  *    so parent-child cycles are mathematically impossible.
  * 2. Thread B is a child of the smallest thread A (area(A) > area(B)) where >= 50% of B's area overlaps A.
- * 3. depth(B) = parent ? depth(parent) + 1 : 0.
+ * 3. Two highlights of the same words share a level, so highlighting a passage again never recolours the first.
+ * 4. depth(B) = parent ? depth(parent) + 1 : 0.
  */
 export function computeHighlightHierarchy(
   threadsOnPage: HighlightThread[],
@@ -477,13 +481,18 @@ export function computeHighlightHierarchy(
     const child = entries[i];
     let bestParentId: string | null = null;
     let bestParentArea = Infinity;
+    let twin: HighlightHierarchyNode | undefined;
 
     // Because entries are sorted descending by area, inspect all earlier entries with area(A) > area(B)
     for (let j = i - 1; j >= 0; j--) {
       const candidate = entries[j];
+      const overlap = computeOverlapArea(child.rects, candidate.rects);
+      if (overlap >= SAME_PASSAGE * (child.area + candidate.area - overlap)) {
+        twin = result.get(candidate.thread.id);
+        break;
+      }
       if (candidate.area <= child.area + 1e-9) continue;
 
-      const overlap = computeOverlapArea(child.rects, candidate.rects);
       const ratio = overlap / child.area;
       if (ratio >= 0.5 && candidate.area < bestParentArea - 1e-9) {
         bestParentId = candidate.thread.id;
@@ -494,7 +503,8 @@ export function computeHighlightHierarchy(
       }
     }
 
-    const parentNode = bestParentId ? result.get(bestParentId) : undefined;
+    const parentId = twin ? twin.parentId : bestParentId;
+    const parentNode = parentId ? result.get(parentId) : undefined;
     const depth = parentNode ? parentNode.depth + 1 : 0;
 
     const node: HighlightHierarchyNode = {
