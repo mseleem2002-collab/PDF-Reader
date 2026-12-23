@@ -109,8 +109,9 @@ One step at a time. The owner tests each on the iPad (A2051, the 2nd generation 
 
 1. **Typed notes: built** (December 2026). `HighlightThread.notes`, `src/lib/notes.ts`, `ThreadNotes.tsx`. Notes are never sent to the AI; "Use in chat" only fills the question box. A highlight with a note counts as used, so the eraser leaves it alone. Notes merge one by one between devices, and deleted ones stay as empty markers.
 2. **Drawing on the page**, as its own ink layer, never stored as highlights.
-   - 2a. Ink storage: one record per page of a PDF, strokes merged one by one. Needs a new device store and a new Supabase table, so the owner must run SQL first.
-   - 2b. Pen, marker, whole-stroke eraser, undo and redo. Read, Draw (highlights locked) and Both states, with separate show/hide switches for ink and highlights. Fingers still scroll.
+   - 2a and 2b: **built** (December 2026). Pen, marker, whole-stroke eraser, undo, redo, "Draw only" (highlights locked) and "Both", show/hide switches. `src/lib/ink.ts` (strokes and geometry), `inkStore.ts` (saving, undo, sync), `inkTools.ts` (tool choices, kept per device), `InkLayer.tsx`, `InkToolbar.tsx`.
+   - Ink is saved one stroke at a time in its own IndexedDB database, `marginmd-ink`, and synced through the `ink_strokes` table (`20261225_ink_strokes.sql`, run by the owner). Without that table, drawing still works on the one device and the toolbar says so. Erased strokes stay as empty markers. Points already include pressure, for the later pens.
+   - In "Both", a finger tap or a mouse click opens a highlight. The Pencil always draws, so dotting an i over a highlight never opens a chat.
    - 2c. The owner tests the feel of the Pencil before more is added.
    - 2d. **Remind the owner:** they asked for shape recognition, an option to turn hand-drawn figures into real shapes. Draw and hold, or convert afterwards. No AI.
    - 2e. As many options as possible, explained in plain words because the owner does not know what is available: fountain pen (pressure), pencil (tilt), ruler, lasso, partial eraser, stamps, cover tape for self-testing, favourite pens. Keep extras under "More".

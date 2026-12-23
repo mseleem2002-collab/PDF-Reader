@@ -1,4 +1,6 @@
 import { openDB, type DBSchema, type IDBPDatabase } from 'idb';
+import type { InkStroke } from './ink';
+import { exportInk, importInk } from './inkStore';
 import { mergeNotes, sameNotes } from './notes';
 import type {
   ChatMessage,
@@ -598,19 +600,21 @@ export interface BackupPayload {
   exportedAt: string;
   threads: HighlightThread[];
   sideQuestions?: SideQuestionThread[];
+  ink?: InkStroke[];
 }
 
 /**
- * Exports ONLY highlight threads and chats (never PDF binaries) so backups stay tiny and portable.
+ * Exports ONLY highlight threads, chats and drawings (never PDF binaries) so backups stay tiny and portable.
  */
 export async function exportAllThreadsJson(): Promise<string> {
-  const [threads, sideQuestions] = await Promise.all([getAllThreads(), getAllSideQuestions()]);
+  const [threads, sideQuestions, ink] = await Promise.all([getAllThreads(), getAllSideQuestions(), exportInk()]);
   const payload: BackupPayload = {
     version: 1,
     app: 'pdf-study-reader',
     exportedAt: new Date().toISOString(),
     threads,
     ...(sideQuestions.length > 0 ? { sideQuestions } : {}),
+    ...(ink.length > 0 ? { ink } : {}),
   };
   return JSON.stringify(payload, null, 2);
 }
@@ -926,7 +930,8 @@ export async function importAndMergeThreads(rawJson: string): Promise<ImportSumm
   }
 
   const validIncoming = incomingList.filter(isValidThread);
-  if (validIncoming.length === 0) {
+  const importedInk = await importInk((parsed as { ink?: unknown }).ink);
+  if (validIncoming.length === 0 && importedInk === 0) {
     throw new Error('No valid highlight threads were found in this backup file.');
   }
 

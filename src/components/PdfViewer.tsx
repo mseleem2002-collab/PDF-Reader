@@ -23,6 +23,7 @@ import type {
   StoredOcrPage,
   SwipeInputMode,
 } from '../types';
+import type { InkInput } from '../lib/ink';
 import type { ThreadErase } from '../lib/eraseHighlight';
 import {
   PdfPage,
@@ -61,6 +62,8 @@ interface PdfViewerProps {
   unreadThreadIds: ReadonlySet<string>;
   erasableThreadIds?: ReadonlySet<string> | null;
   onEraseWords?: (edits: ThreadErase[]) => void;
+  inkInput?: InkInput | null;
+  showInk?: boolean;
   ocrPagesByPage?: ReadonlyMap<number, StoredOcrPage>;
   pdfReadingFilter?: PdfReadingFilter;
   badgePrefs: PageBadgePreferences;
@@ -138,6 +141,8 @@ export const PdfViewer = React.forwardRef<PdfViewerHandle, PdfViewerProps>(
       unreadThreadIds,
       erasableThreadIds = null,
       onEraseWords,
+      inkInput,
+      showInk,
       ocrPagesByPage,
       pdfReadingFilter = 'original',
       badgePrefs,
@@ -571,6 +576,8 @@ export const PdfViewer = React.forwardRef<PdfViewerHandle, PdfViewerProps>(
                   unreadThreadIds={unreadThreadIds}
                   erasableThreadIds={erasableThreadIds}
                   onEraseWords={onEraseWords}
+                  inkInput={inkInput}
+                  showInk={showInk}
                   ocrPage={ocrPagesByPage?.get(pageNumber) ?? null}
                   pdfReadingFilter={pdfReadingFilter}
                   badgePrefs={badgePrefs}

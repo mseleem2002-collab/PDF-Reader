@@ -174,7 +174,7 @@ export const SavedPdfList: React.FC<SavedPdfListProps> = ({
                     />
                     <span>
                       Also delete {pdf.threadCount} saved highlight{' '}
-                      {pdf.threadCount === 1 ? 'thread' : 'threads'} for this PDF
+                      {pdf.threadCount === 1 ? 'thread' : 'threads'} and all drawings for this PDF
                     </span>
                   </label>
                 )}

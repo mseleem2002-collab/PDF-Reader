@@ -1,7 +1,7 @@
 import type { UpdateImages } from './lib/imageSearch';
 import { applyErase, type ThreadErase } from './lib/eraseHighlight';
 import { buildSideQuestionContext, sideQuestionTrail } from './lib/sideQuestionContext';
-import { blurActiveInput, isIPhone } from './lib/device';
+import { blurActiveInput, detectTouchDevice, isIPhone } from './lib/device';
 import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { User } from '@supabase/supabase-js';
 import {
@@ -26,6 +26,7 @@ import {
   Moon,
   MoreHorizontal,
   Pencil,
+  PenLine,
   PenTool,
   Pin,
   Radio,
@@ -58,6 +59,9 @@ import { PdfViewer, type PdfViewerHandle } from './components/PdfViewer';
 import type { PreferencesSectionId } from './components/PreferencesHub';
 import { SettingsModal } from './components/SettingsModal';
 import { ThreadsSidebar } from './components/ThreadsSidebar';
+import { InkToolbar } from './components/InkToolbar';
+import type { InkTool } from './lib/ink';
+import { useInkTools } from './lib/inkTools';
 import { UnifiedSearchPanel } from './components/UnifiedSearchPanel';
 import {
   AiPipelineError,
@@ -136,6 +140,7 @@ import {
   playSoftCompletionChime,
 } from './lib/externalBridge';
 import { computePdfFingerprint } from './lib/fingerprint';
+import { deleteInkForPdf, openInk, redoInk, syncInk, undoInk } from './lib/inkStore';
 import { liveNotes, putNote } from './lib/notes';
 import {
   computeHierarchyForAllPages,
@@ -537,6 +542,8 @@ export function App() {
   const threadsRef = useRef<HighlightThread[]>(threads);
   const activeThreadIdRef = useRef<string | null>(activeThreadId);
   const [isErasing, setIsErasing] = useState(false);
+  const ink = useInkTools(!pencilAvailable);
+  const { open: isDrawing, locked: areHighlightsLocked, setOpen: setIsDrawing, setTool: setInkTool } = ink;
   const appendTargetThreadIdRef = useRef<string | null>(appendTargetThreadId);
   const pdfStateRef = useRef<LoadedPdfState | null>(pdfState);
   const settingsRef = useRef<AppSettings>(settings);
@@ -554,6 +561,41 @@ export function App() {
   useEffect(() => {
     appendTargetThreadIdRef.current = appendTargetThreadId;
   }, [appendTargetThreadId]);
+
+  useEffect(() => {
+    openInk(pdfState?.fingerprint ?? null);
+  }, [pdfState?.fingerprint]);
+
+  const stepInk = useCallback((step: () => number | null) => {
+    const page = step();
+    if (page === null) return;
+    const box = document.querySelector(`[data-page-number="${page}"]`)?.getBoundingClientRect();
+    if (!box || box.bottom < 80 || box.top > window.innerHeight - 40) viewerRef.current?.scrollToPage(page);
+  }, []);
+
+  useEffect(() => {
+    if (!isDrawing) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      const el = document.activeElement as HTMLElement | null;
+      if (el && (/^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName) || el.isContentEditable)) return;
+      const key = e.key.toLowerCase();
+      if (key === 'escape') setIsDrawing(false);
+      else if ((e.ctrlKey || e.metaKey) && (key === 'z' || key === 'y')) {
+        e.preventDefault();
+        stepInk(key === 'y' || e.shiftKey ? redoInk : undoInk);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isDrawing, setIsDrawing, stepInk]);
+
+  /** One tool at a time: an ink tool puts the highlight tools away */
+  const pickInkTool = (tool: InkTool) => {
+    window.getSelection()?.removeAllRanges();
+    setAppendTargetThreadId(null);
+    setIsErasing(false);
+    setInkTool(tool);
+  };
 
   useEffect(() => {
     if (!appendTargetThreadId && !isErasing) return;
@@ -1094,7 +1136,7 @@ export function App() {
       setCloudSyncStatus('syncing');
       setCloudSyncError(null);
       try {
-        const summary = await performFullCloudSync();
+        const [summary] = await Promise.all([performFullCloudSync(), syncInk()]);
         setLastCloudSyncSummary(summary);
         setCloudSyncStatus('synced');
 
@@ -1590,6 +1632,7 @@ export function App() {
     async (fingerprint: string, deleteThreads: boolean) => {
       await deleteStoredPdf(fingerprint, { deleteThreads });
       void deletePdfInCloud(fingerprint, deleteThreads);
+      if (deleteThreads) await deleteInkForPdf(fingerprint);
       if (pdfState?.fingerprint === fingerprint && deleteThreads) {
         setThreads([]);
         setActiveThreadId(null);
@@ -1599,8 +1642,8 @@ export function App() {
       await refreshSavedPdfs();
       showToast(
         deleteThreads
-          ? 'Removed cached PDF and its saved threads.'
-          : 'Removed cached PDF to free space (saved highlights kept).'
+          ? 'Removed cached PDF, its saved threads and drawings.'
+          : 'Removed cached PDF to free space (highlights and drawings kept).'
       );
     },
     [setActiveThreadId, pdfState, refreshSavedPdfs, showToast]
@@ -4998,7 +5041,7 @@ export function App() {
       className="highlight-tools inline-flex shrink-0 items-center gap-0.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)] p-0.5"
     >
       {HIGHLIGHT_TOOLS.map(({ id, Icon, title }) => {
-        const selected = selectionMode === id && !isErasing;
+        const selected = selectionMode === id && !isErasing && !ink.input;
         const locked = pencilOnlyModes[id];
         const label = TOOL_LABELS[id];
         const lockLabel = locked ? `Unlock ${label} mode from Apple Pencil only` : `Lock ${label} mode to Apple Pencil only`;
@@ -5016,10 +5059,12 @@ export function App() {
               aria-pressed={selected}
               onClick={() => {
                 setIsErasing(false);
+                setInkTool(null);
                 setSelectionMode(id);
               }}
+              disabled={areHighlightsLocked}
               title={locked ? `${title} · Pencil locked (finger scrolls & taps links)` : title}
-              className="inline-flex items-center gap-1 rounded-l-md py-1 pr-1 pl-1.5 text-xs font-medium whitespace-nowrap"
+              className="inline-flex items-center gap-1 rounded-l-md py-1 pr-1 pl-1.5 text-xs font-medium whitespace-nowrap disabled:opacity-35"
             >
               <Icon className={`h-3.5 w-3.5 ${amber ? 'text-amber-600 dark:text-amber-400' : ''}`} />
               {(wideToolbar || (!append && phoneToolbar)) && <span>{label}</span>}
@@ -5054,10 +5099,12 @@ export function App() {
             onClick={() => {
               setAppendTargetThreadId(null);
               window.getSelection()?.removeAllRanges();
+              setInkTool(null);
               setIsErasing((on) => !on);
             }}
+            disabled={areHighlightsLocked}
             title="Erase words from a highlight you have not asked about yet"
-            className="inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-xs font-medium whitespace-nowrap"
+            className="inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-xs font-medium whitespace-nowrap disabled:opacity-35"
           >
             <Eraser className="h-3.5 w-3.5" />
             {(wideToolbar || phoneToolbar) && <span>Erase</span>}
@@ -5065,6 +5112,27 @@ export function App() {
         </div>
       )}
     </div>
+  );
+
+  const drawButton = (
+    <button
+      type="button"
+      id="toolbar-draw-btn"
+      aria-pressed={isDrawing}
+      title="Draw on the page with the Pencil, a finger or the mouse"
+      onClick={() => {
+        if (!isDrawing) pickInkTool('pen');
+        setIsDrawing(!isDrawing);
+      }}
+      className={`inline-flex min-h-7 shrink-0 items-center gap-1 rounded-lg border px-2 py-1 text-xs font-medium whitespace-nowrap ${
+        isDrawing
+          ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
+          : 'border-[var(--border-subtle)] bg-[var(--bg-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+      }`}
+    >
+      <PenLine className="h-3.5 w-3.5 shrink-0" />
+      <span>Draw</span>
+    </button>
   );
 
   const zoomControls = tbVis.showZoomControls && (
@@ -5123,7 +5191,7 @@ export function App() {
               : 'border-[var(--border-subtle)] bg-[var(--bg-subtle)] text-[var(--text-secondary)]'
         }`}
       >
-        {hideAllHighlights ? (
+        {hideAllHighlights || !ink.showInk ? (
           <EyeOff className="h-3.5 w-3.5 shrink-0" />
         ) : (
           <Eye className="h-3.5 w-3.5 shrink-0" />
@@ -5141,6 +5209,15 @@ export function App() {
                 type="checkbox"
                 checked={!hideAllHighlights}
                 onChange={(e) => setHideAllHighlights(!e.target.checked)}
+                className="accent-[#0f766e]"
+              />
+            </label>
+            <label className="flex cursor-pointer items-center justify-between rounded-lg px-2.5 py-1.5 hover:bg-[var(--bg-subtle)]">
+              <span>Show drawings</span>
+              <input
+                type="checkbox"
+                checked={ink.showInk}
+                onChange={(e) => ink.setShowInk(e.target.checked)}
                 className="accent-[#0f766e]"
               />
             </label>
@@ -5332,6 +5409,7 @@ export function App() {
       isAppendTarget={appendTargetThreadId === activeThread.id}
       onStartAppendArea={(threadId) => {
         setIsErasing(false);
+        setIsDrawing(false);
         setAppendTargetThreadId(threadId);
       }}
       onCancelAppendArea={() => setAppendTargetThreadId(null)}
@@ -5529,6 +5607,7 @@ export function App() {
 
               {!narrowToolbar && zoomControls}
               {!phoneToolbar && renderHighlightTools()}
+              {!phoneToolbar && drawButton}
 
               {/* Unified Search Toggle Button (PDF / Annotations / Both · Cmd/Ctrl+F) */}
               <button
@@ -5715,7 +5794,19 @@ export function App() {
         {pdfState && phoneToolbar && (
           <div className="phone-tools-row scrollbar-none flex overflow-x-auto border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1">
             {renderHighlightTools()}
+            {drawButton}
           </div>
+        )}
+        {pdfState && isDrawing && (
+          <InkToolbar
+            ink={ink}
+            touch={detectTouchDevice()}
+            showHighlights={!hideAllHighlights}
+            onShowHighlights={(show) => setHideAllHighlights(!show)}
+            onPickTool={pickInkTool}
+            onUndo={() => stepInk(undoInk)}
+            onRedo={() => stepInk(redoInk)}
+          />
         )}
       </div>
 
@@ -5824,6 +5915,8 @@ export function App() {
               onPageTextDensityDetected={handlePageTextDensityDetected}
               erasableThreadIds={erasableThreadIds}
               onEraseWords={handleEraseWords}
+              inkInput={ink.input}
+              showInk={ink.showInk}
               onCreateTextThread={handleCreateTextThreadSync}
               onCreateBoxThread={handleCreateBoxThreadSync}
               onOpenThread={handleOpenThread}

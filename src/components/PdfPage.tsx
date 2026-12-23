@@ -73,6 +73,8 @@ import type {
 } from '../types';
 
 import { EraseLayer } from './EraseLayer';
+import { InkLayer } from './InkLayer';
+import type { InkInput } from '../lib/ink';
 
 export interface AnchorBox {
   left: number;
@@ -125,6 +127,9 @@ interface PdfPageProps {
   /** Highlights the eraser may change. Set only while the eraser is on. */
   erasableThreadIds?: ReadonlySet<string> | null;
   onEraseWords?: (edits: ThreadErase[]) => void;
+  /** Set only while an ink tool is in use */
+  inkInput?: InkInput | null;
+  showInk?: boolean;
   ocrPage?: StoredOcrPage | null;
   pdfReadingFilter?: PdfReadingFilter;
   badgePrefs: PageBadgePreferences;
@@ -842,6 +847,8 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
     unreadThreadIds,
     erasableThreadIds = null,
     onEraseWords,
+    inkInput = null,
+    showInk = true,
     ocrPage,
     pdfReadingFilter = 'original',
     badgePrefs,
@@ -1693,6 +1700,10 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
           return;
         }
         e.stopPropagation();
+        if (inkInput?.locked) {
+          onNotify?.('Highlights are locked while you draw. Choose "Both" to open them.');
+          return;
+        }
         const rectsOnPage = getThreadRectsOnPage(thread, pageNumber);
         const bbox = getThreadBoundingBox(rectsOnPage, thread.box);
         if (!bbox) return;
@@ -1708,7 +1719,7 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
           orderedForSwitcher.length > 1 ? orderedForSwitcher : undefined
         );
       },
-      [threads, pageNumber, pageHierarchy, onOpenThread, computeAnchorFromNormalized]
+      [threads, pageNumber, pageHierarchy, onOpenThread, computeAnchorFromNormalized, inkInput?.locked, onNotify]
     );
 
     // --- 60fps Column-Aware Word-Snapping Swipe Engine ---
@@ -2822,6 +2833,15 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
             onNotify={onNotify}
           />
         )}
+
+        <InkLayer
+          pageNumber={pageNumber}
+          aspect={displayHeight / displayWidth}
+          visible={showInk}
+          input={inkInput}
+          inverted={pdfReadingFilter === 'smart_dark'}
+          onTapHighlight={openExistingHighlightAtClientPoint}
+        />
 
         {/* Subtle page number watermark */}
         <div className="pointer-events-none absolute right-2 bottom-1.5 z-10 rounded bg-black/5 px-1.5 py-0.5 font-mono-code text-[10px] text-neutral-500">

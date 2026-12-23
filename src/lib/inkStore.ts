@@ -1,0 +1,369 @@
+import { openDB, type DBSchema, type IDBPDatabase } from 'idb';
+import { useSyncExternalStore } from 'react';
+import { isInkStroke, type InkStroke } from './ink';
+import { getSupabaseClient } from './supabase';
+
+/**
+ * Ink has its own small database, apart from threads and PDFs, so nothing here can disturb them.
+ * Every stroke is saved on the device first (`dirty` until the cloud has it) and then synced one by one.
+ */
+type SavedStroke = InkStroke & { dirty?: 1 };
+
+interface InkDB extends DBSchema {
+  strokes: { key: string; value: SavedStroke; indexes: { 'by-pdf': string; 'by-dirty': number } };
+  /** How far each account's changes have been fetched */
+  cursors: { key: string; value: number };
+}
+
+export type InkSync =
+  | 'idle'
+  | 'synced'
+  | 'signed_out'
+  /** The owner has not run the ink SQL yet */
+  | 'no_table'
+  | 'offline'
+  /** The device refused to save. The ink is on screen only. */
+  | 'not_saved';
+
+export interface InkState {
+  canUndo: boolean;
+  canRedo: boolean;
+  sync: InkSync;
+}
+
+/** null means the stroke is not there */
+interface Change {
+  id: string;
+  before: InkStroke | null;
+  after: InkStroke | null;
+}
+
+const NO_STROKES: readonly InkStroke[] = [];
+const HISTORY_LIMIT = 200;
+const BATCH = 200;
+/** Fetches a few changes again, in case two devices saved at the same moment */
+const REFETCH = 200;
+
+let openPdf: string | null = null;
+let known = new Map<string, InkStroke>();
+let pages = new Map<number, readonly InkStroke[]>();
+let undoStack: Change[][] = [];
+let redoStack: Change[][] = [];
+let state: InkState = { canUndo: false, canRedo: false, sync: 'idle' };
+const listeners = new Set<() => void>();
+
+function emit(sync: InkSync = state.sync): void {
+  const next = { canUndo: undoStack.length > 0, canRedo: redoStack.length > 0, sync };
+  if (next.canUndo !== state.canUndo || next.canRedo !== state.canRedo || next.sync !== state.sync) state = next;
+  listeners.forEach((listener) => listener());
+}
+
+const subscribe = (listener: () => void) => {
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
+};
+
+export const usePageInk = (page: number) => useSyncExternalStore(subscribe, () => pages.get(page) ?? NO_STROKES);
+export const useInkState = () => useSyncExternalStore(subscribe, () => state);
+
+// --- Device storage ---
+
+let dbPromise: Promise<IDBPDatabase<InkDB>> | null = null;
+
+function getDb(): Promise<IDBPDatabase<InkDB>> {
+  const forget = () => {
+    dbPromise = null;
+  };
+  dbPromise ??= openDB<InkDB>('marginmd-ink', 1, {
+    upgrade(db) {
+      const strokes = db.createObjectStore('strokes', { keyPath: 'id' });
+      strokes.createIndex('by-pdf', 'pdf');
+      strokes.createIndex('by-dirty', 'dirty');
+      db.createObjectStore('cursors');
+    },
+    // iPad Safari can drop the connection while the app is in the background
+    terminated: forget,
+  }).catch((err) => {
+    forget();
+    throw err;
+  });
+  return dbPromise;
+}
+
+async function withDb<T>(run: (db: IDBPDatabase<InkDB>) => Promise<T>): Promise<T> {
+  try {
+    return await run(await getDb());
+  } catch {
+    // A dropped connection works again once reopened. Other errors fail again and are reported.
+    (await dbPromise?.catch(() => null))?.close();
+    dbPromise = null;
+    return run(await getDb());
+  }
+}
+
+/** Saves each stroke unless the device already has the same or a newer version. Returns the ones it saved. */
+function saveNewer(strokes: readonly InkStroke[], dirty: boolean): Promise<InkStroke[]> {
+  return withDb(async (db) => {
+    const tx = db.transaction('strokes', 'readwrite');
+    const saved: InkStroke[] = [];
+    for (const stroke of strokes) {
+      const mine = await tx.store.get(stroke.id);
+      if (mine && mine.updatedAt >= stroke.updatedAt) continue;
+      await tx.store.put(dirty ? { ...stroke, dirty: 1 } : stroke);
+      saved.push(stroke);
+    }
+    await tx.done;
+    return saved;
+  });
+}
+
+// --- What is on screen ---
+
+/** Puts the newest version of each stroke on its page. Pages that did not change keep the same list. */
+function show(strokes: readonly InkStroke[]): void {
+  const changed = new Set<number>();
+  for (const stroke of strokes) {
+    if (stroke.pdf !== openPdf) continue;
+    const mine = known.get(stroke.id);
+    if (mine && mine.updatedAt >= stroke.updatedAt) continue;
+    known.set(stroke.id, stroke);
+    changed.add(stroke.page);
+  }
+  if (changed.size === 0) return;
+  const lists = new Map<number, InkStroke[]>([...changed].map((page) => [page, []]));
+  for (const stroke of known.values()) if (!stroke.deleted) lists.get(stroke.page)?.push(stroke);
+  for (const [page, list] of lists) {
+    pages.set(page, list.sort((a, b) => a.createdAt - b.createdAt || (a.id < b.id ? -1 : 1)));
+  }
+}
+
+async function loadOpenPdf(): Promise<void> {
+  const pdf = openPdf;
+  if (!pdf) return;
+  try {
+    const saved = await withDb((db) => db.getAllFromIndex('strokes', 'by-pdf', pdf));
+    if (openPdf !== pdf) return;
+    show(saved);
+    emit();
+  } catch {
+    emit('not_saved');
+  }
+}
+
+export function openInk(pdf: string | null): void {
+  if (pdf === openPdf) return;
+  openPdf = pdf;
+  known = new Map();
+  pages = new Map();
+  undoStack = [];
+  redoStack = [];
+  emit();
+  void loadOpenPdf().then(syncInk);
+}
+
+/** Shows and saves one side of a change, as a new version of each stroke. */
+function apply(changes: readonly Change[], side: 'before' | 'after'): void {
+  const next = changes.flatMap((change) => {
+    const target = change[side];
+    const base = target ?? change.before ?? change.after;
+    if (!base) return [];
+    const updatedAt = Math.max(Date.now(), (known.get(change.id)?.updatedAt ?? 0) + 1);
+    return [target ? { ...base, updatedAt } : { ...base, points: [], deleted: true, updatedAt }];
+  });
+  show(next);
+  emit();
+  saveNewer(next, true).then(
+    () => queueSync(),
+    () => emit('not_saved')
+  );
+}
+
+function commit(changes: Change[]): void {
+  if (changes.length === 0) return;
+  undoStack = [...undoStack.slice(1 - HISTORY_LIMIT), changes];
+  redoStack = [];
+  apply(changes, 'after');
+}
+
+export function addStroke(stroke: Omit<InkStroke, 'id' | 'pdf' | 'createdAt' | 'updatedAt'>): void {
+  if (!openPdf) return;
+  const now = Date.now();
+  const added: InkStroke = { ...stroke, id: crypto.randomUUID(), pdf: openPdf, createdAt: now, updatedAt: now };
+  commit([{ id: added.id, before: null, after: added }]);
+}
+
+export function eraseStrokes(strokes: readonly InkStroke[]): void {
+  commit(strokes.map((stroke) => ({ id: stroke.id, before: stroke, after: null })));
+}
+
+/** Both return the page that changed, so the reader can be taken to it. */
+export function undoInk(): number | null {
+  const changes = undoStack.at(-1);
+  if (!changes) return null;
+  undoStack = undoStack.slice(0, -1);
+  redoStack = [...redoStack, changes];
+  apply(changes, 'before');
+  return (changes[0].before ?? changes[0].after)?.page ?? null;
+}
+
+export function redoInk(): number | null {
+  const changes = redoStack.at(-1);
+  if (!changes) return null;
+  redoStack = redoStack.slice(0, -1);
+  undoStack = [...undoStack, changes];
+  apply(changes, 'after');
+  return (changes[0].before ?? changes[0].after)?.page ?? null;
+}
+
+/** Used when a PDF is removed together with its threads. */
+export async function deleteInkForPdf(pdf: string): Promise<void> {
+  const all = await withDb((db) => db.getAllFromIndex('strokes', 'by-pdf', pdf));
+  const erased = all
+    .filter((s) => !s.deleted)
+    .map(({ dirty: _dirty, ...s }) => ({
+      ...s,
+      points: [],
+      deleted: true,
+      updatedAt: Math.max(Date.now(), s.updatedAt + 1),
+    }));
+  await saveNewer(erased, true);
+  if (pdf === openPdf) {
+    undoStack = [];
+    redoStack = [];
+    show(erased);
+    emit();
+  }
+  void syncInk();
+}
+
+// --- Backup file ---
+
+export async function exportInk(): Promise<InkStroke[]> {
+  const all = await withDb((db) => db.getAll('strokes'));
+  return all.filter((s) => !s.deleted).map(({ dirty: _dirty, ...stroke }) => stroke);
+}
+
+/** Returns how many strokes were new or newer. */
+export async function importInk(list: unknown): Promise<number> {
+  if (!Array.isArray(list)) return 0;
+  const saved = await saveNewer(list.filter(isInkStroke), true);
+  show(saved);
+  emit();
+  void syncInk();
+  return saved.length;
+}
+
+// --- Sync ---
+
+interface InkRow {
+  id: string;
+  pdf_fingerprint: string;
+  page_number: number;
+  payload: Pick<InkStroke, 'tool' | 'color' | 'width' | 'points' | 'createdAt'>;
+  deleted: boolean;
+  updated_at: number;
+  seq: number;
+}
+
+const fromRow = (row: InkRow): InkStroke => ({
+  ...row.payload,
+  id: row.id,
+  pdf: row.pdf_fingerprint,
+  page: row.page_number,
+  updatedAt: row.updated_at,
+  ...(row.deleted ? { deleted: true } : {}),
+});
+
+async function runSync(): Promise<InkSync> {
+  const supabase = getSupabaseClient();
+  const userId = (await supabase?.auth.getSession())?.data.session?.user.id;
+  if (!supabase || !userId) return 'signed_out';
+  const failed = (error: { code?: string }): InkSync =>
+    error.code === 'PGRST205' || error.code === '42P01' ? 'no_table' : 'offline';
+
+  for (;;) {
+    const batch = await withDb((db) => db.getAllFromIndex('strokes', 'by-dirty', 1, BATCH));
+    if (batch.length === 0) break;
+    const { error } = await supabase.from('ink_strokes').upsert(
+      batch.map((s) => ({
+        user_id: userId,
+        id: s.id,
+        pdf_fingerprint: s.pdf,
+        page_number: s.page,
+        payload: { tool: s.tool, color: s.color, width: s.width, points: s.points, createdAt: s.createdAt },
+        deleted: Boolean(s.deleted),
+        updated_at: s.updatedAt,
+      })),
+      { onConflict: 'user_id,id' }
+    );
+    if (error) return failed(error);
+    await withDb(async (db) => {
+      const tx = db.transaction('strokes', 'readwrite');
+      for (const sent of batch) {
+        const mine = await tx.store.get(sent.id);
+        // Changed again while it was being sent: leave it for the next round
+        if (!mine || mine.updatedAt !== sent.updatedAt) continue;
+        const { dirty: _dirty, ...clean } = mine;
+        await tx.store.put(clean);
+      }
+      await tx.done;
+    });
+  }
+
+  const cursor = (await withDb((db) => db.get('cursors', userId))) ?? 0;
+  let from = Math.max(0, cursor - REFETCH);
+  for (;;) {
+    const { data, error } = await supabase
+      .from('ink_strokes')
+      .select('id,pdf_fingerprint,page_number,payload,deleted,updated_at,seq')
+      .eq('user_id', userId)
+      .gt('seq', from)
+      .order('seq')
+      .limit(BATCH);
+    if (error) return failed(error);
+    const rows = data as InkRow[];
+    if (rows.length === 0) break;
+    show(await saveNewer(rows.map(fromRow).filter(isInkStroke), false));
+    emit();
+    from = rows[rows.length - 1].seq;
+    if (from > cursor) await withDb((db) => db.put('cursors', from, userId));
+  }
+  return 'synced';
+}
+
+let running: Promise<void> | null = null;
+let again = false;
+let timer: number | undefined;
+
+/** Sends new ink and fetches the other devices' ink. Never throws: ink stays on the device until it is sent. */
+export function syncInk(): Promise<void> {
+  window.clearTimeout(timer);
+  if (running) {
+    again = true;
+    return running;
+  }
+  running = runSync()
+    .catch((): InkSync => 'offline')
+    .then((sync) => {
+      running = null;
+      emit(state.sync === 'not_saved' ? 'not_saved' : sync);
+      if (!again) return;
+      again = false;
+      return syncInk();
+    });
+  return running;
+}
+
+function queueSync(): void {
+  window.clearTimeout(timer);
+  timer = window.setTimeout(() => void syncInk(), 1500);
+}
+
+/** Picks up ink from another device or tab when the reader comes back, and sends the rest when they leave. */
+document.addEventListener('visibilitychange', () => {
+  if (!openPdf) return;
+  if (document.visibilityState === 'visible') void loadOpenPdf().then(syncInk);
+  else void syncInk();
+});
