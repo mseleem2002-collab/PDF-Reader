@@ -5550,7 +5550,9 @@ export function App() {
         {sidebarOnLeft && chatSidebarElement}
 
         {pdfState ? (
-          <div className="relative flex min-w-0 flex-1 flex-col overflow-hidden">
+          <div className="@container relative flex min-w-0 flex-1">
+          <div className="flex min-h-0 min-w-0 flex-1 flex-col @3xl:flex-row">
+          <div className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
             {/* Slim Floating Append Mode Banner (+ Add area) */}
             {appendTargetThreadId && (
               <div className="pointer-events-none absolute top-3 right-3 left-3 z-30 flex justify-center">
@@ -5645,22 +5647,6 @@ export function App() {
               onClose={handleCloseSearch}
             />
 
-            {settings.preferences.passmed.enabled && (
-              <PassmedCompare
-                key={`passmed-${pdfState.fingerprint}`}
-                settings={settings}
-                relayPresence={relayPresence}
-                theme={settings.theme}
-                doc={pdfState.doc}
-                fingerprint={pdfState.fingerprint}
-                pdfName={pdfState.name}
-                currentPage={currentPage}
-                side={sidebarOnLeft ? 'right' : 'left'}
-                onConfigure={handleConfigurePassmedBook}
-                onNotify={showToast}
-              />
-            )}
-
             {/* Temporary ← Return pill after jumping to a PDF quote */}
             {pdfReturnScrollTop !== null && (
               <button
@@ -5677,6 +5663,23 @@ export function App() {
                 <span>Return to previous page</span>
               </button>
             )}
+          </div>
+            {settings.preferences.passmed.enabled && (
+              <PassmedCompare
+                key={`passmed-${pdfState.fingerprint}`}
+                settings={settings}
+                relayPresence={relayPresence}
+                theme={settings.theme}
+                doc={pdfState.doc}
+                fingerprint={pdfState.fingerprint}
+                pdfName={pdfState.name}
+                currentPage={currentPage}
+                side={sidebarOnLeft ? 'right' : 'left'}
+                onConfigure={handleConfigurePassmedBook}
+                onNotify={showToast}
+              />
+            )}
+          </div>
           </div>
         ) : isRestoringPdf ? (
           <div className="flex flex-1 flex-col items-center justify-center gap-3 p-6">

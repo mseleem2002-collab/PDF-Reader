@@ -47,6 +47,33 @@ export interface LessonNote {
   engine: string | null;
 }
 
+/**
+ * First PassMedicine page of sections that cover the same topic as the lesson they sit beside.
+ * They are compared with the lesson instead of being listed as topics missing from it.
+ */
+const SAME_TOPIC = new Set([
+  40, 45, 49, 51, 52, 53, 54, 55, 56, 57, 59, 61, 67, 68, 81, 100, 102, 104, 112, 145, 160, 164,
+  170, 172, 173, 174, 181, 189, 316, 319, 322, 323, 328, 337, 341, 342, 357, 358, 361, 363, 368,
+  370, 374, 375, 376, 499, 536, 550, 576, 578, 598, 640, 688, 730, 745, 770, 778, 781, 856, 952,
+  961, 1058, 1065, 1087, 1122, 1166, 1213, 1388, 1444, 1530, 1634, 1637, 1655, 1669, 1734, 1754,
+  1888, 1909, 1930, 1997, 2040, 2146, 2291, 2454, 2643, 2736, 2773,
+]);
+
+const isSameTopic = (card: NearbyCard): boolean => SAME_TOPIC.has(parseInt(card.pages, 10));
+
+/** Drops icon-font characters that came along when the text was taken from the PDF. */
+const cleanText = (text: string): string =>
+  text
+    .replace(/[\p{Co}\p{Cn}\uFFFD]/gu, '')
+    .replace(/[ \t]+$/gm, '')
+    .trim();
+
+/** Raised when the comparison rules change, so notes made with older rules can be spotted. */
+const NOTE_RULES = 2;
+
+export const isOldNote = (note: LessonNote): boolean =>
+  !(note.engine ?? '').endsWith(` · rules ${NOTE_RULES}`);
+
 export const cardKey = (card: Pick<NearbyCard, 'title' | 'pages'>): string =>
   `${card.title}|${card.pages}`;
 
@@ -220,7 +247,18 @@ export async function loadVolumeLessons(volume: number): Promise<LessonSummary[]
     if (!data?.length) {
       throw new Error('No lessons yet. Import mrcp-lessons.json in Settings → PassMedicine Compare.');
     }
-    return data as LessonSummary[];
+    return (data as LessonSummary[]).map((lesson) => {
+      const merged = lesson.nearby_passmedicine.filter(isSameTopic);
+      const nearby_passmedicine = lesson.nearby_passmedicine
+        .filter((card) => !isSameTopic(card))
+        .map((card) => ({ ...card, text: cleanText(card.text) }));
+      return {
+        ...lesson,
+        match: lesson.match === 'none' && merged.length > 0 ? 'high' : lesson.match,
+        passmedicine_sections: [...lesson.passmedicine_sections, ...merged],
+        nearby_passmedicine,
+      };
+    });
   })();
   volumeCache.set(key, request);
   request.catch(() => volumeCache.delete(key));
@@ -280,11 +318,18 @@ export async function loadLessonText(lessonId: number): Promise<LessonText> {
   const { supabase } = await requireUser();
   const { data, error } = await supabase
     .from('lessons')
-    .select('essentials_text,passmedicine_text')
+    .select('essentials_text,passmedicine_text,nearby_passmedicine')
     .eq('id', lessonId)
     .single();
   if (error) throw explain(error);
-  return data as LessonText;
+  const row = data as LessonText & Pick<LessonSummary, 'nearby_passmedicine'>;
+  const merged = row.nearby_passmedicine
+    .filter(isSameTopic)
+    .map((card) => `## ${card.title} (p. ${card.pages})\n${card.text}`);
+  return {
+    essentials_text: cleanText(row.essentials_text),
+    passmedicine_text: cleanText([row.passmedicine_text, ...merged].filter(Boolean).join('\n\n')),
+  };
 }
 
 export async function loadLessonNote(lessonId: number): Promise<LessonNote | null> {
@@ -332,6 +377,9 @@ RULES
   📘📗 = both say it
   📘 = only Essentials says it
   📗 **Extra:** = only PassMedicine says it
+- Compare by MEANING, not wording. If both give the same fact in different words, order, spelling or abbreviations, it is 📘📗 and must not appear again as an Extra. Example: "Antibiotics if evidence of infection" and "consider antibiotics if evidence of infection" are the same fact.
+- An Extra must teach something the Essentials text does not say anywhere in the lesson. If a PassMedicine line is only partly new, write only the new part.
+- Give each Extra once, even if PassMedicine repeats it in several sections.
 - Put each 📗 Extra as a nested bullet under the 📘 line it belongs to. If none fits, put it at the end of the closest section.
 - Same table in both: show it once as a Markdown table, labelled 📘📗. Rebuild tables that were flattened into plain text.
 - ⚠️ only for a difference in medical meaning, never wording. If there are none, leave it out.
@@ -359,6 +407,45 @@ ${text.passmedicine_text}
 export function unwrapFence(markdown: string): string {
   const match = /^\s*```(?:markdown|md)?\s*\n([\s\S]*?)\n```\s*$/i.exec(markdown);
   return (match ? match[1] : markdown).trim();
+}
+
+/**
+ * Keeps only what PassMedicine adds (and any ⚠️ disagreement), under the headings it belongs to.
+ * Works on the saved note, so switching views never needs another AI request.
+ */
+export function extrasOnly(markdown: string): string {
+  const out: string[] = [];
+  let headings: { level: number; text: string }[] = [];
+  let keptIndent = -1; // indent of the bullet being kept, or -1
+  let blankBefore = false;
+  for (const line of markdown.split('\n')) {
+    const heading = /^(#{1,6})\s+/.exec(line);
+    if (heading) {
+      const level = heading[1].length;
+      headings = [...headings.filter((h) => h.level < level), { level, text: line }];
+      keptIndent = -1;
+      continue;
+    }
+    if (!line.trim()) {
+      blankBefore = true;
+      continue;
+    }
+    const indent = line.length - line.trimStart().length;
+    const isBullet = /^\s*(?:[-*+]|\d+[.)])\s/.test(line);
+    const wanted = !line.includes('📘') ? /📗|⚠️/u.test(line) : line.includes('⚠️');
+    const continues = keptIndent >= 0 && !wanted && !line.includes('📘') && (indent > keptIndent || (!isBullet && !blankBefore));
+    if (wanted || continues) {
+      for (const h of headings) out.push('', h.text, '');
+      headings = [];
+      if (wanted) keptIndent = indent;
+      const rest = line.trimStart();
+      out.push(wanted ? (isBullet ? rest : `- ${rest}`) : `${' '.repeat(Math.max(2, indent - keptIndent))}${rest}`);
+    } else {
+      keptIndent = -1;
+    }
+    blankBefore = false;
+  }
+  return out.join('\n').trim();
 }
 
 const wordsOf = (s: string): string[] =>
@@ -407,7 +494,8 @@ export function makeLessonNote(params: GenerateParams): Promise<NoteResult> {
   const existing = running.get(id);
   if (existing) return existing;
   const job = (async (): Promise<NoteResult> => {
-    const note = await generateLessonNote(params);
+    const made = await generateLessonNote(params);
+    const note = { ...made, engine: `${made.engine ?? 'AI'} · rules ${NOTE_RULES}` };
     if (!note.markdown) throw new Error('The AI sent back an empty answer. Try again.');
     try {
       await saveLessonNote(id, note);

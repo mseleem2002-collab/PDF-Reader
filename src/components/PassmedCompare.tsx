@@ -5,9 +5,11 @@ import {
   cardKey,
   COMBINED,
   detectPageOffset,
+  extrasOnly,
   findDroppedLines,
   getRunningNote,
   importLessons,
+  isOldNote,
   guessVolumeFromName,
   lessonsOnPage,
   loadDoneCards,
@@ -202,6 +204,22 @@ interface LessonViewProps {
   children: React.ReactNode;
 }
 
+const EXTRAS_KEY = 'marginmd.passmed.extrasOnly';
+const readStored = (key: string): string | null => {
+  try {
+    return localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+};
+const store = (key: string, value: string) => {
+  try {
+    localStorage.setItem(key, value);
+  } catch {
+    // Storage can be unavailable; the choice then lasts until the panel closes.
+  }
+};
+
 const LessonView: React.FC<LessonViewProps> = ({ lesson, settings, relayPresence, theme, children }) => {
   const [text, setText] = useState<LessonText | null>(null);
   const [note, setNote] = useState<LessonNote | null>(null);
@@ -210,6 +228,7 @@ const LessonView: React.FC<LessonViewProps> = ({ lesson, settings, relayPresence
   const [error, setError] = useState<string | null>(null);
   const [showSource, setShowSource] = useState(false);
   const controller = useRef<AbortController | null>(null);
+  const [extras, setExtras] = useState(() => readStored(EXTRAS_KEY) === '1');
   const [canCancel, setCanCancel] = useState(false);
   const live = useRef(true);
 
@@ -253,7 +272,10 @@ const LessonView: React.FC<LessonViewProps> = ({ lesson, settings, relayPresence
     () => (text && note ? findDroppedLines(text.essentials_text, note.markdown) : []),
     [text, note]
   );
-  const markdown = useMemo(() => (note ? sanitizeMedicalMarkdown(note.markdown) : ''), [note]);
+  const markdown = useMemo(() => {
+    if (!note) return '';
+    return sanitizeMedicalMarkdown(extras ? extrasOnly(note.markdown) : note.markdown);
+  }, [note, extras]);
 
   const generate = () => {
     if (!text || status) return;
@@ -330,7 +352,41 @@ const LessonView: React.FC<LessonViewProps> = ({ lesson, settings, relayPresence
         </p>
       )}
 
-      {dropped.length > 0 && (
+      {note && (
+        <div role="group" aria-label="What to show" className="flex gap-1 rounded-lg bg-[var(--bg-subtle)] p-1 text-xs">
+          {(
+            [
+              [false, 'Full comparison'],
+              [true, '📗 Extras only'],
+            ] as const
+          ).map(([value, label]) => (
+            <button
+              key={label}
+              type="button"
+              aria-pressed={extras === value}
+              onClick={() => {
+                setExtras(value);
+                store(EXTRAS_KEY, value ? '1' : '0');
+              }}
+              className={`min-h-9 flex-1 touch-manipulation rounded-md font-semibold ${
+                extras === value
+                  ? 'bg-[var(--bg-surface)] text-[var(--accent)] shadow-sm'
+                  : 'text-[var(--text-secondary)]'
+              }`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+      )}
+
+      {note && !status && isOldNote(note) && (
+        <p className="rounded-lg bg-amber-500/15 px-3 py-2 text-xs text-amber-900 dark:text-amber-200">
+          This note was made before repeated facts were removed. Tap Regenerate to update it.
+        </p>
+      )}
+
+      {!extras && dropped.length > 0 && (
         <details className="rounded-lg bg-amber-500/15 px-3 py-2 text-xs text-amber-900 dark:text-amber-200">
           <summary className="cursor-pointer font-semibold">
             {dropped.length === 1 ? '1 line of the lesson may be missing' : `${dropped.length} lines of the lesson may be missing`}
@@ -343,7 +399,11 @@ const LessonView: React.FC<LessonViewProps> = ({ lesson, settings, relayPresence
         </details>
       )}
 
-      {note && (
+      {note && extras && !markdown && (
+        <p className="text-sm text-[var(--text-secondary)]">PassMedicine adds nothing new to this lesson.</p>
+      )}
+
+      {note && markdown && (
         <div className="chat-markdown text-sm select-text">
           <MemoizedMarkdownBody sanitizedText={markdown} theme={theme} deferDiagrams={false} onRetryDiagram={noop} />
         </div>
@@ -353,6 +413,10 @@ const LessonView: React.FC<LessonViewProps> = ({ lesson, settings, relayPresence
     </div>
   );
 };
+
+const WIDTH_KEY = 'marginmd.passmed.width';
+const HEIGHT_KEY = 'marginmd.passmed.height';
+const storedSize = (key: string, fallback: number) => Number(readStored(key)) || fallback;
 
 interface PassmedCompareProps {
   settings: AppSettings;
@@ -393,6 +457,9 @@ export const PassmedCompare: React.FC<PassmedCompareProps> = ({
   const [error, setError] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
   const [printedPage, setPrintedPage] = useState<{ pdfPage: number; value: number | null } | null>(null);
+  const [width, setWidth] = useState(() => storedSize(WIDTH_KEY, 380));
+  const [height, setHeight] = useState(() => storedSize(HEIGHT_KEY, 340));
+  const panel = useRef<HTMLElement | null>(null);
   const triedDetect = useRef(false);
 
   // Recognise the book and its page numbers once, so usually there is nothing to set up.
@@ -484,6 +551,33 @@ export const PassmedCompare: React.FC<PassmedCompareProps> = ({
     />
   );
 
+  // Beside the book when there is room, below it otherwise; `side by side` is decided by CSS.
+  const startResize = (e: React.PointerEvent<HTMLElement>) => {
+    e.preventDefault();
+    e.currentTarget.setPointerCapture(e.pointerId);
+  };
+  const moveResize = (e: React.PointerEvent<HTMLElement>) => {
+    const box = panel.current?.getBoundingClientRect();
+    if (!box || !e.currentTarget.hasPointerCapture(e.pointerId)) return;
+    if (getComputedStyle(e.currentTarget).cursor === 'ew-resize') {
+      setWidth(Math.round(side === 'left' ? e.clientX - box.left : box.right - e.clientX));
+    } else {
+      setHeight(Math.round(box.bottom - e.clientY));
+    }
+  };
+  const endResize = () => {
+    const box = panel.current?.getBoundingClientRect();
+    if (!box) return;
+    // Keep what was actually shown, so dragging past a limit does not leave a dead zone.
+    if (box.width < (panel.current?.parentElement?.clientWidth ?? 0)) {
+      setWidth(Math.round(box.width));
+      store(WIDTH_KEY, String(Math.round(box.width)));
+    } else {
+      setHeight(Math.round(box.height));
+      store(HEIGHT_KEY, String(Math.round(box.height)));
+    }
+  };
+
   const activeView = config ? view : 'setup';
   const newCards = cardsHere.filter((card) => !done.has(cardKey(card))).length;
   const sideClass = side === 'left' ? 'left-3' : 'right-3';
@@ -510,12 +604,30 @@ export const PassmedCompare: React.FC<PassmedCompareProps> = ({
 
   return (
     <section
+      ref={panel}
       id="passmed-panel"
       role="region"
       aria-label="PassMedicine Compare"
-      className={`absolute inset-y-3 ${sideClass} z-[29] flex w-[min(440px,calc(100%-1.5rem))] flex-col overflow-hidden rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-[var(--shadow-popup)]`}
+      style={{ '--passmed-w': `${width}px`, '--passmed-h': `${height}px` } as React.CSSProperties}
+      className={`relative flex h-[var(--passmed-h)] max-h-[70%] min-h-[160px] w-full shrink-0 flex-col overflow-hidden border-t border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--text-primary)] @3xl:h-auto @3xl:max-h-none @3xl:w-[var(--passmed-w)] @3xl:max-w-[60%] @3xl:min-w-[280px] @3xl:border-t-0 ${
+        side === 'left' ? '@3xl:order-first @3xl:border-r' : '@3xl:border-l'
+      }`}
     >
-      <header className="flex shrink-0 items-center gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 py-2">
+      <div
+        id="passmed-resize"
+        title="Drag to resize"
+        aria-hidden="true"
+        onPointerDown={startResize}
+        onPointerMove={moveResize}
+        onPointerUp={endResize}
+        onPointerCancel={endResize}
+        className={`absolute inset-x-0 top-0 z-10 flex h-3 touch-none cursor-ns-resize justify-center pt-1 @3xl:inset-x-auto @3xl:inset-y-0 @3xl:h-auto @3xl:w-3 @3xl:cursor-ew-resize @3xl:items-center @3xl:pt-0 ${
+          side === 'left' ? '@3xl:right-0' : '@3xl:left-0'
+        }`}
+      >
+        <span className="h-1 w-10 rounded-full bg-[var(--border-strong)] @3xl:h-10 @3xl:w-1" />
+      </div>
+      <header className="flex shrink-0 items-center gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 pt-3 pb-2">
         {selected && (
           <button
             type="button"
