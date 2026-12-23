@@ -226,9 +226,9 @@ export async function uploadBoxCropToCloud(params: {
 
 export async function uploadSearchImage(blob: Blob) {
   const result = await uploadBoxCropToCloud({
-    threadId: crypto.randomUUID(), folder: 'saved-search-images', blob, mimeType: 'image/webp',
+    threadId: crypto.randomUUID(), folder: 'saved-search-images', blob, mimeType: blob.type,
   });
-  if (!result) throw new Error('Copy upload failed. Check your Cloud Sync sign-in and storage, or use + Link.');
+  if (!result) throw new Error('Check your Cloud Sync sign-in and storage.');
   return result.publicUrl;
 }
 

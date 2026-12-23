@@ -1,11 +1,12 @@
-import { useLayoutEffect, useRef, useState, type PointerEvent, type ReactNode } from 'react';
+import { useLayoutEffect, useRef, useState, type CSSProperties, type PointerEvent, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
-import { GripHorizontal, Maximize2, PanelsTopLeft, PictureInPicture2, X } from 'lucide-react';
+import { GripHorizontal, Maximize2, PictureInPicture2, X } from 'lucide-react';
 import { blurActiveInput } from '../lib/device';
 
 type Kind = 'search' | 'viewer';
 type Rect = { x: number; y: number; width: number; height: number };
 type Drag = { id: number; x: number; y: number; rect: Rect; latest: Rect; resize: boolean; bounds: ReturnType<typeof viewport> };
+const DOCK_KEY = 'marginmd.imageDock.width';
 const storageKey = (kind: Kind) => 'marginmd.imageWindow.' + kind;
 const clamp = (n: number, min: number, max: number) => Math.min(max, Math.max(min, n));
 
@@ -26,6 +27,14 @@ function fit(rect: Rect, v = viewport(), resize = false): Rect {
   const width = clamp(rect.width, 328, v.right - (resize ? rect.x : v.x));
   const height = clamp(rect.height, 360, v.bottom - (resize ? rect.y : v.y));
   return { width, height, x: clamp(rect.x, v.x, v.right - width), y: clamp(rect.y, v.y, v.bottom - height) };
+}
+
+function savedDockWidth() {
+  try {
+    return Number(localStorage.getItem(DOCK_KEY)) || undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 function initialRect(kind: Kind) {
@@ -59,10 +68,12 @@ interface Props {
   children: ReactNode;
 }
 
-// Search keeps the same DOM (including both scrollers) when changing layout.
+// Search takes its own column beside the page (the whole screen on a phone) or floats, and keeps
+// the same DOM when switching so its scroll position survives.
 // Only a fullscreen viewer enters the browser's modal top layer.
 export function ImageWindow({ kind, title, floating, toggle, close, children }: Props) {
   const [rect, setRect] = useState(() => initialRect(kind));
+  const [dockWidth, setDockWidth] = useState(savedDockWidth);
   const preferred = useRef(rect);
   const panel = useRef<HTMLElement>(null);
   const modal = useRef<HTMLDialogElement>(null);
@@ -76,8 +87,9 @@ export function ImageWindow({ kind, title, floating, toggle, close, children }: 
       dialog.showModal();
       return () => dialog.close();
     }
-    raise(panel.current!);
-    if (!floating) return;
+    if (floating) raise(panel.current!);
+    else panel.current!.style.zIndex = '';
+    // Also while docked, so the window fits the screen if it is floated after rotating.
     const reclamp = () => {
       drag.current = null;
       const bounds = viewport();
@@ -108,15 +120,8 @@ export function ImageWindow({ kind, title, floating, toggle, close, children }: 
       event.stopImmediatePropagation();
       close();
     };
-    const outside = (event: globalThis.PointerEvent) => {
-      if (event.target instanceof Element && !event.target.closest('[data-image-window], dialog, [data-app-modal]')) close();
-    };
     window.addEventListener('keydown', dismiss, true);
-    if (!floating) document.addEventListener('pointerdown', outside);
-    return () => {
-      window.removeEventListener('keydown', dismiss, true);
-      document.removeEventListener('pointerdown', outside);
-    };
+    return () => window.removeEventListener('keydown', dismiss, true);
   }, [close, floating, fullscreen]);
 
   function start(event: PointerEvent<HTMLElement>, resize: boolean) {
@@ -144,18 +149,30 @@ export function ImageWindow({ kind, title, floating, toggle, close, children }: 
     try { localStorage.setItem(storageKey(kind), JSON.stringify(finalRect)); } catch { /* Best effort. */ }
   }
 
-  function toggleLayout() {
-    if (!floating) {
-      preferred.current = initialRect(kind);
-      setRect(preferred.current);
-    }
-    toggle();
+  function resizeDock(event: PointerEvent<HTMLElement>) {
+    const box = panel.current!.getBoundingClientRect();
+    if (!event.currentTarget.hasPointerCapture(event.pointerId)) return;
+    const onLeft = panel.current!.parentElement?.dataset.side === 'left';
+    setDockWidth(Math.round(onLeft ? event.clientX - box.left : box.right - event.clientX));
   }
 
-  const mode = !floating ? 'Float' : kind === 'search' ? 'Dock' : 'Fullscreen';
-  const Icon = !floating ? PictureInPicture2 : kind === 'search' ? PanelsTopLeft : Maximize2;
+  function finishDock() {
+    // Keep what was actually shown, so dragging past a limit does not leave a dead zone.
+    const width = Math.round(panel.current!.getBoundingClientRect().width);
+    setDockWidth(width);
+    try { localStorage.setItem(DOCK_KEY, String(width)); } catch { /* Best effort. */ }
+  }
+
+  const mode = floating ? 'Full screen' : 'Pop out';
+  const Icon = floating ? Maximize2 : PictureInPicture2;
   const frame = 'flex min-h-0 flex-col overflow-hidden rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-surface)] text-sm text-[var(--text-primary)] shadow-[var(--shadow-popup)]';
-  const content = <>
+  const content = kind === 'search' ? <>
+    {floating && <div onPointerDown={event => start(event, false)}
+      className="flex h-9 shrink-0 touch-none cursor-grab items-center justify-center gap-1.5 border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-xs text-[var(--text-muted)] select-none active:cursor-grabbing">
+      <GripHorizontal size={16} /> Drag to move
+    </div>}
+    {children}
+  </> : <>
     <header className="flex shrink-0 items-center gap-1 border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2">
       <div onPointerDown={event => start(event, false)}
         className={`flex h-12 min-w-0 flex-1 items-center gap-1.5 px-1 ${floating ? 'touch-none cursor-grab active:cursor-grabbing' : ''}`}>
@@ -163,9 +180,9 @@ export function ImageWindow({ kind, title, floating, toggle, close, children }: 
         <h2 className="truncate text-sm font-semibold" title={title}>{title}</h2>
       </div>
       <button type="button" className="flex min-h-10 touch-manipulation items-center gap-1.5 rounded-lg px-2 text-xs font-semibold text-[var(--accent)] hover:bg-[var(--accent-soft)]"
-        onClick={toggleLayout}><Icon size={16} />{mode}</button>
+        onClick={toggle}><Icon size={16} />{mode}</button>
       <button type="button" className="grid size-10 touch-manipulation place-items-center rounded-lg hover:bg-[var(--bg-subtle)]"
-        aria-label={kind === 'search' ? 'Close image search' : 'Close image preview'} onClick={close}><X size={19} /></button>
+        aria-label="Close image preview" onClick={close}><X size={19} /></button>
     </header>
     {children}
   </>;
@@ -180,18 +197,24 @@ export function ImageWindow({ kind, title, floating, toggle, close, children }: 
 
   return createPortal(
     <section ref={panel} role="dialog" aria-label={title} data-image-window={kind} data-floating={floating}
-      className={`${frame} fixed z-[41] ${floating ? '' : 'inset-0 m-auto h-fit max-h-[88dvh] w-[min(960px,96vw)]'}`}
-      style={floating ? { left: rect.x, top: rect.y, width: rect.width, height: rect.height } : undefined}
-      onPointerDownCapture={event => raise(event.currentTarget)}
-      onFocusCapture={event => raise(event.currentTarget)}
+      className={floating ? `${frame} fixed z-[41]` : 'image-dock flex min-h-0 flex-col overflow-hidden bg-[var(--bg-surface)] text-sm text-[var(--text-primary)]'}
+      style={floating ? { left: rect.x, top: rect.y, width: rect.width, height: rect.height }
+        : dockWidth ? { '--image-dock-width': `${dockWidth}px` } as CSSProperties : undefined}
+      onPointerDownCapture={event => { if (floating) raise(event.currentTarget); }}
+      onFocusCapture={event => { if (floating) raise(event.currentTarget); }}
       onPointerMove={move} onPointerUp={finish} onPointerCancel={finish} onLostPointerCapture={finish}
       onClick={event => event.stopPropagation()}>
       {content}
+      {!floating && <div className="image-dock-resize" title="Drag to resize" aria-hidden="true"
+        onPointerDown={event => { event.preventDefault(); event.currentTarget.setPointerCapture(event.pointerId); }}
+        onPointerMove={resizeDock} onPointerUp={finishDock} onPointerCancel={finishDock}>
+        <span className="h-10 w-1 rounded-full bg-[var(--border-strong)]" />
+      </div>}
       {floating && <div aria-label="Resize window" title="Drag to resize" onPointerDown={event => start(event, true)}
         className="absolute right-0 bottom-0 flex size-11 touch-none cursor-nwse-resize items-end justify-end p-2 text-[var(--text-muted)] select-none">
         <svg width="16" height="16" viewBox="0 0 16 16" className="pointer-events-none">
           <path d="M2 14L14 2M8 14L14 8" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
         </svg>
       </div>}
-    </section>, document.body);
+    </section>, (kind === 'search' && document.getElementById('image-search-host')) || document.body);
 }

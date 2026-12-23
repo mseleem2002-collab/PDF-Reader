@@ -5216,7 +5216,7 @@ export function App() {
       />
 
       {/* Top Reading Toolbar */}
-      <div className="relative z-30 shrink-0">
+      <div className="reading-toolbar-shell relative z-30 shrink-0">
         <header className="reading-toolbar flex min-h-13 min-w-0 flex-wrap items-center justify-between border-b border-[var(--border-subtle)] bg-[var(--bg-surface)]">
           {/* Left: Brand + Library + Saved Threads + Inline Desktop Topic Pill */}
           <div className="toolbar-group flex min-w-0 shrink-0 items-center">
@@ -5791,6 +5791,8 @@ export function App() {
         )}
 
         {!sidebarOnLeft && chatSidebarElement}
+        {/* Image search renders here so it takes its own column and never covers the page. */}
+        <div id="image-search-host" data-side={sidebarOnLeft ? 'left' : 'right'} className="contents" />
       </main>
 
       {/* OCR Page Range Dialog */}

@@ -153,9 +153,11 @@ async function loadImage(url: string) {
 export async function compressSearchImage(url: string): Promise<Blob> {
   if (!secureUrl(url)) throw new Error('Invalid image URL.');
   const image = await loadImage(url).catch(() => loadImage(proxyUrl(url))).catch(() => {
-    throw new Error('Unable to download the full image. Try + Link or open the source.');
+    throw new Error('The website did not allow the full picture to be downloaded.');
   });
   const canvas = document.createElement('canvas');
+  // Safari cannot encode WebP and silently returns PNG, so it gets JPEG instead.
+  let type = 'image/webp';
   const edge = Math.max(image.naturalWidth, image.naturalHeight);
   for (const max of [1200, 960, 740, 540, 360]) {
     const scale = Math.min(1, max / edge);
@@ -163,12 +165,20 @@ export async function compressSearchImage(url: string): Promise<Blob> {
     canvas.height = Math.max(1, Math.round(image.naturalHeight * scale));
     const ctx = canvas.getContext('2d');
     if (!ctx) break;
+    // JPEG has no transparency, which would otherwise turn black.
+    ctx.fillStyle = '#fff';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
     ctx.drawImage(image, 0, 0, canvas.width, canvas.height);
     for (const quality of [0.85, 0.72, 0.58]) {
-      const blob = await new Promise<Blob | null>(resolve => canvas.toBlob(resolve, 'image/webp', quality));
-      if (!blob || blob.type !== 'image/webp') throw new Error('WebP encoding unavailable. Use + Link.');
+      const encode = () => new Promise<Blob | null>(resolve => canvas.toBlob(resolve, type, quality));
+      let blob = await encode();
+      if (blob && blob.type !== type) {
+        type = 'image/jpeg';
+        blob = await encode();
+      }
+      if (!blob || blob.type !== type) throw new Error('This browser could not prepare the copy.');
       if (blob.size <= 100 * 1024) return blob;
     }
   }
-  throw new Error('Unable to compress this image. Use + Link.');
+  throw new Error('The picture could not be made small enough to save.');
 }

@@ -2,6 +2,7 @@ import { useContext, useLayoutEffect, useRef, useState, type PointerEvent, type 
 import { ChevronLeft, ChevronRight, Minus, Plus, RotateCcw } from 'lucide-react';
 import { ImageViewerLayout } from '../lib/imageViewerLayout';
 import { ImageWindow } from './ImageWindow';
+import { useFloatingChoice } from '../lib/imageViewerLayout';
 
 type Point = { x: number; y: number };
 type View = Point & { zoom: number };
@@ -34,7 +35,7 @@ interface Props {
 
 export function ImageViewer({ title, close, children, actions, singleTapZoom, footer, gallery }: Props) {
   const layout = useContext(ImageViewerLayout);
-  const [floating, setFloating] = useState(layout === 'floating');
+  const [floating, setFloating] = useFloatingChoice('viewer', layout === 'floating');
   const [view, setView] = useState(reset);
   const frame = useRef<HTMLDivElement>(null);
   const pointers = useRef(new Map<number, Point>());

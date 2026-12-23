@@ -3361,13 +3361,13 @@ function ImageSearchPreferences({ value, relay, onChange }: {
       </p>
       {(['searchLayout', 'viewerLayout'] as const).map(key => (
         <label key={key} className="flex flex-wrap items-center justify-between gap-2">
-          {key === 'searchLayout' ? 'Google Image Search Layout' : 'Single Image Viewer Layout'}
+          {key === 'searchLayout' ? 'Image search opens' : 'A single picture opens'}
           <select className="min-h-10 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2"
             value={value[key]} onChange={e => onChange({ ...value, [key]: e.target.value })}>
             {key === 'searchLayout'
-              ? <option value="docked">Docked (current)</option>
-              : <option value="fullscreen">Fullscreen (current)</option>}
-            <option value="floating">Floating window</option>
+              ? <option value="docked">Beside the page</option>
+              : <option value="fullscreen">Full screen</option>}
+            <option value="floating">In a movable window</option>
           </select>
         </label>
       ))}
