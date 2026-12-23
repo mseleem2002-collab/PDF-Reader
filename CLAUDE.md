@@ -86,6 +86,10 @@ Files: `src/lib/passmed.ts` (logic), `src/components/PassmedCompare.tsx` (panel,
 
 **Idea not built yet:** adding the lesson's PassMedicine text to normal highlight threads, so any answer can include 📗 Extras.
 
+## Parked for later
+
+- **Modes do not sync between devices.** `cloudSync.ts` reads and writes a `study_modes` table that does not exist in the live database, and skips it silently. Only Modes the owner created or edited are affected; the built-in ones are in the app. The fix is a new migration creating the table with owner-only row level security. The owner chose to leave it for now (December 2026), so do it only when asked.
+
 ## Working with the owner
 
 The owner is a doctor, not a programmer. Explain in plain words, keep steps short and numbered, and say exactly what they need to do themselves. Say what you tested and what you could not. They usually test on the iPad and send screenshots.
