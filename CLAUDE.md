@@ -103,6 +103,18 @@ Files: `src/lib/passmed.ts` (logic), `src/components/PassmedCompare.tsx` (panel,
 
 - **Modes do not sync between devices.** `cloudSync.ts` reads and writes a `study_modes` table that does not exist in the live database, and skips it silently. Only Modes the owner created or edited are affected; the built-in ones are in the app. The fix is a new migration creating the table with owner-only row level security. The owner chose to leave it for now (December 2026), so do it only when asked.
 
+## Annotations plan (being discussed, nothing built)
+
+Do not start until the owner says go. Proposed order, one step at a time:
+
+1. **Typed notes** on a highlight, stored apart from AI messages, with an All / Chat / Notes filter. A highlight with a note counts as used, so the eraser leaves it alone.
+2. **Drawing on the page**, as its own ink layer: Read, Draw (highlights locked) and Both states, with separate show/hide switches for ink and highlights.
+   - **Remind the owner at this step:** they asked for shape recognition, an option to turn hand-drawn figures into real shapes (circle, square and so on).
+   - They asked for as many annotation options as possible and do not know what is available, so explain the choices, including Apple Pencil pressure, in plain words.
+   - Safari gives web apps pressure, tilt and hover. Squeeze, double tap and barrel roll did not appear to be available in December 2026; check again.
+3. **Drawing board**, saved with the thread like image search. Sync each drawing as its own item, because `imageLibrary` syncs as one bundle where the newest copy wins.
+4. **AI enhancement** of a drawing, always keeping the original beside the AI version.
+
 ## Working with the owner
 
 The owner is a doctor, not a programmer. Explain in plain words, keep steps short and numbered, and say exactly what they need to do themselves. Say what you tested and what you could not. They usually test on the iPad and send screenshots.
