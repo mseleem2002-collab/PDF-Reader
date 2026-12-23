@@ -74,6 +74,7 @@ Files: `src/lib/passmed.ts` (logic), `src/components/PassmedCompare.tsx` (panel,
 3. "Make comparison" sends both texts to the selected API model if one is active, otherwise to the PC relay, then saves the note.
 4. `findDroppedLines` warns when 📘 lines seem to be missing from the note.
 5. "Extras only" filters the saved note with `extrasOnly`. It makes no AI request.
+6. Text in the panel can be highlighted and asked about. This makes a normal thread with `lessonAnchor` set and empty `rects`: the mark is found again by its words, and the AI gets the lesson text around it instead of the PDF page. If Regenerate rewords a line, its mark goes but the thread stays in the thread list.
 
 **Agreed behaviour**
 

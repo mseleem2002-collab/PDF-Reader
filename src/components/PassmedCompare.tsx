@@ -1,5 +1,5 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowLeft, Loader2, RefreshCw, X } from 'lucide-react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { ArrowLeft, Loader2, RefreshCw, Sparkles, X } from 'lucide-react';
 import type { PDFDocumentProxy } from 'pdfjs-dist';
 import {
   cardKey,
@@ -28,7 +28,22 @@ import {
   type NoteResult,
 } from '../lib/passmed';
 import { sanitizeMedicalMarkdown } from '../lib/markdownSanitizer';
-import type { AppSettings, PassmedBookConfig, RelayPresenceStatus, ThemeMode } from '../types';
+import {
+  applyLessonHighlights,
+  buildMarkdownTextIndex,
+  captureSideQuestionAnchor,
+  flashInlineHighlightMarks,
+  unwrapInlineHighlights,
+} from '../lib/inlineHighlights';
+import type {
+  AppSettings,
+  HighlightThread,
+  LessonAnchor,
+  PassmedBookConfig,
+  RelayPresenceStatus,
+  ThemeMode,
+} from '../types';
+import type { AnchorBox } from './PdfPage';
 import { MemoizedMarkdownBody } from './ChatMessageBubble';
 
 const messageOf = (err: unknown): string => (err instanceof Error ? err.message : 'Something went wrong.');
@@ -165,19 +180,193 @@ export const PassmedImport: React.FC<{ onImported: () => void }> = ({ onImported
   );
 };
 
+/** What the highlightable texts of the panel need to show and open their threads. */
+interface LessonHighlights {
+  threads: readonly HighlightThread[];
+  activeThreadId: string | null;
+  /** Thread to scroll to, set when it is opened from outside the panel */
+  focus: HighlightThread | null;
+  onFocusDone: () => void;
+  onOpen: (thread: HighlightThread, anchor: AnchorBox) => void;
+}
+
+/** Lesson text the reader can highlight. Remount it (`key`) when its text changes. */
+const HighlightableText: React.FC<{
+  lesson: LessonSummary;
+  part: string;
+  highlights: LessonHighlights;
+  onFocusMissing?: () => void;
+  className: string;
+  children: React.ReactNode;
+}> = ({ lesson, part, highlights, onFocusMissing, className, children }) => {
+  const root = useRef<HTMLDivElement | null>(null);
+  const { threads, activeThreadId, focus, onFocusDone, onOpen } = highlights;
+  const mine = useMemo(
+    () => threads.filter((t) => t.lessonAnchor?.lessonId === lesson.id && t.lessonAnchor.part === part),
+    [threads, lesson.id, part]
+  );
+
+  useLayoutEffect(() => {
+    const el = root.current;
+    if (!el) return;
+    applyLessonHighlights(el, mine, activeThreadId);
+    return () => unwrapInlineHighlights(el);
+  }, [mine, activeThreadId]);
+
+  useEffect(() => {
+    const el = root.current;
+    if (!el || !focus || !mine.some((t) => t.id === focus.id)) return;
+    const card = el.closest('details');
+    if (card) card.open = true;
+    if (flashInlineHighlightMarks(el, focus.id) || !onFocusMissing) onFocusDone();
+    else onFocusMissing();
+  }, [mine, focus, onFocusDone, onFocusMissing]);
+
+  const openMark = (target: EventTarget): boolean => {
+    const mark = target instanceof Element ? target.closest('mark[data-side-highlight-id]') : null;
+    const thread = mark && mine.find((t) => t.id === mark.getAttribute('data-side-highlight-id'));
+    if (!mark || !thread) return false;
+    onOpen(thread, mark.getBoundingClientRect());
+    return true;
+  };
+
+  return (
+    <div
+      ref={root}
+      data-lesson-part={part}
+      data-lesson-id={lesson.id}
+      className={`${className} select-text`}
+      onClick={(e) => {
+        if (window.getSelection()?.isCollapsed !== false) openMark(e.target);
+      }}
+      onKeyDown={(e) => {
+        if ((e.key === 'Enter' || e.key === ' ') && openMark(e.target)) e.preventDefault();
+      }}
+    >
+      {children}
+    </div>
+  );
+};
+
+interface LessonSelection {
+  text: string;
+  box: AnchorBox;
+  anchor: Omit<LessonAnchor, 'lessonTitle'>;
+}
+
+const CONTEXT_EACH_SIDE = 1200;
+
+/** Reads the current text selection if it starts inside a highlightable text of the panel. */
+function readLessonSelection(panel: HTMLElement): LessonSelection | null {
+  const selection = window.getSelection();
+  if (!selection || selection.isCollapsed || selection.rangeCount === 0) return null;
+  const range = selection.getRangeAt(0).cloneRange();
+  const start = range.startContainer;
+  const root = (start instanceof Element ? start : start.parentElement)?.closest<HTMLElement>('[data-lesson-part]');
+  if (!root || !panel.contains(root)) return null;
+  // A triple click ends the selection at the start of whatever follows, so keep only this text.
+  const inside = root.contains(range.endContainer);
+  if (!inside) range.setEnd(root, root.childNodes.length);
+
+  const index = buildMarkdownTextIndex(root);
+  const found = captureSideQuestionAnchor(root, range, '', undefined, index);
+  if (!found) return null;
+  const { exact, prefix, suffix, startOffset, endOffset } = found;
+  const { left, top, right, bottom, width, height } = range.getBoundingClientRect();
+  return {
+    text: inside ? selection.toString().replace(/[^\S\n]+/g, ' ').replace(/\s*\n\s*/g, '\n').trim() : exact,
+    box: { left, top, right, bottom, width, height },
+    anchor: {
+      lessonId: Number(root.dataset.lessonId),
+      part: root.dataset.lessonPart ?? '',
+      exact,
+      ...(prefix ? { prefix } : {}),
+      ...(suffix ? { suffix } : {}),
+      context: index.normOrig.slice(Math.max(0, startOffset - CONTEXT_EACH_SIDE), endOffset + CONTEXT_EACH_SIDE),
+    },
+  };
+}
+
+/** "Ask AI" bar for text selected in the panel. It sits at the bottom, clear of the iPad's own copy menu. */
+const AskBar: React.FC<{
+  panel: React.RefObject<HTMLElement | null>;
+  isAppendMode: boolean;
+  onAsk: (selection: LessonSelection) => void;
+}> = ({ panel, isAppendMode, onAsk }) => {
+  const [selection, setSelection] = useState<LessonSelection | null>(null);
+  const pressedAt = useRef(-Infinity);
+
+  useEffect(() => {
+    let timer = 0;
+    const onSelectionChange = () => {
+      window.clearTimeout(timer);
+      // Pressing the button can clear the selection on iPad before the tap arrives.
+      if (performance.now() - pressedAt.current < 700) return;
+      timer = window.setTimeout(() => {
+        if (panel.current) setSelection(readLessonSelection(panel.current));
+      }, 150);
+    };
+    document.addEventListener('selectionchange', onSelectionChange);
+    return () => {
+      window.clearTimeout(timer);
+      document.removeEventListener('selectionchange', onSelectionChange);
+    };
+  }, [panel]);
+
+  if (!selection) return null;
+  const finish = () => {
+    pressedAt.current = -Infinity;
+    setSelection(null);
+    window.getSelection()?.removeAllRanges();
+  };
+  return (
+    <div
+      id="passmed-ask-bar"
+      onPointerDown={(e) => {
+        e.preventDefault();
+        pressedAt.current = performance.now();
+      }}
+      className="flex shrink-0 items-center gap-2 border-t border-[var(--border-strong)] bg-[var(--bg-elevated)] px-3 py-2"
+    >
+      <span className="min-w-0 flex-1 truncate text-xs text-[var(--text-secondary)]">“{selection.text}”</span>
+      <button
+        type="button"
+        className={`${primaryClass} shrink-0`}
+        onClick={() => {
+          onAsk(selection);
+          finish();
+        }}
+      >
+        <Sparkles className="h-3.5 w-3.5" />
+        {isAppendMode ? 'Add area' : 'Ask AI'}
+      </button>
+      <button
+        type="button"
+        aria-label="Dismiss selection"
+        onClick={finish}
+        className="grid size-9 shrink-0 touch-manipulation place-items-center rounded-lg hover:bg-[var(--bg-subtle)]"
+      >
+        <X className="h-4 w-4" />
+      </button>
+    </div>
+  );
+};
+
 const CardItem: React.FC<{
   card: NearbyCard;
-  lesson?: LessonSummary;
+  lesson: LessonSummary;
+  showLesson: boolean;
+  highlights: LessonHighlights;
   done: boolean;
   onToggle: (done: boolean) => void;
-}> = ({ card, lesson, done, onToggle }) => (
+}> = ({ card, lesson, showLesson, highlights, done, onToggle }) => (
   <details className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)]">
     <summary className="flex min-h-11 cursor-pointer items-center gap-2 px-3 py-2">
       <span className={`min-w-0 flex-1 text-sm font-medium ${done ? 'text-[var(--text-muted)] line-through' : ''}`}>
         {card.title}
         <span className="block text-[11px] font-normal text-[var(--text-muted)]">
           PassMedicine p. {card.pages}
-          {lesson && ` · beside ${lesson.title} (p. ${lesson.page})`}
+          {showLesson && ` · beside ${lesson.title} (p. ${lesson.page})`}
         </span>
       </span>
       <label className="flex min-h-9 shrink-0 items-center gap-1.5 text-xs" onClick={(e) => e.stopPropagation()}>
@@ -190,9 +379,14 @@ const CardItem: React.FC<{
         Done
       </label>
     </summary>
-    <p className="border-t border-[var(--border-subtle)] px-3 py-2 text-sm leading-relaxed whitespace-pre-wrap select-text">
+    <HighlightableText
+      lesson={lesson}
+      part={`card:${cardKey(card)}`}
+      highlights={highlights}
+      className="border-t border-[var(--border-subtle)] px-3 py-2 text-sm leading-relaxed whitespace-pre-wrap"
+    >
       {card.text}
-    </p>
+    </HighlightableText>
   </details>
 );
 
@@ -201,6 +395,7 @@ interface LessonViewProps {
   settings: AppSettings;
   relayPresence: RelayPresenceStatus;
   theme: ThemeMode;
+  highlights: LessonHighlights;
   children: React.ReactNode;
 }
 
@@ -220,13 +415,19 @@ const store = (key: string, value: string) => {
   }
 };
 
-const LessonView: React.FC<LessonViewProps> = ({ lesson, settings, relayPresence, theme, children }) => {
+const LessonView: React.FC<LessonViewProps> = ({ lesson, settings, relayPresence, theme, highlights, children }) => {
   const [text, setText] = useState<LessonText | null>(null);
   const [note, setNote] = useState<LessonNote | null>(null);
   const [ready, setReady] = useState(false);
   const [status, setStatus] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [showSource, setShowSource] = useState(false);
+  const { focus } = highlights;
+  const [seenFocus, setSeenFocus] = useState<HighlightThread | null>(null);
+  if (focus !== seenFocus) {
+    setSeenFocus(focus);
+    if (focus?.lessonAnchor?.part === 'source') setShowSource(true);
+  }
   const controller = useRef<AbortController | null>(null);
   const [extras, setExtras] = useState(() => readStored(EXTRAS_KEY) === '1');
   const [canCancel, setCanCancel] = useState(false);
@@ -347,9 +548,14 @@ const LessonView: React.FC<LessonViewProps> = ({ lesson, settings, relayPresence
       )}
 
       {showSource && text && (
-        <p className="max-h-80 overflow-y-auto rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-3 py-2 text-sm leading-relaxed whitespace-pre-wrap select-text">
+        <HighlightableText
+          lesson={lesson}
+          part="source"
+          highlights={highlights}
+          className="max-h-80 overflow-y-auto rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-3 py-2 text-sm leading-relaxed whitespace-pre-wrap"
+        >
           {text.passmedicine_text}
-        </p>
+        </HighlightableText>
       )}
 
       {note && (
@@ -404,12 +610,20 @@ const LessonView: React.FC<LessonViewProps> = ({ lesson, settings, relayPresence
       )}
 
       {note && markdown && (
-        <div className="chat-markdown text-sm select-text">
+        <HighlightableText
+          key={markdown}
+          lesson={lesson}
+          part="note"
+          highlights={highlights}
+          onFocusMissing={extras ? () => setExtras(false) : undefined}
+          className="chat-markdown text-sm"
+        >
           <MemoizedMarkdownBody sanitizedText={markdown} theme={theme} deferDiagrams={false} onRetryDiagram={noop} />
-        </div>
+        </HighlightableText>
       )}
 
-      {children}
+      {/* Shown with the note, so the note cannot push a card away after a highlight was scrolled to. */}
+      {ready && children}
     </div>
   );
 };
@@ -429,6 +643,13 @@ interface PassmedCompareProps {
   side: 'left' | 'right';
   onConfigure: (fingerprint: string, config: PassmedBookConfig | null) => void;
   onNotify: (message: string) => void;
+  threads: readonly HighlightThread[];
+  activeThreadId: string | null;
+  focusThread: HighlightThread | null;
+  onFocusDone: () => void;
+  isAppendMode: boolean;
+  onOpenThread: (thread: HighlightThread, anchor: AnchorBox) => void;
+  onCreateThread: (pageNumber: number, text: string, lessonAnchor: LessonAnchor, anchor: AnchorBox) => void;
 }
 
 /** Mounted only while the feature is on, so turning it off removes the UI and every request. */
@@ -443,6 +664,13 @@ export const PassmedCompare: React.FC<PassmedCompareProps> = ({
   side,
   onConfigure,
   onNotify,
+  threads,
+  activeThreadId,
+  focusThread,
+  onFocusDone,
+  isAppendMode,
+  onOpenThread,
+  onCreateThread,
 }) => {
   const config = settings.preferences.passmed.books[fingerprint];
   const suggestedVolume = useMemo(() => guessVolumeFromName(pdfName), [pdfName]);
@@ -461,6 +689,8 @@ export const PassmedCompare: React.FC<PassmedCompareProps> = ({
   const [height, setHeight] = useState(() => storedSize(HEIGHT_KEY, 340));
   const panel = useRef<HTMLElement | null>(null);
   const triedDetect = useRef(false);
+  /** PDF page the open lesson was chosen on; its highlights are filed under that page */
+  const [openedOnPage, setOpenedOnPage] = useState(currentPage);
 
   // Recognise the book and its page numbers once, so usually there is nothing to set up.
   useEffect(() => {
@@ -508,6 +738,29 @@ export const PassmedCompare: React.FC<PassmedCompareProps> = ({
     };
   }, [volume, lessons, doc, currentPage]);
 
+  // A highlight opened from the thread list, search or chat brings its lesson back.
+  const [seenFocus, setSeenFocus] = useState<HighlightThread | null>(null);
+  if (lessons && focusThread !== seenFocus) {
+    setSeenFocus(focusThread);
+    const lesson = lessons.find((l) => l.id === focusThread?.lessonAnchor?.lessonId);
+    if (focusThread && lesson) {
+      setOpenedOnPage(focusThread.pageNumber);
+      setSelected(lesson);
+      setOpen(true);
+    }
+  }
+
+  const highlights = useMemo<LessonHighlights>(
+    () => ({
+      threads: threads.filter((t) => t.lessonAnchor && !t.isHidden),
+      activeThreadId,
+      focus: focusThread,
+      onFocusDone,
+      onOpen: onOpenThread,
+    }),
+    [threads, activeThreadId, focusThread, onFocusDone, onOpenThread]
+  );
+
   // PDFs that are not an Essentials book never show anything.
   if (!config && suggestedVolume === null) return null;
 
@@ -521,7 +774,7 @@ export const PassmedCompare: React.FC<PassmedCompareProps> = ({
         ? null
         : (printedPage?.value ?? null);
   const here = lessons && bookPage !== null ? lessonsOnPage(lessons, bookPage) : [];
-  const cardsHere = here.filter((l) => l.end_page === bookPage).flatMap((l) => l.nearby_passmedicine);
+  const cardsHere = here.filter((l) => l.end_page === bookPage).flatMap((lesson) => lesson.nearby_passmedicine.map((card) => ({ card, lesson })));
   const allCards = (lessons ?? []).flatMap((lesson) => lesson.nearby_passmedicine.map((card) => ({ card, lesson })));
   const openCards = allCards.filter(({ card }) => !done.has(cardKey(card)));
 
@@ -541,11 +794,13 @@ export const PassmedCompare: React.FC<PassmedCompareProps> = ({
     });
   };
 
-  const renderCard = (card: NearbyCard, lesson?: LessonSummary) => (
+  const renderCard = (card: NearbyCard, lesson: LessonSummary, showLesson = false) => (
     <CardItem
       key={cardKey(card)}
       card={card}
       lesson={lesson}
+      showLesson={showLesson}
+      highlights={highlights}
       done={done.has(cardKey(card))}
       onToggle={(next) => toggleDone(card, next)}
     />
@@ -579,7 +834,7 @@ export const PassmedCompare: React.FC<PassmedCompareProps> = ({
   };
 
   const activeView = config ? view : 'setup';
-  const newCards = cardsHere.filter((card) => !done.has(cardKey(card))).length;
+  const newCards = cardsHere.filter(({ card }) => !done.has(cardKey(card))).length;
   const sideClass = side === 'left' ? 'left-3' : 'right-3';
 
   if (!open) {
@@ -713,11 +968,12 @@ export const PassmedCompare: React.FC<PassmedCompareProps> = ({
             settings={settings}
             relayPresence={relayPresence}
             theme={theme}
+            highlights={highlights}
           >
             {selected.nearby_passmedicine.length > 0 && (
               <div className="space-y-2 pt-2">
                 <h3 className="text-xs font-semibold text-[var(--text-secondary)]">📗 Not in this lesson</h3>
-                {selected.nearby_passmedicine.map((card) => renderCard(card))}
+                {selected.nearby_passmedicine.map((card) => renderCard(card, selected))}
               </div>
             )}
           </LessonView>
@@ -738,7 +994,10 @@ export const PassmedCompare: React.FC<PassmedCompareProps> = ({
                     <button
                       key={lesson.id}
                       type="button"
-                      onClick={() => setSelected(lesson)}
+                      onClick={() => {
+                        setOpenedOnPage(currentPage);
+                        setSelected(lesson);
+                      }}
                       className="flex min-h-11 w-full touch-manipulation items-center gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-3 py-2 text-left text-sm font-medium hover:border-[var(--border-strong)]"
                     >
                       <span className="min-w-0 flex-1">{lesson.title}</span>
@@ -751,7 +1010,7 @@ export const PassmedCompare: React.FC<PassmedCompareProps> = ({
                 {cardsHere.length > 0 && (
                   <div className="space-y-2">
                     <h3 className="text-xs font-semibold text-[var(--text-secondary)]">📗 Not in this lesson</h3>
-                    {cardsHere.map((card) => renderCard(card))}
+                    {cardsHere.map(({ card, lesson }) => renderCard(card, lesson))}
                   </div>
                 )}
               </>
@@ -769,7 +1028,7 @@ export const PassmedCompare: React.FC<PassmedCompareProps> = ({
                   Hide the ones I have done
                 </label>
                 <div className="space-y-2">
-                  {(hideDone ? openCards : allCards).map(({ card, lesson }) => renderCard(card, lesson))}
+                  {(hideDone ? openCards : allCards).map(({ card, lesson }) => renderCard(card, lesson, true))}
                 </div>
                 {lessons && hideDone && openCards.length === 0 && (
                   <p className="text-sm text-[var(--text-secondary)]">All done for this volume.</p>
@@ -779,6 +1038,20 @@ export const PassmedCompare: React.FC<PassmedCompareProps> = ({
           </>
         )}
       </div>
+      <AskBar
+        panel={panel}
+        isAppendMode={isAppendMode}
+        onAsk={({ text, box, anchor }) => {
+          const lesson = lessons?.find((l) => l.id === anchor.lessonId);
+          if (!lesson) return;
+          onCreateThread(
+            selected ? openedOnPage : currentPage,
+            text,
+            { ...anchor, lessonTitle: lesson.title },
+            box
+          );
+        }}
+      />
     </section>
   );
 };

@@ -7,7 +7,7 @@ import { uploadSearchImage } from '../lib/cloudSync';
 import { blurActiveInput } from '../lib/device';
 import { useFloatingChoice } from '../lib/imageViewerLayout';
 import {
-  cacheGrid, compressSearchImage, effectiveCount, gridKey, providerName, proxyUrl, recentGrids, rememberGrid,
+  cacheGrid, compressSearchImage, effectiveCount, forgetGrids, gridKey, providerName, proxyUrl, recentGrids, rememberGrid,
   searchImages, secureUrl, type UpdateImages,
 } from '../lib/imageSearch';
 
@@ -304,6 +304,33 @@ function ImageBrowser({ id, side = false, excerpt, library = empty, preferences,
     }));
   }
 
+  // Pictures already added to the thread are kept: only the list of results goes.
+  function deleteSearch(target: ImageGrid) {
+    const key = gridKey(target);
+    const isPinned = saved.has(key);
+    if (isPinned && !window.confirm(`Delete the search "${target.query}"? It is kept in this thread, so it goes from all your devices.`)) return;
+    setError('');
+    void save('delete', async () => {
+      await forgetGrids(cacheKey, target);
+      if (isPinned) {
+        await onUpdate(id, side, current => ({ ...current, grids: current.grids.filter(g => gridKey(g) !== key) }));
+      }
+      setRecent(list => list.filter(g => gridKey(g) !== key));
+      if (grid && gridKey(grid) === key) setResult(undefined);
+    });
+  }
+
+  function clearRecent() {
+    setMenu(false);
+    if (!window.confirm('Delete the recent image searches of this thread? Searches kept in the thread and added pictures stay.')) return;
+    setError('');
+    void save('delete', async () => {
+      await forgetGrids(cacheKey);
+      setRecent([]);
+      if (grid && !saved.has(gridKey(grid))) setResult(undefined);
+    });
+  }
+
   // Keep the same card in view when the panel changes column count.
   const scroller = useRef<HTMLDivElement>(null);
   const anchor = useRef<{ card: HTMLElement; offset: number } | null>(null);
@@ -374,6 +401,13 @@ function ImageBrowser({ id, side = false, excerpt, library = empty, preferences,
                 Keep this search in the thread
                 {pinned && <Check size={17} className="shrink-0 text-[var(--accent)]" />}
               </button>}
+              {recent.some(g => !saved.has(gridKey(g))) && (
+                <button type="button" className={menuItem} disabled={busy} onClick={clearRecent}>
+                  <span>Delete recent searches
+                    <small className="block text-xs text-[var(--text-muted)]">Kept searches and added pictures stay</small>
+                  </span>
+                </button>
+              )}
               <button type="button" className={menuItem} onClick={() => { setMenu(false); toggle(); }}>
                 {floating ? 'Put beside the page' : 'Make a movable window'}
               </button>
@@ -381,12 +415,20 @@ function ImageBrowser({ id, side = false, excerpt, library = empty, preferences,
           </>}
           {available.size > 0 && <div className="scrollbar-none flex shrink-0 gap-1.5 overflow-x-auto px-3 pb-2">
             {[...available].map(([key, g]) => (
-              <button type="button" key={key} disabled={busy} onClick={() => selectGrid(g)} title={g.query}
-                aria-pressed={!!grid && gridKey(grid) === key}
-                className="inline-flex min-h-9 shrink-0 touch-manipulation items-center gap-1 rounded-full bg-[var(--bg-subtle)] px-3 text-[13px] text-[var(--text-secondary)] aria-pressed:bg-[var(--accent-soft)] aria-pressed:font-semibold aria-pressed:text-[var(--accent)]">
-                {saved.has(key) && <Pin size={12} />}
-                <span className="max-w-52 truncate">{gridName(g, available.values())}</span>
-              </button>
+              <div key={key} className={`flex shrink-0 rounded-full text-[13px] ${grid && gridKey(grid) === key
+                ? 'bg-[var(--accent-soft)] font-semibold text-[var(--accent)]' : 'bg-[var(--bg-subtle)] text-[var(--text-secondary)]'}`}>
+                <button type="button" disabled={busy} onClick={() => selectGrid(g)} title={g.query}
+                  aria-pressed={!!grid && gridKey(grid) === key}
+                  className="inline-flex min-h-9 touch-manipulation items-center gap-1 rounded-l-full pl-3">
+                  {saved.has(key) && <Pin size={12} />}
+                  <span className="max-w-52 truncate">{gridName(g, available.values())}</span>
+                </button>
+                <button type="button" disabled={busy} onClick={() => deleteSearch(g)} title="Delete this search"
+                  aria-label={`Delete the search ${gridName(g, available.values())}`}
+                  className="grid size-9 touch-manipulation place-items-center rounded-r-full opacity-70 hover:opacity-100">
+                  <X size={14} />
+                </button>
+              </div>
             ))}
           </div>}
           {alertMessage(error || saveError)}

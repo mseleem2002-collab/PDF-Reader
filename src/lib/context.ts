@@ -3,6 +3,7 @@ import type {
   ContextRadiusOption,
   HighlightExtraArea,
   HighlightThread,
+  LessonAnchor,
   NormalizedRect,
   OutlineEntry,
   ResolvedStudyContext,
@@ -1221,6 +1222,15 @@ function addPageGeometry(
   }
 }
 
+/** Lesson text centred on the highlight, with a line saying what the labels in it mean. */
+function lessonContext({ lessonTitle, exact, context }: LessonAnchor, maxChars: number): string {
+  if (maxChars <= 0) return '';
+  const spare = Math.max(0, maxChars - exact.length);
+  const start = Math.max(0, context.indexOf(exact) - Math.floor(spare / 2));
+  const excerpt = context.slice(start, start + maxChars).trim();
+  return `[Study notes on "${lessonTitle}". 📘 = main textbook, 📗 = second textbook]\n${excerpt}`;
+}
+
 /**
  * Builds the study context respecting the user's configured PDF Context Window extent & max-char cap:
  * - `highlight_only`: 0 surrounding context (highlight + topic only).
@@ -1262,6 +1272,37 @@ export async function buildStudyContext(params: {
   const includeAdjacentPages = stopMeta.multiPage && effectiveMaxChars > 0;
 
   const pageNumber = Math.max(1, Math.min(pdfDoc.numPages, thread.pageNumber));
+
+  // Highlights made in PassMedicine Compare use the lesson text around them, not the PDF page.
+  if (thread.lessonAnchor) {
+    const { lessonTitle } = thread.lessonAnchor;
+    const text =
+      contextRadius === 'highlight_only' ? '' : lessonContext(thread.lessonAnchor, effectiveMaxChars);
+    const pageRangeLabel = formatPageRangeLabel(pageNumber, pageNumber);
+    return {
+      pdfName,
+      pageNumber,
+      topic: pinnedTopic?.trim() || lessonTitle,
+      topicSource: pinnedTopic?.trim() ? 'pinned' : 'heading',
+      surroundingContext: text,
+      surroundingSource: text ? 'text-match' : 'none',
+      previousPageExcerpt: '',
+      currentPageText: '',
+      nextPageExcerpt: '',
+      pageRangeStart: pageNumber,
+      pageRangeEnd: pageNumber,
+      pageRangeLabel,
+      usedFullPageFallback: false,
+      fullPageFallbackDataUrl: null,
+      summaryBadge: `📗 Compare · ${pageRangeLabel}`,
+      contextRadius,
+      contextMaxChars: effectiveMaxChars,
+      contextChars: text.length,
+      estimatedTokens: estimateTokensFromChars(text.length),
+      contextGeometry: [],
+    };
+  }
+
   const prevPageNum = includeAdjacentPages && pageNumber > 1 ? pageNumber - 1 : null;
   const nextPageNum = includeAdjacentPages && pageNumber < pdfDoc.numPages ? pageNumber + 1 : null;
 

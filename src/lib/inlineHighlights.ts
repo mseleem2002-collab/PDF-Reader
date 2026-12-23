@@ -1,4 +1,4 @@
-import type { SideQuestionAnchor, SideQuestionThread } from '../types';
+import type { HighlightThread, SideQuestionAnchor, SideQuestionThread } from '../types';
 
 const FORBIDDEN_MARK_PARENTS = new Set([
   'TABLE',
@@ -716,6 +716,30 @@ export function applySideQuestionHighlights(
   }
 
   return applied;
+}
+
+/** Marks the PassMedicine Compare highlights found in `root`. Text missing from this view is left unmarked. */
+export function applyLessonHighlights(
+  root: HTMLElement,
+  threads: readonly HighlightThread[],
+  activeThreadId: string | null
+): void {
+  unwrapInlineHighlights(root);
+  const ordered = [...threads].sort(
+    (a, b) => (b.lessonAnchor?.exact.length ?? 0) - (a.lessonAnchor?.exact.length ?? 0) || a.createdAt - b.createdAt
+  );
+  for (const thread of ordered) {
+    if (!thread.lessonAnchor) continue;
+    // No stored offsets: they differ between the full note and "Extras only".
+    const { exact, prefix, suffix } = thread.lessonAnchor;
+    const resolved = resolveAnchorInElement(root, { exact, prefix, suffix });
+    if (!resolved) continue;
+    wrapResolvedSpanWithMarks(thread.id, resolved, {
+      isActive: thread.id === activeThreadId,
+      title: 'Open this highlight',
+      messageCount: thread.messages.length,
+    });
+  }
 }
 
 const activeMarkPulseTimers = new Map<string, number>();

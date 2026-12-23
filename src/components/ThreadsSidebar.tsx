@@ -264,6 +264,7 @@ export const ThreadsSidebar: React.FC<ThreadsSidebarProps> = ({
                               <Quote className="h-2.5 w-2.5 shrink-0" style={{ color: color.accent }} />
                             )}
                             p. {thread.pageNumber}
+                            {thread.lessonAnchor && ' 📗'}
                           </span>
                           {depth > 0 && (
                             <span

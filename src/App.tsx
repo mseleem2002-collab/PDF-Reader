@@ -233,6 +233,7 @@ import type {
   ContextRadiusOption,
   HighlightExtraArea,
   HighlightThread,
+  LessonAnchor,
   ImportSummary,
   NativeRelayModel,
   NativeRelayThinking,
@@ -269,6 +270,7 @@ const MAX_SCALE = 3.0;
 const ZOOM_STEP = 0.15;
 
 const TOOL_LABELS = { text: 'Text', swipe: 'Swipe', textbox: 'Text Box', box: 'Box' } as const;
+const NO_THREADS: HighlightThread[] = [];
 const NO_PENCIL_LOCKS: PencilOnlyModes = { text: false, swipe: false, textbox: false, box: false };
 const HIGHLIGHT_TOOLS = [
   { id: 'text', Icon: Type, title: 'Text selection mode' },
@@ -1975,6 +1977,33 @@ export function App() {
     [showToast]
   );
 
+  const addNewTextThread = useCallback(
+    async (newThread: HighlightThread, anchor: AnchorBox) => {
+      threadsRef.current = [...threadsRef.current, newThread];
+      setThreads((prev) => [...prev, newThread]);
+      if (settingsRef.current.preferences.autoOpenSidebarOnHighlight) {
+        setActiveThreadId(newThread.id);
+        setOverlappingThreadIds([]);
+        setPopupAnchor(anchor);
+      }
+      await dbSaveThread(newThread);
+      void pushThreadToCloud(newThread);
+      void refreshSavedPdfs();
+
+      if (settings.autoSendOnNewHighlight !== 'off') {
+        sendMessageRef.current(newThread.id, '', settings.preferences.defaultWebSearch, {
+          presets: [settings.autoSendOnNewHighlight],
+        });
+      }
+    },
+    [
+      setActiveThreadId,
+      refreshSavedPdfs,
+      settings.autoSendOnNewHighlight,
+      settings.preferences.defaultWebSearch,
+    ]
+  );
+
   const handleCreateTextThread = useCallback(
     async (
       pageNumber: number,
@@ -2017,31 +2046,41 @@ export function App() {
         updatedAt: now,
         messages: [],
       };
-      threadsRef.current = [...threadsRef.current, newThread];
-      setThreads((prev) => [...prev, newThread]);
-      if (settingsRef.current.preferences.autoOpenSidebarOnHighlight) {
-        setActiveThreadId(newThread.id);
-        setOverlappingThreadIds([]);
-        setPopupAnchor(anchor);
-      }
-      await dbSaveThread(newThread);
-      void pushThreadToCloud(newThread);
-      void refreshSavedPdfs();
-
-      if (settings.autoSendOnNewHighlight !== 'off') {
-        sendMessageRef.current(newThread.id, '', settings.preferences.defaultWebSearch, {
-          presets: [settings.autoSendOnNewHighlight],
-        });
-      }
+      await addNewTextThread(newThread, anchor);
     },
-    [
-      setActiveThreadId,
-      pdfState,
-      handleAppendAreaToThread,
-      refreshSavedPdfs,
-      settings.autoSendOnNewHighlight,
-      settings.preferences.defaultWebSearch,
-    ]
+    [pdfState, handleAppendAreaToThread, addNewTextThread]
+  );
+
+  /** Highlight made inside PassMedicine Compare: a normal thread, anchored to the lesson instead of the page. */
+  const handleCreateLessonThread = useCallback(
+    async (pageNumber: number, selectedText: string, lessonAnchor: LessonAnchor, anchor: AnchorBox) => {
+      if (!pdfState) return;
+      const appendId = appendTargetThreadIdRef.current;
+      if (appendId) {
+        const handled = await handleAppendAreaToThread(appendId, { kind: 'text', pageNumber, selectedText, rects: [] });
+        if (handled) return;
+      }
+      const now = Date.now();
+      await addNewTextThread(
+        {
+          id: generateId(),
+          pdfFingerprint: pdfState.fingerprint,
+          pdfName: pdfState.name,
+          pageNumber,
+          type: 'text',
+          rects: [],
+          box: null,
+          selectedText,
+          lessonAnchor,
+          cropDataUrl: null,
+          createdAt: now,
+          updatedAt: now,
+          messages: [],
+        },
+        anchor
+      );
+    },
+    [pdfState, handleAppendAreaToThread, addNewTextThread]
   );
 
   const handleCreateBoxThread = useCallback(
@@ -2164,9 +2203,17 @@ export function App() {
     [setActiveThreadId, clearUnread]
   );
 
+  /** 📗 highlight to show in the Compare panel, until the panel has scrolled to it */
+  const [lessonFocus, setLessonFocus] = useState<HighlightThread | null>(null);
+  const clearLessonFocus = useCallback(() => setLessonFocus(null), []);
+  const revealHighlight = useCallback((thread: HighlightThread) => {
+    viewerRef.current?.scrollToHighlight(thread);
+    if (thread.lessonAnchor && settingsRef.current.preferences.passmed.enabled) setLessonFocus(thread);
+  }, []);
+
   const handleJumpToPdfHighlight = useCallback((thread: HighlightThread) => {
     const prevTop = viewerRef.current?.getScrollTop() ?? 0;
-    viewerRef.current?.scrollToHighlight(thread);
+    revealHighlight(thread);
     window.setTimeout(() => {
       const nextTop = viewerRef.current?.getScrollTop() ?? 0;
       if (Math.abs(nextTop - prevTop) > 220) {
@@ -2175,12 +2222,12 @@ export function App() {
         pdfReturnTimerRef.current = window.setTimeout(() => setPdfReturnScrollTop(null), 9000);
       }
     }, 180);
-  }, []);
+  }, [revealHighlight]);
 
   const handleSelectThreadFromSidebar = useCallback(
     (thread: HighlightThread) => {
       clearUnread(thread.id);
-      viewerRef.current?.scrollToHighlight(thread);
+      revealHighlight(thread);
       setActiveThreadId(thread.id);
       setOverlappingThreadIds([]);
       window.setTimeout(() => {
@@ -2191,7 +2238,7 @@ export function App() {
         setIsSidebarOpen(false);
       }
     },
-    [setActiveThreadId, clearUnread]
+    [setActiveThreadId, clearUnread, revealHighlight]
   );
 
   const handleJumpToThreadById = useCallback(
@@ -2200,7 +2247,7 @@ export function App() {
       if (!target) return;
       clearUnread(target.id);
       setIsPendingPopoverOpen(false);
-      viewerRef.current?.scrollToHighlight(target);
+      revealHighlight(target);
       setActiveThreadId(target.id);
       setOverlappingThreadIds([]);
       window.setTimeout(() => {
@@ -2208,7 +2255,7 @@ export function App() {
         setPopupAnchor(anchor);
       }, 280);
     },
-    [setActiveThreadId, clearUnread]
+    [setActiveThreadId, clearUnread, revealHighlight]
   );
 
   // --- Unified Search (PDF / Annotations / Both) ---
@@ -2331,7 +2378,7 @@ export function App() {
 
       const target = threadsRef.current.find((t) => t.id === result.threadId) ?? result.thread;
       clearUnread(target.id);
-      viewerRef.current?.scrollToHighlight(target);
+      revealHighlight(target);
       setActiveThreadId(target.id);
       setOverlappingThreadIds([]);
       window.setTimeout(() => {
@@ -2347,7 +2394,7 @@ export function App() {
         });
       }
     },
-    [setActiveThreadId, clearUnread, searchQuery]
+    [setActiveThreadId, clearUnread, searchQuery, revealHighlight]
   );
 
   const handleStepSearchResult = useCallback(
@@ -5682,6 +5729,13 @@ export function App() {
                 side={sidebarOnLeft ? 'right' : 'left'}
                 onConfigure={handleConfigurePassmedBook}
                 onNotify={showToast}
+                threads={hideAllHighlights ? NO_THREADS : threads}
+                activeThreadId={activeThreadId}
+                focusThread={lessonFocus}
+                onFocusDone={clearLessonFocus}
+                isAppendMode={Boolean(appendTargetThreadId)}
+                onOpenThread={handleOpenThread}
+                onCreateThread={handleCreateLessonThread}
               />
             )}
           </div>

@@ -1562,7 +1562,7 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
                   className="inline-flex min-w-0 items-center gap-1 truncate text-xs font-semibold text-[var(--text-primary)] hover:text-[var(--accent)]"
                 >
                   <span className="truncate">
-                    p.{thread.pageNumber} · {thread.type === 'box' ? 'Region' : 'Highlight'}
+                    p.{thread.pageNumber} · {thread.lessonAnchor ? '📗 Compare' : thread.type === 'box' ? 'Region' : 'Highlight'}
                   </span>
                   <MapPin className="h-3 w-3 shrink-0 opacity-60" />
                 </button>
@@ -1968,11 +1968,11 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
                   <button
                     type="button"
                     onClick={() => onJumpToPdfHighlight(thread)}
-                    title="Scroll PDF to this highlight & pulse"
+                    title={thread.lessonAnchor ? 'Show this highlight in Compare' : 'Scroll PDF to this highlight & pulse'}
                     className="inline-flex shrink-0 items-center gap-0.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--accent)] hover:border-[var(--accent)]"
                   >
                     <MapPin className="h-2.5 w-2.5" />
-                    <span>PDF</span>
+                    <span>{thread.lessonAnchor ? '📗' : 'PDF'}</span>
                   </button>
                 )}
               </div>

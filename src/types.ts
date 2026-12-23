@@ -194,7 +194,21 @@ export interface HighlightExtraArea {
   createdAt?: number;
 }
 
+/** Where a highlight made inside PassMedicine Compare sits. Such a thread has no rects on the PDF page. */
+export interface LessonAnchor {
+  lessonId: number;
+  lessonTitle: string;
+  /** 'note', 'source' or `card:<cardKey>`: which text of the lesson was highlighted */
+  part: string;
+  exact: string;
+  prefix?: string;
+  suffix?: string;
+  /** Text around the highlight, sent to the AI in place of the PDF page */
+  context: string;
+}
+
 export interface HighlightThread {
+  lessonAnchor?: LessonAnchor;
   imageLibrary?: ImageLibrary;
   id: string;
   pdfFingerprint: string;

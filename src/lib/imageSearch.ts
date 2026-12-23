@@ -53,6 +53,21 @@ export async function cacheGrid(key: string, grid: ImageGrid) {
   }
 }
 
+/** Forgets one recent search of this thread, or all of them when no search is given. */
+export async function forgetGrids(key: string, grid?: ImageGrid) {
+  const db = await cache();
+  try {
+    const tx = db.transaction('recent', 'readwrite');
+    const old: ImageGrid[] = (await tx.store.get(key)) ?? [];
+    const kept = grid ? old.filter(item => gridKey(item) !== gridKey(grid)) : [];
+    if (kept.length) await tx.store.put(kept, key);
+    else await tx.store.delete(key);
+    await tx.done;
+  } finally {
+    db.close();
+  }
+}
+
 async function serper(query: string, num: number, signal: AbortSignal) {
   const signIn = await getSignInHeader();
   if (!signIn) throw new Error('Sign in to MarginMD to search with Serper.');
