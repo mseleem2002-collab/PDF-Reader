@@ -3,6 +3,7 @@ import { ArrowLeft, Loader2, RefreshCw, X } from 'lucide-react';
 import type { PDFDocumentProxy } from 'pdfjs-dist';
 import {
   cardKey,
+  COMBINED,
   detectPageOffset,
   findDroppedLines,
   getRunningNote,
@@ -14,6 +15,7 @@ import {
   loadLessonText,
   loadVolumeLessons,
   makeLessonNote,
+  readBookPage,
   setCardDone,
   toBookPage,
   VOLUME_PAGES,
@@ -35,6 +37,8 @@ const buttonClass =
 const primaryClass =
   'inline-flex min-h-9 touch-manipulation items-center justify-center gap-1.5 rounded-lg bg-[#0f766e] px-3 text-xs font-semibold text-white hover:bg-[#0d655e] disabled:opacity-50';
 
+const NOT_A_BOOK = -1;
+
 /** Volume + printed page number for one PDF. Used in the panel and in Settings. */
 export const PassmedBookSetup: React.FC<{
   config: PassmedBookConfig | undefined;
@@ -42,18 +46,21 @@ export const PassmedBookSetup: React.FC<{
   currentPage: number;
   onSave: (config: PassmedBookConfig | null) => void;
 }> = ({ config, suggestedVolume, currentPage, onSave }) => {
-  const [volume, setVolume] = useState(config?.volume ?? suggestedVolume ?? 0);
-  const [printed, setPrinted] = useState(config ? String(currentPage - config.offset) : '');
+  const [volume, setVolume] = useState(config?.volume ?? suggestedVolume ?? NOT_A_BOOK);
+  const [printed, setPrinted] = useState(
+    config && config.volume !== COMBINED ? String(currentPage - config.offset) : ''
+  );
   const range = VOLUME_PAGES[volume];
   const pageNumber = Number(printed);
-  const valid = Boolean(range) && pageNumber >= range[0] && pageNumber <= range[1];
+  const valid = !range || (pageNumber >= range[0] && pageNumber <= range[1]);
 
   return (
     <form
       className="space-y-3 text-xs"
       onSubmit={(e) => {
         e.preventDefault();
-        if (volume === 0) onSave(null);
+        if (volume === NOT_A_BOOK) onSave(null);
+        else if (volume === COMBINED) onSave({ volume, offset: 0 });
         else if (valid) onSave({ volume, offset: currentPage - pageNumber });
       }}
     >
@@ -64,7 +71,8 @@ export const PassmedBookSetup: React.FC<{
           onChange={(e) => setVolume(Number(e.target.value))}
           className="h-9 w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2"
         >
-          <option value={0}>Not an Essentials book</option>
+          <option value={NOT_A_BOOK}>Not an Essentials book</option>
+          <option value={COMBINED}>All volumes combined, or pages reordered</option>
           {Object.entries(VOLUME_PAGES).map(([v, [from, to]]) => (
             <option key={v} value={v}>
               Volume {v} (pages {from}–{to})
@@ -90,7 +98,12 @@ export const PassmedBookSetup: React.FC<{
           )}
         </label>
       )}
-      <button type="submit" className={primaryClass} disabled={volume !== 0 && !valid}>
+      {volume === COMBINED && (
+        <p className="text-[var(--text-secondary)]">
+          The printed page number is read from each page, so the order of the pages does not matter.
+        </p>
+      )}
+      <button type="submit" className={primaryClass} disabled={!valid}>
         Save
       </button>
     </form>
@@ -379,12 +392,17 @@ export const PassmedCompare: React.FC<PassmedCompareProps> = ({
   const [done, setDone] = useState<Set<string>>(() => new Set());
   const [error, setError] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
+  const [printedPage, setPrintedPage] = useState<{ pdfPage: number; value: number | null } | null>(null);
   const triedDetect = useRef(false);
 
   // Recognise the book and its page numbers once, so usually there is nothing to set up.
   useEffect(() => {
-    if (config || !suggestedVolume || triedDetect.current) return;
+    if (config || suggestedVolume === null || triedDetect.current) return;
     triedDetect.current = true;
+    if (suggestedVolume === COMBINED) {
+      onConfigure(fingerprint, { volume: COMBINED, offset: 0 });
+      return;
+    }
     void detectPageOffset(doc, suggestedVolume, currentPage)
       .then((offset) => {
         if (offset !== null) onConfigure(fingerprint, { volume: suggestedVolume, offset });
@@ -393,7 +411,7 @@ export const PassmedCompare: React.FC<PassmedCompareProps> = ({
   }, [config, suggestedVolume, doc, currentPage, fingerprint, onConfigure]);
 
   useEffect(() => {
-    if (!volume) return;
+    if (volume === undefined) return;
     let live = true;
     Promise.all([loadVolumeLessons(volume), loadDoneCards()])
       .then(([nextLessons, nextDone]) => {
@@ -408,10 +426,33 @@ export const PassmedCompare: React.FC<PassmedCompareProps> = ({
     };
   }, [volume, attempt]);
 
-  // PDFs that are not an Essentials book never show anything.
-  if (!config && !suggestedVolume) return null;
+  // Combined PDFs: read the printed number of the page once scrolling settles on it.
+  useEffect(() => {
+    if (volume !== COMBINED || !lessons) return;
+    let live = true;
+    const timer = window.setTimeout(() => {
+      readBookPage(doc, currentPage, lessons)
+        .catch(() => null)
+        .then((value) => live && setPrintedPage({ pdfPage: currentPage, value }));
+    }, 200);
+    return () => {
+      live = false;
+      window.clearTimeout(timer);
+    };
+  }, [volume, lessons, doc, currentPage]);
 
-  const bookPage = config ? toBookPage(config, currentPage) : null;
+  // PDFs that are not an Essentials book never show anything.
+  if (!config && suggestedVolume === null) return null;
+
+  const isCombined = volume === COMBINED;
+  const isReading = isCombined && !error && printedPage?.pdfPage !== currentPage;
+  const bookPage = !config
+    ? null
+    : !isCombined
+      ? toBookPage(config, currentPage)
+      : isReading
+        ? null
+        : (printedPage?.value ?? null);
   const here = lessons && bookPage !== null ? lessonsOnPage(lessons, bookPage) : [];
   const cardsHere = here.filter((l) => l.end_page === bookPage).flatMap((l) => l.nearby_passmedicine);
   const allCards = (lessons ?? []).flatMap((lesson) => lesson.nearby_passmedicine.map((card) => ({ card, lesson })));
@@ -508,7 +549,7 @@ export const PassmedCompare: React.FC<PassmedCompareProps> = ({
         <nav className="flex shrink-0 gap-1 border-b border-[var(--border-subtle)] px-2 py-1.5 text-xs">
           {(
             [
-              ['page', `Page ${bookPage}`],
+              ['page', bookPage === null ? 'This page' : `Page ${bookPage}`],
               ['cards', `Not in 📘 (${openCards.length})`],
               ['setup', 'Book'],
             ] as const
@@ -572,10 +613,12 @@ export const PassmedCompare: React.FC<PassmedCompareProps> = ({
           <>
             {activeView === 'page' && !error && (
               <>
-                {!lessons && <Loader2 className="mx-auto my-6 h-5 w-5 animate-spin text-[var(--text-muted)]" />}
-                {lessons && here.length === 0 && (
+                {(!lessons || isReading) && <Loader2 className="mx-auto my-6 h-5 w-5 animate-spin text-[var(--text-muted)]" />}
+                {lessons && !isReading && here.length === 0 && (
                   <p className="text-sm text-[var(--text-secondary)]">
-                    No lesson on this page. If this looks wrong, check the page number under Book.
+                    {isCombined
+                      ? 'No printed page number or lesson heading could be read here. Try the next page.'
+                      : 'No lesson on this page. If this looks wrong, check the page number under Book.'}
                   </p>
                 )}
                 <div className="space-y-2">

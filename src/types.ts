@@ -811,9 +811,9 @@ export interface PreferencesConfig {
 }
 
 export interface PassmedBookConfig {
-  /** Essentials of MRCP volume, 1 to 4 */
+  /** Essentials of MRCP volume 1 to 4, or 0 for a combined or reordered PDF */
   volume: number;
-  /** PDF page number minus the page number printed in the book */
+  /** PDF page number minus the page number printed in the book. Unused when volume is 0. */
   offset: number;
 }
 

@@ -50,10 +50,14 @@ export interface LessonNote {
 export const cardKey = (card: Pick<NearbyCard, 'title' | 'pages'>): string =>
   `${card.title}|${card.pages}`;
 
-/** The compressed book PDFs are named "2-The-essentials-of-MRCP…". */
+/** Volume 0: several volumes in one PDF, so each page's printed number is read instead. */
+export const COMBINED = 0;
+
+/** "2-The-essentials-of-MRCP…" is volume 2; other names with both words are taken as combined. */
 export function guessVolumeFromName(name: string): number | null {
-  const match = /^\s*([1-4])\b.*essentials.*mrcp/i.exec(name);
-  return match ? Number(match[1]) : null;
+  if (!/essentials/i.test(name) || !/mrcp/i.test(name)) return null;
+  const match = /^\s*([1-4])(?!\d)/.exec(name);
+  return match ? Number(match[1]) : COMBINED;
 }
 
 export function withPassmedBook(
@@ -106,6 +110,75 @@ export async function detectPageOffset(
   return best[0];
 }
 
+const normalizeTitle = (s: string): string =>
+  s.normalize('NFKD').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+
+interface PageFacts {
+  /** Standalone numbers that could be the printed page number; `edge` = in the top or bottom margin */
+  numbers: { value: number; edge: boolean }[];
+  /** Short lines of the page, normalised, for spotting lesson headings */
+  lines: Set<string>;
+}
+
+async function readPageFacts(doc: PDFDocumentProxy, pdfPage: number): Promise<PageFacts> {
+  const page = await doc.getPage(pdfPage);
+  const [, bottom, , top] = page.view;
+  const { items } = await page.getTextContent();
+  const numbers: PageFacts['numbers'] = [];
+  const rows = new Map<number, string>();
+  for (const item of items) {
+    if (!('str' in item) || !item.str.trim()) continue;
+    const y = item.transform[5] as number;
+    const row = Math.round(y / 3);
+    rows.set(row, `${rows.get(row) ?? ''} ${item.str}`);
+  }
+  for (const [row, text] of rows) {
+    if (!/^\s*\d{1,4}\s*$/.test(text)) continue;
+    const value = Number(text);
+    if (value < 1 || value > VOLUME_PAGES[4][1]) continue;
+    const height = (row * 3 - bottom) / (top - bottom);
+    numbers.push({ value, edge: height < 0.12 || height > 0.88 });
+  }
+  return { numbers, lines: new Set([...rows.values()].map(normalizeTitle)) };
+}
+
+/**
+ * Printed page number of one page in a combined or reordered PDF. A candidate counts for more
+ * when it sits in the margin, when a neighbouring page carries the next number, and when a
+ * lesson that starts on that printed page has its heading here. Falls back to the headings.
+ */
+export async function readBookPage(
+  doc: PDFDocumentProxy,
+  pdfPage: number,
+  lessons: readonly LessonSummary[]
+): Promise<number | null> {
+  const here = await readPageFacts(doc, pdfPage);
+  const headed = (l: LessonSummary) => here.lines.has(normalizeTitle(l.title));
+  if (here.numbers.length > 0) {
+    const around = await Promise.all(
+      [-1, 1].map(async (step) => {
+        const p = pdfPage + step;
+        if (p < 1 || p > doc.numPages) return new Set<number>();
+        const facts = await readPageFacts(doc, p);
+        return new Set(facts.numbers.map((n) => n.value - step));
+      })
+    );
+    const ranked = here.numbers
+      .map(({ value, edge }) => ({
+        value,
+        score:
+          (edge ? 2 : 0) +
+          (around.some((set) => set.has(value)) ? 2 : 0) +
+          (lessons.some((l) => l.page === value && headed(l)) ? 3 : 0),
+      }))
+      .sort((a, b) => b.score - a.score);
+    if (ranked[0].score >= 2 && ranked[0].score > (ranked[1]?.score ?? 0)) return ranked[0].value;
+  }
+  const matches = lessons.filter((l) => normalizeTitle(l.title).length >= 8 && headed(l));
+  const pages = new Set(matches.map((l) => l.page));
+  return pages.size === 1 ? matches[0].page : null;
+}
+
 async function requireUser() {
   const supabase = getSupabaseClient();
   if (!supabase) throw new Error('Cloud sync is not configured in this build.');
@@ -133,6 +206,10 @@ export async function loadVolumeLessons(volume: number): Promise<LessonSummary[]
   const key = `${userId}:${volume}`;
   const cached = volumeCache.get(key);
   if (cached) return cached;
+  if (volume === COMBINED) {
+    const all = await Promise.all(Object.keys(VOLUME_PAGES).map((v) => loadVolumeLessons(Number(v))));
+    return all.flat();
+  }
   const request = (async () => {
     const { data, error } = await supabase
       .from('lessons')
