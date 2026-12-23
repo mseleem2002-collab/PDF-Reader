@@ -10,6 +10,7 @@ import {
   getRunningNote,
   importLessons,
   isOldNote,
+  noteMaker,
   guessVolumeFromName,
   lessonsOnPage,
   loadDoneCards,
@@ -620,6 +621,10 @@ const LessonView: React.FC<LessonViewProps> = ({ lesson, settings, relayPresence
         >
           <MemoizedMarkdownBody sanitizedText={markdown} theme={theme} deferDiagrams={false} onRetryDiagram={noop} />
         </HighlightableText>
+      )}
+
+      {note && noteMaker(note) && (
+        <p data-note-maker className="font-mono-code text-[10.5px] text-[var(--text-muted)]">Made with {noteMaker(note)}</p>
       )}
 
       {/* Shown with the note, so the note cannot push a card away after a highlight was scrolled to. */}

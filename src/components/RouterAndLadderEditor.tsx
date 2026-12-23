@@ -1,7 +1,6 @@
 import React from 'react';
 import { ArrowDown, ArrowUp, Plus, RotateCcw, Trash2 } from 'lucide-react';
 import { getDefaultUpgradeLadder } from '../lib/modelCapabilities';
-import { agentSupportsXhigh } from '../lib/smartRouter';
 import type {
   NativeRelayModel,
   SmartRouterSettings,
@@ -49,12 +48,6 @@ const RELAY_MODELS = ['gemini_auto', 'hydrogen', 'neon', 'carbon'] as const;
 
 export const RouterAndLadderEditor: React.FC<Props> = ({ router, agentOptions, onChange }) => {
   const apiOptions = agentOptions.filter((o) => o.category === 'api');
-  const baselineAgentObj = apiOptions.find((o) => o.agentId === router.baselineAgentId) ?? null;
-  const baselineSupportsXhigh = agentSupportsXhigh(baselineAgentObj);
-  const effectiveBaselineThinking: 'auto' | ThinkingLevel =
-    router.baselineThinking === 'xhigh' && !baselineSupportsXhigh
-      ? 'high'
-      : router.baselineThinking;
   const ladder = router.upgradeLadder ?? [];
   const setLadder = (next: UpgradeLadderRung[]) => onChange({ ...router, upgradeLadder: next });
   const cap = (t: string) => t.charAt(0).toUpperCase() + t.slice(1);
@@ -83,14 +76,14 @@ export const RouterAndLadderEditor: React.FC<Props> = ({ router, agentOptions, o
       <div>
         <p className="text-xs font-semibold text-[var(--text-primary)]">MarginMD Router &amp; Upgrade Ladder</p>
         <p className="text-[11px] text-[var(--text-muted)]">
-          Gemini Native always honors your chat-bar picker. The Router only supplies a value-first default
-          when you haven&apos;t chosen explicitly.
+          The model you pick in the chat bar always runs. The Router only sets the thinking level when
+          that is on Auto.
         </p>
       </div>
 
       <Switch
         label="MarginMD Router"
-        description="OFF = pure Gemini Native chat bar."
+        description="OFF = Auto uses the model's own default thinking."
         checked={router.routerEnabled}
         onChange={(v) => onChange({ ...router, routerEnabled: v })}
       />
@@ -107,33 +100,11 @@ export const RouterAndLadderEditor: React.FC<Props> = ({ router, agentOptions, o
         onChange={(v) => onChange({ ...router, aiQuestionTriageEnabled: v })}
       />
 
-      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+      <div>
         <label className="space-y-1 text-[11px] text-[var(--text-secondary)]">
-          Value-First baseline model
+          Thinking when an API model is on Auto
           <select
-            value={router.baselineAgentId}
-            onChange={(e) => {
-              const nextAgentId = e.target.value;
-              const nextObj = apiOptions.find((o) => o.agentId === nextAgentId) ?? null;
-              const nextThinking: 'auto' | ThinkingLevel =
-                router.baselineThinking === 'xhigh' && !agentSupportsXhigh(nextObj)
-                  ? 'high'
-                  : router.baselineThinking;
-              onChange({ ...router, baselineAgentId: nextAgentId, baselineThinking: nextThinking });
-            }}
-            className="w-full rounded border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2 py-1 text-[11px]"
-          >
-            {apiOptions.map((o) => (
-              <option key={o.agentId} value={o.agentId}>
-                {o.providerLabel} · {o.displayName}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label className="space-y-1 text-[11px] text-[var(--text-secondary)]">
-          Baseline thinking
-          <select
-            value={effectiveBaselineThinking}
+            value={router.baselineThinking}
             onChange={(e) =>
               onChange({ ...router, baselineThinking: e.target.value as 'auto' | ThinkingLevel })
             }
@@ -143,7 +114,7 @@ export const RouterAndLadderEditor: React.FC<Props> = ({ router, agentOptions, o
             <option value="low">Low</option>
             <option value="medium">Medium</option>
             <option value="high">High</option>
-            {baselineSupportsXhigh && <option value="xhigh">xHigh</option>}
+            <option value="xhigh">xHigh (High where unsupported)</option>
           </select>
         </label>
       </div>

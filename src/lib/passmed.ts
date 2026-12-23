@@ -9,7 +9,8 @@ import type { PDFDocumentProxy } from 'pdfjs-dist';
 import type { AppSettings, PassmedBookConfig, PassmedSettings, RelayPresenceStatus } from '../types';
 import { AiPipelineError, runPlainPrompt } from './aiPipeline';
 import { executePcRelayJob } from './pcRelay';
-import { getActiveAgentId, parseAgentId } from './settings';
+import { buildAutoFooterBadge, formatThinkingLabel, resolveRelayPick } from './smartRouter';
+import { getActiveAgentId, parseAgentId, PC_RELAY_AGENT_ID } from './settings';
 import { getSupabaseClient } from './supabase';
 
 /** Printed page numbers covered by each Essentials volume. */
@@ -70,6 +71,12 @@ const cleanText = (text: string): string =>
 
 /** Raised when the comparison rules change, so notes made with older rules can be spotted. */
 const NOTE_RULES = 2;
+
+/** Which model made the note, for the reader. Notes made before December 2026 only say `relay`. */
+export const noteMaker = (note: LessonNote): string => {
+  const engine = (note.engine ?? '').replace(/ · rules \d+$/, '');
+  return engine === 'relay' ? 'PC Relay (model not recorded)' : engine;
+};
 
 export const isOldNote = (note: LessonNote): boolean =>
   !(note.engine ?? '').endsWith(` · rules ${NOTE_RULES}`);
@@ -515,6 +522,7 @@ async function generateLessonNote(params: GenerateParams): Promise<LessonNote> {
   const prefs = settings.preferences;
   const prompt = buildComparePrompt(lesson.title, text);
   const agent = parseAgentId(getActiveAgentId(settings));
+  const picked = prefs.activeThinking;
 
   // An API model runs only when it is the one selected, so this never spends credit unasked.
   if (agent?.category === 'api') {
@@ -524,9 +532,12 @@ async function generateLessonNote(params: GenerateParams): Promise<LessonNote> {
       providerId: agent.providerId,
       modelId: agent.modelId,
       prompt,
+      thinking:
+        picked === 'low' || picked === 'medium' || picked === 'high' || picked === 'xhigh' ? picked : 'auto',
       signal,
     });
-    return { markdown: unwrapFence(result.text), engine: result.model };
+    const level = result.resolvedThinking ? ` (${formatThinkingLabel(result.resolvedThinking)})` : '';
+    return { markdown: unwrapFence(result.text), engine: `${result.model}${level}` };
   }
 
   if (relayPresence === 'offline') {
@@ -536,7 +547,25 @@ async function generateLessonNote(params: GenerateParams): Promise<LessonNote> {
     );
   }
   const now = Date.now();
+  // Same relay model as the chat bar: the chain's relay step when Auto Chain is on. Comparing two
+  // lessons line by line counts as a Deep question.
+  const step =
+    agent?.category === 'auto_chain'
+      ? prefs.fallback.entries.find((e) => e.enabled && e.agentId === PC_RELAY_AGENT_ID)
+      : undefined;
+  const stepThinking = step?.thinkingLevel ?? step?.thinking;
+  const route = resolveRelayPick(
+    step?.relayModel ??
+      (prefs.pcRelay.overrideMode === 'chat_bar' ? prefs.activeRelayModel : prefs.pcRelay.overrideMode),
+    stepThinking === 'auto'
+      ? prefs.smartRouter.relayTiers.deep.thinking
+      : (stepThinking ?? prefs.pcRelay.defaultThinkingChoice),
+    'deep',
+    prefs.smartRouter
+  );
   const result = await executePcRelayJob({
+    requestedModel: route.model,
+    requestedThinking: route.thinking,
     relaySettings: prefs.pcRelay,
     presenceStatus: relayPresence,
     prompt,
@@ -556,5 +585,13 @@ async function generateLessonNote(params: GenerateParams): Promise<LessonNote> {
     signal,
     onStatusNotice: onStatus,
   });
-  return { markdown: unwrapFence(result.text), engine: 'relay' };
+  return {
+    markdown: unwrapFence(result.text),
+    engine: buildAutoFooterBadge({
+      autoRouted: false,
+      isRelay: true,
+      resolvedModel: result.resolvedModel,
+      resolvedThinking: result.resolvedThinking,
+    }),
+  };
 }

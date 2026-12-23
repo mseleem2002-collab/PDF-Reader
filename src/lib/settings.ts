@@ -16,6 +16,7 @@ import type {
   PipelineSettings,
   PreferencesConfig,
   PromptWrapperConfig,
+  RelayModelChoice,
   ProviderConfig,
   ProviderKind,
   SmartRouterSettings,
@@ -29,9 +30,11 @@ import {
   getModelCapabilities,
 } from './modelCapabilities';
 import {
+  formatRelayModelLabel,
   getDefaultSmartRouterSettings,
   normalizeNativeRelayModel,
   normalizeNativeRelayThinking,
+  normalizeRelayPick,
 } from './smartRouter';
 import { BRIEF_MODE_DIRECTIVE, BUILT_IN_MODES, DEFAULT_MODE_ID } from './modes';
 
@@ -282,7 +285,7 @@ export function getDefaultPipelineSettings(): PipelineSettings {
   };
 }
 
-export const CURRENT_FALLBACK_CHAIN_VERSION = 2;
+export const CURRENT_FALLBACK_CHAIN_VERSION = 3;
 
 export function getDefaultFallbackSettings(): FallbackSettings {
   const entries = getDefaultFailoverChainEntries();
@@ -301,8 +304,8 @@ export function getDefaultFallbackSettings(): FallbackSettings {
       relay_offline: true,
       relay_error: true,
     },
-    primaryRetries: 1,
-    timeoutSeconds: 30,
+    primaryRetries: 0,
+    timeoutSeconds: 90,
   };
 }
 
@@ -810,6 +813,7 @@ export function mergePreferencesWithDefaults(
         : undefined;
     const rawRelayModel = entry.relayModel;
     const validRelayModel =
+      rawRelayModel === 'my_tiers' ||
       rawRelayModel === 'pc_default' ||
       rawRelayModel === 'gemini_auto' ||
       rawRelayModel === 'hydrogen' ||
@@ -901,7 +905,7 @@ export function mergePreferencesWithDefaults(
   if (hasStructuredEntries) {
     const rawEntries = raw.fallback!.entries.map(normalizeFailoverEntry);
     if (
-      savedChainVersion < CURRENT_FALLBACK_CHAIN_VERSION &&
+      savedChainVersion < 2 &&
       shouldMigrateLegacyFallbackEntries(rawEntries)
     ) {
       const preservedOpenAi = findPreservedOpenAiSlot(rawEntries);
@@ -919,7 +923,7 @@ export function mergePreferencesWithDefaults(
       slotKind: agentId === PC_RELAY_AGENT_ID ? 'pc_relay' : 'custom',
       agentId,
       ...(agentId === PC_RELAY_AGENT_ID
-        ? { relayModel: 'hydrogen' as const, thinkingLevel: 'auto' as const, thinking: 'auto' as const }
+        ? { relayModel: 'my_tiers' as const, thinkingLevel: 'auto' as const, thinking: 'auto' as const }
         : {}),
       isFreeTier: agentId.startsWith('api:gemini-default:') || agentId === PC_RELAY_AGENT_ID,
     }));
@@ -937,9 +941,27 @@ export function mergePreferencesWithDefaults(
     mergedFallbackEnabled = def.fallback.enabled;
   }
 
+  // Version 3 (December 2026): relay steps left on the old default follow the reader's tiers,
+  // and untouched old defaults for timeout and retries move to the new ones.
+  const upgradingToV3 = savedChainVersion < 3;
+  if (upgradingToV3) {
+    mergedEntries = mergedEntries.map((e) =>
+      (e.slotKind === 'pc_relay' || e.agentId === PC_RELAY_AGENT_ID) &&
+      e.relayModel === 'hydrogen' &&
+      (e.thinkingLevel ?? e.thinking) === 'auto'
+        ? { ...e, relayModel: 'my_tiers' as const }
+        : e
+    );
+  }
+  const oldDefaultTiming =
+    upgradingToV3 && raw.fallback?.timeoutSeconds === 30 && raw.fallback?.primaryRetries === 1;
+
   const fallback: FallbackSettings = {
     ...def.fallback,
     ...(raw.fallback ?? {}),
+    ...(oldDefaultTiming
+      ? { timeoutSeconds: def.fallback.timeoutSeconds, primaryRetries: def.fallback.primaryRetries }
+      : {}),
     enabled: mergedFallbackEnabled,
     chainVersion: Math.max(savedChainVersion, CURRENT_FALLBACK_CHAIN_VERSION),
     entries: mergedEntries,
@@ -967,7 +989,7 @@ export function mergePreferencesWithDefaults(
       : rawRelayModel === 'extension_default' || rawRelayModel === 'tab_default'
         ? rawRelayModel
         : def.pcRelay.overrideMode;
-  const normalizedRelayModel = normalizeNativeRelayModel(raw.activeRelayModel ?? raw.pcRelay?.defaultModelChoice);
+  const normalizedRelayModel = normalizeRelayPick(raw.activeRelayModel ?? raw.pcRelay?.defaultModelChoice);
   const normalizedRelayThinking = normalizeNativeRelayThinking(raw.pcRelay?.defaultThinkingChoice);
 
   const pcRelay: PcRelaySettings = {
@@ -1084,10 +1106,18 @@ export function mergePreferencesWithDefaults(
     ...(raw.ocr ?? {}),
   };
 
-  const normalizeTierModel = (m: string | undefined): PcRelaySettings['defaultModelChoice'] | 'extension_default' | 'tab_default' => {
+  const normalizeTierModel = (m: string | undefined): RelayModelChoice => {
     if (m === 'extension_default' || m === 'tab_default') return m;
     return normalizeNativeRelayModel(m);
   };
+
+  // The old defaults were Hydrogen for every tier, but the model was never used. Only an untouched table moves.
+  const rawTiers = raw.smartRouter?.relayTiers;
+  const untouchedOldTiers =
+    upgradingToV3 &&
+    rawTiers?.quick?.model === 'hydrogen' && rawTiers.quick.thinking === 'low' &&
+    rawTiers.standard?.model === 'hydrogen' && rawTiers.standard.thinking === 'medium' &&
+    rawTiers.deep?.model === 'hydrogen' && rawTiers.deep.thinking === 'high';
 
   const smartRouter: SmartRouterSettings = {
     routerEnabled:
@@ -1129,7 +1159,9 @@ export function mergePreferencesWithDefaults(
         ),
       },
       deep: {
-        model: normalizeTierModel(raw.smartRouter?.relayTiers?.deep?.model ?? def.smartRouter.relayTiers.deep.model),
+        model: untouchedOldTiers
+          ? def.smartRouter.relayTiers.deep.model
+          : normalizeTierModel(rawTiers?.deep?.model ?? def.smartRouter.relayTiers.deep.model),
         thinking: normalizeNativeRelayThinking(
           raw.smartRouter?.relayTiers?.deep?.thinking ?? def.smartRouter.relayTiers.deep.thinking
         ),
@@ -1318,7 +1350,15 @@ export function getActiveModelId(settings: AppSettings): string {
     return parsed.modelId;
   }
   if (parsed?.category === 'relay') {
-    return `PC Relay (${settings.preferences.pcRelay.defaultModelChoice})`;
+    const { overrideMode } = settings.preferences.pcRelay;
+    const pick = settings.preferences.activeRelayModel;
+    return `PC Relay · ${
+      overrideMode !== 'chat_bar'
+        ? formatRelayModelLabel(overrideMode)
+        : pick === 'my_tiers'
+          ? 'My tiers'
+          : formatRelayModelLabel(pick)
+    }`;
   }
   if (parsed?.category === 'external') {
     const target = getAllExternalTargets(settings.preferences).find((t) => t.id === parsed.targetId);

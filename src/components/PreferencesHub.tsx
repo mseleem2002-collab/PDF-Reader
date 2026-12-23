@@ -50,7 +50,7 @@ import {
 import {
   agentSupportsXhigh,
   getDefaultSmartRouterSettings,
-  normalizeNativeRelayModel,
+  normalizeRelayPick,
   normalizeNativeRelayThinking,
 } from '../lib/smartRouter';
 import { guessVolumeFromName, withPassmedBook } from '../lib/passmed';
@@ -66,7 +66,7 @@ import type {
   ContextRadiusOption,
   DefaultZoomMode,
   ImportSummary,
-  NativeRelayModel,
+  RelayPick,
   NativeRelayThinking,
   OcrLanguagePack,
   PdfReadingFilter,
@@ -1036,8 +1036,8 @@ export const PreferencesHub: React.FC<PreferencesHubProps> = ({
                         AI Triage Tier Mapping (Direct APIs)
                       </p>
                       <p className="text-[11px] text-[var(--text-muted)]">
-                        When chat Thinking is set to <strong>Auto (Smart)</strong>, MarginMD classifies
-                        each question locally (zero extra API call) into Quick, Standard, or Deep.
+                        Thinking applies when an API model is on Auto by question. The models here are used
+                        only while AI Question Triage is on; otherwise your chosen model runs.
                       </p>
                     </div>
                     <button
@@ -1643,10 +1643,10 @@ export const PreferencesHub: React.FC<PreferencesHubProps> = ({
                     Default Gemini Model
                   </span>
                   <select
-                    value={normalizeNativeRelayModel(prefs.activeRelayModel)}
+                    value={normalizeRelayPick(prefs.activeRelayModel)}
                     onChange={(e) => {
-                      const val = e.target.value as NativeRelayModel;
-                      const prevModel = normalizeNativeRelayModel(prefs.activeRelayModel);
+                      const val = e.target.value as RelayPick;
+                      const prevModel = normalizeRelayPick(prefs.activeRelayModel);
                       const nextThinking: NativeRelayThinking =
                         val !== 'gemini_auto' && prevModel === 'gemini_auto'
                           ? 'low'
@@ -1663,7 +1663,8 @@ export const PreferencesHub: React.FC<PreferencesHubProps> = ({
                     }}
                     className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-subtle)] px-2.5 py-1.5 text-xs text-[var(--text-primary)]"
                   >
-                    <option value="gemini_auto">Auto</option>
+                    <option value="gemini_auto">Gemini Auto</option>
+                    <option value="my_tiers">My tiers</option>
                     <option value="hydrogen">Hydrogen</option>
                     <option value="neon">Neon</option>
                     <option value="carbon">Carbon</option>
@@ -1674,13 +1675,15 @@ export const PreferencesHub: React.FC<PreferencesHubProps> = ({
                   <span className="block font-medium text-[var(--text-secondary)]">
                     Default Thinking Level
                   </span>
-                  {normalizeNativeRelayModel(prefs.activeRelayModel) === 'gemini_auto' ? (
+                  {prefs.activeRelayModel === 'gemini_auto' || prefs.activeRelayModel === 'my_tiers' ? (
                     <select
                       value="managed_by_gemini"
                       disabled
                       className="w-full cursor-not-allowed rounded-lg border border-[var(--border-strong)] bg-[var(--bg-subtle)] px-2.5 py-1.5 text-xs text-[var(--text-muted)] opacity-70"
                     >
-                      <option value="managed_by_gemini">Managed by Gemini</option>
+                      <option value="managed_by_gemini">
+                        {prefs.activeRelayModel === 'my_tiers' ? 'By question' : 'Managed by Gemini'}
+                      </option>
                     </select>
                   ) : (
                     <select
@@ -1769,7 +1772,7 @@ export const PreferencesHub: React.FC<PreferencesHubProps> = ({
                 </label>
               </div>
 
-              {/* PC Relay Tier Presets (Reference / Future Auto-Failover) */}
+              {/* PC Relay tiers, used by the My tiers pick */}
               <div className="space-y-2.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)] p-3">
                 <div className="flex items-center justify-between gap-2">
                   <div>
@@ -1777,9 +1780,9 @@ export const PreferencesHub: React.FC<PreferencesHubProps> = ({
                       PC Relay Complexity Tiers
                     </p>
                     <p className="text-[11px] text-[var(--text-muted)]">
-                      Explicit manual model/thinking selections in the chat bar always take top
-                      priority. When Auto is chosen, Gemini Web&apos;s native server-side router runs
-                      untouched.
+                      Used when the relay model is <strong>My tiers</strong>, in the chat bar or in a
+                      Fallback Agent Chain step. <strong>Gemini Auto</strong> ignores this table and lets
+                      Gemini choose.
                     </p>
                   </div>
                   <button
@@ -1802,10 +1805,10 @@ export const PreferencesHub: React.FC<PreferencesHubProps> = ({
                     const cfg = prefs.smartRouter.relayTiers[tier];
                     const tierTitle =
                       tier === 'quick'
-                        ? 'Quick (Brief / lookup)'
+                        ? 'Quick (Simplify, What is this?, Memory hook)'
                         : tier === 'standard'
-                          ? 'Standard (general study)'
-                          : 'Deep (complex / vignettes)';
+                          ? 'Standard (most presets)'
+                          : 'Deep (Mechanism, Differentials, Management, Test me)';
                     return (
                       <div
                         key={tier}
@@ -1833,7 +1836,7 @@ export const PreferencesHub: React.FC<PreferencesHubProps> = ({
                           }
                           className="rounded border border-[var(--border-strong)] bg-[var(--bg-subtle)] px-2 py-1 text-[11px] text-[var(--text-primary)]"
                         >
-                          <option value="gemini_auto">Auto</option>
+                          <option value="gemini_auto">Gemini Auto</option>
                           <option value="hydrogen">Hydrogen</option>
                           <option value="neon">Neon</option>
                           <option value="carbon">Carbon</option>

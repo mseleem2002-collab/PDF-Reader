@@ -19,10 +19,11 @@ interface Props {
 }
 
 const RELAY_SLOT_MODELS: Array<{ id: FailoverRelayModelChoice; label: string }> = [
+  { id: 'my_tiers', label: 'My tiers (by question)' },
   { id: 'hydrogen', label: 'Hydrogen' },
   { id: 'neon', label: 'Neon' },
   { id: 'carbon', label: 'Carbon' },
-  { id: 'gemini_auto', label: 'Auto' },
+  { id: 'gemini_auto', label: 'Gemini Auto' },
   { id: 'pc_default', label: 'PC default' },
 ];
 
@@ -31,7 +32,6 @@ const RELAY_THINKING_OPTIONS: Array<{ id: FailoverThinkingChoice; label: string 
   { id: 'low', label: 'Low' },
   { id: 'medium', label: 'Medium' },
   { id: 'high', label: 'High' },
-  { id: 'xhigh', label: 'XHigh' },
 ];
 
 function formatThinkingOptionLabel(level: ThinkingLevel): string {
@@ -154,7 +154,9 @@ export const FailoverEntriesEditor: React.FC<Props> = ({ fallback, agentOptions,
 
           const currentRelayModel: FailoverRelayModelChoice = e.relayModel ?? 'hydrogen';
           const relayThinkingDisabled =
-            currentRelayModel === 'gemini_auto' || currentRelayModel === 'pc_default';
+            currentRelayModel === 'gemini_auto' ||
+            currentRelayModel === 'pc_default' ||
+            currentRelayModel === 'my_tiers';
           const currentSlotThinking: FailoverThinkingChoice =
             e.thinkingLevel ?? e.thinking ?? 'auto';
           const effectiveApiThinking: FailoverThinkingChoice =
@@ -197,7 +199,7 @@ export const FailoverEntriesEditor: React.FC<Props> = ({ fallback, agentOptions,
                           : e.slotKind,
                       label: labelFor(e, nextAgentId),
                       ...(nextIsRelay && !e.relayModel
-                        ? { relayModel: 'hydrogen', thinkingLevel: 'auto', thinking: 'auto' }
+                        ? { relayModel: 'my_tiers', thinkingLevel: 'auto', thinking: 'auto' }
                         : {}),
                     });
                   }}
@@ -274,7 +276,7 @@ export const FailoverEntriesEditor: React.FC<Props> = ({ fallback, agentOptions,
                       <span className="font-medium text-[var(--text-muted)]">Thinking</span>
                       <select
                         aria-label={`PC Relay thinking for slot ${idx + 1}`}
-                        value={currentSlotThinking}
+                        value={currentSlotThinking === 'xhigh' ? 'high' : currentSlotThinking}
                         onChange={(ev) => {
                           const nextThink = ev.target.value as FailoverThinkingChoice;
                           patch(e.id, { thinkingLevel: nextThink, thinking: nextThink });
@@ -333,7 +335,7 @@ export const FailoverEntriesEditor: React.FC<Props> = ({ fallback, agentOptions,
                 slotKind: eligible[0]?.agentId === PC_RELAY_AGENT_ID ? 'pc_relay' : 'custom',
                 agentId: eligible[0]?.agentId ?? '',
                 ...(eligible[0]?.agentId === PC_RELAY_AGENT_ID
-                  ? { relayModel: 'hydrogen', thinkingLevel: 'auto', thinking: 'auto' }
+                  ? { relayModel: 'my_tiers', thinkingLevel: 'auto', thinking: 'auto' }
                   : {}),
               } as FailoverChainEntry,
             ])

@@ -6,6 +6,7 @@ import type {
   PresetThinkingOverride,
   RelayModelChoice,
   RelayOverrideMode,
+  RelayPick,
   SmartRouterSettings,
   SmartRouterTier,
   ThinkingLevel,
@@ -34,31 +35,9 @@ export interface SmartClassificationResult {
   reasons: string[];
 }
 
-const QUICK_PRESET_IDS = new Set([
-  'brief',
-  'define',
-  'definition',
-  'mnemonic',
-  'pearls',
-  'high_yield',
-  'summary',
-  'flashcard',
-  'key_points',
-]);
-
-const DEEP_PRESET_IDS = new Set([
-  'deep_mechanism',
-  'mechanism',
-  'differential',
-  'vignette',
-  'exam_trap',
-  'compare',
-  'diagram',
-  'summary_figure',
-  'illustration',
-  'pathophysiology',
-  'clinical_case',
-]);
+/** Built-in preset IDs from `presets.ts`. Any preset not listed here counts as Standard. */
+const QUICK_PRESET_IDS = new Set(['what_is_this', 'simplify', 'memory_hook']);
+const DEEP_PRESET_IDS = new Set(['mechanism', 'differentials', 'management', 'test_me']);
 
 const DEEP_QUESTION_REGEX =
   /\b(differential|reconcile|contradict|step[\s-]*by[\s-]*step|pathophysiolog|mechanism\s+of|why\s+does|compare\s+and\s+contrast|distinguish\s+between|workup|algorithm|diagnostic\s+approach|vignette|critique|complex|multi[\s-]*step|integrate|management\s+algorithm)\b/i;
@@ -83,7 +62,7 @@ export function classifyQuestionTier(input: SmartClassificationInput): SmartClas
   }
 
   if (presets.some((p) => DEEP_PRESET_IDS.has(p))) {
-    score += 3;
+    score += 4;
     reasons.push('deep_preset');
   } else if (presets.length > 0 && presets.every((p) => QUICK_PRESET_IDS.has(p))) {
     score -= 2;
@@ -178,7 +157,7 @@ export function getDefaultSmartRouterSettings(): SmartRouterSettings {
     relayTiers: {
       quick: { model: 'hydrogen', thinking: 'low' },
       standard: { model: 'hydrogen', thinking: 'medium' },
-      deep: { model: 'hydrogen', thinking: 'high' },
+      deep: { model: 'neon', thinking: 'high' },
     },
     apiTiers: {
       quick: { agentId: 'api:gemini-default:gemini-4-hydrogen', thinking: 'low' },
@@ -202,7 +181,7 @@ export const NATIVE_RELAY_THINKING_LEVELS: readonly NativeRelayThinking[] = [
 ];
 
 export const RELAY_MODEL_LABELS: Record<RelayModelChoice, string> = {
-  gemini_auto: 'Auto',
+  gemini_auto: 'Gemini Auto',
   hydrogen: 'Hydrogen',
   neon: 'Neon',
   carbon: 'Carbon',
@@ -253,6 +232,34 @@ export function normalizeNativeRelayThinking(raw: string | undefined | null): Na
   if (clean === 'medium') return 'medium';
   if (clean === 'high' || clean === 'xhigh') return 'high';
   return 'low';
+}
+
+export function normalizeRelayPick(raw: string | undefined | null): RelayPick {
+  return raw === 'my_tiers' ? 'my_tiers' : normalizeNativeRelayModel(raw);
+}
+
+/**
+ * Turns the reader's relay pick into the model and thinking level sent to the PC.
+ * `my_tiers` reads the Quick / Standard / Deep table. Thinking is null whenever Gemini manages it.
+ */
+export function resolveRelayPick(
+  pick: string | undefined | null,
+  thinking: string | undefined | null,
+  tier: SmartRouterTier,
+  smartRouter: SmartRouterSettings
+): { model: RelayModelChoice; thinking: NativeRelayThinking | null } {
+  const route = pick === 'my_tiers' ? smartRouter.relayTiers[tier] : null;
+  const rawModel = route ? route.model : pick;
+  if (
+    rawModel === 'pc_default' ||
+    rawModel === 'extension_default' ||
+    rawModel === 'tab_default'
+  ) {
+    return { model: rawModel, thinking: null };
+  }
+  const model = normalizeNativeRelayModel(rawModel);
+  if (model === 'gemini_auto') return { model, thinking: null };
+  return { model, thinking: normalizeNativeRelayThinking(route ? route.thinking : thinking) };
 }
 
 export function formatRelayModelLabel(choice: string | undefined | null): string {
@@ -349,14 +356,14 @@ export interface ResolvedRoutePlan {
  *    - Priority 1 (Highest): Explicit manual chat-bar thinking (`low`/`medium`/`high`/`xhigh`)
  *    - Priority 2: Per-preset thinking/model overrides (e.g. `Deep mechanism` -> `Medium`)
  *    - Priority 3: Optional Direct-API AI Question Triage (ONLY if `aiQuestionTriageEnabled` is ON and `triageTier` was returned)
- *    - Priority 4: Default `Value-First` baseline (`Gemini 4 Hydrogen · Low`, or user-configured baseline)
+ *    - Priority 4: The chat-bar model with the baseline thinking level. Auto never changes the model.
  *    - Zero automatic escalation on medical keywords (`mechanism`, `management`, `compare`) or standard `Box` crops.
  */
 export function resolveSmartRoutePlan(params: {
   primaryAgentId: string;
   isRelayAgent: boolean;
   relayOverrideMode?: RelayOverrideMode;
-  chatBarRelayModel: NativeRelayModel;
+  chatBarRelayModel: RelayPick;
   chatBarRelayThinking?: NativeRelayThinking;
   chatBarThinking: ThinkingSelection;
   presetAgentOverride?: string;
@@ -366,8 +373,6 @@ export function resolveSmartRoutePlan(params: {
   triageTier?: SmartRouterTier | null;
   skipRouter?: boolean;
   routingTag?: 'upgrade' | 'manual_jump' | 'try_next_chain';
-  /** Optional check whether baseline agent has credentials/is usable; falls back to primaryAgentId if false */
-  baselineAvailable?: boolean;
 }): ResolvedRoutePlan {
   const {
     primaryAgentId,
@@ -382,24 +387,21 @@ export function resolveSmartRoutePlan(params: {
     triageTier = null,
     skipRouter = false,
     routingTag,
-    baselineAvailable = true,
   } = params;
+
+  const localTier: SmartRouterTier = params.classification?.tier ?? 'quick';
+  const relayRoute = resolveRelayPick(
+    chatBarRelayModel,
+    chatBarRelayThinking ?? chatBarThinking,
+    localTier,
+    smartRouter
+  );
 
   const presetHasThinking =
     presetThinkingOverride && presetThinkingOverride !== 'follow' ? presetThinkingOverride : null;
 
   // 0. Top-level Auto Chain runs the user's Fallback Agent Chain from step 1
   if (primaryAgentId === 'auto:chain') {
-    const nativeModel =
-      relayOverrideMode === 'extension_default' || relayOverrideMode === 'tab_default'
-        ? relayOverrideMode
-        : normalizeNativeRelayModel(chatBarRelayModel);
-    const nativeThinking =
-      nativeModel === 'gemini_auto' ||
-      nativeModel === 'extension_default' ||
-      nativeModel === 'tab_default'
-        ? null
-        : normalizeNativeRelayThinking(chatBarRelayThinking ?? chatBarThinking);
     const explicitDirect: 'auto' | ThinkingLevel =
       chatBarThinking === 'low' ||
       chatBarThinking === 'medium' ||
@@ -409,8 +411,8 @@ export function resolveSmartRoutePlan(params: {
         : presetHasThinking ?? 'auto';
     return {
       effectiveAgentId: 'auto:chain',
-      requestedRelayModel: nativeModel,
-      requestedRelayThinking: nativeThinking,
+      requestedRelayModel: relayRoute.model,
+      requestedRelayThinking: relayRoute.thinking,
       directThinkingLevel: explicitDirect,
       routingMode: 'auto_chain',
       autoRouted: false,
@@ -420,23 +422,11 @@ export function resolveSmartRoutePlan(params: {
   // 1. Explicit Upgrade / Manual Jump / Try Next in Chain bypasses Router completely
   if (skipRouter) {
     if (isRelayAgent) {
-      const nativeModel = normalizeNativeRelayModel(chatBarRelayModel);
-      if (nativeModel === 'gemini_auto') {
-        return {
-          effectiveAgentId: primaryAgentId,
-          requestedRelayModel: 'gemini_auto',
-          requestedRelayThinking: null,
-          directThinkingLevel: 'auto',
-          routingMode: routingTag || 'manual',
-          autoRouted: false,
-        };
-      }
-      const nativeThinking = normalizeNativeRelayThinking(chatBarRelayThinking ?? chatBarThinking);
       return {
         effectiveAgentId: primaryAgentId,
-        requestedRelayModel: nativeModel,
-        requestedRelayThinking: nativeThinking,
-        directThinkingLevel: nativeThinking,
+        requestedRelayModel: relayRoute.model,
+        requestedRelayThinking: relayRoute.thinking,
+        directThinkingLevel: relayRoute.thinking ?? 'auto',
         routingMode: routingTag || 'manual',
         autoRouted: false,
       };
@@ -450,8 +440,8 @@ export function resolveSmartRoutePlan(params: {
         : 'auto';
     return {
       effectiveAgentId: primaryAgentId,
-      requestedRelayModel: normalizeNativeRelayModel(chatBarRelayModel),
-      requestedRelayThinking: normalizeNativeRelayThinking(chatBarRelayThinking ?? chatBarThinking),
+      requestedRelayModel: relayRoute.model,
+      requestedRelayThinking: relayRoute.thinking,
       directThinkingLevel: explicitDirect,
       routingMode: routingTag || 'manual',
       autoRouted: false,
@@ -471,25 +461,17 @@ export function resolveSmartRoutePlan(params: {
       };
     }
 
-    const nativeModel = normalizeNativeRelayModel(chatBarRelayModel);
-    if (nativeModel === 'gemini_auto') {
-      return {
-        effectiveAgentId: primaryAgentId,
-        requestedRelayModel: 'gemini_auto',
-        requestedRelayThinking: null,
-        directThinkingLevel: 'auto',
-        routingMode: 'gemini_auto',
-        autoRouted: false,
-      };
-    }
-
-    const nativeThinking = normalizeNativeRelayThinking(chatBarRelayThinking ?? chatBarThinking);
     return {
       effectiveAgentId: primaryAgentId,
-      requestedRelayModel: nativeModel,
-      requestedRelayThinking: nativeThinking,
-      directThinkingLevel: nativeThinking,
-      routingMode: 'manual',
+      requestedRelayModel: relayRoute.model,
+      requestedRelayThinking: relayRoute.thinking,
+      directThinkingLevel: relayRoute.thinking ?? 'auto',
+      routingMode:
+        chatBarRelayModel === 'my_tiers'
+          ? `my_tiers:${localTier}`
+          : relayRoute.model === 'gemini_auto'
+            ? 'gemini_auto'
+            : 'manual',
       autoRouted: false,
     };
   }
@@ -504,8 +486,8 @@ export function resolveSmartRoutePlan(params: {
   if (isManualDirectThinking) {
     return {
       effectiveAgentId: primaryAgentId,
-      requestedRelayModel: normalizeNativeRelayModel(chatBarRelayModel),
-      requestedRelayThinking: normalizeNativeRelayThinking(chatBarRelayThinking ?? chatBarThinking),
+      requestedRelayModel: relayRoute.model,
+      requestedRelayThinking: relayRoute.thinking,
       directThinkingLevel: chatBarThinking,
       routingMode: 'manual',
       autoRouted: false,
@@ -516,21 +498,15 @@ export function resolveSmartRoutePlan(params: {
   if (!smartRouter.routerEnabled) {
     return {
       effectiveAgentId: presetAgentOverride || primaryAgentId,
-      requestedRelayModel: normalizeNativeRelayModel(chatBarRelayModel),
-      requestedRelayThinking: normalizeNativeRelayThinking(chatBarRelayThinking ?? chatBarThinking),
+      requestedRelayModel: relayRoute.model,
+      requestedRelayThinking: relayRoute.thinking,
       directThinkingLevel: presetHasThinking ?? 'auto',
       routingMode: presetHasThinking || presetAgentOverride ? 'preset' : 'native',
       autoRouted: false,
     };
   }
 
-  // 5. MarginMD Router ON -> Per-preset overrides take priority over Triage & Value-First baseline
-  const baselineAgent =
-    baselineAvailable && smartRouter.baselineAgentId
-      ? smartRouter.baselineAgentId
-      : primaryAgentId;
-
-  const localTier: SmartRouterTier = params.classification?.tier ?? 'quick';
+  // 5. MarginMD Router ON -> Auto chooses the thinking level only; the reader's model always runs
   const resolvedBaselineThinking: ThinkingLevel =
     smartRouter.baselineThinking === 'auto'
       ? resolveAutoSmartThinking(localTier, smartRouter, 'api')
@@ -538,9 +514,9 @@ export function resolveSmartRoutePlan(params: {
 
   if (presetAgentOverride || presetHasThinking) {
     return {
-      effectiveAgentId: presetAgentOverride || baselineAgent,
-      requestedRelayModel: normalizeNativeRelayModel(chatBarRelayModel),
-      requestedRelayThinking: normalizeNativeRelayThinking(chatBarRelayThinking ?? chatBarThinking),
+      effectiveAgentId: presetAgentOverride || primaryAgentId,
+      requestedRelayModel: relayRoute.model,
+      requestedRelayThinking: relayRoute.thinking,
       directThinkingLevel: presetHasThinking ?? resolvedBaselineThinking,
       routingMode: 'preset',
       autoRouted: false,
@@ -551,9 +527,9 @@ export function resolveSmartRoutePlan(params: {
   if (smartRouter.aiQuestionTriageEnabled && triageTier) {
     const tierCfg = smartRouter.apiTiers[triageTier];
     return {
-      effectiveAgentId: tierCfg.agentId || baselineAgent,
-      requestedRelayModel: normalizeNativeRelayModel(chatBarRelayModel),
-      requestedRelayThinking: normalizeNativeRelayThinking(chatBarRelayThinking ?? chatBarThinking),
+      effectiveAgentId: tierCfg.agentId || primaryAgentId,
+      requestedRelayModel: relayRoute.model,
+      requestedRelayThinking: relayRoute.thinking,
       directThinkingLevel: tierCfg.thinking || resolvedBaselineThinking,
       routingMode: `triage:${triageTier}`,
       autoRouted: true,
@@ -563,15 +539,15 @@ export function resolveSmartRoutePlan(params: {
 
   // 7. Default Value-First baseline (fixed level OR Auto (Smart) local triage)
   return {
-    effectiveAgentId: baselineAgent,
-    requestedRelayModel: normalizeNativeRelayModel(chatBarRelayModel),
-    requestedRelayThinking: normalizeNativeRelayThinking(chatBarRelayThinking ?? chatBarThinking),
+    effectiveAgentId: primaryAgentId,
+    requestedRelayModel: relayRoute.model,
+    requestedRelayThinking: relayRoute.thinking,
     directThinkingLevel: resolvedBaselineThinking,
     routingMode:
       smartRouter.baselineThinking === 'auto'
         ? `router:auto_smart:${localTier}`
         : 'router:baseline',
-    autoRouted: true,
+    autoRouted: false,
     ...(smartRouter.baselineThinking === 'auto' ? { tier: localTier } : {}),
   };
 }

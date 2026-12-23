@@ -33,7 +33,7 @@ import type {
   AppSettings,
   ChatMessage,
   HighlightThread,
-  NativeRelayModel,
+  RelayPick,
   NativeRelayThinking,
   RelayPresenceStatus,
   SendMessageOptions,
@@ -92,7 +92,7 @@ interface SideQuestionPanelProps {
   onCopyOrMoveToMain: (sq: SideQuestionThread, move: boolean) => void;
   onSelectMode: (modeId: string) => void;
   onSelectAgent: (agentId: string) => void;
-  onSelectRelayModel?: (model: NativeRelayModel) => void;
+  onSelectRelayModel?: (model: RelayPick) => void;
   onSelectRelayThinking?: (thinking: NativeRelayThinking) => void;
   onSelectThinking?: (thinking: ThinkingSelection) => void;
   onOpenModesManager: () => void;

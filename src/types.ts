@@ -372,7 +372,7 @@ export type FailoverSlotKind =
   | 'paid_api'
   | 'custom';
 
-export type FailoverRelayModelChoice = NativeRelayModel | 'pc_default';
+export type FailoverRelayModelChoice = RelayPick | 'pc_default';
 export type FailoverThinkingChoice = 'auto' | ThinkingLevel;
 
 export interface FailoverChainEntry {
@@ -497,6 +497,8 @@ export type PresetThinkingOverride = 'follow' | ThinkingLevel;
 export type SmartRouterTier = 'quick' | 'standard' | 'deep';
 
 export type NativeRelayModel = 'gemini_auto' | 'hydrogen' | 'neon' | 'carbon';
+/** What the reader picks. `my_tiers` is resolved per question through `relayTiers` and never sent to the PC. */
+export type RelayPick = NativeRelayModel | 'my_tiers';
 export type RelayOverrideMode = 'chat_bar' | 'extension_default' | 'tab_default';
 
 export type RelayModelChoice = NativeRelayModel | 'pc_default' | 'extension_default' | 'tab_default';
@@ -539,7 +541,7 @@ export interface SmartRouterSettings {
   upgradeLadderEnabled: boolean;
   /** Master toggle #3: Optional tiny Direct-API AI Question Triage classifier (default OFF) */
   aiQuestionTriageEnabled: boolean;
-  /** Default Value-First baseline agent when MarginMD Router is ON */
+  /** No longer used: the chat-bar model always runs. Kept so saved settings stay valid. */
   baselineAgentId: string;
   /** Default Value-First baseline thinking level ('auto' uses local Quick/Standard/Deep triage) */
   baselineThinking: 'auto' | ThinkingLevel;
@@ -573,7 +575,7 @@ export interface PcRelaySettings {
   pairingToken: string;
   /** Controls whether the chat bar drives Gemini Web or Settings overrides delegate to extension/tab defaults */
   overrideMode: RelayOverrideMode;
-  defaultModelChoice: NativeRelayModel;
+  defaultModelChoice: RelayPick;
   defaultThinkingChoice: NativeRelayThinking;
   partitionMode: RelayPartitionMode;
   notebookUrl: string;
@@ -750,7 +752,7 @@ export interface PreferencesConfig {
   providers: ProviderConfig[];
   activeAgentId: string;
   activeThinking: ThinkingSelection;
-  activeRelayModel: NativeRelayModel;
+  activeRelayModel: RelayPick;
   visionAgentId: string;
   syncApiKeysToCloud: boolean;
   pipeline: PipelineSettings;
@@ -902,7 +904,7 @@ export interface SendMessageOptions {
   modelId?: string;
   agentId?: string;
   thinkingLevel?: ThinkingSelection;
-  relayModelChoice?: NativeRelayModel;
+  relayModelChoice?: RelayPick;
   relayThinkingChoice?: NativeRelayThinking;
   /** Optional preset defaults (strictly lower priority than explicit manual chat-bar choices) */
   presetAgentOverride?: string;

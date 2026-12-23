@@ -83,7 +83,7 @@ import type {
   ContextRadiusOption,
   HighlightExtraArea,
   HighlightThread,
-  NativeRelayModel,
+  RelayPick,
   NativeRelayThinking,
   RelayPresenceStatus,
   SendMessageOptions,
@@ -333,7 +333,7 @@ interface ChatPopupProps {
   onOpenPresetManager: () => void;
   onToggleBriefMode: () => void;
   onSelectAgent: (agentId: string) => void;
-  onSelectRelayModel?: (model: NativeRelayModel) => void;
+  onSelectRelayModel?: (model: RelayPick) => void;
   onSelectRelayThinking?: (thinking: NativeRelayThinking) => void;
   onSelectThinking?: (thinking: ThinkingSelection) => void;
   onOpenSettings: () => void;
@@ -3030,6 +3030,7 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
               agentOptions={agentOptions}
               activeAgentId={activeAgentId}
               liveRun={
+                isSending &&
                 liveRun &&
                 liveRun.pickAgentId === activeAgentId &&
                 liveRun.pickThinking === String(prefs.activeThinking)

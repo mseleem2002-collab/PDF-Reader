@@ -648,7 +648,7 @@ export const ChatMessageBubble: React.FC<ChatMessageBubbleProps> = React.memo(
     const canExpandQuestion =
       Boolean(addressingInfo?.distinctQuestion) &&
       (addressingInfo?.distinctQuestion.length ?? 0) > 68;
-    const rawModelLabel = msg.modelUsed || msg.model || activeModel;
+    const rawModelLabel = msg.modelUsed || msg.model || (isStreaming ? activeModel : 'Model not recorded');
     const isRelayMsg =
       msg.providerId === 'pc_relay' ||
       msg.agentId === 'relay:gemini_web' ||

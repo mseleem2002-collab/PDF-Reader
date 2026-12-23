@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { ArrowUpCircle, ChevronLeft, ChevronRight, RotateCcw } from 'lucide-react';
-import { formatCostUsd, formatShortTokenCount } from '../lib/modelCapabilities';
+import { formatCostUsd, formatShortTokenCount, getModelCapabilities } from '../lib/modelCapabilities';
 import {
   findNextUpgradeLadderRung,
   formatUpgradeRungShortLabel,
@@ -36,9 +36,8 @@ interface MessageVersionControlsProps {
   onManualJump?: (msg: ChatMessage, jump: ManualJumpChoice) => void;
 }
 
-const THINKING_CHOICES: ThinkingLevel[] = ['low', 'medium', 'high', 'xhigh'];
 const RELAY_MODELS: { id: NativeRelayModel; label: string }[] = [
-  { id: 'gemini_auto', label: 'Auto' },
+  { id: 'gemini_auto', label: 'Gemini Auto' },
   { id: 'hydrogen', label: 'Hydrogen' },
   { id: 'neon', label: 'Neon' },
   { id: 'carbon', label: 'Carbon' },
@@ -83,6 +82,17 @@ export const MessageVersionControls: React.FC<MessageVersionControlsProps> = ({
   const selectedAgent = rerunAgent || choices[0]?.agentId || '';
   const isRelaySel = selectedAgent === 'relay:gemini_web';
   const [relayModel, setRelayModel] = useState<NativeRelayModel>('hydrogen');
+  // Offer only the levels the chosen model really accepts, so none is silently changed
+  const rerunOption = choices.find((o) => o.agentId === selectedAgent);
+  const rerunLevels: readonly ThinkingLevel[] = isRelaySel
+    ? relayModel === 'gemini_auto'
+      ? []
+      : ['low', 'medium', 'high']
+    : rerunOption?.providerKind
+      ? getModelCapabilities(rerunOption.providerKind, rerunOption.modelId).supportedThinkingLevels
+      : [];
+  const rerunLevel: ThinkingLevel =
+    rerunLevels.length === 0 || rerunLevels.includes(rerunThinking) ? rerunThinking : 'high';
 
   return (
     <div data-version-controls={msg.id} className="mt-2 flex flex-col gap-1.5 text-[10.5px] select-none">
@@ -217,18 +227,18 @@ export const MessageVersionControls: React.FC<MessageVersionControlsProps> = ({
               ))}
             </select>
           )}
-          <select
+          {rerunLevels.length > 0 && <select
             aria-label="Re-run thinking level"
-            value={rerunThinking}
+            value={rerunLevel}
             onChange={(e) => setRerunThinking(e.target.value as ThinkingLevel)}
             className="rounded border border-[var(--border-subtle)] bg-transparent px-1 py-0.5"
           >
-            {THINKING_CHOICES.filter((t) => !(isRelaySel && t === 'xhigh')).map((t) => (
+            {rerunLevels.map((t) => (
               <option key={t} value={t}>
                 {t === 'xhigh' ? 'xHigh' : t.charAt(0).toUpperCase() + t.slice(1)}
               </option>
             ))}
-          </select>
+          </select>}
           <button
             type="button"
             disabled={isSending || !selectedAgent}
@@ -236,7 +246,7 @@ export const MessageVersionControls: React.FC<MessageVersionControlsProps> = ({
               setShowRerun(false);
               onManualJump(msg, {
                 agentId: selectedAgent,
-                thinkingLevel: rerunThinking === 'xhigh' && isRelaySel ? 'high' : rerunThinking,
+                thinkingLevel: rerunLevel,
                 relayModelChoice: isRelaySel ? relayModel : undefined,
               });
             }}

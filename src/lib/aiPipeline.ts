@@ -52,7 +52,7 @@ import {
   recordSessionCall,
 } from './usageLimits';
 import { getSignInHeader } from './supabase';
-import { classifyQuestionTier, resolveAutoSmartThinking } from './smartRouter';
+import { classifyQuestionTier, resolveAutoSmartThinking, resolveRelayPick } from './smartRouter';
 
 export const CORE_FORMATTING_RULES =
   'Formatting rules: Never wrap gene names, proteins, Greek letters, ions, or clinical arrows in $ LaTeX syntax (no $APC$, no $\\beta$, no $\\rightarrow$). Use plain Unicode symbols (α, β, γ, δ, ε, κ, λ, μ, Δ, →, ←, ↔, ↑, ↓, ≥, ≤, ±, ×, ≈, Na⁺, K⁺, Ca²⁺, H⁺, HCO₃⁻) and standard Markdown italics (*APC*, *KRAS*, *TP53*). Reserve $$...$$ strictly for genuine multi-term mathematical equations. When using Markdown tables, keep every cell concise and scannable with short column headers and avoid raw HTML tags such as <br> where clean Markdown punctuation or bulleted sections work.';
@@ -762,6 +762,10 @@ interface SingleCallResult {
 /**
  * Dispatches a single direct API request (streaming or non-streaming) to any supported provider.
  */
+/** The model name the provider says it ran, which can differ from the one asked for (e.g. `-latest` names). */
+const reportServedModel = (served: string, requested: string): string =>
+  served.trim().replace(/^models\//, '') || requested;
+
 async function executeDirectProviderCall(params: {
   provider: ProviderConfig;
   modelId: string;
@@ -905,7 +909,10 @@ async function executeDirectProviderCall(params: {
     let thinkingTokens = 0;
     let outputTokens = 0;
 
+    let servedModel = '';
+
     const extractGeminiChunk = (chunk: {
+      modelVersion?: string;
       candidates?: Array<{
         content?: { parts?: Array<{ text?: string; thought?: boolean }> };
         groundingMetadata?: {
@@ -919,6 +926,7 @@ async function executeDirectProviderCall(params: {
         candidatesTokenCount?: number;
       };
     }) => {
+      if (chunk.modelVersion) servedModel = chunk.modelVersion;
       const cand = chunk.candidates?.[0];
       if (cand?.content?.parts) {
         for (const p of cand.content.parts) {
@@ -1000,7 +1008,7 @@ async function executeDirectProviderCall(params: {
 
     return {
       text: trimmedText,
-      model: cleanModel,
+      model: reportServedModel(servedModel, cleanModel),
       resolvedThinking: geminiThinkingLevel,
       providerId: provider.id,
       providerLabel,
@@ -1097,6 +1105,7 @@ async function executeDirectProviderCall(params: {
     }
 
     let fullText = '';
+    let servedModel = '';
     let inputTokens = 0;
     let cachedTokens = 0;
     let outputTokens = 0;
@@ -1108,10 +1117,12 @@ async function executeDirectProviderCall(params: {
             type?: string;
             delta?: { type?: string; text?: string };
             message?: {
+              model?: string;
               usage?: { input_tokens?: number; cache_read_input_tokens?: number };
             };
             usage?: { output_tokens?: number };
           };
+          if (evt.message?.model) servedModel = evt.message.model;
           if (evt.type === 'content_block_delta' && evt.delta?.type === 'text_delta' && evt.delta.text) {
             fullText += evt.delta.text;
             onTokenDelta?.(fullText);
@@ -1129,6 +1140,7 @@ async function executeDirectProviderCall(params: {
       });
     } else {
       const payload = (await response.json()) as {
+        model?: string;
         content?: Array<{ type?: string; text?: string }>;
         usage?: {
           input_tokens?: number;
@@ -1136,6 +1148,7 @@ async function executeDirectProviderCall(params: {
           output_tokens?: number;
         };
       };
+      servedModel = payload.model ?? '';
       fullText = (payload.content ?? [])
         .filter((b) => b.type === 'text' && typeof b.text === 'string')
         .map((b) => b.text)
@@ -1177,7 +1190,7 @@ async function executeDirectProviderCall(params: {
 
     return {
       text: trimmedText,
-      model: cleanModel,
+      model: reportServedModel(servedModel, cleanModel),
       resolvedThinking: thinkingBudget ? reasoningLevel : undefined,
       providerId: provider.id,
       providerLabel,
@@ -1276,6 +1289,7 @@ async function executeDirectProviderCall(params: {
   }
 
   let fullText = '';
+  let servedModel = '';
   let inputTokens = 0;
   let cachedTokens = 0;
   let thinkingTokens = 0;
@@ -1295,6 +1309,7 @@ async function executeDirectProviderCall(params: {
       if (dataStr === '[DONE]') return;
       try {
         const chunk = JSON.parse(dataStr) as {
+          model?: string;
           choices?: Array<{
             delta?: { content?: string };
             message?: { content?: string };
@@ -1302,6 +1317,7 @@ async function executeDirectProviderCall(params: {
           usage?: OpenAiUsagePayload;
           citations?: string[];
         };
+        if (chunk.model) servedModel = chunk.model;
         const delta = chunk.choices?.[0]?.delta?.content ?? chunk.choices?.[0]?.message?.content;
         if (typeof delta === 'string' && delta) {
           fullText += delta;
@@ -1327,10 +1343,12 @@ async function executeDirectProviderCall(params: {
     });
   } else {
     const payload = (await response.json()) as {
+      model?: string;
       choices?: Array<{ message?: { content?: string } }>;
       usage?: OpenAiUsagePayload;
       citations?: string[];
     };
+    servedModel = payload.model ?? '';
     fullText = payload.choices?.[0]?.message?.content ?? '';
     inputTokens = payload.usage?.prompt_tokens ?? 0;
     cachedTokens = payload.usage?.prompt_tokens_details?.cached_tokens ?? 0;
@@ -1377,7 +1395,7 @@ async function executeDirectProviderCall(params: {
 
   return {
     text: trimmedText,
-    model: cleanModel,
+    model: reportServedModel(servedModel, cleanModel),
     resolvedThinking: appliedOpenAiThinking,
     providerId: provider.id,
     providerLabel,
@@ -1522,6 +1540,19 @@ export interface ResolvedFailoverTarget {
   isFreeTier: boolean;
 }
 
+const toNativeRelayModel = (choice: RelayModelChoice): NativeRelayModel =>
+  choice === 'pc_default' || choice === 'extension_default' || choice === 'tab_default'
+    ? 'gemini_auto'
+    : choice;
+
+/** Two relay steps with different models are different attempts, although they share one agent ID. */
+const attemptKey = (agentId: string, relayModel?: string): string =>
+  agentId === PC_RELAY_AGENT_ID ? `${agentId}:${relayModel ?? 'gemini_auto'}` : agentId;
+
+/** Another relay model can only help when this model was the problem, not the PC or the connection. */
+const isRelayModelFailure = (err: AiPipelineError): boolean =>
+  err.code === 'rate_limit' || err.code === 'model_unavailable' || err.code === 'dom_switch_failed';
+
 /**
  * Resolves a single `FailoverChainEntry` (including auto-resolved slots like `secondary_free`
  * and `paid_api`) into a concrete callable target, or `null` if no credentials/provider exist.
@@ -1540,51 +1571,21 @@ function resolveFailoverEntryToTarget(
   if (entry.slotKind === 'pc_relay' || entry.agentId === PC_RELAY_AGENT_ID) {
     if (!prefs.pcRelay.enabled || !prefs.pcRelay.pairingToken.trim()) return null;
 
-    let effectiveRelayChoice: RelayModelChoice;
-    if (entry.relayModel === 'pc_default') {
-      effectiveRelayChoice = 'pc_default';
-    } else if (
-      entry.relayModel === 'gemini_auto' ||
-      entry.relayModel === 'hydrogen' ||
-      entry.relayModel === 'neon' ||
-      entry.relayModel === 'carbon'
-    ) {
-      effectiveRelayChoice = entry.relayModel;
-    } else {
-      effectiveRelayChoice =
-        prefs.pcRelay.overrideMode === 'extension_default' ||
-        prefs.pcRelay.overrideMode === 'tab_default'
-          ? prefs.pcRelay.overrideMode
-          : prefs.activeRelayModel || prefs.pcRelay.defaultModelChoice;
-    }
-
-    const nativeModel: NativeRelayModel =
-      effectiveRelayChoice === 'pc_default' ||
-      effectiveRelayChoice === 'extension_default' ||
-      effectiveRelayChoice === 'tab_default'
-        ? 'gemini_auto'
-        : effectiveRelayChoice;
-
-    let effectiveRelayThinking: ThinkingSelection | null = null;
-    if (
-      effectiveRelayChoice !== 'gemini_auto' &&
-      effectiveRelayChoice !== 'pc_default' &&
-      effectiveRelayChoice !== 'extension_default' &&
-      effectiveRelayChoice !== 'tab_default'
-    ) {
-      if (slotThinking === 'auto') {
-        effectiveRelayThinking = resolveAutoSmartThinking(localTier, prefs.smartRouter, 'relay');
-      } else if (
-        slotThinking === 'low' ||
-        slotThinking === 'medium' ||
-        slotThinking === 'high' ||
-        slotThinking === 'xhigh'
-      ) {
-        effectiveRelayThinking = slotThinking;
-      } else {
-        effectiveRelayThinking = prefs.pcRelay.defaultThinkingChoice ?? 'low';
-      }
-    }
+    const pick =
+      entry.relayModel ??
+      (prefs.pcRelay.overrideMode === 'extension_default' ||
+      prefs.pcRelay.overrideMode === 'tab_default'
+        ? prefs.pcRelay.overrideMode
+        : prefs.activeRelayModel);
+    const { model: effectiveRelayChoice, thinking: effectiveRelayThinking } = resolveRelayPick(
+      pick,
+      slotThinking === 'auto'
+        ? resolveAutoSmartThinking(localTier, prefs.smartRouter, 'relay')
+        : (slotThinking ?? prefs.pcRelay.defaultThinkingChoice),
+      localTier,
+      prefs.smartRouter
+    );
+    const nativeModel = toNativeRelayModel(effectiveRelayChoice);
 
     return {
       entryId: entry.id,
@@ -1600,13 +1601,7 @@ function resolveFailoverEntryToTarget(
       relayModel: nativeModel,
       relayModelChoice: effectiveRelayChoice,
       relayThinkingChoice: effectiveRelayThinking,
-      thinkingOverride:
-        effectiveRelayThinking === 'low' ||
-        effectiveRelayThinking === 'medium' ||
-        effectiveRelayThinking === 'high' ||
-        effectiveRelayThinking === 'xhigh'
-          ? effectiveRelayThinking
-          : undefined,
+      thinkingOverride: effectiveRelayThinking ?? undefined,
       supportsVision: false,
       supportsWebSearch: true,
       supportsFreeTierWebSearch: true,
@@ -1769,6 +1764,7 @@ export function findNextEligibleFailoverCandidate(params: {
   requiresVision: boolean;
   useWebSearch: boolean;
   relayPresence?: RelayPresenceStatus;
+  tier?: SmartRouterTier;
 }): ResolvedFailoverTarget | null {
   const { settings, attemptedAgentIds, requiresVision, useWebSearch, relayPresence } = params;
   const fallback = settings.preferences.fallback;
@@ -1776,7 +1772,7 @@ export function findNextEligibleFailoverCandidate(params: {
   const attempted = new Set(attemptedAgentIds);
 
   for (const entry of entries) {
-    const target = resolveFailoverEntryToTarget(entry, settings, requiresVision);
+    const target = resolveFailoverEntryToTarget(entry, settings, requiresVision, params.tier);
     if (!target || attempted.has(target.agentId)) continue;
     const pre = checkCandidatePreFlight(target, {
       requiresVision,
@@ -1889,6 +1885,7 @@ export async function runPlainPrompt(params: {
   providerId: string;
   modelId: string;
   prompt: string;
+  thinking?: 'auto' | ThinkingLevel;
   signal?: AbortSignal;
 }): Promise<SingleCallResult> {
   const { settings, providerId, modelId, prompt, signal } = params;
@@ -1907,7 +1904,7 @@ export async function runPlainPrompt(params: {
       // Long lessons need more room than a chat reply; some providers default to 4096.
       pipeline: { ...prefs.pipeline, maxOutputTokens: 16_000 },
       briefMode: false,
-      explicitThinkingLevel: 'auto',
+      explicitThinkingLevel: params.thinking ?? 'auto',
       useWebSearch: false,
       signal: tCtrl.signal,
       timezone: prefs.limits.dailyResetTimezone,
@@ -1991,7 +1988,7 @@ export interface DispatchPipelineParams {
   onTokenDelta?: (fullTextSoFar: string) => void;
   onStatusNotice?: (notice: string | null) => void;
   /** Fires with the agent actually being executed (primary first, then each failover hop) */
-  onActiveAgent?: (agentId: string) => void;
+  onActiveAgent?: (agentId: string, label: string) => void;
   /** Optional executor injected by PC Relay module so fallback chain can invoke PC Relay cleanly */
   executePcRelay?: (
     prompt: string,
@@ -2087,18 +2084,12 @@ export async function dispatchAiPipeline(
     const parsed = parseAgentId(agentId);
     if (!parsed) return null;
     if (parsed.category === 'relay') {
-      const rawChoice: RelayModelChoice =
-        relayRequestedModel &&
-        relayRequestedModel !== 'extension_default' &&
-        relayRequestedModel !== 'tab_default'
-          ? relayRequestedModel
-          : prefs.pcRelay.defaultModelChoice;
-      const nativeRm: NativeRelayModel =
-        rawChoice === 'pc_default' ? 'gemini_auto' : rawChoice;
+      const rawChoice: RelayModelChoice = relayRequestedModel ?? 'gemini_auto';
+      const nativeRm = toNativeRelayModel(rawChoice);
       return {
         entryId: 'primary_relay',
         agentId: PC_RELAY_AGENT_ID,
-        modelId: relayRequestedModel ?? prefs.pcRelay.defaultModelChoice,
+        modelId: rawChoice,
         label: 'PC Relay · Gemini Web',
         shortLabel: formatShortTargetLabel({ isRelay: true, modelId: rawChoice, relayModel: nativeRm }),
         isRelay: true,
@@ -2154,21 +2145,11 @@ export async function dispatchAiPipeline(
         // or duplicate the full transcript into an already live conversation.
         const relayTurns = history.length ? assembleConversationTurns({ ...turnParams, history: [] }) : turns;
         const compiledPrompt = `${systemInstruction}\n\n${relayTurns.map((t) => t.text).join('\n\n')}`;
-        const hopRelayModel: RelayModelChoice | undefined = isFallbackHop
-          ? (target.relayModelChoice ??
-              target.relayModel ??
-              prefs.activeRelayModel ??
-              prefs.pcRelay.defaultModelChoice)
+        const hopRelayModel = isFallbackHop
+          ? (target.relayModelChoice ?? 'gemini_auto')
           : relayRequestedModel;
-        const hopRelayThinking: ThinkingSelection | null | undefined = isFallbackHop
-          ? target.relayThinkingChoice !== undefined
-            ? target.relayThinkingChoice
-            : hopRelayModel &&
-                hopRelayModel !== 'gemini_auto' &&
-                hopRelayModel !== 'extension_default' &&
-                hopRelayModel !== 'tab_default'
-              ? (target.thinkingOverride ?? prefs.pcRelay.defaultThinkingChoice ?? 'low')
-              : null
+        const hopRelayThinking = isFallbackHop
+          ? (target.relayThinkingChoice ?? null)
           : relayRequestedThinking;
         const relayRes = await executePcRelay(compiledPrompt, tCtrl.signal, {
           requestedModel: hopRelayModel,
@@ -2248,6 +2229,7 @@ export async function dispatchAiPipeline(
     const chainEntries = fallback.entries ?? [];
     const autoTrail: FailoverTrailStep[] = [];
     const triedAgents = new Set<string>(skipAgentIds);
+    let relayBlocked = triedAgents.has(PC_RELAY_AGENT_ID);
     let lastChainError: AiPipelineError | null = null;
     let firstFailureReason = '';
     let firstAttempted: ResolvedFailoverTarget | null = null;
@@ -2260,7 +2242,9 @@ export async function dispatchAiPipeline(
         requiresVision,
         localTriage.tier
       );
-      if (!candidate || triedAgents.has(candidate.agentId)) continue;
+      if (!candidate || (candidate.isRelay && relayBlocked)) continue;
+      const candidateKey = attemptKey(candidate.agentId, candidate.relayModelChoice);
+      if (triedAgents.has(candidateKey)) continue;
 
       const pre = checkCandidatePreFlight(candidate, {
         requiresVision,
@@ -2275,7 +2259,7 @@ export async function dispatchAiPipeline(
         continue;
       }
 
-      triedAgents.add(candidate.agentId);
+      triedAgents.add(candidateKey);
       if (!firstAttempted) firstAttempted = candidate;
       if (hadRuntimeFailure && firstAttempted) {
         onStatusNotice?.(
@@ -2286,7 +2270,7 @@ export async function dispatchAiPipeline(
       }
 
       try {
-        onActiveAgent?.(candidate.agentId);
+        onActiveAgent?.(candidate.agentId, candidate.shortLabel);
         const res = await runSingleAttempt(candidate, fallback.timeoutSeconds, true, true);
         onStatusNotice?.(null);
         const completedTrail: FailoverTrailStep[] = [
@@ -2314,6 +2298,7 @@ export async function dispatchAiPipeline(
                 chainErr instanceof Error ? chainErr.message : 'Auto Chain step failed',
                 'api_error'
               );
+        if (candidate.isRelay && !isRelayModelFailure(hopErr)) relayBlocked = true;
         const reason = formatFailoverBadgeReason(hopErr);
         if (!firstFailureReason) firstFailureReason = reason;
         hadRuntimeFailure = true;
@@ -2379,7 +2364,7 @@ export async function dispatchAiPipeline(
           onStatusNotice?.(`Primary busy — retrying (${attempt}/${maxRetries})…`);
           await sleepWithAbort(retryWaitMs, signal);
         }
-        onActiveAgent?.(primaryResolved.agentId);
+        onActiveAgent?.(primaryResolved.agentId, primaryResolved.shortLabel);
         const res = await runSingleAttempt(primaryResolved, fallback.timeoutSeconds, false);
         onStatusNotice?.(null);
         return { ...res, fallbackTriggered: false };
@@ -2421,7 +2406,13 @@ export async function dispatchAiPipeline(
     shouldTriggerFailover(lastError, fallback.triggers, primaryResolved.isRelay)
   ) {
     const primaryReason = trail[0]?.reason || formatFailoverBadgeReason(lastError);
-    const triedAgents = new Set<string>([primaryAgentId, ...skipAgentIds]);
+    const triedAgents = new Set<string>([
+      attemptKey(primaryAgentId, primaryResolved.relayModelChoice),
+      ...skipAgentIds,
+    ]);
+    let relayBlocked =
+      skipAgentIds.includes(PC_RELAY_AGENT_ID) ||
+      (primaryResolved.isRelay && !isRelayModelFailure(lastError));
 
     for (const entry of chainEntries) {
       const candidate = resolveFailoverEntryToTarget(
@@ -2430,7 +2421,9 @@ export async function dispatchAiPipeline(
         requiresVision,
         localTriage.tier
       );
-      if (!candidate || triedAgents.has(candidate.agentId)) continue;
+      if (!candidate || (candidate.isRelay && relayBlocked)) continue;
+      const candidateKey = attemptKey(candidate.agentId, candidate.relayModelChoice);
+      if (triedAgents.has(candidateKey)) continue;
 
       const pre = checkCandidatePreFlight(candidate, {
         requiresVision,
@@ -2442,12 +2435,12 @@ export async function dispatchAiPipeline(
         continue;
       }
 
-      triedAgents.add(candidate.agentId);
+      triedAgents.add(candidateKey);
       onStatusNotice?.(
         `${primaryResolved.shortLabel} (${primaryReason}) → Trying ${candidate.shortLabel}…`
       );
       try {
-        onActiveAgent?.(candidate.agentId);
+        onActiveAgent?.(candidate.agentId, candidate.shortLabel);
         const res = await runSingleAttempt(candidate, fallback.timeoutSeconds, true);
         onStatusNotice?.(null);
         const completedTrail: FailoverTrailStep[] = [
@@ -2468,6 +2461,7 @@ export async function dispatchAiPipeline(
           fbErr instanceof AiPipelineError
             ? fbErr
             : new AiPipelineError(fbErr instanceof Error ? fbErr.message : 'Failover error', 'api_error');
+        if (candidate.isRelay && !isRelayModelFailure(hopErr)) relayBlocked = true;
         trail.push({
           label: candidate.shortLabel,
           reason: formatFailoverBadgeReason(hopErr),

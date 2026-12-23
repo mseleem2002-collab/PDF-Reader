@@ -541,7 +541,7 @@ export async function executePcRelayJob(params: {
     presenceStatus,
     prompt: basePrompt,
     compactPromptSummary,
-    requestedModel = relaySettings.defaultModelChoice,
+    requestedModel = 'gemini_auto',
     requestedThinking = relaySettings.defaultThinkingChoice,
     routingMode = 'manual',
     signal,

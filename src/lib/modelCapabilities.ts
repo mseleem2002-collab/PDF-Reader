@@ -449,7 +449,7 @@ export function getDefaultFailoverChainEntries(
       enabled: true,
       slotKind: 'pc_relay',
       agentId: 'relay:gemini_web',
-      relayModel: 'hydrogen',
+      relayModel: 'my_tiers',
       thinkingLevel: 'auto',
       thinking: 'auto',
       isFreeTier: true,

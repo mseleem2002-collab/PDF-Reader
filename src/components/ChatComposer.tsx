@@ -34,10 +34,10 @@ import {
   classifyQuestionTier,
   formatThinkingLabel,
   resolveSmartRoutePlan,
-  normalizeNativeRelayModel,
+  normalizeRelayPick,
   normalizeNativeRelayThinking,
 } from '../lib/smartRouter';
-import { formatCompactModelName } from '../lib/modelCapabilities';
+import { formatCompactModelName, getModelCapabilities } from '../lib/modelCapabilities';
 import { AUTO_CHAIN_AGENT_ID, PC_RELAY_AGENT_ID } from '../lib/settings';
 import { evaluateAgentHealth, subscribeUsageRecords } from '../lib/usageLimits';
 import type {
@@ -47,7 +47,7 @@ import type {
   SmartRouterSettings,
   LimitsSettings,
   LocalUsageRecord,
-  NativeRelayModel,
+  RelayPick,
   NativeRelayThinking,
   RelayOverrideMode,
   RelayPresenceStatus,
@@ -80,7 +80,7 @@ interface ChatComposerProps {
   smartRouter?: SmartRouterSettings;
   fallbackSettings?: FallbackSettings;
   pcRelayEnabled?: boolean;
-  activeRelayModel?: NativeRelayModel;
+  activeRelayModel?: RelayPick;
   activeRelayThinking?: NativeRelayThinking;
   relayOverrideMode?: RelayOverrideMode;
   activeThinking?: ThinkingSelection;
@@ -89,7 +89,7 @@ interface ChatComposerProps {
   briefMode: boolean;
   onSelectMode: (modeId: string) => void;
   onSelectAgent: (agentId: string) => void;
-  onSelectRelayModel?: (model: NativeRelayModel) => void;
+  onSelectRelayModel?: (model: RelayPick) => void;
   onSelectRelayThinking?: (thinking: NativeRelayThinking) => void;
   onSelectThinking?: (thinking: ThinkingSelection) => void;
   onOpenModesManager: () => void;
@@ -109,7 +109,7 @@ function formatSlotThinkingShort(thinking: FailoverChainEntry['thinkingLevel']):
 function formatChainEntryShortName(
   entry: FailoverChainEntry,
   agentOptions: readonly UnifiedAgentOption[],
-  defaultRelayModel?: NativeRelayModel
+  defaultRelayModel?: RelayPick
 ): string {
   const slotThink = entry.thinkingLevel ?? entry.thinking;
   if (entry.slotKind === 'pc_relay' || entry.agentId === PC_RELAY_AGENT_ID) {
@@ -118,9 +118,11 @@ function formatChainEntryShortName(
       rm === 'pc_default'
         ? 'PC default'
         : rm === 'gemini_auto'
-          ? 'Auto'
-          : rm.charAt(0).toUpperCase() + rm.slice(1);
-    if (rm === 'gemini_auto' || rm === 'pc_default') {
+          ? 'Gemini Auto'
+          : rm === 'my_tiers'
+            ? 'My tiers'
+            : rm.charAt(0).toUpperCase() + rm.slice(1);
+    if (rm === 'gemini_auto' || rm === 'pc_default' || rm === 'my_tiers') {
       return `PC Relay (${modelLbl})`;
     }
     const thinkLbl = formatSlotThinkingShort(slotThink ?? 'auto');
@@ -271,6 +273,7 @@ export const ChatComposer = React.memo(
         onSelectAgent,
         onSelectRelayModel,
         onSelectRelayThinking,
+        onSelectThinking,
         onOpenModesManager,
         onOpenPresetManager,
         onToggleBriefMode,
@@ -470,7 +473,7 @@ export const ChatComposer = React.memo(
             relayFirstOffline: false,
           };
         }
-        const fallbackRelayModel = normalizeNativeRelayModel(activeRelayModel);
+        const fallbackRelayModel = normalizeRelayPick(activeRelayModel);
         const names = entries.map((e) =>
           formatChainEntryShortName(e, agentOptions, fallbackRelayModel)
         );
@@ -544,9 +547,21 @@ export const ChatComposer = React.memo(
         });
       };
 
-      const normalizedRelayModel = normalizeNativeRelayModel(activeRelayModel);
+      const normalizedRelayModel = normalizeRelayPick(activeRelayModel);
       const normalizedRelayThinking = normalizeNativeRelayThinking(activeRelayThinking);
+      const relayThinkingIsPicked =
+        normalizedRelayModel !== 'gemini_auto' && normalizedRelayModel !== 'my_tiers';
       const supportsXhigh = agentSupportsXhigh(activeAgentObj);
+      const apiThinkingLevels =
+        activeAgentObj.category === 'api' && activeAgentObj.providerKind
+          ? getModelCapabilities(activeAgentObj.providerKind, activeAgentObj.modelId)
+              .supportedThinkingLevels
+          : [];
+      const autoThinkingLabel = !smartRouter?.routerEnabled
+        ? 'Auto (model default)'
+        : smartRouter.baselineThinking === 'auto'
+          ? 'Auto (by question)'
+          : `Auto (${formatThinkingLabel(smartRouter.baselineThinking)})`;
       const effectiveDirectThinking: ThinkingSelection =
         activeThinking === 'xhigh' && !supportsXhigh
           ? 'high'
@@ -1303,10 +1318,11 @@ export const ChatComposer = React.memo(
                         id="chat-relay-model-select"
                         aria-label="Gemini Model"
                         value={normalizedRelayModel}
-                        onChange={(e) => onSelectRelayModel(e.target.value as NativeRelayModel)}
+                        onChange={(e) => onSelectRelayModel(e.target.value as RelayPick)}
                         className="min-w-0 flex-1 bg-transparent font-medium text-[var(--text-primary)] focus:outline-none"
                       >
-                        <option value="gemini_auto">Auto</option>
+                        <option value="gemini_auto">Gemini Auto</option>
+                        <option value="my_tiers">My tiers</option>
                         <option value="hydrogen">Hydrogen</option>
                         <option value="neon">Neon</option>
                         <option value="carbon">Carbon</option>
@@ -1317,26 +1333,30 @@ export const ChatComposer = React.memo(
                   {(
                     <label
                       title={
-                        normalizedRelayModel === 'gemini_auto'
+                        normalizedRelayModel === 'my_tiers'
+                          ? 'Model and thinking come from Settings → PC Remote Relay → PC Relay Complexity Tiers'
+                          : normalizedRelayModel === 'gemini_auto'
                           ? 'Thinking depth is managed automatically by Gemini when Auto is selected'
                           : `Thinking depth: ${formatThinkingLabel(normalizedRelayThinking)}`
                       }
                       className={`inline-flex min-w-0 flex-1 items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-2 py-0.5 text-[10.5px] text-[var(--text-secondary)] ${
-                        normalizedRelayModel === 'gemini_auto' ? 'cursor-not-allowed opacity-65' : ''
+                        relayThinkingIsPicked ? '' : 'cursor-not-allowed opacity-65'
                       }`}
                     >
                       <span className="shrink-0 font-semibold text-[var(--text-muted)]">
                         Thinking
                       </span>
-                      {normalizedRelayModel === 'gemini_auto' ? (
+                      {!relayThinkingIsPicked ? (
                         <select
                           id="chat-relay-thinking-select"
-                          aria-label="Thinking Level (Managed by Gemini)"
-                          value="managed_by_gemini"
+                          aria-label="Thinking level (chosen automatically)"
+                          value="managed"
                           disabled
                           className="min-w-0 flex-1 cursor-not-allowed bg-transparent font-medium text-[var(--text-muted)] focus:outline-none"
                         >
-                          <option value="managed_by_gemini">Managed by Gemini</option>
+                          <option value="managed">
+                            {normalizedRelayModel === 'my_tiers' ? 'By question' : 'Managed by Gemini'}
+                          </option>
                         </select>
                       ) : (
                         <select
@@ -1380,6 +1400,26 @@ export const ChatComposer = React.memo(
                 )}
               </div>
             )
+          )}
+
+          {apiThinkingLevels.length > 0 && onSelectThinking && (
+            <label className="mb-1.5 flex min-h-9 items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-2 text-[10.5px] text-[var(--text-secondary)]">
+              <span className="shrink-0 font-semibold text-[var(--text-muted)]">Thinking</span>
+              <select
+                id="chat-api-thinking-select"
+                aria-label="Thinking level"
+                value={effectiveDirectThinking}
+                onChange={(e) => onSelectThinking(e.target.value as ThinkingSelection)}
+                className="min-w-0 flex-1 bg-transparent font-medium text-[var(--text-primary)] focus:outline-none max-sm:text-base"
+              >
+                <option value="auto">{autoThinkingLabel}</option>
+                {apiThinkingLevels.map((level) => (
+                  <option key={level} value={level}>
+                    {formatThinkingLabel(level)}
+                  </option>
+                ))}
+              </select>
+            </label>
           )}
 
           {/* Compact Auto-Growing Input Box */}

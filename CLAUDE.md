@@ -47,6 +47,8 @@ Env vars: `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY` (public, built into t
 
 To add a setting: add it to `PreferencesConfig`, its default in `getDefaultPreferences`, its merge in `mergePreferencesWithDefaults`, and its control in `PreferencesHub.tsx`. When you change preferences in code, set `updatedAt: Date.now()`, because the newest copy wins when devices sync.
 
+Models: the chat-bar pick always runs, and Auto thinking never changes the model (only AI Question Triage, off by default, or a preset's own model may). The relay pick `my_tiers` is turned into a real model by `resolveRelayPick` and must never be sent to the PC. The message footer shows only what the provider or the PC reported, never what was asked for. Question tiers use the preset IDs listed in `src/lib/smartRouter.ts`, so update them when a preset is renamed.
+
 Presets live in `src/lib/presets.ts`: prompts, order, groups (the drawer tabs) and which ones appear in the unexpanded bar. Hiding or moving a preset stores a full copy of its text on the reader's devices, so **when you change a built-in prompt, add `hashPrompt` of the old highlight and quote text to `RETIRED_PROMPT_HASHES`**, or those devices keep the old wording. Do not name an exam or national guideline in a preset; Modes do that.
 
 iPhone: `trackVisibleViewport` in `src/lib/device.ts` keeps the chat above the keyboard, and pencil-only locks synced from the iPad are ignored. Inputs need 16px text on phones, or Safari zooms the page.

@@ -237,6 +237,7 @@ import type {
   ImportSummary,
   NativeRelayModel,
   NativeRelayThinking,
+  RelayPick,
   NormalizedRect,
   OutlineEntry,
   PencilOnlyModes,
@@ -948,7 +949,7 @@ export function App() {
     []
   );
 
-  const handleSelectRelayModel = useCallback((model: NativeRelayModel) => {
+  const handleSelectRelayModel = useCallback((model: RelayPick) => {
     setSettings((prev) => {
       const prevModel = prev.preferences.activeRelayModel;
       // Default Thinking to Low when transitioning from Auto to a manual Gemini model
@@ -3068,18 +3069,6 @@ export function App() {
               chatBarThinkingVal === 'high' ||
               chatBarThinkingVal === 'xhigh');
 
-          // Check whether the configured Value-First baseline provider has credentials ready
-          const baselineParsed = parseAgentId(curSettings.preferences.smartRouter.baselineAgentId);
-          const baselineProv =
-            baselineParsed?.category === 'api'
-              ? curSettings.preferences.providers.find(
-                  (p) => p.id === baselineParsed.providerId && p.enabled
-                )
-              : undefined;
-          const baselineAvailable = Boolean(
-            baselineProv && (baselineProv.apiKey.trim() || baselineProv.kind === 'custom_openai')
-          );
-
           // Optional Direct-API AI Question Triage (default OFF; never runs on manual overrides, Auto Chain, or presets)
           let triageTier: SmartRouterTier | null = null;
           if (
@@ -3132,16 +3121,20 @@ export function App() {
             triageTier,
             skipRouter: options?.skipRouter,
             routingTag: options?.routingTag,
-            baselineAvailable,
           });
           resolvedEffectiveAgentId = routePlan.effectiveAgentId;
           const livePickAgentId = requestedAgentId;
           const livePickThinking = chatBarThinkingVal;
-          const publishLiveRun = (agentId: string) => {
+          const publishLiveRun = (agentId: string, label?: string) => {
             const isRelayLive = parseAgentId(agentId)?.category === 'relay';
             const thinking: string = isRelayLive
               ? String(routePlan.requestedRelayThinking ?? 'auto')
               : String(routePlan.directThinkingLevel);
+            setRequestStates((prev) => {
+              const cur = prev[threadId];
+              if (!cur || cur.status !== 'pending') return prev;
+              return { ...prev, [threadId]: { ...cur, model: label ?? cur.model } };
+            });
             setLiveRunByThread((prev) => ({
               ...prev,
               [threadId]: {
@@ -3260,15 +3253,12 @@ export function App() {
           const addressedLabel =
             effectivePromptText || (presetLabels.length > 0 ? presetLabels.join(' · ') : undefined);
           const isRelayReply = result.providerId === 'pc_relay';
-          // For PC Relay replies, strictly report verified actualThinking from Gemini Web (never echo requested thinking)
-          const effectiveThinkingStamp = isRelayReply
-            ? result.resolvedThinking || undefined
-            : result.resolvedThinking ||
-              (routePlan.directThinkingLevel !== 'auto' ? routePlan.directThinkingLevel : undefined);
+          // Report only the thinking level that was really applied, never the one asked for
+          const effectiveThinkingStamp = result.resolvedThinking || undefined;
           const stampedSourceLabel =
             isRelayReply || routePlan.autoRouted
               ? buildAutoFooterBadge({
-                  autoRouted: routePlan.autoRouted,
+                  autoRouted: routePlan.autoRouted && !result.fallbackTriggered,
                   isRelay: isRelayReply,
                   resolvedModel: result.model,
                   resolvedThinking: effectiveThinkingStamp,
@@ -3604,6 +3594,13 @@ export function App() {
         requiresVision: threadHasBoxCropImage(thread),
         useWebSearch: req.useWebSearch,
         relayPresence: relayPresenceRef.current,
+        tier: classifyQuestionTier({
+          briefMode: req.briefMode,
+          selectedText: thread.selectedText,
+          userText: req.promptText,
+          presets: req.presets,
+          threadDepth: thread.messages.length,
+        }).tier,
       });
       if (!nextTarget) {
         showToast('No other eligible model available in the Auto-Failover chain.');
@@ -4024,6 +4021,13 @@ export function App() {
             sideQuestionContext,
             signal: controller.signal,
             onTokenDelta,
+            onActiveAgent: (_agentId, label) => {
+              setSqRequestStates((prev) => {
+                const cur = prev[sqId];
+                if (!cur || cur.status !== 'pending') return prev;
+                return { ...prev, [sqId]: { ...cur, model: label } };
+              });
+            },
             onStatusNotice: (notice) => {
               setSqRequestStates((prev) => {
                 const cur = prev[sqId];
@@ -4078,16 +4082,11 @@ export function App() {
           const replyTs = Date.now();
           const presetLabels = getPresetLabels(chosenPresets, presets);
           const isSqRelay = res.providerId === 'pc_relay';
-          const sqThinkingStamp = isSqRelay
-            ? res.resolvedThinking || undefined
-            : res.resolvedThinking ||
-              (sqRoutePlan.directThinkingLevel !== 'auto'
-                ? sqRoutePlan.directThinkingLevel
-                : undefined);
+          const sqThinkingStamp = res.resolvedThinking || undefined;
           const sqSourceLabel =
             isSqRelay || sqRoutePlan.autoRouted
               ? buildAutoFooterBadge({
-                  autoRouted: sqRoutePlan.autoRouted,
+                  autoRouted: sqRoutePlan.autoRouted && !res.fallbackTriggered,
                   isRelay: isSqRelay,
                   resolvedModel: res.model,
                   resolvedThinking: sqThinkingStamp,
