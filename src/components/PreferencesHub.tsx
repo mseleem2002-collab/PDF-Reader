@@ -1,6 +1,7 @@
 import React, { useMemo, useRef, useState } from 'react';
 import {
   Activity,
+  BookCopy,
   BookOpen,
   CheckCircle2,
   ClipboardCopy,
@@ -52,6 +53,7 @@ import {
   normalizeNativeRelayModel,
   normalizeNativeRelayThinking,
 } from '../lib/smartRouter';
+import { guessVolumeFromName, withPassmedBook } from '../lib/passmed';
 import { getSupabasePublicCredentials } from '../lib/supabase';
 import { IMAGE_RESULT_COUNTS } from '../types';
 import type {
@@ -91,6 +93,7 @@ import type {
 import { CloudSyncPanel, type CloudSyncPanelProps } from './CloudSyncModal';
 import { HighlightPaletteEditor } from './HighlightPaletteEditor';
 import { LimitsDashboard } from './LimitsDashboard';
+import { PassmedBookSetup, PassmedImport } from './PassmedCompare';
 import { RouterAndLadderEditor } from './RouterAndLadderEditor';
 import { StorageDashboard } from './StorageDashboard';
 import { ModesManagerPanel, type ModesManagerPanelProps } from './ModesManager';
@@ -109,6 +112,7 @@ export type PreferencesSectionId =
   | 'chat_display'
   | 'pdf_layout'
   | 'ocr'
+  | 'passmed'
   | 'account_backup'
   | 'storage';
 
@@ -123,6 +127,7 @@ export interface PreferencesHubProps {
   agentOptions: UnifiedAgentOption[];
   relayPresence: RelayPresenceStatus;
   activePdfName?: string | null;
+  passmedPdf?: { fingerprint: string; name: string; currentPage: number } | null;
   ocrCachedPageCount: number;
   onClearCurrentPdfOcrCache: () => Promise<void>;
   onUpdateSettings: (next: AppSettings) => void;
@@ -218,6 +223,12 @@ const SECTIONS: SectionMeta[] = [
     icon: <ScanText className="h-3.5 w-3.5" />,
   },
   {
+    id: 'passmed',
+    label: 'PassMedicine Compare',
+    keywords: 'passmedicine essentials mrcp lesson compare extra cards volume printed page',
+    icon: <BookCopy className="h-3.5 w-3.5" />,
+  },
+  {
     id: 'account_backup',
     label: 'Cloud Sync & Backup',
     keywords: 'supabase account sync sign in export import json settings threads reset',
@@ -236,6 +247,7 @@ export const PreferencesHub: React.FC<PreferencesHubProps> = ({
   agentOptions,
   relayPresence,
   activePdfName,
+  passmedPdf,
   ocrCachedPageCount,
   onClearCurrentPdfOcrCache,
   onUpdateSettings,
@@ -407,6 +419,9 @@ export const PreferencesHub: React.FC<PreferencesHubProps> = ({
         break;
       case 'ocr':
         updatePrefs({ ocr: getDefaultOcrSettings() });
+        break;
+      case 'passmed':
+        updatePrefs({ passmed: def.passmed });
         break;
       default:
         break;
@@ -3101,6 +3116,49 @@ export const PreferencesHub: React.FC<PreferencesHubProps> = ({
           )}
 
           {/* 11. Cloud Sync, Settings Export/Import, Threads Backup & Global Reset */}
+          {effectiveSection === 'passmed' && (
+            <div className="space-y-4">
+              {renderSectionHeader(
+                'PassMedicine Compare',
+                'While you read The Essentials of MRCP, shows what PassMedicine adds to the lesson on the page.',
+                'passmed'
+              )}
+              <label className="flex items-center justify-between gap-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-3 py-2.5 text-xs">
+                <div>
+                  <span className="block font-semibold text-[var(--text-primary)]">Show PassMedicine Compare</span>
+                  <span className="text-[11px] text-[var(--text-muted)]">
+                    Off removes the 📗 button and panel completely. Saved notes and ticks are kept.
+                  </span>
+                </div>
+                <input
+                  type="checkbox"
+                  id="passmed-enabled-toggle"
+                  checked={prefs.passmed.enabled}
+                  onChange={(e) => updatePrefs({ passmed: { ...prefs.passmed, enabled: e.target.checked } })}
+                  className="h-4 w-4 accent-[#0f766e]"
+                />
+              </label>
+              <PassmedImport
+                onImported={() => updatePrefs({ passmed: { ...prefs.passmed, enabled: true } })}
+              />
+              {prefs.passmed.enabled && passmedPdf && (
+                <div className="space-y-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)] p-3">
+                  <p className="truncate text-xs font-semibold text-[var(--text-primary)]">{passmedPdf.name}</p>
+                  <PassmedBookSetup
+                    key={JSON.stringify(prefs.passmed.books[passmedPdf.fingerprint] ?? null)}
+                    config={prefs.passmed.books[passmedPdf.fingerprint]}
+                    suggestedVolume={guessVolumeFromName(passmedPdf.name)}
+                    currentPage={passmedPdf.currentPage}
+                    onSave={(config) => {
+                      updatePrefs({ passmed: withPassmedBook(prefs.passmed, passmedPdf.fingerprint, config) });
+                      setStatusNotice({ ok: true, text: 'Book saved.' });
+                    }}
+                  />
+                </div>
+              )}
+            </div>
+          )}
+
           {effectiveSection === 'account_backup' && (
             <div className="space-y-5">
               {renderSectionHeader(

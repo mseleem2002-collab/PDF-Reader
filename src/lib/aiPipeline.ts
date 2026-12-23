@@ -1875,6 +1875,46 @@ export async function runAiQuestionTriage(params: {
   }
 }
 
+/**
+ * Sends one self-contained prompt to a chosen API model, without the study context,
+ * presets or automatic failover used for chat threads.
+ */
+export async function runPlainPrompt(params: {
+  settings: AppSettings;
+  providerId: string;
+  modelId: string;
+  prompt: string;
+  signal?: AbortSignal;
+}): Promise<SingleCallResult> {
+  const { settings, providerId, modelId, prompt, signal } = params;
+  const prefs = settings.preferences;
+  const provider = prefs.providers.find((p) => p.id === providerId && p.enabled);
+  if (!provider) {
+    throw new AiPipelineError('The selected AI provider is not available.', 'missing_key');
+  }
+  const tCtrl = createTimeoutController(signal, 300_000);
+  try {
+    return await executeDirectProviderCall({
+      provider,
+      modelId,
+      systemInstruction: 'Follow the instructions in the message exactly.',
+      turns: [{ role: 'user', text: prompt }],
+      // Long lessons need more room than a chat reply; some providers default to 4096.
+      pipeline: { ...prefs.pipeline, maxOutputTokens: 16_000 },
+      briefMode: false,
+      explicitThinkingLevel: 'auto',
+      useWebSearch: false,
+      signal: tCtrl.signal,
+      timezone: prefs.limits.dailyResetTimezone,
+    });
+  } catch (err) {
+    if (tCtrl.didTimeout()) throw new AiPipelineError('The model took too long to answer.', 'timeout');
+    throw err;
+  } finally {
+    tCtrl.cleanup();
+  }
+}
+
 function sleepWithAbort(ms: number, signal?: AbortSignal): Promise<void> {
   return new Promise((resolve, reject) => {
     if (signal?.aborted) {

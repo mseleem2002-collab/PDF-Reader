@@ -50,6 +50,8 @@ import type {
   PageBadgePreferences,
   PageSelectionPreferences,
 } from './components/PdfPage';
+import { PassmedCompare } from './components/PassmedCompare';
+import { withPassmedBook } from './lib/passmed';
 import { PdfViewer, type PdfViewerHandle } from './components/PdfViewer';
 import type { PreferencesSectionId } from './components/PreferencesHub';
 import { SettingsModal } from './components/SettingsModal';
@@ -237,6 +239,7 @@ import type {
   NormalizedRect,
   OutlineEntry,
   PencilOnlyModes,
+  PassmedBookConfig,
   PreferencesConfig,
   RelayPresenceStatus,
   SavedPdfSummary,
@@ -468,6 +471,20 @@ export function App() {
   }, [storedPresets]);
 
   const agentOptions = useMemo(() => buildUnifiedAgentOptions(settings), [settings]);
+
+  const handleConfigurePassmedBook = useCallback(
+    (fingerprint: string, config: PassmedBookConfig | null) => {
+      setSettings((prev) => ({
+        ...prev,
+        preferences: {
+          ...prev.preferences,
+          passmed: withPassmedBook(prev.preferences.passmed, fingerprint, config),
+          updatedAt: Date.now(),
+        },
+      }));
+    },
+    []
+  );
 
   // Keep dynamic highlight palette synced before computing hierarchy
   const paletteVersionKey = JSON.stringify(settings.preferences.palette);
@@ -5628,6 +5645,22 @@ export function App() {
               onClose={handleCloseSearch}
             />
 
+            {settings.preferences.passmed.enabled && (
+              <PassmedCompare
+                key={`passmed-${pdfState.fingerprint}`}
+                settings={settings}
+                relayPresence={relayPresence}
+                theme={settings.theme}
+                doc={pdfState.doc}
+                fingerprint={pdfState.fingerprint}
+                pdfName={pdfState.name}
+                currentPage={currentPage}
+                side={sidebarOnLeft ? 'right' : 'left'}
+                onConfigure={handleConfigurePassmedBook}
+                onNotify={showToast}
+              />
+            )}
+
             {/* Temporary ← Return pill after jumping to a PDF quote */}
             {pdfReturnScrollTop !== null && (
               <button
@@ -5910,6 +5943,9 @@ export function App() {
         agentOptions={agentOptions}
         relayPresence={relayPresence}
         activePdfName={pdfState?.name ?? null}
+        passmedPdf={
+          pdfState ? { fingerprint: pdfState.fingerprint, name: pdfState.name, currentPage } : null
+        }
         ocrCachedPageCount={ocrPagesMap.size}
         onClearCurrentPdfOcrCache={async () => {
           if (!pdfState) return;
