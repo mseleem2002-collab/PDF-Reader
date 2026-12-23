@@ -55,7 +55,7 @@ const DEFAULT_THINKING_LABELS = {
 };
 
 const EXTENSION_VERSION =
-  (chrome.runtime && chrome.runtime.getManifest && chrome.runtime.getManifest().version) || '1.4.3';
+  (chrome.runtime && chrome.runtime.getManifest && chrome.runtime.getManifest().version) || '1.5.0';
 const PRESENCE_MARKER = '__marginmd_presence__';
 const IMAGE_MAX_WIDTH = 1400;
 const IMAGE_QUALITY = 0.82;
@@ -86,6 +86,8 @@ const DEFAULT_CONFIG = {
 const GEMINI_NEW_CHAT_URL = 'https://gemini.google.com/app';
 const KEEPALIVE_ALARM = 'marginmd_relay_keepalive';
 const MAX_JOB_LOG = 15;
+/** Safety net for a missed `job_ready` signal; must stay well under the app's 15s pickup limit. */
+const JOB_POLL_INTERVAL_MS = 5_000;
 
 let config = { ...DEFAULT_CONFIG };
 let tokenHash = '';
@@ -100,6 +102,7 @@ let currentActiveThinking = '';
 let lastError = '';
 let reconnectTimer = null;
 let dbPresenceTimer = null;
+let jobPollTimer = null;
 let dbPresenceInFlight = null;
 let lastDbPresenceWriteAt = 0;
 const processingJobIds = new Set();
@@ -232,19 +235,26 @@ function updateBadge(status) {
   chrome.action.setBadgeBackgroundColor({ color: cfg.color }).catch(() => {});
 }
 
-function stopDbPresenceTimer() {
+function stopConnectionTimers() {
   if (dbPresenceTimer) {
     clearInterval(dbPresenceTimer);
     dbPresenceTimer = null;
   }
+  if (jobPollTimer) {
+    clearInterval(jobPollTimer);
+    jobPollTimer = null;
+  }
 }
 
-function startDbPresenceTimer() {
-  stopDbPresenceTimer();
+function startConnectionTimers() {
+  stopConnectionTimers();
   dbPresenceTimer = setInterval(() => {
     if (!config.enabled || !tokenHash) return;
     void upsertDbPresence(false);
   }, 20_000);
+  jobPollTimer = setInterval(() => {
+    if (!isBusy) void pollQueuedJobs();
+  }, JOB_POLL_INTERVAL_MS);
 }
 
 async function upsertDbPresence(force = false) {
@@ -365,7 +375,7 @@ function scheduleReconnect() {
 
 async function disconnectRealtime({ clearRemotePresence = false } = {}) {
   clearReconnectTimer();
-  stopDbPresenceTimer();
+  stopConnectionTimers();
   isTearingDown = true;
   wsConnected = false;
   channelJoined = false;
@@ -436,7 +446,7 @@ async function connectRealtime() {
 
     await refreshActiveGeminiModelLabel();
 
-    // 1. Dedicated Presence + Config Sync channel (`realtime:marginmd-relay-presence:<tokenHash>`)
+    // Presence, config sync and `job_ready` channel (`realtime:marginmd-relay-presence:<tokenHash>`)
     const pChan = client.channel(`marginmd-relay-presence:${tokenHash}`, {
       config: {
         broadcast: { ack: false, self: false },
@@ -474,13 +484,19 @@ async function connectRealtime() {
       }
     });
 
+    // The app signals that a job was queued; the job itself is read over REST, where the
+    // pairing token proves access. (Realtime row events cannot carry that proof.)
+    pChan.on('broadcast', { event: 'job_ready' }, () => {
+      if (!isBusy) void pollQueuedJobs();
+    });
+
     pChan.subscribe(async (status, err) => {
       if (realtimeClient !== client || isTearingDown) return;
       if (status === 'SUBSCRIBED') {
         wsConnected = true;
         channelJoined = true;
         lastError = '';
-        startDbPresenceTimer();
+        startConnectionTimers();
         await saveRuntimeStatus();
         void pushPresenceTrack(true);
         void pollQueuedJobs();
@@ -502,42 +518,6 @@ async function connectRealtime() {
         await saveRuntimeStatus();
       }
     });
-
-    // 2. Dedicated postgres_changes channel for immediate `bridge_jobs` INSERT wakeup
-    const jChan = client.channel(`marginmd-relay-jobs:${tokenHash}`, {
-      config: {
-        broadcast: { ack: false, self: false },
-        presence: { enabled: false, key: '' },
-      },
-    });
-
-    jChan.on(
-      'postgres_changes',
-      {
-        event: 'INSERT',
-        schema: 'public',
-        table: 'bridge_jobs',
-        filter: `pairing_token_hash=eq.${tokenHash}`,
-      },
-      (payload) => {
-        const record = payload && payload.new;
-        if (
-          record &&
-          record.id &&
-          record.status === 'queued' &&
-          record.prompt !== PRESENCE_MARKER
-        ) {
-          void handleBridgeJob(record);
-        }
-      }
-    );
-
-    jChan.subscribe((status, err) => {
-      if (realtimeClient !== client || isTearingDown) return;
-      if (status === 'CHANNEL_ERROR' && err && err.message) {
-        console.warn('[MarginMD Relay] bridge_jobs postgres_changes warning:', err.message);
-      }
-    });
   } catch (err) {
     lastError = err instanceof Error ? err.message : 'Failed initializing Realtime client';
     await saveRuntimeStatus();
@@ -545,13 +525,21 @@ async function connectRealtime() {
   }
 }
 
+/** Public anon key plus the raw pairing token, which the database checks before allowing access. */
+function supabaseAuthHeaders() {
+  return {
+    apikey: config.supabaseAnonKey,
+    Authorization: `Bearer ${config.supabaseAnonKey}`,
+    'x-relay-token': config.pairingToken.trim(),
+  };
+}
+
 async function supabaseRest(path, options = {}) {
   const base = normalizeBaseUrl(config.supabaseUrl);
   const res = await fetch(`${base}/rest/v1/${path}`, {
     ...options,
     headers: {
-      apikey: config.supabaseAnonKey,
-      Authorization: `Bearer ${config.supabaseAnonKey}`,
+      ...supabaseAuthHeaders(),
       'Content-Type': 'application/json',
       ...(options.headers || {}),
     },
@@ -1316,8 +1304,7 @@ async function uploadRelayImageToSupabase({ bytes, mimeType, jobId, index }) {
     const res = await fetch(`${base}/storage/v1/object/relay-images/${storagePath}`, {
       method: 'POST',
       headers: {
-        apikey: config.supabaseAnonKey,
-        Authorization: `Bearer ${config.supabaseAnonKey}`,
+        ...supabaseAuthHeaders(),
         'Content-Type': normMime,
         'x-upsert': 'true',
       },

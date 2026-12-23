@@ -55,6 +55,40 @@ export function generatePairingToken(): string {
     .join('')}`;
 }
 
+/** A half-typed key must never be registered: it would be guessable and would replace the real one. */
+const MIN_PAIRING_TOKEN_LENGTH = 32;
+
+/**
+ * Registers this account as the owner of the pairing token, so the database lets the PC
+ * extension reach its jobs. One token per account: a new token cancels the old one.
+ * Returns an error message, or null when registered, signed out, or not yet migrated.
+ */
+async function registerRelayPairing(pairingToken: string): Promise<string | null> {
+  const supabase = getSupabaseClient();
+  const token = pairingToken.trim();
+  if (!supabase || !token) return null;
+  if (token.length < MIN_PAIRING_TOKEN_LENGTH) {
+    return 'The pairing key is too short. Click Generate in Settings → PC Remote Relay.';
+  }
+  try {
+    const { data } = await supabase.auth.getSession();
+    const userId = data.session?.user?.id;
+    if (!userId) return null;
+    const { error } = await supabase.from('relay_pairings').upsert({
+      user_id: userId,
+      token_hash: await hashPairingToken(token),
+      updated_at: new Date().toISOString(),
+    });
+    // Table absent: the 20261224 migration has not been run yet, so the old rules still apply.
+    if (!error || error.code === 'PGRST205' || error.code === '42P01') return null;
+    return error.code === '23505'
+      ? 'This pairing key belongs to another account. Generate a new one in Settings → PC Remote Relay.'
+      : error.message;
+  } catch (err) {
+    return err instanceof Error ? err.message : 'Could not register the pairing key.';
+  }
+}
+
 let activePresenceChannel: RealtimeChannel | null = null;
 let activePresenceTokenHash = '';
 
@@ -287,7 +321,7 @@ export function subscribeRelayPresence(params: {
     if (disposed || !tokenHash) return;
     currentHash = tokenHash;
     startChannel(tokenHash);
-    void pollDbPresence();
+    void registerRelayPairing(pairingToken).then(() => pollDbPresence());
     dbPollTimer = window.setInterval(() => void pollDbPresence(), 15_000);
   });
 
@@ -341,6 +375,16 @@ export async function broadcastRelayPartitionConfig(params: {
   }
 }
 
+/** Wakes the PC extension. Carries no job content; the extension also polls, so a lost signal is fine. */
+async function notifyRelayJobReady(tokenHash: string): Promise<void> {
+  if (!activePresenceChannel || tokenHash !== activePresenceTokenHash) return;
+  try {
+    await activePresenceChannel.send({ type: 'broadcast', event: 'job_ready', payload: {} });
+  } catch {
+    // The extension's own polling picks the job up
+  }
+}
+
 /**
  * Prunes completed/failed/cancelled `bridge_jobs` older than `retentionHours` (default 7 days / 168h)
  * so the table stays tiny on Supabase Free tier.
@@ -354,10 +398,14 @@ export async function pruneOldBridgeJobs(
   try {
     const tokenHash = await hashPairingToken(pairingToken);
     const cutoffIso = new Date(Date.now() - retentionHours * 3_600_000).toISOString();
+    const { data: sessionData } = await supabase.auth.getSession();
+    const userId = sessionData.session?.user?.id;
+    // Include this account's jobs from earlier pairing tokens, which nothing else would clean up.
+    const mine = `pairing_token_hash.eq.${tokenHash}${userId ? `,user_id.eq.${userId}` : ''}`;
     const { data } = await supabase
       .from('bridge_jobs')
       .delete()
-      .eq('pairing_token_hash', tokenHash)
+      .or(mine)
       .in('status', ['completed', 'failed', 'cancelled'])
       .lt('updated_at', cutoffIso)
       .select('id');
@@ -551,6 +599,14 @@ export async function executePcRelayJob(params: {
     let timeoutTimer: number | null = null;
 
     try {
+      if (!userId) {
+        throw new AiPipelineError('Sign in to MarginMD to use PC Relay.', 'relay_offline');
+      }
+      const pairingError = await registerRelayPairing(relaySettings.pairingToken);
+      if (pairingError) {
+        throw new AiPipelineError(`PC Relay pairing failed: ${pairingError}`, 'relay_offline');
+      }
+
       // Sync current partition mode config to PC extension right before queuing (zero DB writes)
       if (!imageSearch) void broadcastRelayPartitionConfig({
         pairingToken: relaySettings.pairingToken,
@@ -631,6 +687,7 @@ export async function executePcRelayJob(params: {
 
       jobId = inserted.id;
       onJobId?.(jobId);
+      void notifyRelayJobReady(tokenHash);
       onStatusNotice?.('PC Relay: Queued → Waiting for PC…');
 
       const effectiveTimeoutSec = Math.max(30, Math.min(300, relaySettings.timeoutSeconds || 120));

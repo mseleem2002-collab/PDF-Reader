@@ -24,15 +24,20 @@ Choose **PC Relay** or **Serper** in the search toolbar to switch for this dialo
 
 Choose the default search and viewer layouts independently in **Settings → Google Image Search**. **Float** opens a movable window over the reader. Drag its title to move it and its lower-right corner to resize it. The layout defaults sync with your preferences. Window positions stay on this device. In the viewer, pinch or scroll to zoom, drag to pan and double-tap to reset.
 
+## Access rules (1.5.0)
+
+The extension is not signed in, so it sends the raw pairing token in an `x-relay-token` header with every Supabase request. The database hashes it and allows access only to jobs and images of the account that registered that token. The app registers the token when it is opened signed in, and before each job; each account has one active token. Versions before 1.5.0 stop working once `20261224_relay_access_lockdown.sql` has run.
+
 ## Setup (3 Minutes)
 
 1. **Apply the Supabase SQL migrations:**
-   Run `supabase/migrations/20261215_marginmd_upgrade.sql`, `supabase/migrations/20261215_bridge_jobs_thinking_routing.sql`, and `supabase/migrations/20261216_bridge_jobs_diagnostics_and_images.sql` in your Supabase SQL Editor so `bridge_jobs` diagnostic columns, Realtime publication, and the `relay-images` Storage bucket + RLS policies exist.
+   Run `supabase/migrations/20261215_marginmd_upgrade.sql`, `supabase/migrations/20261215_bridge_jobs_thinking_routing.sql`, `supabase/migrations/20261216_bridge_jobs_diagnostics_and_images.sql`, `supabase/migrations/20261216_storage_protection_and_versions.sql`, and **last** `supabase/migrations/20261224_relay_access_lockdown.sql` in your Supabase SQL Editor so `bridge_jobs` diagnostic columns, Realtime publication, and the `relay-images` Storage bucket + RLS policies exist. Re-running an earlier file reopens access to people who are not signed in, so always finish with the `20261224` file.
 2. **Load unpacked in Chrome or Edge:**
    - Open `chrome://extensions` (or `edge://extensions`).
    - Enable **Developer mode** (top right).
    - Click **Load unpacked** and select this `marginmd-relay-extension/` folder.
 3. **Configure Pairing:**
+   - Sign in to MarginMD. The relay needs an account.
    - In **MarginMD → Settings → PC Remote Relay**, toggle **PC Remote Relay** ON and copy your **Pairing Token** (generate one if empty).
    - Open the **MarginMD Relay** extension popup on your PC.
    - Enter your **Supabase Project URL** (`https://<ref>.supabase.co`), **Supabase Anon Key**, and the exact **Pairing Token**.
@@ -52,6 +57,7 @@ Choose the default search and viewer layouts independently in **Settings → Goo
 
 ## Troubleshooting
 - **Status stays `Offline`:** Confirm Realtime is enabled on `public.bridge_jobs` in Supabase (`Database → Replication`) and that the Pairing Token matches MarginMD exactly (no leading/trailing spaces).
+- **`PC did not pick up the job`:** Confirm the extension is 1.5.0 or later and its Pairing Token matches the one in MarginMD Settings.
 - **`Composer not found` or `Timed out`:** Open **Advanced: Timeout, Model/Thinking Labels & CSS Selectors** in the popup to raise timeout (default `120s`, up to `300s`) or adjust selectors if Google updates Gemini's DOM, then click **Test Scrape Last Reply**.
 - **Model or Thinking switch didn't apply:** Update the Model / Thinking text labels in **Advanced** to match the exact strings shown in Gemini's UI, or select **`Tab Default`**.
 
