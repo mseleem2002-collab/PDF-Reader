@@ -769,6 +769,13 @@ body:has(> [data-image-window][data-floating="true"]) [data-side-sheet] > div {
   }
 }
 
+/* In a home-screen app iOS blurs the clock area and a little below it, so start lower. */
+@media (display-mode: standalone) and (width < 640px) {
+  :root {
+    --safe-top: calc(env(safe-area-inset-top, 0px) + 14px);
+  }
+}
+
 /* Phones */
 @media (width < 640px) {
   #jump-to-page-input {

@@ -5882,7 +5882,7 @@ export function App() {
           className={`animate-popup-in fixed left-1/2 z-[70] flex max-w-[92vw] -translate-x-1/2 items-center gap-2.5 rounded-full bg-[#171b20] py-2 pr-3 pl-4 text-xs font-medium text-white shadow-lg dark:bg-[#eaf0f4] dark:text-[#101418] ${
             toast.position === 'bottom'
               ? 'bottom-[max(1.25rem,calc(env(safe-area-inset-bottom)+0.75rem))]'
-              : 'top-16'
+              : 'top-[calc(var(--safe-top)+4rem)]'
           }`}
         >
           <span className="truncate">{toast.message}</span>
