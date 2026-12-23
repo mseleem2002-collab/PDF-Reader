@@ -1,6 +1,7 @@
 import { openDB } from 'idb';
 import type { ImageGrid, ImageLibrary, ImageProvider, PreferencesConfig, RelayPresenceStatus, SearchImage } from '../types';
 import { executePcRelayJob } from './pcRelay';
+import { getSignInHeader } from './supabase';
 
 export type UpdateImages = (
   id: string, side: boolean, edit: (current: ImageLibrary) => ImageLibrary
@@ -53,12 +54,15 @@ export async function cacheGrid(key: string, grid: ImageGrid) {
 }
 
 async function serper(query: string, num: number, signal: AbortSignal) {
+  const signIn = await getSignInHeader();
+  if (!signIn) throw new Error('Sign in to MarginMD to search with Serper.');
   const response = await fetch('/api/image-search', {
-    method: 'POST', cache: 'no-store', headers: { 'Content-Type': 'application/json' },
+    method: 'POST', cache: 'no-store', headers: { 'Content-Type': 'application/json', ...signIn },
     body: JSON.stringify({ query, num }), signal,
   });
   const data = await response.json().catch(() => null);
   if (data?.code === 'MISSING_KEY') throw new Error('The Serper proxy is not configured.');
+  if (data?.code === 'SIGN_IN_REQUIRED') throw new Error('Your sign-in has expired. Sign in to MarginMD again to search with Serper.');
   if (data?.code === 'QUOTA_EXCEEDED') throw new Error('Serper credits or rate limit exceeded.');
   if (!response.ok || !data) throw new Error('The Serper proxy is unavailable.');
   return data;

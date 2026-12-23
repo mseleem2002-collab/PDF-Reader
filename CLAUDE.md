@@ -42,7 +42,7 @@ Env vars: `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY` (public, built into t
 | `src/lib/cloudSync.ts` | Sync between devices through Supabase |
 | `src/components/PdfViewer.tsx`, `PdfPage.tsx` | PDF rendering, highlights, Pencil input |
 | `src/components/ChatPopup.tsx`, `ChatMessageBubble.tsx` | Thread window and Markdown answers |
-| `api/` | Vercel functions: AI proxy and image search |
+| `api/` | Vercel functions: AI proxy and image search, both for signed-in users only (`api/_auth.ts`) |
 
 To add a setting: add it to `PreferencesConfig`, its default in `getDefaultPreferences`, its merge in `mergePreferencesWithDefaults`, and its control in `PreferencesHub.tsx`. When you change preferences in code, set `updatedAt: Date.now()`, because the newest copy wins when devices sync.
 

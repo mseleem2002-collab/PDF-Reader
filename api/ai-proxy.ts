@@ -1,4 +1,5 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import { checkSignedIn } from './_auth.js';
 
 const EXPOSED_HEADERS = [
   'x-ratelimit-limit-requests',
@@ -51,8 +52,9 @@ async function readRequestBody(req: IncomingMessage): Promise<string> {
 
 /**
  * Stateless CORS-safe AI proxy route for Vercel deployments (`/api/ai-proxy`).
+ * - Accepts signed-in MarginMD users only. The sign-in token is checked here and never forwarded.
  * - Never stores, caches, or logs API keys or prompts.
- * - Forwards Authorization / x-api-key headers per-request directly to the upstream provider.
+ * - Forwards the envelope's Authorization / x-api-key headers per-request directly to the upstream provider.
  * - Streams SSE / NDJSON responses cleanly back to the browser.
  * - Explicitly exposes provider rate-limit headers via `Access-Control-Expose-Headers`.
  */
@@ -72,6 +74,18 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
     res.statusCode = 405;
     res.setHeader('Content-Type', 'application/json');
     res.end(JSON.stringify({ error: { message: 'Method not allowed. Use POST.' } }));
+    return;
+  }
+
+  const auth = await checkSignedIn(req);
+  if (auth !== 'ok') {
+    // Not 401/403: the app reads those as a rejected provider key and puts the model on a long cooldown.
+    res.statusCode = auth === 'signed_out' ? 428 : 502;
+    res.setHeader('Content-Type', 'application/json');
+    const message = auth === 'signed_out'
+      ? 'Sign in to MarginMD to use this model.'
+      : 'Could not check your MarginMD sign-in. Try again.';
+    res.end(JSON.stringify({ error: { message } }));
     return;
   }
 

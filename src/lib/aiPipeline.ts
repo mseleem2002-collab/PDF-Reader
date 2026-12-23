@@ -51,6 +51,7 @@ import {
   recordApiCallOutcome,
   recordSessionCall,
 } from './usageLimits';
+import { getSignInHeader } from './supabase';
 import { classifyQuestionTier, resolveAutoSmartThinking } from './smartRouter';
 
 export const CORE_FORMATTING_RULES =
@@ -159,9 +160,13 @@ async function performProviderFetch(params: {
   }
 
   if (shouldUseProxy(provider)) {
+    const signIn = await getSignInHeader();
+    if (!signIn) {
+      throw new AiPipelineError(`Sign in to MarginMD to use ${provider.label}.`, 'auth');
+    }
     return fetch('/api/ai-proxy', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', ...signIn },
       body: JSON.stringify({ url, method, headers, body }),
       signal,
     });

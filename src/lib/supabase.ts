@@ -60,3 +60,10 @@ export function getSupabaseClient(): SupabaseClient | null {
   }
   return cachedClient;
 }
+
+/** `Authorization` header for MarginMD's own `/api` routes, or `null` when signed out. */
+export async function getSignInHeader(): Promise<{ Authorization: string } | null> {
+  const { data } = (await getSupabaseClient()?.auth.getSession()) ?? {};
+  const token = data?.session?.access_token;
+  return token ? { Authorization: `Bearer ${token}` } : null;
+}

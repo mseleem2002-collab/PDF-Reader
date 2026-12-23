@@ -6,7 +6,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import tailwindcss from '@tailwindcss/vite'
 import react from '@vitejs/plugin-react'
-import { defineConfig, type Plugin } from 'vite'
+import { defineConfig, loadEnv, type Plugin } from 'vite'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const pdfEngineStubPath = path.resolve(__dirname, 'src/lib/pdfEngine.js')
@@ -141,6 +141,11 @@ const geminiProxyConfig = {
 }
 
 // https://vite.dev/config/
+// The local /api routes read these from process.env, as they do on Vercel.
+for (const [name, value] of Object.entries(loadEnv('development', __dirname, 'VITE_SUPABASE_'))) {
+  process.env[name] ??= value
+}
+
 export default defineConfig({
   base: './',
   plugins: [pdfInMemoryEnginePlugin(), localAiProxyPlugin(), react(), tailwindcss()],

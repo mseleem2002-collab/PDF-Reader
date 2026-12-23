@@ -1,4 +1,5 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import { checkSignedIn } from './_auth.js';
 
 type SerperImage = {
   imageUrl?: string;
@@ -31,6 +32,9 @@ export default async function handler(req: IncomingMessage & { body?: unknown },
   if (req.method === 'GET') return send(200, { configured: Boolean(key) });
   if (req.method !== 'POST') return send(405, { code: 'METHOD_NOT_ALLOWED' });
   if (!key) return send(503, { code: 'MISSING_KEY' });
+  const auth = await checkSignedIn(req);
+  if (auth === 'signed_out') return send(401, { code: 'SIGN_IN_REQUIRED' });
+  if (auth !== 'ok') return send(502, { code: 'AUTH_UNAVAILABLE' });
 
   let query: string;
   let num: number;

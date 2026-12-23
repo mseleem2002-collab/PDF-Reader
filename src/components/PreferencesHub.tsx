@@ -54,7 +54,7 @@ import {
   normalizeNativeRelayThinking,
 } from '../lib/smartRouter';
 import { guessVolumeFromName, withPassmedBook } from '../lib/passmed';
-import { getSupabasePublicCredentials } from '../lib/supabase';
+import { getSignInHeader, getSupabasePublicCredentials } from '../lib/supabase';
 import { IMAGE_RESULT_COUNTS } from '../types';
 import type {
   AppSettings,
@@ -3316,7 +3316,8 @@ function ImageSearchPreferences({ value, relay, onChange }: {
     fetch('/api/image-search', { cache: 'no-store', signal: AbortSignal.timeout(6000) })
       .then(async res => {
         const data = await res.json();
-        if (live) setStatus(res.ok && data.configured ? 'Ready' : 'Not configured');
+        const signedIn = Boolean(await getSignInHeader());
+        if (live) setStatus(!res.ok || !data.configured ? 'Not configured' : signedIn ? 'Ready' : 'Sign in to use');
       })
       .catch(() => { if (live) setStatus('Unreachable'); });
     return () => { live = false; };
