@@ -1,0 +1,91 @@
+# MarginMD
+
+A PDF reader for studying medical textbooks on an iPad (Apple Pencil) and a PC. The reader highlights a passage and gets an AI thread anchored to that spot, with nested side questions, diagrams and image search. One person uses it, to study for MRCP from The Essentials of MRCP.
+
+Stack: React 19, Vite, TypeScript, Tailwind 4, pdf.js, Supabase. Vercel publishes `main` to the live app.
+
+## Commands
+
+```
+npm install
+npm run dev      # local app; also serves /api and proxies Gemini calls through /gemini-api
+npm run build    # type-check and build; must pass before every commit
+npm run lint     # oxlint; add no new warnings
+```
+
+There is no automated test suite. Check changes in a real browser, at iPad landscape (1194×834) and at a narrow width.
+
+Env vars: `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY` (public, built into the app), `SERPER_API_KEY` (Vercel server only).
+
+## Rules
+
+- **The repo is public.** Never commit book text, PDFs, keys or `.env`. `mrcp-lessons.json` holds the full text of two copyrighted books: it is git-ignored and must stay so. Do not paste book passages into code, comments, tests or commit messages.
+- **Pushing to `main` publishes the live app.** Work on a branch, and ask before pushing to or merging into `main`.
+- **Keep the repo public unless the owner decides otherwise.** On Vercel's Hobby plan, a private repo only deploys commits written by the Vercel account's owner, and past commits were written by AI tools.
+- **Supabase SQL is run by hand** in the SQL Editor. For a schema change, add a new file to `supabase/migrations/`, make it safe to run twice, enable row level security, and tell the owner to run it. Never edit a migration that has already been run.
+- **Never put the Supabase service role key** in the app, the extension or Vercel `VITE_` variables.
+- **Do not spend money without being asked.** The PC relay is free. Paid API models run only when the reader has selected one or put it in the fallback chain.
+- **Existing threads, highlights and settings must survive** every update, on both devices.
+
+## Where things are
+
+| Path | What it does |
+|---|---|
+| `src/App.tsx` | Main component: state, sending messages, layout. Very large, so search it instead of reading it whole |
+| `src/types.ts` | Shared types, including `PreferencesConfig` |
+| `src/lib/settings.ts` | Preference defaults and `mergePreferencesWithDefaults` |
+| `src/components/PreferencesHub.tsx` | The Settings screen |
+| `src/lib/aiPipeline.ts` | All API model calls, prompts and automatic failover |
+| `src/lib/pcRelay.ts`, `src/lib/relaySession.ts` | Sends jobs to the PC relay through the Supabase `bridge_jobs` table |
+| `marginmd-relay-extension/` | Chrome extension that runs those jobs in a Gemini tab. See its own README |
+| `src/lib/db.ts` | IndexedDB storage on the device |
+| `src/lib/cloudSync.ts` | Sync between devices through Supabase |
+| `src/components/PdfViewer.tsx`, `PdfPage.tsx` | PDF rendering, highlights, Pencil input |
+| `src/components/ChatPopup.tsx`, `ChatMessageBubble.tsx` | Thread window and Markdown answers |
+| `api/` | Vercel functions: AI proxy and image search |
+
+To add a setting: add it to `PreferencesConfig`, its default in `getDefaultPreferences`, its merge in `mergePreferencesWithDefaults`, and its control in `PreferencesHub.tsx`. When you change preferences in code, set `updatedAt: Date.now()`, because the newest copy wins when devices sync.
+
+Colours come from CSS variables such as `var(--bg-surface)`, so both light and dark mode work. Touch targets should be at least 36px high.
+
+## PassMedicine Compare
+
+While the reader is on a page of The Essentials of MRCP (📘), this shows what PassMedicine (📗) adds to that lesson.
+
+Files: `src/lib/passmed.ts` (logic), `src/components/PassmedCompare.tsx` (panel, setup, import), `supabase/migrations/20261223_passmedicine_compare.sql`.
+
+**Data.** `mrcp-lessons.json` was made once from both books and imported through Settings → PassMedicine Compare. There are 1,568 lessons, stored in private Supabase tables:
+
+- `lessons`: `volume`, `page`, `end_page` (page numbers **printed in the book**, 1 to 1703 across four volumes), `essentials_text`, `passmedicine_text`, `match`, `nearby_passmedicine`
+- `lesson_notes`: finished comparisons, so each is made once
+- `lesson_cards_done`: ticked cards
+
+**How it works**
+
+1. `preferences.passmed.books[fingerprint]` holds the volume and page offset of each PDF. Volume `0` means a combined or reordered PDF. The reader's real file is one of these, so `readBookPage` reads the printed number on each page and falls back to lesson headings.
+2. Lessons covering that printed page are listed. The long text loads only when a lesson is opened.
+3. "Make comparison" sends both texts to the selected API model if one is active, otherwise to the PC relay, then saves the note.
+4. `findDroppedLines` warns when 📘 lines seem to be missing from the note.
+5. "Extras only" filters the saved note with `extrasOnly`. It makes no AI request.
+
+**Agreed behaviour**
+
+- Everything is behind the Settings switch, off by default. Off means no button, no panel and no requests.
+- Labels: 📘📗 = both books, 📘 = Essentials only, `📗 **Extra:**` = PassMedicine only, ⚠️ = a difference in medical meaning. `extrasOnly` depends on these exact labels.
+- 📘 keeps its exact order and wording. The books are compared **by meaning**: the same fact in different words is never an Extra.
+- No explanations or outside knowledge in the note.
+- The panel sits beside the book, or below it when space is tight. It must never cover the page.
+- `SAME_TOPIC` lists PassMedicine sections that belong inside a lesson's comparison. The other `nearby_passmedicine` items are separate topics, shown as "Not in this lesson" cards.
+- When the comparison prompt changes, raise `NOTE_RULES`, so older notes offer Regenerate.
+
+**Known limits**
+
+- Text inside book figures is missing, and tables are stored as plain text.
+- Matching was checked by sample, not lesson by lesson. Lessons marked `check` are less certain.
+- The lesson list is not stored on the device, so the feature needs a connection.
+
+**Idea not built yet:** adding the lesson's PassMedicine text to normal highlight threads, so any answer can include 📗 Extras.
+
+## Working with the owner
+
+The owner is a doctor, not a programmer. Explain in plain words, keep steps short and numbered, and say exactly what they need to do themselves. Say what you tested and what you could not. They usually test on the iPad and send screenshots.
