@@ -218,7 +218,7 @@ import {
 } from './lib/storageManager';
 import { getSupabaseConfigStatus } from './lib/supabase';
 import {
-  extractOrganizedTextForRects,
+  organizeSelectedText,
   getEffectiveSideQuestionExcerpt,
   getEffectiveThreadExcerpt,
   organizeRawExcerptFallback,
@@ -2014,11 +2014,13 @@ export function App() {
     ) => {
       if (!pdfState) return;
       const normalizeSpaces = settingsRef.current.preferences.normalizeSelectionSpaces;
-      const geometricText = await extractOrganizedTextForRects(pdfState.doc, pageNumber, rects, {
-        normalizeSpaces,
-      }).catch(() => null);
-      const organizedText =
-        geometricText || organizeRawExcerptFallback(selectedText, normalizeSpaces) || selectedText;
+      const organizedText = await organizeSelectedText(
+        pdfState.doc,
+        pageNumber,
+        rects,
+        selectedText,
+        normalizeSpaces
+      );
 
       const appendId = appendTargetThreadIdRef.current;
       if (appendId) {

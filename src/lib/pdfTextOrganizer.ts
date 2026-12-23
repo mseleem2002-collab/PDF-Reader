@@ -1,4 +1,5 @@
 import type { HighlightThread, NormalizedRect, SideQuestionThread } from '../types';
+import { getItemCharOffsets } from './glyphWidths';
 import { pdfjsLib, type PDFDocumentProxy } from './pdf';
 import type { WordGeometry } from './pdfWordGeometry';
 import { normalizeMedicalSelectionSpaces } from './wordBoxes';
@@ -11,13 +12,13 @@ export interface GeometricTextItem {
   height: number;
   fontSize?: number;
   hasEOL?: boolean;
+  /** Where each character starts (0..1 of the width), when the font's real widths are known */
+  getCharOffsets?: () => number[] | null;
 }
 
 export interface OrganizeTextOptions {
   /** Normalize tight punctuation spacing (e.g. `mucositis,dermatitis` -> `mucositis, dermatitis`). Default: true */
   normalizeSpaces?: boolean;
-  /** Minimum area overlap ratio when intersecting items with filter rects. Default: 0.3 */
-  overlapThreshold?: number;
 }
 
 const pageGeometricItemsCache = new WeakMap<PDFDocumentProxy, Map<number, GeometricTextItem[]>>();
@@ -166,8 +167,7 @@ function assembleLineSegmentText(
  */
 function intersectItemsWithRects(
   items: readonly GeometricTextItem[],
-  filterRects: readonly NormalizedRect[],
-  overlapThreshold: number
+  filterRects: readonly NormalizedRect[]
 ): GeometricTextItem[] {
   if (filterRects.length === 0) return [...items];
 
@@ -175,21 +175,14 @@ function intersectItemsWithRects(
   const padX = 0.003;
   const padY = 0.004;
 
+  // The word's middle must lie inside a rect. Touching one is not enough: boxes of neighbouring
+  // lines overlap, so an area test also picks up words from the line above or below.
   const rectMatches = (x: number, y: number, w: number, h: number): boolean => {
     const cx = x + w * 0.5;
     const cy = y + h * 0.5;
-    const area = Math.max(1e-7, w * h);
-    for (const r of filterRects) {
-      const rx1 = r.x - padX;
-      const ry1 = r.y - padY;
-      const rx2 = r.x + r.width + padX;
-      const ry2 = r.y + r.height + padY;
-      if (cx >= rx1 && cx <= rx2 && cy >= ry1 && cy <= ry2) return true;
-      const interX = Math.max(0, Math.min(rx2, x + w) - Math.max(rx1, x));
-      const interY = Math.max(0, Math.min(ry2, y + h) - Math.max(ry1, y));
-      if ((interX * interY) / area >= overlapThreshold) return true;
-    }
-    return false;
+    return filterRects.some(
+      (r) => cx >= r.x && cx <= r.x + r.width && cy >= r.y && cy <= r.y + r.height
+    );
   };
 
   for (const item of items) {
@@ -218,12 +211,14 @@ function intersectItemsWithRects(
     // Split multi-word item proportionally so partial-line highlights stay exact
     const str = item.str;
     const totalLen = Math.max(1, str.length);
+    const offsets = item.getCharOffsets?.() ?? null;
     const regex = /\S+/g;
     let m: RegExpExecArray | null;
     while ((m = regex.exec(str)) !== null) {
       const token = m[0];
-      const fracStart = m.index / totalLen;
-      const fracLen = token.length / totalLen;
+      const tokenEnd = m.index + token.length;
+      const fracStart = offsets ? offsets[m.index] : m.index / totalLen;
+      const fracLen = (offsets ? offsets[tokenEnd] : tokenEnd / totalLen) - fracStart;
       const wx = clamp01(item.x + item.width * fracStart);
       const ww = Math.max(0.001, Math.min(1 - wx, item.width * fracLen));
       if (rectMatches(wx, item.y, ww, item.height)) {
@@ -608,11 +603,10 @@ export function reconstructGeometricPdfText(
 ): string {
   if (items.length === 0) return '';
   const normalizeSpaces = options?.normalizeSpaces ?? true;
-  const overlapThreshold = options?.overlapThreshold ?? 0.3;
 
   const scopedItems =
     filterRects && filterRects.length > 0
-      ? intersectItemsWithRects(items, filterRects, overlapThreshold)
+      ? intersectItemsWithRects(items, filterRects)
       : [...items];
 
   if (scopedItems.length === 0) return '';
@@ -670,7 +664,8 @@ export function reconstructGeometricPdfText(
  */
 export function extractGeometricTextItemsFromTextContent(
   textContent: { items: ReadonlyArray<unknown> },
-  viewport: { width: number; height: number; transform: number[] }
+  viewport: { width: number; height: number; transform: number[] },
+  pdfDoc?: PDFDocumentProxy
 ): GeometricTextItem[] {
   const vpW = Math.max(1, viewport.width);
   const vpH = Math.max(1, viewport.height);
@@ -718,6 +713,7 @@ export function extractGeometricTextItemsFromTextContent(
       height,
       fontSize,
       hasEOL: Boolean(item.hasEOL),
+      ...(pdfDoc ? { getCharOffsets: () => getItemCharOffsets(pdfDoc, item) } : {}),
     });
   }
 
@@ -751,7 +747,7 @@ export async function getPageGeometricTextItems(
       const page = await pdfDoc.getPage(pageNumber);
       const viewport = page.getViewport({ scale: 1 });
       const textContent = await page.getTextContent();
-      const items = extractGeometricTextItemsFromTextContent(textContent, viewport);
+      const items = extractGeometricTextItemsFromTextContent(textContent, viewport, pdfDoc);
       docCache!.set(pageNumber, items);
       return items;
     } catch {
@@ -780,6 +776,29 @@ export async function extractOrganizedTextForRects(
   if (items.length === 0) return null;
   const text = reconstructGeometricPdfText(items, rects, options);
   return text.trim() ? text : null;
+}
+
+/** Letters and digits only, in a fixed order, so layout, punctuation and reading order do not matter. */
+function textFingerprint(text: string): string {
+  return [...normalizePdfTextArtifacts(text).normalize('NFKC').replace(/[^\p{L}\p{N}]/gu, '')].sort().join('');
+}
+
+/**
+ * Tidied text for a new highlight. The version rebuilt from the page is used only when it holds
+ * exactly what the reader selected; otherwise the selected words themselves are tidied.
+ */
+export async function organizeSelectedText(
+  pdfDoc: PDFDocumentProxy,
+  pageNumber: number,
+  rects: readonly NormalizedRect[],
+  selectedText: string,
+  normalizeSpaces: boolean
+): Promise<string> {
+  const rebuilt = await extractOrganizedTextForRects(pdfDoc, pageNumber, rects, { normalizeSpaces }).catch(
+    () => null
+  );
+  if (rebuilt && textFingerprint(rebuilt) === textFingerprint(selectedText)) return rebuilt;
+  return organizeRawExcerptFallback(selectedText, normalizeSpaces) || selectedText;
 }
 
 /**

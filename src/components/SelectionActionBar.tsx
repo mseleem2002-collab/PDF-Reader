@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Sparkles, X } from 'lucide-react';
 import { detectTouchDevice } from '../lib/device';
+import { measureRange } from '../lib/glyphWidths';
 import { normalizeAndMergeClientRects } from '../lib/pdf';
 import { normalizeMedicalSelectionSpaces } from '../lib/wordBoxes';
 import type { NormalizedRect, SelectionMode } from '../types';
@@ -340,7 +341,7 @@ export const SelectionActionBar: React.FC<SelectionActionBarProps> = React.memo(
 
       const { range, pageContainer, pageNumber, selectedText } = stored;
       const pageRect = pageContainer.getBoundingClientRect();
-      const normalizedRects = normalizeAndMergeClientRects(range.getClientRects(), pageRect);
+      const normalizedRects = normalizeAndMergeClientRects(measureRange(range), pageRect);
       const rangeRect = range.getBoundingClientRect();
 
       window.getSelection()?.removeAllRanges();

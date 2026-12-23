@@ -1,4 +1,5 @@
 import type { NormalizedRect, SwipeSnapSensitivity } from '../types';
+import { measureTextNode } from './glyphWidths';
 
 export interface PageWordBox {
   text: string;
@@ -41,7 +42,6 @@ export function extractWordBoxesFromTextLayer(
   if (pageRect.width <= 0 || pageRect.height <= 0) return [];
 
   const rawWords: Array<Omit<PageWordBox, 'lineIndex'>> = [];
-  const range = document.createRange();
   const walker = document.createTreeWalker(textLayerEl, NodeFilter.SHOW_TEXT);
 
   let textNode: Node | null;
@@ -56,14 +56,7 @@ export function extractWordBoxesFromTextLayer(
       const start = match.index;
       const end = start + wordText.length;
 
-      try {
-        range.setStart(textNode, start);
-        range.setEnd(textNode, end);
-      } catch {
-        continue;
-      }
-
-      const rect = range.getBoundingClientRect();
+      const rect = measureTextNode(textNode as Text, start, end);
       if (rect.width < 1 || rect.height < 1) continue;
 
       const x = Math.max(0, Math.min(1, (rect.left - pageRect.left) / pageRect.width));

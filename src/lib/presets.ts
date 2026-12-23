@@ -13,6 +13,7 @@ export type BuiltInPresetId =
   | 'simplify'
   | 'analogy'
   | 'link_to_context'
+  | 'compare'
   | 'why_it_matters'
   | 'how'
   | 'mechanism'
@@ -144,6 +145,13 @@ const BUILT_IN_PRESET_SPECS: readonly BuiltInPresetSpec[] = [
     group: 'understand',
     prompt: (t) =>
       `Show how ${t} fits the page around it: the point it supports, what it follows from, and what it leads to. Refer to specific statements in the surrounding text. If a link is your own inference and not stated there, say so.`,
+  },
+  {
+    id: 'compare',
+    label: 'Compare',
+    group: 'understand',
+    prompt: (t) =>
+      `Compare the things named in ${t} with each other. If it names only one, compare it with its closest counterpart, and say in one line which you chose. Use a compact Markdown table with one column for each thing and one row for each feature. Include only features that differ or are often mixed up, with the most important first. Under the table, give one line on what they share and one line on the quickest way to tell them apart. Do not add other look-alikes.`,
   },
   {
     id: 'why',
@@ -282,13 +290,13 @@ export const QUESTION_PRESETS: readonly QuestionPreset[] = BUILT_IN_PRESET_SPECS
 
 /** Shown in the unexpanded bar before the first question: a few from each stage, in preset order. */
 const STARTER_BAR_IDS: ReadonlySet<string> = new Set<BuiltInPresetId>([
-  'auto_decide', 'what_is_this', 'clarify', 'mechanism', 'differentials',
+  'auto_decide', 'what_is_this', 'clarify', 'compare', 'mechanism', 'differentials',
   'management', 'exam_pearls', 'test_me', 'diagram', 'illustration',
 ]);
 
 /** Shown in the unexpanded bar under an answer: ways to rework or check what was just explained. */
 const FOLLOW_UP_BAR_IDS: ReadonlySet<string> = new Set<BuiltInPresetId>([
-  'auto_decide', 'simplify', 'differentials', 'exam_pearls', 'test_me',
+  'auto_decide', 'simplify', 'compare', 'differentials', 'exam_pearls', 'test_me',
   'diagram', 'summary_figure', 'illustration',
 ]);
 
@@ -297,12 +305,25 @@ export function isBarPreset(id: string, hasMessages: boolean): boolean {
   return (hasMessages ? FOLLOW_UP_BAR_IDS : STARTER_BAR_IDS).has(id) || !isBuiltInPresetId(id);
 }
 
-/** Built-in order before it was regrouped. Hiding or editing a preset stored its position in this order. */
-const PREVIOUS_ORDER: readonly string[] = [
-  'auto_decide', 'what_is_this', 'clarify', 'simplify', 'analogy', 'link_to_context',
-  'why_it_matters', 'how', 'mechanism', 'why', 'presentation', 'investigations',
-  'differentials', 'management', 'red_flags', 'exam_pearls', 'key_takeaways', 'memory_hook',
-  'test_me', 'organize_text', 'diagram', 'summary_figure', 'illustration',
+/**
+ * Earlier built-in orders. Hiding or editing a preset stored its position in the order of that time.
+ * Add the old order here whenever a built-in preset is added or moved, or those positions look custom.
+ */
+const PREVIOUS_ORDERS: ReadonlyArray<readonly string[]> = [
+  // Before presets were grouped
+  [
+    'auto_decide', 'what_is_this', 'clarify', 'simplify', 'analogy', 'link_to_context',
+    'why_it_matters', 'how', 'mechanism', 'why', 'presentation', 'investigations',
+    'differentials', 'management', 'red_flags', 'exam_pearls', 'key_takeaways', 'memory_hook',
+    'test_me', 'organize_text', 'diagram', 'summary_figure', 'illustration',
+  ],
+  // Before Compare was added
+  [
+    'auto_decide', 'what_is_this', 'clarify', 'simplify', 'analogy', 'link_to_context',
+    'why', 'mechanism', 'how', 'why_it_matters', 'presentation', 'differentials',
+    'investigations', 'management', 'red_flags', 'key_takeaways', 'exam_pearls', 'memory_hook',
+    'test_me', 'organize_text', 'diagram', 'summary_figure', 'illustration',
+  ],
 ];
 
 /** True when the reader has moved a built-in preset, so their arrangement must be kept. */
@@ -311,7 +332,8 @@ function hasCustomOrder(stored: readonly StoredPresetConfig[]): boolean {
   const matches = (order: (id: string) => number | undefined) =>
     live.every((p) => typeof p.order !== 'number' || p.order === order(p.id));
   return (
-    !matches((id) => PREVIOUS_ORDER.indexOf(id)) && !matches((id) => BUILT_IN_PRESET_BY_ID.get(id)?.order)
+    !PREVIOUS_ORDERS.some((order) => matches((id) => order.indexOf(id))) &&
+    !matches((id) => BUILT_IN_PRESET_BY_ID.get(id)?.order)
   );
 }
 

@@ -1,4 +1,5 @@
 import type { NormalizedRect, SwipeSnapSensitivity } from '../types';
+import { getItemCharOffsets, measureTextNode } from './glyphWidths';
 import { pdfjsLib, type PDFDocumentProxy } from './pdf';
 import { organizeWordGeometrySelection } from './pdfTextOrganizer';
 
@@ -355,12 +356,14 @@ export async function getPageWordGeometry(
         const topY = baselineY - fontHeight * 0.85;
         const boxHeight = fontHeight * 1.1;
 
+        const offsets = getItemCharOffsets(pdfDoc, item);
         const regex = /\S+/g;
         let match: RegExpExecArray | null;
         while ((match = regex.exec(str)) !== null) {
           const wordText = match[0];
-          const fracStart = match.index / Math.max(1, str.length);
-          const fracLen = wordText.length / Math.max(1, str.length);
+          const matchEnd = match.index + wordText.length;
+          const fracStart = offsets ? offsets[match.index] : match.index / str.length;
+          const fracLen = (offsets ? offsets[matchEnd] : matchEnd / str.length) - fracStart;
 
           const x = clamp01((originX + totalWidth * fracStart) / vpWidth);
           const y = clamp01(topY / vpHeight);
@@ -409,7 +412,6 @@ export function buildWordGeometryFromTextLayer(
   if (pageRect.width <= 0 || pageRect.height <= 0) return [];
 
   const rawWords: RawWordRect[] = [];
-  const range = document.createRange();
   const walker = document.createTreeWalker(textLayerEl, NodeFilter.SHOW_TEXT);
 
   let textNode: Node | null;
@@ -424,14 +426,7 @@ export function buildWordGeometryFromTextLayer(
       const start = match.index;
       const end = start + wordText.length;
 
-      try {
-        range.setStart(textNode, start);
-        range.setEnd(textNode, end);
-      } catch {
-        continue;
-      }
-
-      const rect = range.getBoundingClientRect();
+      const rect = measureTextNode(textNode as Text, start, end);
       if (rect.width < 1 || rect.height < 1) continue;
 
       const x = clamp01((rect.left - pageRect.left) / pageRect.width);

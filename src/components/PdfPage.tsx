@@ -25,6 +25,7 @@ import {
   type PDFDocumentProxy,
   type PdfPageLinkAnnotation,
 } from '../lib/pdf';
+import { learnGlyphWidths, measureRange, registerTextLayerRuns } from '../lib/glyphWidths';
 import {
   assembleWordGeometryText,
   buildWordGeometryFromOcrWords,
@@ -1005,6 +1006,12 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
           activeRenderTaskRef.current = renderTask;
 
           await renderTask.promise;
+          learnGlyphWidths(pdfDoc, renderTask);
+          if (!cancelled && !swipeSessionRef.current) {
+            // Words may have been measured before the letter widths were known: measure again on next use
+            wordBoxesRef.current = [];
+            wordGeometryRef.current = [];
+          }
           if (activeRenderTaskRef.current === renderTask) {
             activeRenderTaskRef.current = null;
           }
@@ -1067,7 +1074,7 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
       }
 
       let cancelled = false;
-      let textLayerInstance: { cancel: () => void; render: () => Promise<unknown> } | null = null;
+      let textLayerInstance: InstanceType<typeof pdfjsLib.TextLayer> | null = null;
 
       async function renderTextLayer() {
         try {
@@ -1102,6 +1109,7 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
           });
           await textLayerInstance.render();
           if (cancelled) return;
+          registerTextLayerRuns(pdfDoc, textLayerInstance.textDivs, textContent.items);
           setTextLayerRenderTick((t) => t + 1);
 
           if (
@@ -1237,7 +1245,7 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
               const range = document.createRange();
               range.setStart(nodes[sIdx]!, offsets[sIdx]);
               range.setEnd(nodes[eIdx]!, offsets[eIdx] + 1);
-              const rects = normalizeAndMergeClientRects(range.getClientRects(), pageRect);
+              const rects = normalizeAndMergeClientRects(measureRange(range), pageRect);
               if (rects.length > 0) {
                 boxes.push({ matchIndex: matchIdx, rects });
               }
