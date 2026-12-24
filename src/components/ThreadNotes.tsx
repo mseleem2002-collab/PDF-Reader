@@ -1,8 +1,11 @@
-import React, { useState } from 'react';
+import React, { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { MessageSquarePlus, NotebookPen, Pencil, Trash2 } from 'lucide-react';
+import { applyPlainMarks, unwrapInlineHighlights } from '../lib/inlineHighlights';
 import { readNoteDraft, writeNoteDraft } from '../lib/notes';
+import { marksIn } from '../lib/plainHighlights';
 import { formatMoment } from '../lib/time';
 import type { ThreadNote } from '../types';
+import { usePlainHighlights } from './plainHighlightContext';
 
 export type ThreadView = 'all' | 'chat' | 'notes';
 
@@ -87,12 +90,40 @@ export const ThreadViewBar: React.FC<{
   </div>
 );
 
+/** A note's words, with the highlights the reader made in them. Remount it (`key`) when the words change. */
+const NoteText: React.FC<{ note: ThreadNote }> = ({ note }) => {
+  const root = useRef<HTMLParagraphElement | null>(null);
+  const { marks, open } = usePlainHighlights();
+  const mine = useMemo(() => marksIn(marks, note.id), [marks, note.id]);
+  useLayoutEffect(() => {
+    const el = root.current;
+    if (!el || mine.length === 0) return;
+    applyPlainMarks(el, mine);
+    return () => unwrapInlineHighlights(el);
+  }, [mine]);
+  return (
+    <p
+      ref={root}
+      data-note-text={note.id}
+      onClick={(e) => {
+        const mark = e.target instanceof Element ? e.target.closest('mark[data-plain]') : null;
+        const id = mark?.getAttribute('data-side-highlight-id');
+        if (id && window.getSelection()?.isCollapsed !== false) open(id);
+      }}
+      className="text-[13.5px] leading-relaxed break-words whitespace-pre-wrap text-[var(--text-primary)] select-text"
+    >
+      {note.text}
+    </p>
+  );
+};
+
 export const NoteCard: React.FC<{
   note: ThreadNote;
   highlighted: boolean;
   onSave: (text: string) => void;
   onDelete: () => void;
-  onUseInChat: () => void;
+  /** Left out where there is no question box */
+  onUseInChat?: () => void;
 }> = ({ note, highlighted, onSave, onDelete, onUseInChat }) => {
   const [draft, setDraft] = useState<string | null>(null);
   const save = () => {
@@ -120,14 +151,14 @@ export const NoteCard: React.FC<{
       </p>
       {draft === null ? (
         <>
-          <p className="text-[13.5px] leading-relaxed break-words whitespace-pre-wrap text-[var(--text-primary)] select-text">
-            {note.text}
-          </p>
+          <NoteText key={note.updatedAt} note={note} />
           <div className="-ml-2 flex flex-wrap items-center">
-            <button type="button" onClick={onUseInChat} title="Copy this note into the question box" className={actionClass}>
-              <MessageSquarePlus className="h-3 w-3" />
-              Use in chat
-            </button>
+            {onUseInChat && (
+              <button type="button" onClick={onUseInChat} title="Copy this note into the question box" className={actionClass}>
+                <MessageSquarePlus className="h-3 w-3" />
+                Use in chat
+              </button>
+            )}
             <button type="button" onClick={() => setDraft(note.text)} className={actionClass}>
               <Pencil className="h-3 w-3" />
               Edit

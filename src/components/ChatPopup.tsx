@@ -21,6 +21,7 @@ import {
   Loader2,
   MapPin,
   Maximize2,
+  Highlighter,
   MessageSquarePlus,
   Minimize2,
   Minus,
@@ -63,7 +64,8 @@ import {
   getEffectiveThreadExcerpt,
   organizeRawExcerptFallback,
 } from '../lib/pdfTextOrganizer';
-import { useReplySelection, type ReplyTextSelection } from './useReplySelection';
+import { usePlainHighlights } from './plainHighlightContext';
+import { toPassage, useReplySelection, type ReplyTextSelection } from './useReplySelection';
 import {
   formatUserMessagePreview,
   resolveCanonicalPresetId,
@@ -260,7 +262,10 @@ interface ChatPopupProps {
   isRunningBoxVisionOcr?: boolean;
   focusMessageRequest?: {
     threadId: string;
-    messageId: string;
+    /** Left out to only open the side question */
+    messageId?: string;
+    sideQuestionId?: string;
+    mark?: { id: string; exact: string; prefix?: string; suffix?: string };
     query?: string;
     nonce: number;
   } | null;
@@ -274,6 +279,8 @@ interface ChatPopupProps {
   onDeleteThread: (threadId: string) => void;
   onToggleHideThread: (threadId: string) => void;
   onDeleteMessage: (threadId: string, messageId: string) => void;
+  /** Turns a highlight with no chat into a plain one */
+  onMakePlain: (threadId: string) => void;
   onSaveNote: (threadId: string, note: ThreadNote) => void;
   onDeleteNote: (threadId: string, note: ThreadNote) => void;
   onSwitchMessageVersion?: (threadId: string, messageId: string, index: number) => void;
@@ -441,6 +448,7 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
   onDeleteThread,
   onToggleHideThread,
   onDeleteMessage,
+  onMakePlain,
   onSaveNote,
   onDeleteNote,
   onSwitchMessageVersion,
@@ -514,6 +522,12 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
     onSetAiContextOnPage(!isContextOpen);
   };
   const notes = useMemo(() => liveNotes(thread), [thread]);
+  const canBePlain =
+    thread.type === 'text' &&
+    !thread.extraAreas?.length &&
+    !thread.imageLibrary?.grids.length &&
+    !thread.imageLibrary?.attachments.length &&
+    !requestState;
   const [view, setView] = useState<ThreadView>('all');
   const [isAddingNote, setIsAddingNote] = useState(() => readNoteDraft(thread.id) !== '');
   const isWritingNote = isAddingNote || view === 'notes';
@@ -925,6 +939,16 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
     window.getSelection()?.removeAllRanges();
   }, [updateReplySelection, replySelectionRef, interactingWithQuoteRef]);
 
+  const { create: createPlain } = usePlainHighlights();
+  const highlightSelection = () => {
+    const snap = replySelectionRef.current;
+    interactingWithQuoteRef.current = false;
+    if (!snap) return;
+    updateReplySelection(null);
+    window.getSelection()?.removeAllRanges();
+    createPlain(toPassage(snap, thread.id));
+  };
+
   const createSideQuestion = async (snap: ReplyTextSelection, parentSideQuestionId?: string) => {
     blurActiveInput();
     if (!parentSideQuestionId && messagesContainerRef.current) {
@@ -1082,16 +1106,41 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
   // Jump to a specific message when navigated from Unified Search (Annotations / Both)
   useEffect(() => {
     if (!focusMessageRequest || focusMessageRequest.threadId !== thread.id) return;
-    const { messageId, query } = focusMessageRequest;
-    const timer = window.setTimeout(() => {
+    const { messageId, sideQuestionId, mark, query } = focusMessageRequest;
+    let tries = 0;
+    const go = () => {
+      if (sideQuestionId) {
+        if (tries === 0) {
+          setSideQuestionLayout(prefs.defaultSideQuestionLayout);
+          setActiveSideQuestionId(sideQuestionId);
+        }
+        if (!messageId) return;
+        // The panel appears once its messages have been read from storage
+        const bubble = document.querySelector<HTMLElement>(
+          `[data-side-question-panel="${CSS.escape(sideQuestionId)}"] [data-assistant-bubble="${CSS.escape(messageId)}"]`
+        );
+        if (!bubble) {
+          if (tries++ < 20) timer = window.setTimeout(go, 100);
+        } else if (!mark || !flashQuotedSpanInMessage(bubble, mark.exact, { ...mark, sideHighlightId: mark.id })) {
+          bubble.scrollIntoView({ block: 'center' });
+        }
+        return;
+      }
+      if (!messageId) return;
+      setActiveSideQuestionId(null);
       jumpToMessage(
         messageId,
         true,
-        query && query.trim().length >= 2 ? { text: query.trim() } : undefined
+        mark
+          ? { text: mark.exact, prefix: mark.prefix, suffix: mark.suffix, sideHighlightId: mark.id }
+          : query && query.trim().length >= 2
+            ? { text: query.trim() }
+            : undefined
       );
-    }, 60);
+    };
+    let timer = window.setTimeout(go, 60);
     return () => window.clearTimeout(timer);
-  }, [focusMessageRequest, thread.id, jumpToMessage]);
+  }, [focusMessageRequest, thread.id, jumpToMessage, prefs.defaultSideQuestionLayout, setActiveSideQuestionId]);
 
   // Click-to-Jump handler for any quoted chat segment (user quote block, Addressing chip, or Side-Question header)
   const handleJumpToQuote = useCallback(
@@ -2634,6 +2683,17 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
                         this selection, bounded surrounding text, and{' '}
                         {activeContext?.pageRangeLabel ?? `Page ${thread.pageNumber}`}.
                       </p>
+                      {canBePlain && (
+                        <button
+                          type="button"
+                          data-make-plain
+                          onClick={() => onMakePlain(thread.id)}
+                          className="inline-flex min-h-9 items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] px-2.5 text-xs font-medium text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+                        >
+                          <Highlighter className="h-3.5 w-3.5" />
+                          Keep as a plain highlight, without a chat
+                        </button>
+                      )}
                     </div>
                   ) : turnVisibility.visibleMessages.length === 0 && !streamingPreviewMsg ? (
                     <div className="rounded-xl border border-dashed border-[var(--border-subtle)] px-4 py-8 text-center">
@@ -2799,7 +2859,22 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
                 style={{ left: `${replySelection.buttonX}px`, top: `${replySelection.buttonY}px` }}
                 className="animate-popup-in absolute z-40 flex items-center gap-1 rounded-full bg-[#171b20] p-1 text-white shadow-lg ring-1 ring-white/15"
               >
-                {(prefs.replySelectionAction === 'both' || prefs.replySelectionAction === 'quote') && (
+                <button
+                  type="button"
+                  data-plain-highlight-btn
+                  onPointerDown={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    interactingWithQuoteRef.current = true;
+                    highlightSelection();
+                  }}
+                  onClick={highlightSelection}
+                  className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-semibold text-white transition-colors hover:bg-white/15"
+                >
+                  <Highlighter className="h-3 w-3" />
+                  <span>Highlight</span>
+                </button>
+                {!replySelection.isNote && prefs.replySelectionAction !== 'side' && (
                   <button
                     id="chat-quote-floating-btn"
                     type="button"
@@ -2820,7 +2895,7 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
                     <span>Quote in chat</span>
                   </button>
                 )}
-                {(prefs.replySelectionAction === 'both' || prefs.replySelectionAction === 'side') && (
+                {!replySelection.isNote && prefs.replySelectionAction !== 'quote' && (
                   <button
                     id="chat-side-question-floating-btn"
                     type="button"
@@ -2869,7 +2944,21 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
                     “{replySelection.text}”
                   </p>
                 </div>
-                {(prefs.replySelectionAction === 'both' || prefs.replySelectionAction === 'quote') && (
+                <button
+                  type="button"
+                  data-plain-highlight-btn
+                  onPointerDown={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    highlightSelection();
+                  }}
+                  onClick={highlightSelection}
+                  className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-[11px] font-semibold text-[var(--text-primary)]"
+                >
+                  <Highlighter className="h-3 w-3" />
+                  <span>Highlight</span>
+                </button>
+                {!replySelection.isNote && prefs.replySelectionAction !== 'side' && (
                   <button
                     type="button"
                     onPointerDown={(e) => {
@@ -2883,7 +2972,7 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
                     <span>Quote</span>
                   </button>
                 )}
-                {(prefs.replySelectionAction === 'both' || prefs.replySelectionAction === 'side') && (
+                {!replySelection.isNote && prefs.replySelectionAction !== 'quote' && (
                   <button
                     type="button"
                     onPointerDown={(e) => {

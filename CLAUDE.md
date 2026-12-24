@@ -129,11 +129,15 @@ One step at a time. The owner tests each on the iPad (A2051, the 2nd generation 
      - New stroke fields must be added to `SYNCED` in `inkStore.ts`, or they do not reach the other device.
      - Not built yet: pencil (tilt), ruler, stamps, favourite pens, moving ink to another page. The bar is full at iPad width, so put new options in the "More" row.
    - Safari gives web apps pressure, tilt and hover. Squeeze, double tap and barrel roll did not appear to be available in December 2026; check again.
-3. **Plain highlights and the Threads tab** (agreed, next). Highlights with no chat and no notes, on any text: the book, AI answers, notes and PassMedicine Compare.
-   - They must differ from AI highlights by shape, not only colour. Default: plain = a band along the lower half of the words with no margin badge; AI = as now. A setting for each kind (band or full block), so the owner can swap the two styles or make both full.
-   - Tapping a plain one opens a small bar: colour, add note, ask AI, delete. "Ask AI" turns it into a normal AI highlight.
-   - One Threads tab, no separate Notes tab, with two switches: This page / Whole book, and All / AI chats / Notes / Highlights. Plain highlights are short one-line rows.
-4. **Bigger notes** (agreed). A note opens in a large window beside the page and holds text, image searches and whiteboards, any number of each. A note can also belong to a page or, preferably, a topic, without a highlight. Suggest the topic from the page's heading and let the owner change it.
+3. **Plain highlights and the Threads switches: built** (December 2026). Highlights with no chat, on the book, AI answers, side answers, notes and PassMedicine Compare.
+   - A plain highlight is a normal `HighlightThread` with `plain: { color }`, so sync, backup and the eraser need nothing extra. **A thread with messages must never be plain**, or its chat could not be opened: both merges in `db.ts` enforce this. "Ask AI" clears `plain`.
+   - One inside an answer or note has `replyAnchor`, empty `rects` and its parent's page. It is found again by its words. "Ask AI" there opens a side question; words in the owner's own notes have no "Ask AI". Deleting the chat deletes its marks, unless they have notes.
+   - Files: `src/lib/plainHighlights.ts`, `PlainHighlightBar.tsx` (the small bar), `plainHighlightContext.ts`, `HighlightLooks.tsx`.
+   - `preferences.highlightLooks` sets each kind to `band` (lower half of the words) or `block`. A plain one has a margin badge only when it has a note.
+   - The AI / Plain switch in the toolbar and the last colour are kept per device. The toolbar must stay on one line from 1194px up, so measure it after adding anything.
+   - `ThreadsSidebar.tsx`: This page / Whole book, and All / AI chats / Notes / Highlights.
+   - Not included: highlighting the reader's own question bubbles.
+4. **Bigger notes** (agreed, next). A note opens in a large window beside the page and holds text, image searches and whiteboards, any number of each. A note can also belong to a page or, preferably, a topic, without a highlight. Suggest the topic from the page's heading and let the owner change it.
 5. **Whiteboards** (agreed), using the same pens, inside notes and from a Whiteboard button in the image bar. Sync each drawing as its own item, because `imageLibrary` syncs as one bundle where the newest copy wins. Steps 4 and 5 should need one SQL paste in total.
 6. **AI enhancement.** The AI looks at the sketch and decides by itself whether it is a flowchart or pathway (rebuild as a diagram) or a picture such as anatomy (redraw as an image), with a way to override it. Always keep the original beside the AI version, marked as AI-made. Image models are not supported yet and may cost money, so ask before using a paid one.
 

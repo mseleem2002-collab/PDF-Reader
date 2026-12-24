@@ -464,6 +464,31 @@ mark.ai-inline-highlight[data-side-highlight-active='true'] {
   border-bottom: 2px solid #2dd4bf;
 }
 
+/* Highlights with no chat, in the reader's own colour. Both kinds can be a band or a full block (Settings). */
+mark.ai-inline-highlight[data-plain],
+mark.ai-inline-highlight[data-plain]:hover {
+  --from: 52%;
+  --tone: color-mix(in srgb, var(--mark) 62%, transparent);
+  background: linear-gradient(transparent var(--from), var(--tone) var(--from));
+  border-bottom-color: transparent;
+}
+
+.dark mark.ai-inline-highlight[data-plain] {
+  --tone: color-mix(in srgb, var(--mark) 42%, transparent);
+}
+
+:root[data-plain-look='block'] mark.ai-inline-highlight[data-plain] {
+  --from: 0%;
+}
+
+:root[data-ai-look='band'] mark.ai-inline-highlight:not([data-plain]) {
+  background: linear-gradient(transparent 52%, rgba(15, 118, 110, 0.32) 52%);
+}
+
+:root.dark[data-ai-look='band'] mark.ai-inline-highlight:not([data-plain]) {
+  background: linear-gradient(transparent 52%, rgba(45, 212, 191, 0.36) 52%);
+}
+
 @keyframes aiInlineHighlightPulse {
   0%,
   100% {
@@ -614,7 +639,7 @@ mark.ai-inline-highlight.ai-inline-highlight-pulse {
 .reading-toolbar > .toolbar-group {
   gap: var(--toolbar-gap);
 }
-@media (width < 1640px) {
+@media (width < 2100px) {
   .reading-toolbar {
     --toolbar-gap: 4px;
     padding-inline: 6px;

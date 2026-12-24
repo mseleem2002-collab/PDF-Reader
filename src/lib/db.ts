@@ -817,9 +817,12 @@ export async function mergeIncomingThread(incoming: HighlightThread): Promise<{
 
     const mergedCropUrl = existing.cropImageUrl || incoming.cropImageUrl || null;
     const notes = mergeNotes(existing.notes, incoming.notes);
+    const plain = incomingIsNewer ? incoming.plain : existing.plain;
     const mergedThread: HighlightThread = {
       ...existing,
       notes,
+      // A highlight with a chat is never plain, or its conversation would be out of reach
+      plain: mergedMessages.length === 0 ? plain : undefined,
       imageLibrary: incomingIsNewer
         ? incoming.imageLibrary ?? existing.imageLibrary
         : existing.imageLibrary ?? incoming.imageLibrary,
@@ -978,6 +981,12 @@ export async function importAndMergeThreads(rawJson: string): Promise<ImportSumm
             updatedAt: newerUpdatedAt,
             messages: mergedMessages,
             notes,
+            plain:
+              mergedMessages.length > 0
+                ? undefined
+                : (incoming.updatedAt || 0) > existing.updatedAt
+                  ? incoming.plain
+                  : existing.plain,
           });
           merged++;
         } else {

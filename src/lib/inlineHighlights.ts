@@ -542,7 +542,7 @@ export function resolvedSpanToDomRange(resolved: ResolvedAnchorSpan): Range | nu
 function wrapResolvedSpanWithMarks(
   sideHighlightId: string,
   resolved: ResolvedAnchorSpan,
-  options?: { isActive?: boolean; title?: string; messageCount?: number }
+  options?: { isActive?: boolean; title?: string; messageCount?: number; plainColor?: string }
 ): HTMLElement[] {
   const { startOffset, endOffset, index } = resolved;
 
@@ -595,6 +595,10 @@ function wrapResolvedSpanWithMarks(
       mark.setAttribute('data-side-highlight-id', sideHighlightId);
       mark.setAttribute('role', 'button');
       mark.setAttribute('tabindex', '0');
+      if (options?.plainColor) {
+        mark.setAttribute('data-plain', '');
+        mark.style.setProperty('--mark', options.plainColor);
+      }
       if (options?.isActive) {
         mark.setAttribute('data-side-highlight-active', 'true');
       }
@@ -738,7 +742,21 @@ export function applyLessonHighlights(
       isActive: thread.id === activeThreadId,
       title: 'Open this highlight',
       messageCount: thread.messages.length,
+      plainColor: thread.plain?.color,
     });
+  }
+}
+
+/** Adds the plain highlights of one answer or note, on top of any marks already there. */
+export function applyPlainMarks(root: HTMLElement, threads: readonly HighlightThread[]): void {
+  const ordered = [...threads].sort(
+    (a, b) => b.selectedText.length - a.selectedText.length || a.createdAt - b.createdAt
+  );
+  for (const thread of ordered) {
+    if (!thread.replyAnchor || !thread.plain) continue;
+    const resolved = resolveAnchorInElement(root, thread.replyAnchor.anchor);
+    if (!resolved) continue;
+    wrapResolvedSpanWithMarks(thread.id, resolved, { title: 'Open this highlight', plainColor: thread.plain.color });
   }
 }
 

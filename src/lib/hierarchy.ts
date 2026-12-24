@@ -456,9 +456,8 @@ export function computeHighlightHierarchy(
   pageNumber?: number
 ): Map<string, HighlightHierarchyNode> {
   const result = new Map<string, HighlightHierarchyNode>();
-  if (threadsOnPage.length === 0) return result;
-
-  const entries = threadsOnPage.map((thread) => {
+  // Plain highlights have their own colours, and must not change the level of an AI highlight
+  const entries = threadsOnPage.filter((t) => !t.plain).map((thread) => {
     const rects =
       typeof pageNumber === 'number'
         ? getThreadRectsOnPage(thread, pageNumber)

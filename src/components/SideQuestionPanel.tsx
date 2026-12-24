@@ -9,6 +9,7 @@ import {
   Columns2,
   Copy,
   GripHorizontal,
+  Highlighter,
   Loader2,
   MoreVertical,
   PanelRight,
@@ -57,7 +58,8 @@ import type {
   UnifiedAgentOption,
 } from '../types';
 import { ChatComposer, type ChatComposerHandle } from './ChatComposer';
-import { useReplySelection, type ReplyTextSelection } from './useReplySelection';
+import { usePlainHighlights } from './plainHighlightContext';
+import { toPassage, useReplySelection, type ReplyTextSelection } from './useReplySelection';
 import { ChatMessageBubble } from './ChatMessageBubble';
 
 interface SideQuestionPanelProps {
@@ -204,11 +206,14 @@ export const SideQuestionPanel: React.FC<SideQuestionPanelProps> = ({
     return groups;
   }, [sideQuestions, sideQuestion.id]);
 
-  const finishSelection = (ask: boolean) => {
+  const { create: createPlain } = usePlainHighlights();
+  const finishSelection = (action: 'ask' | 'highlight' | null) => {
     const snap = replySelectionRef.current;
     updateReplySelection(null);
     window.getSelection()?.removeAllRanges();
-    if (ask && snap) void onAskNested(snap, sideQuestion.id);
+    if (!snap) return;
+    if (action === 'ask') void onAskNested(snap, sideQuestion.id);
+    if (action === 'highlight') createPlain(toPassage(snap, sideQuestion.parentThreadId, sideQuestion.id));
   };
 
   const composerRef = useRef<ChatComposerHandle | null>(null);
@@ -898,13 +903,23 @@ export const SideQuestionPanel: React.FC<SideQuestionPanelProps> = ({
           <span className="min-w-0 flex-1 truncate italic">“{replySelection.text}”</span>
           <button
             type="button"
+            data-plain-highlight-btn
+            className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-1.5 font-semibold text-[var(--text-primary)]"
+            onPointerDown={(e) => { e.preventDefault(); finishSelection('highlight'); }}
+            onClick={() => finishSelection('highlight')}
+          >
+            <Highlighter className="h-3 w-3" />
+            Highlight
+          </button>
+          <button
+            type="button"
             className="shrink-0 rounded-lg bg-[#0f766e] px-2.5 py-1.5 font-semibold text-white"
-            onPointerDown={(e) => { e.preventDefault(); finishSelection(true); }}
-            onClick={() => finishSelection(true)}
+            onPointerDown={(e) => { e.preventDefault(); finishSelection('ask'); }}
+            onClick={() => finishSelection('ask')}
           >
             Ask in side view
           </button>
-          <button type="button" aria-label="Dismiss selection" onClick={() => finishSelection(false)}>
+          <button type="button" aria-label="Dismiss selection" onClick={() => finishSelection(null)}>
             <X className="h-4 w-4" />
           </button>
         </div>

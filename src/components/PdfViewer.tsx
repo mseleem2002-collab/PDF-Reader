@@ -32,6 +32,7 @@ import {
   type PageSelectionPreferences,
 } from './PdfPage';
 import { SelectionActionBar } from './SelectionActionBar';
+import type { HighlighterKind } from '../lib/plainHighlights';
 
 export interface PdfViewerHandle {
   scrollToPage: (pageNumber: number) => void;
@@ -78,7 +79,8 @@ interface PdfViewerProps {
     pageNumber: number,
     selectedText: string,
     rects: NormalizedRect[],
-    anchor: AnchorBox
+    anchor: AnchorBox,
+    kind?: HighlighterKind
   ) => void;
   onCreateBoxThread: (
     pageNumber: number,

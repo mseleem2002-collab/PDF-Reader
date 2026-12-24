@@ -91,6 +91,7 @@ import type {
   BridgeJobRetentionHours,
 } from '../types';
 import { CloudSyncPanel, type CloudSyncPanelProps } from './CloudSyncModal';
+import { HighlightLooks } from './HighlightLooks';
 import { HighlightPaletteEditor } from './HighlightPaletteEditor';
 import { LimitsDashboard } from './LimitsDashboard';
 import { PassmedBookSetup, PassmedImport } from './PassmedCompare';
@@ -2439,6 +2440,8 @@ export const PreferencesHub: React.FC<PreferencesHubProps> = ({
                 palette={prefs.palette}
                 onChange={(palette) => updatePrefs({ palette })}
               />
+
+              <HighlightLooks prefs={prefs} onChange={(highlightLooks) => updatePrefs({ highlightLooks })} />
 
               {/* Feature 1: Crisp Retina PDF Rendering Quality + Feature 2: AI Context Shading */}
               <div className="space-y-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)] p-3 text-xs">

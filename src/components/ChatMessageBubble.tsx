@@ -18,10 +18,12 @@ import {
   Trash2,
 } from 'lucide-react';
 import {
+  applyPlainMarks,
   applySideQuestionHighlights,
   unwrapInlineHighlights,
 } from '../lib/inlineHighlights';
 import { sanitizeMedicalMarkdown } from '../lib/markdownSanitizer';
+import { marksIn } from '../lib/plainHighlights';
 import {
   getPresetById,
   getPresetLabels,
@@ -40,6 +42,7 @@ import type {
   UpgradeLadderRung,
 } from '../types';
 import { MessageVersionControls, type ManualJumpChoice } from './MessageVersionControls';
+import { usePlainHighlights } from './plainHighlightContext';
 import { MermaidDiagram } from './MermaidDiagram';
 import { SvgDiagram } from './SvgDiagram';
 
@@ -420,27 +423,34 @@ export const ChatMessageBubble: React.FC<ChatMessageBubbleProps> = React.memo(
       return map;
     }, [sideQuestions]);
 
+    const { marks, open: openPlain } = usePlainHighlights();
+    const plainMarks = useMemo(
+      () => (msg.role === 'model' ? marksIn(marks, msg.id, activeVersionId) : []),
+      [marks, msg.role, msg.id, activeVersionId]
+    );
+
     // Apply & re-hydrate inline <mark data-side-highlight-id="..."> anchors cleanly over rendered Markdown
     useLayoutEffect(() => {
       if (msg.role !== 'model' || isStreaming) return;
       const root = markdownRef.current;
       if (!root) return;
 
-      if (!sideQuestions || sideQuestions.length === 0) {
+      if (!sideQuestions?.length && plainMarks.length === 0) {
         unwrapInlineHighlights(root);
         return;
       }
 
-      applySideQuestionHighlights(root, sideQuestions, {
+      applySideQuestionHighlights(root, sideQuestions ?? [], {
         messageId: msg.id,
         versionId: activeVersionId ?? msg.versionId,
         activeSideQuestionId,
       });
+      applyPlainMarks(root, plainMarks);
 
       return () => {
         unwrapInlineHighlights(root);
       };
-    }, [msg.role, msg.id, activeVersionId, msg.versionId, sanitizedText, isStreaming, sideQuestions, activeSideQuestionId]);
+    }, [msg.role, msg.id, activeVersionId, msg.versionId, sanitizedText, isStreaming, sideQuestions, activeSideQuestionId, plainMarks]);
 
     const setHoverGroupState = useCallback((markId: string | null) => {
       const root = markdownRef.current;
@@ -462,7 +472,6 @@ export const ChatMessageBubble: React.FC<ChatMessageBubbleProps> = React.memo(
 
     const handleMarkdownClick = useCallback(
       (e: React.MouseEvent<HTMLDivElement>) => {
-        if (!onOpenSideQuestion) return;
         const target = e.target as HTMLElement | null;
         const markEl = target?.closest('mark[data-side-highlight-id]') as HTMLElement | null;
         if (!markEl) return;
@@ -475,18 +484,22 @@ export const ChatMessageBubble: React.FC<ChatMessageBubbleProps> = React.memo(
 
         const sqId = markEl.getAttribute('data-side-highlight-id');
         if (!sqId) return;
+        if (markEl.hasAttribute('data-plain')) {
+          e.stopPropagation();
+          openPlain(sqId);
+          return;
+        }
         const sq = sideQuestionsById.get(sqId);
-        if (!sq) return;
+        if (!sq || !onOpenSideQuestion) return;
 
         e.stopPropagation();
         onOpenSideQuestion(sq);
       },
-      [onOpenSideQuestion, sideQuestionsById]
+      [onOpenSideQuestion, sideQuestionsById, openPlain]
     );
 
     const handleMarkdownKeyDown = useCallback(
       (e: React.KeyboardEvent<HTMLDivElement>) => {
-        if (!onOpenSideQuestion) return;
         if (e.key !== 'Enter' && e.key !== ' ') return;
         const target = e.target as HTMLElement | null;
         const markEl = target?.closest('mark[data-side-highlight-id]') as HTMLElement | null;
@@ -494,13 +507,15 @@ export const ChatMessageBubble: React.FC<ChatMessageBubbleProps> = React.memo(
         const sqId = markEl.getAttribute('data-side-highlight-id');
         if (!sqId) return;
         const sq = sideQuestionsById.get(sqId);
-        if (!sq) return;
+        const isPlain = markEl.hasAttribute('data-plain');
+        if (!isPlain && (!sq || !onOpenSideQuestion)) return;
 
         e.preventDefault();
         e.stopPropagation();
-        onOpenSideQuestion(sq);
+        if (isPlain) openPlain(sqId);
+        else if (sq) onOpenSideQuestion?.(sq);
       },
-      [onOpenSideQuestion, sideQuestionsById]
+      [onOpenSideQuestion, sideQuestionsById, openPlain]
     );
 
     const handleMarkdownMouseOver = useCallback(

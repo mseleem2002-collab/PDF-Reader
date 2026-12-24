@@ -2,6 +2,8 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Loader2, MessageSquare, NotebookPen, Sparkles } from 'lucide-react';
 import { computeMarginBadgeLayout } from '../lib/badgeLayout';
 import {
+  computeThreadArea,
+  buildTokenFromHex,
   computeHighlightHierarchy,
   getThreadBoxRectsOnPage,
   getThreadRectsOnPage,
@@ -27,6 +29,7 @@ import {
 } from '../lib/pdf';
 import type { ThreadErase } from '../lib/eraseHighlight';
 import { liveNotes } from '../lib/notes';
+import { lookBand, type HighlighterKind } from '../lib/plainHighlights';
 import { learnGlyphWidths, measureRange, registerTextLayerRuns } from '../lib/glyphWidths';
 import {
   assembleWordGeometryText,
@@ -60,6 +63,7 @@ import type {
   BadgePlacement,
   BadgeSize,
   BadgeStyle,
+  HighlightLook,
   HighlightPaletteSettings,
   HighlightThread,
   NormalizedRect,
@@ -92,6 +96,8 @@ export interface PageBadgePreferences {
   badgeStyle: BadgeStyle;
   badgeConnector: BadgeConnectorBehavior;
   borderContrast: number;
+  aiLook: HighlightLook;
+  plainLook: HighlightLook;
 }
 
 export interface PageSelectionPreferences {
@@ -148,7 +154,8 @@ interface PdfPageProps {
     pageNumber: number,
     selectedText: string,
     rects: NormalizedRect[],
-    anchor: AnchorBox
+    anchor: AnchorBox,
+    kind?: HighlighterKind
   ) => void;
   onCreateBoxThread: (
     pageNumber: number,
@@ -160,6 +167,17 @@ interface PdfPageProps {
   onNotify?: (message: string) => void;
   onNavigateInternalLink?: (targetPage: number, fromPage: number) => void;
   registerPageElement: (pageNumber: number, el: HTMLDivElement | null) => void;
+}
+
+/** Level style of an AI highlight, or the reader's own colour for a plain one. */
+function styleOf(
+  thread: HighlightThread,
+  depth: number,
+  palette?: HighlightPaletteSettings
+): ReturnType<typeof resolveHighlightLevelStyle> {
+  const style = resolveHighlightLevelStyle(depth, palette);
+  if (!thread.plain) return style;
+  return { ...style, color: buildTokenFromHex(0, 'Plain', thread.plain.color, undefined, 0.6), showNestedAccent: false };
 }
 
 const BOX_DRAG_THRESHOLD = 6;
@@ -403,7 +421,7 @@ const HighlightOverlaysLayer: React.FC<HighlightOverlaysLayerProps> = React.memo
     const badgeLayout = useMemo(() => {
       if (!badgePrefs.showThreadBadges || primaryPageThreads.length === 0) return [];
       return computeMarginBadgeLayout({
-        threads: primaryPageThreads,
+        threads: primaryPageThreads.filter((t) => !t.plain || liveNotes(t).length > 0),
         pageWidthPx: displayWidth,
         pageHeightPx: displayHeight,
         badgeSize: badgePrefs.badgeSize,
@@ -425,8 +443,13 @@ const HighlightOverlaysLayer: React.FC<HighlightOverlaysLayerProps> = React.memo
           const rawTextRects = getThreadTextRectsOnPage(thread, pageNumber);
           if (rawTextRects.length === 0) return null;
           const depth = resolveThreadDepth(thread);
-          const style = resolveHighlightLevelStyle(depth, highlightPalette);
-          const mergedRects = mergeSameLineRects(rawTextRects);
+          const style = styleOf(thread, depth, highlightPalette);
+          const band = lookBand(thread.plain ? badgePrefs.plainLook : badgePrefs.aiLook);
+          const mergedRects = mergeSameLineRects(rawTextRects).map((r) => ({
+            ...r,
+            y: r.y + r.height * band.top,
+            height: r.height * band.height,
+          }));
           return { thread, depth, style, mergedRects };
         })
         .filter((x): x is NonNullable<typeof x> => Boolean(x));
@@ -451,7 +474,7 @@ const HighlightOverlaysLayer: React.FC<HighlightOverlaysLayerProps> = React.memo
           maskId,
         };
       });
-    }, [sortedForRender, pageNumber, resolveThreadDepth, highlightPalette]);
+    }, [sortedForRender, pageNumber, resolveThreadDepth, highlightPalette, badgePrefs.plainLook, badgePrefs.aiLook]);
 
     const boxEntries = useMemo(() => {
       const list: Array<{ thread: HighlightThread; box: NormalizedRect; key: string }> = [];
@@ -538,6 +561,7 @@ const HighlightOverlaysLayer: React.FC<HighlightOverlaysLayerProps> = React.memo
                   data-thread-id={thread.id}
                   data-highlight-depth={depth}
                   data-highlight-color={color.name}
+                  data-plain={thread.plain?.color}
                   data-active={isActive ? 'true' : undefined}
                   data-overlapping={isOverlapping ? 'true' : undefined}
                   data-masked={maskId ? 'true' : undefined}
@@ -662,7 +686,7 @@ const HighlightOverlaysLayer: React.FC<HighlightOverlaysLayerProps> = React.memo
                     badgePrefs.badgeConnector === 'always' || isActive || isHovered;
                   if (!showLine) return null;
                   const depth = resolveThreadDepth(item.thread);
-                  const { color } = resolveHighlightLevelStyle(depth, highlightPalette);
+                  const { color } = styleOf(item.thread, depth, highlightPalette);
                   const startX = Math.min(item.highlightRightPx, displayWidth - 2);
                   const startY = item.highlightAnchorYPx;
                   const endX = isEdgePin ? displayWidth - 24 : displayWidth + 4;
@@ -733,7 +757,7 @@ const HighlightOverlaysLayer: React.FC<HighlightOverlaysLayerProps> = React.memo
               const isPending = pendingThreadIds.has(thread.id);
               const isUnread = unreadThreadIds.has(thread.id);
               const depth = resolveThreadDepth(thread);
-              const { color } = resolveHighlightLevelStyle(depth, highlightPalette);
+              const { color } = styleOf(thread, depth, highlightPalette);
               const msgCount = thread.messages.length;
               const noteCount = liveNotes(thread).length;
               const isMinimalDot = badgePrefs.badgeStyle === 'dot';
@@ -966,7 +990,7 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
         }
       }
 
-      const ordered = [...threads].sort((a, b) => {
+      const ordered = threads.filter((t) => !t.plain).sort((a, b) => {
         const na = hierarchy.get(a.id);
         const nb = hierarchy.get(b.id);
         const depthDiff = (na?.depth ?? 0) - (nb?.depth ?? 0);
@@ -975,6 +999,17 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
         if (Math.abs(areaDiff) > 1e-9) return areaDiff;
         return a.createdAt - b.createdAt;
       });
+      // A plain highlight is drawn over the larger ones it lies on, so it is never hidden by them
+      const plain = threads
+        .filter((t) => t.plain)
+        .map((thread) => ({ thread, area: computeThreadArea(thread, pageNumber) }))
+        .sort((a, b) => b.area - a.area || a.thread.createdAt - b.thread.createdAt);
+      for (const { thread, area } of plain) {
+        const below = ordered.findLastIndex(
+          (t) => computeThreadArea(t, pageNumber) >= area * 0.98 && threadsOverlap(t, thread, pageNumber)
+        );
+        ordered.splice(below + 1, 0, thread);
+      }
 
       return {
         pageHierarchy: hierarchy as Map<string, HighlightHierarchyNode>,
@@ -1596,7 +1631,15 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
           return b.createdAt - a.createdAt;
         });
 
-        const primary = matches[0];
+        // Of a plain and an AI highlight on the same words, the smaller one opens
+        const ai = matches.find((t) => !t.plain);
+        const plain = matches
+          .filter((t) => t.plain)
+          .sort((a, b) => computeThreadArea(a, pageNumber) - computeThreadArea(b, pageNumber))[0];
+        const primary =
+          plain && (!ai || computeThreadArea(plain, pageNumber) <= computeThreadArea(ai, pageNumber) * 1.02)
+            ? plain
+            : (ai ?? matches[0]);
         const rectsOnPage = getThreadRectsOnPage(primary, pageNumber);
         const bbox = getThreadBoundingBox(rectsOnPage, null);
         if (!bbox) return false;

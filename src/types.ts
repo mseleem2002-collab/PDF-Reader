@@ -207,6 +207,21 @@ export interface LessonAnchor {
   context: string;
 }
 
+/** Where a highlight made inside an AI answer or a note sits. Such a thread has no rects on the PDF page. */
+export interface ReplyAnchor {
+  /** The highlight whose chat or notes hold the text */
+  threadId: string;
+  sideQuestionId?: string;
+  /** Set when the text is one of the reader's notes. `anchor.messageId` is then the note's id. */
+  isNote?: boolean;
+  anchor: SideQuestionAnchor;
+  /** Text around it, needed if the reader asks the AI about it */
+  excerpt: string;
+}
+
+/** 'block' colours the whole height of the words, 'band' only their lower half. */
+export type HighlightLook = 'block' | 'band';
+
 /** The reader's own note on a highlight. Never sent to the AI unless the reader puts it in a question. */
 export interface ThreadNote {
   id: string;
@@ -220,6 +235,9 @@ export interface ThreadNote {
 export interface HighlightThread {
   notes?: ThreadNote[];
   lessonAnchor?: LessonAnchor;
+  replyAnchor?: ReplyAnchor;
+  /** Set while this is a plain highlight: no AI chat, and a colour the reader picked. */
+  plain?: { color: string };
   imageLibrary?: ImageLibrary;
   id: string;
   pdfFingerprint: string;
@@ -800,6 +818,7 @@ export interface PreferencesConfig {
 
   /** Section 9: PDF, Reading Comfort, Highlights & Layout */
   palette: HighlightPaletteSettings;
+  highlightLooks: { ai: HighlightLook; plain: HighlightLook };
   pdfRenderSharpness: PdfRenderSharpness;
   showAiContextOnPage: boolean;
   pencilOnlyModes: PencilOnlyModes;

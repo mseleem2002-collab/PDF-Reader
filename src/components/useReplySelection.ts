@@ -2,11 +2,35 @@ import { useCallback, useEffect, useRef, useState, type RefObject } from 'react'
 import type { ChatMessage, SideQuestionAnchor } from '../types';
 import { buildMarkdownTextIndex, captureSideQuestionAnchor } from '../lib/inlineHighlights';
 import { captureQuoteAnchorContext, surroundingReplyExcerpt } from '../lib/quoteJump';
+import type { ReplyPassage } from '../lib/plainHighlights';
 import { getActiveMessageVersion } from '../lib/smartRouter';
+
+/** What a plain highlight needs to find these words again. */
+export function toPassage(snap: ReplyTextSelection, threadId: string, sideQuestionId?: string): ReplyPassage {
+  return {
+    text: snap.text,
+    replyAnchor: {
+      threadId,
+      ...(sideQuestionId ? { sideQuestionId } : {}),
+      ...(snap.isNote ? { isNote: true } : {}),
+      anchor: snap.anchor ?? {
+        messageId: snap.messageId,
+        exact: snap.text,
+        prefix: snap.quotedPrefix,
+        suffix: snap.quotedSuffix,
+        startOffset: 0,
+        endOffset: snap.text.length,
+      },
+      excerpt: snap.parentReplyExcerpt,
+    },
+  };
+}
 
 export interface ReplyTextSelection {
   text: string;
   messageId: string;
+  /** The text is one of the reader's notes, so it can be highlighted but not asked about */
+  isNote?: boolean;
   quotedPrefix?: string;
   quotedSuffix?: string;
   anchor?: SideQuestionAnchor;
@@ -14,6 +38,9 @@ export interface ReplyTextSelection {
   buttonX: number;
   buttonY: number;
 }
+
+/** Text in this panel that can be selected and highlighted */
+const SELECTABLE = '[data-assistant-bubble], [data-note-text]';
 
 export function useReplySelection(
   popupRef: RefObject<HTMLElement | null>,
@@ -60,8 +87,8 @@ export function useReplySelection(
       return;
     }
 
-    const startBubble = startEl.closest('[data-assistant-bubble]') as HTMLElement | null;
-    const endBubble = endEl.closest('[data-assistant-bubble]') as HTMLElement | null;
+    const startBubble = startEl.closest(SELECTABLE) as HTMLElement | null;
+    const endBubble = endEl.closest(SELECTABLE) as HTMLElement | null;
     if (
       !startBubble ||
       !endBubble ||
@@ -72,16 +99,17 @@ export function useReplySelection(
       return;
     }
 
-    const messageId = startBubble.getAttribute('data-assistant-bubble') ?? '';
+    const noteId = startBubble.getAttribute('data-note-text');
+    const messageId = noteId ?? startBubble.getAttribute('data-assistant-bubble') ?? '';
     const targetMsg = messages.find((m) => m.id === messageId && m.role === 'model');
-    if (!targetMsg) {
+    if (!targetMsg && !noteId) {
       updateReplySelection(null);
       return;
     }
 
     const rangeRect = range.getBoundingClientRect();
     const popupRect = popupEl.getBoundingClientRect();
-    const btnWidth = action === 'both' ? 256 : 148;
+    const btnWidth = noteId ? 100 : action === 'both' ? 350 : 240;
     const btnHeight = 34;
 
     const rawRelX = rangeRect.left - popupRect.left + rangeRect.width / 2 - btnWidth / 2;
@@ -97,7 +125,7 @@ export function useReplySelection(
       (startBubble.querySelector('.chat-markdown') as HTMLElement | null) ?? startBubble;
     const index = buildMarkdownTextIndex(markdownRoot);
     const capturedAnchor =
-      captureSideQuestionAnchor(markdownRoot, range, messageId, getActiveMessageVersion(targetMsg).id, index) ?? undefined;
+      captureSideQuestionAnchor(markdownRoot, range, messageId, targetMsg && getActiveMessageVersion(targetMsg).id, index) ?? undefined;
     const fallbackCtx = capturedAnchor
       ? { quotedPrefix: capturedAnchor.prefix, quotedSuffix: capturedAnchor.suffix }
       : captureQuoteAnchorContext(startBubble, cappedText, range);
@@ -105,11 +133,12 @@ export function useReplySelection(
     updateReplySelection({
       text: cappedText,
       parentReplyExcerpt: surroundingReplyExcerpt(
-        index.normOrig || targetMsg.text,
+        index.normOrig || targetMsg?.text || rawText,
         capturedAnchor?.exact ?? rawText,
         capturedAnchor?.startOffset
       ),
       messageId,
+      isNote: noteId !== null,
       quotedPrefix: fallbackCtx.quotedPrefix,
       quotedSuffix: fallbackCtx.quotedSuffix,
       anchor: capturedAnchor,

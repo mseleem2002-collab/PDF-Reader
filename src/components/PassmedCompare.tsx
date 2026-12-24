@@ -1,5 +1,5 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { ArrowLeft, Loader2, RefreshCw, Sparkles, X } from 'lucide-react';
+import { ArrowLeft, Highlighter, Loader2, RefreshCw, Sparkles, X } from 'lucide-react';
 import type { PDFDocumentProxy } from 'pdfjs-dist';
 import {
   cardKey,
@@ -36,6 +36,7 @@ import {
   flashInlineHighlightMarks,
   unwrapInlineHighlights,
 } from '../lib/inlineHighlights';
+import type { HighlighterKind } from '../lib/plainHighlights';
 import type {
   AppSettings,
   HighlightThread,
@@ -292,8 +293,8 @@ function readLessonSelection(panel: HTMLElement): LessonSelection | null {
 const AskBar: React.FC<{
   panel: React.RefObject<HTMLElement | null>;
   isAppendMode: boolean;
-  onAsk: (selection: LessonSelection) => void;
-}> = ({ panel, isAppendMode, onAsk }) => {
+  onUse: (selection: LessonSelection, kind: HighlighterKind) => void;
+}> = ({ panel, isAppendMode, onUse }) => {
   const [selection, setSelection] = useState<LessonSelection | null>(null);
   const pressedAt = useRef(-Infinity);
 
@@ -330,11 +331,25 @@ const AskBar: React.FC<{
       className="flex shrink-0 items-center gap-2 border-t border-[var(--border-strong)] bg-[var(--bg-elevated)] px-3 py-2"
     >
       <span className="min-w-0 flex-1 truncate text-xs text-[var(--text-secondary)]">“{selection.text}”</span>
+      {!isAppendMode && (
+        <button
+          type="button"
+          data-plain-highlight-btn
+          className="inline-flex min-h-9 shrink-0 items-center gap-1.5 rounded-lg border border-[var(--border-strong)] px-3 text-xs font-semibold"
+          onClick={() => {
+            onUse(selection, 'plain');
+            finish();
+          }}
+        >
+          <Highlighter className="h-3.5 w-3.5" />
+          Highlight
+        </button>
+      )}
       <button
         type="button"
         className={`${primaryClass} shrink-0`}
         onClick={() => {
-          onAsk(selection);
+          onUse(selection, 'ai');
           finish();
         }}
       >
@@ -654,7 +669,13 @@ interface PassmedCompareProps {
   onFocusDone: () => void;
   isAppendMode: boolean;
   onOpenThread: (thread: HighlightThread, anchor: AnchorBox) => void;
-  onCreateThread: (pageNumber: number, text: string, lessonAnchor: LessonAnchor, anchor: AnchorBox) => void;
+  onCreateThread: (
+    pageNumber: number,
+    text: string,
+    lessonAnchor: LessonAnchor,
+    anchor: AnchorBox,
+    kind: HighlighterKind
+  ) => void;
 }
 
 /** Mounted only while the feature is on, so turning it off removes the UI and every request. */
@@ -1046,14 +1067,15 @@ export const PassmedCompare: React.FC<PassmedCompareProps> = ({
       <AskBar
         panel={panel}
         isAppendMode={isAppendMode}
-        onAsk={({ text, box, anchor }) => {
+        onUse={({ text, box, anchor }, kind) => {
           const lesson = lessons?.find((l) => l.id === anchor.lessonId);
           if (!lesson) return;
           onCreateThread(
             selected ? openedOnPage : currentPage,
             text,
             { ...anchor, lessonTitle: lesson.title },
-            box
+            box,
+            kind
           );
         }}
       />

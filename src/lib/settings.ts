@@ -475,6 +475,7 @@ export function getDefaultPreferences(
     completionToast: true,
     completionChime: false,
     palette: getDefaultHighlightPalette(),
+    highlightLooks: { ai: 'block', plain: 'band' },
     pdfRenderSharpness: 'sharp',
     showAiContextOnPage: false,
     pencilOnlyModes: getDefaultPencilOnlyModes(legacySwipeInputMode),
@@ -1212,6 +1213,10 @@ export function mergePreferencesWithDefaults(
     },
     externalBridge,
     palette,
+    highlightLooks: {
+      ai: raw.highlightLooks?.ai === 'band' ? 'band' : 'block',
+      plain: raw.highlightLooks?.plain === 'block' ? 'block' : 'band',
+    },
     pdfRenderSharpness,
     showAiContextOnPage,
     pencilOnlyModes,

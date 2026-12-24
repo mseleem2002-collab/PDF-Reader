@@ -58,6 +58,8 @@ import { withPassmedBook } from './lib/passmed';
 import { PdfViewer, type PdfViewerHandle } from './components/PdfViewer';
 import type { PreferencesSectionId } from './components/PreferencesHub';
 import { SettingsModal } from './components/SettingsModal';
+import { PlainHighlightBar } from './components/PlainHighlightBar';
+import { PlainHighlights } from './components/plainHighlightContext';
 import { ThreadsSidebar } from './components/ThreadsSidebar';
 import { InkToolbar } from './components/InkToolbar';
 import type { InkTool } from './lib/ink';
@@ -154,6 +156,13 @@ import {
   useLiftedTape,
 } from './lib/inkStore';
 import { liveNotes, putNote } from './lib/notes';
+import {
+  readHighlighter,
+  writeHighlighter,
+  type Highlighter as HighlighterChoice,
+  type HighlighterKind,
+  type ReplyPassage,
+} from './lib/plainHighlights';
 import {
   computeHierarchyForAllPages,
   getDepthColorToken,
@@ -295,8 +304,20 @@ const ZOOM_STEP = 0.15;
 const TOOL_LABELS = { text: 'Text', swipe: 'Swipe', textbox: 'Text Box', box: 'Box' } as const;
 /** The eraser works only on highlights with nothing attached yet: no chat and no pictures. */
 const isUnusedHighlight = (t: HighlightThread) =>
-  t.messages.length === 0 && liveNotes(t).length === 0 && !t.lessonAnchor && !t.imageLibrary?.grids.length && !t.imageLibrary?.attachments.length;
+  t.messages.length === 0 && liveNotes(t).length === 0 && !t.lessonAnchor && !t.replyAnchor && !t.imageLibrary?.grids.length && !t.imageLibrary?.attachments.length;
 const NO_THREADS: HighlightThread[] = [];
+/** The box around a highlight's marks in an answer, a note or the PassMedicine panel */
+function locateHighlight(id: string): AnchorBox | null {
+  const boxes = [...document.querySelectorAll(`mark[data-side-highlight-id="${CSS.escape(id)}"]`)].map((mark) =>
+    mark.getBoundingClientRect()
+  );
+  if (boxes.length === 0) return null;
+  const left = Math.min(...boxes.map((b) => b.left));
+  const top = Math.min(...boxes.map((b) => b.top));
+  const right = Math.max(...boxes.map((b) => b.right));
+  const bottom = Math.max(...boxes.map((b) => b.bottom));
+  return { left, top, right, bottom, width: right - left, height: bottom - top };
+}
 const NO_PENCIL_LOCKS: PencilOnlyModes = { text: false, swipe: false, textbox: false, box: false };
 const HIGHLIGHT_TOOLS = [
   { id: 'text', Icon: Type, title: 'Text selection mode' },
@@ -436,7 +457,9 @@ export function App() {
   const [activeSearchResultId, setActiveSearchResultId] = useState<string | null>(null);
   const [focusMessageRequest, setFocusMessageRequest] = useState<{
     threadId: string;
-    messageId: string;
+    messageId?: string;
+    sideQuestionId?: string;
+    mark?: { id: string; exact: string; prefix?: string; suffix?: string };
     query?: string;
     nonce: number;
   } | null>(null);
@@ -552,6 +575,10 @@ export function App() {
   const activeLoadingTaskRef = useRef<ReturnType<typeof pdfjsLib.getDocument> | null>(null);
   const activeControllersRef = useRef<Map<string, AbortController>>(new Map());
   const deletedThreadIdsRef = useRef<Set<string>>(new Set());
+  const [highlighter, setHighlighter] = useState<HighlighterChoice>(readHighlighter);
+  const highlighterRef = useRef(highlighter);
+  /** The plain highlight whose small bar is open, and any AI highlight under it */
+  const [plainBar, setPlainBar] = useState<{ id: string; under?: string } | null>(null);
   const threadsRef = useRef<HighlightThread[]>(threads);
   const activeThreadIdRef = useRef<string | null>(activeThreadId);
   const [isErasing, setIsErasing] = useState(false);
@@ -645,6 +672,17 @@ export function App() {
   useEffect(() => {
     settingsRef.current = settings;
   }, [settings]);
+
+  useEffect(() => {
+    highlighterRef.current = highlighter;
+    writeHighlighter(highlighter);
+  }, [highlighter]);
+
+  const { highlightLooks } = settings.preferences;
+  useEffect(() => {
+    document.documentElement.dataset.aiLook = highlightLooks.ai;
+    document.documentElement.dataset.plainLook = highlightLooks.plain;
+  }, [highlightLooks]);
 
   useEffect(() => {
     ocrPagesMapRef.current = ocrPagesMap;
@@ -2060,10 +2098,10 @@ export function App() {
   );
 
   const addNewTextThread = useCallback(
-    async (newThread: HighlightThread, anchor: AnchorBox) => {
+    async (newThread: HighlightThread, anchor: AnchorBox | null) => {
       threadsRef.current = [...threadsRef.current, newThread];
       setThreads((prev) => [...prev, newThread]);
-      if (settingsRef.current.preferences.autoOpenSidebarOnHighlight) {
+      if (!newThread.plain && settingsRef.current.preferences.autoOpenSidebarOnHighlight) {
         setActiveThreadId(newThread.id);
         setOverlappingThreadIds([]);
         setPopupAnchor(anchor);
@@ -2072,7 +2110,7 @@ export function App() {
       void pushThreadToCloud(newThread);
       void refreshSavedPdfs();
 
-      if (settings.autoSendOnNewHighlight !== 'off') {
+      if (!newThread.plain && settings.autoSendOnNewHighlight !== 'off') {
         sendMessageRef.current(newThread.id, '', settings.preferences.defaultWebSearch, {
           presets: [settings.autoSendOnNewHighlight],
         });
@@ -2091,7 +2129,8 @@ export function App() {
       pageNumber: number,
       selectedText: string,
       rects: NormalizedRect[],
-      anchor: AnchorBox
+      anchor: AnchorBox,
+      kind: HighlighterKind
     ) => {
       if (!pdfState) return;
       const normalizeSpaces = settingsRef.current.preferences.normalizeSelectionSpaces;
@@ -2125,6 +2164,7 @@ export function App() {
         selectedText: organizedText,
         rawSelectedText: selectedText,
         useRawExcerpt: false,
+        ...(kind === 'plain' ? { plain: { color: highlighterRef.current.color } } : {}),
         cropDataUrl: null,
         createdAt: now,
         updatedAt: now,
@@ -2137,7 +2177,13 @@ export function App() {
 
   /** Highlight made inside PassMedicine Compare: a normal thread, anchored to the lesson instead of the page. */
   const handleCreateLessonThread = useCallback(
-    async (pageNumber: number, selectedText: string, lessonAnchor: LessonAnchor, anchor: AnchorBox) => {
+    async (
+      pageNumber: number,
+      selectedText: string,
+      lessonAnchor: LessonAnchor,
+      anchor: AnchorBox,
+      kind: HighlighterKind
+    ) => {
       if (!pdfState) return;
       const appendId = appendTargetThreadIdRef.current;
       if (appendId) {
@@ -2156,6 +2202,7 @@ export function App() {
           box: null,
           selectedText,
           lessonAnchor,
+          ...(kind === 'plain' ? { plain: { color: highlighterRef.current.color } } : {}),
           cropDataUrl: null,
           createdAt: now,
           updatedAt: now,
@@ -2256,8 +2303,14 @@ export function App() {
   );
 
   const handleCreateTextThreadSync = useCallback(
-    (pageNumber: number, selectedText: string, rects: NormalizedRect[], anchor: AnchorBox) => {
-      void handleCreateTextThread(pageNumber, selectedText, rects, anchor);
+    (
+      pageNumber: number,
+      selectedText: string,
+      rects: NormalizedRect[],
+      anchor: AnchorBox,
+      kind: HighlighterKind = highlighterRef.current.kind
+    ) => {
+      void handleCreateTextThread(pageNumber, selectedText, rects, anchor, kind);
     },
     [handleCreateTextThread]
   );
@@ -2277,12 +2330,15 @@ export function App() {
 
   const handleOpenThread = useCallback(
     (thread: HighlightThread, anchor: AnchorBox, overlapping?: HighlightThread[]) => {
+      const withChat = (overlapping ?? []).filter((t) => !t.plain);
+      if (thread.plain) {
+        setPlainBar({ id: thread.id, under: withChat.at(-1)?.id });
+        return;
+      }
       clearUnread(thread.id);
       setActiveThreadId(thread.id);
       setPopupAnchor(anchor);
-      setOverlappingThreadIds(
-        overlapping && overlapping.length >= 2 ? overlapping.map((t) => t.id) : []
-      );
+      setOverlappingThreadIds(withChat.length >= 2 ? withChat.map((t) => t.id) : []);
     },
     [setActiveThreadId, clearUnread]
   );
@@ -2308,8 +2364,41 @@ export function App() {
     }, 180);
   }, [revealHighlight]);
 
+  /** Goes to a plain highlight, on the page or inside the chat that holds it, and opens its bar. */
+  const showPlain = useCallback(
+    (thread: HighlightThread) => {
+      const inside = thread.replyAnchor;
+      const parent = inside && threadsRef.current.find((t) => t.id === inside.threadId);
+      if (inside && parent && !parent.plain) {
+        revealHighlight(parent);
+        setActiveThreadId(parent.id);
+        setOverlappingThreadIds([]);
+        setPopupAnchor(viewerRef.current?.getAnchorForThread(parent) ?? null);
+        const { messageId, exact, prefix, suffix } = inside.anchor;
+        setFocusMessageRequest({
+          threadId: parent.id,
+          messageId,
+          sideQuestionId: inside.sideQuestionId,
+          mark: { id: thread.id, exact, prefix, suffix },
+          nonce: Date.now(),
+        });
+      } else {
+        revealHighlight(thread);
+      }
+      setPlainBar({ id: thread.id });
+    },
+    [revealHighlight, setActiveThreadId]
+  );
+
   const handleSelectThreadFromSidebar = useCallback(
     (thread: HighlightThread) => {
+      if (window.innerWidth < 768) {
+        setIsSidebarOpen(false);
+      }
+      if (thread.plain) {
+        showPlain(thread);
+        return;
+      }
       clearUnread(thread.id);
       revealHighlight(thread);
       setActiveThreadId(thread.id);
@@ -2318,11 +2407,8 @@ export function App() {
         const anchor = viewerRef.current?.getAnchorForThread(thread) ?? null;
         setPopupAnchor(anchor);
       }, 260);
-      if (window.innerWidth < 768) {
-        setIsSidebarOpen(false);
-      }
     },
-    [setActiveThreadId, clearUnread, revealHighlight]
+    [setActiveThreadId, clearUnread, revealHighlight, showPlain]
   );
 
   const handleJumpToThreadById = useCallback(
@@ -2461,6 +2547,10 @@ export function App() {
       }
 
       const target = threadsRef.current.find((t) => t.id === result.threadId) ?? result.thread;
+      if (target.plain) {
+        showPlain(target);
+        return;
+      }
       clearUnread(target.id);
       revealHighlight(target);
       setActiveThreadId(target.id);
@@ -2478,7 +2568,7 @@ export function App() {
         });
       }
     },
-    [setActiveThreadId, clearUnread, searchQuery, revealHighlight]
+    [setActiveThreadId, clearUnread, searchQuery, revealHighlight, showPlain]
   );
 
   const handleStepSearchResult = useCallback(
@@ -2567,6 +2657,108 @@ export function App() {
     });
   }, []);
 
+  const saveThread = useCallback((thread: HighlightThread) => {
+    threadsRef.current = threadsRef.current.map((t) => (t.id === thread.id ? thread : t));
+    setThreads((prev) => prev.map((t) => (t.id === thread.id ? thread : t)));
+    void dbSaveThread(thread).then(() => pushThreadToCloud(thread));
+  }, []);
+
+  const removePlain = useCallback((threadId: string): Promise<void> => {
+    deletedThreadIdsRef.current.add(threadId);
+    threadsRef.current = threadsRef.current.filter((t) => t.id !== threadId);
+    setThreads((prev) => prev.filter((t) => t.id !== threadId));
+    setPlainBar((bar) => (bar?.id === threadId ? null : bar));
+    return dbDeleteThread(threadId).then(() => softDeleteThreadInCloud(threadId));
+  }, []);
+
+  const handleDeletePlain = useCallback(
+    (threadId: string) => {
+      const old = threadsRef.current.find((t) => t.id === threadId);
+      if (!old) return;
+      const removed = removePlain(threadId);
+      void refreshSavedPdfs();
+      showToast('Highlight deleted', {
+        actionLabel: 'Undo',
+        durationMs: 6000,
+        onAction: () => {
+          void (async () => {
+            const restored: HighlightThread = { ...old, updatedAt: Date.now() };
+            deletedThreadIdsRef.current.delete(threadId);
+            threadsRef.current = [...threadsRef.current, restored];
+            setThreads((prev) => [...prev, restored]);
+            await removed;
+            await dbSaveThread(restored);
+            void pushThreadToCloud(restored);
+            void refreshSavedPdfs();
+          })();
+        },
+      });
+    },
+    [removePlain, refreshSavedPdfs, showToast]
+  );
+
+  const handleColorPlain = useCallback(
+    (threadId: string, color: string) => {
+      const thread = threadsRef.current.find((t) => t.id === threadId);
+      if (!thread?.plain) return;
+      setHighlighter((prev) => ({ ...prev, color }));
+      if (thread.plain.color !== color) saveThread({ ...thread, plain: { color }, updatedAt: Date.now() });
+    },
+    [saveThread]
+  );
+
+  const handleMakePlain = useCallback(
+    (threadId: string) => {
+      const thread = threadsRef.current.find((t) => t.id === threadId);
+      if (!thread || thread.messages.length > 0) return;
+      saveThread({ ...thread, plain: { color: highlighterRef.current.color }, updatedAt: Date.now() });
+      setActiveThreadId(null);
+      setAppendTargetThreadId(null);
+      setPopupAnchor(null);
+    },
+    [saveThread, setActiveThreadId]
+  );
+
+  /** Plain highlight inside an answer or a note */
+  const handleCreateReplyMark = useCallback(
+    ({ text, replyAnchor }: ReplyPassage) => {
+      const parent = threadsRef.current.find((t) => t.id === replyAnchor.threadId);
+      if (!parent) return;
+      const now = Date.now();
+      void addNewTextThread(
+        {
+          id: generateId(),
+          pdfFingerprint: parent.pdfFingerprint,
+          pdfName: parent.pdfName,
+          pageNumber: parent.pageNumber,
+          type: 'text',
+          rects: [],
+          box: null,
+          selectedText: text,
+          replyAnchor,
+          plain: { color: highlighterRef.current.color },
+          cropDataUrl: null,
+          createdAt: now,
+          updatedAt: now,
+          messages: [],
+        },
+        null
+      );
+    },
+    [addNewTextThread]
+  );
+
+  const openPlain = useCallback((id: string) => setPlainBar({ id }), []);
+
+  // Kept the same object until a mark really changes, so open answers are not marked again on every reply
+  const replyMarks = hideAllHighlights ? NO_THREADS : threads.filter((t) => t.plain && t.replyAnchor && !t.isHidden);
+  const replyMarksKey = replyMarks.map((t) => `${t.id}:${t.plain?.color}`).join();
+  const plainContext = useMemo(
+    () => ({ marks: replyMarks, create: handleCreateReplyMark, open: openPlain }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [replyMarksKey, handleCreateReplyMark, openPlain]
+  );
+
   const handleDeleteThread = useCallback(
     async (threadId: string) => {
       deletedThreadIdsRef.current.add(threadId);
@@ -2594,10 +2786,14 @@ export function App() {
       }
       await dbDeleteThread(threadId);
       void softDeleteThreadInCloud(threadId);
+      // Marks made inside this chat go with it. One that has a note stays in the list.
+      for (const mark of threadsRef.current) {
+        if (mark.plain && mark.replyAnchor?.threadId === threadId && liveNotes(mark).length === 0) removePlain(mark.id);
+      }
       void refreshSavedPdfs();
       showToast('Highlight thread deleted.');
     },
-    [setActiveThreadId, activeThreadId, clearUnread, refreshSavedPdfs, showToast]
+    [setActiveThreadId, activeThreadId, clearUnread, refreshSavedPdfs, showToast, removePlain]
   );
 
   const erasableThreadIds = useMemo(
@@ -3996,6 +4192,42 @@ export function App() {
     []
   );
 
+  /** A plain highlight becomes an AI one. Inside an answer that is a side question, as for any other words there. */
+  const handleAskAboutPlain = async (thread: HighlightThread) => {
+    setPlainBar(null);
+    const inside = thread.replyAnchor;
+    if (!inside) {
+      saveThread({ ...thread, plain: undefined, updatedAt: Date.now() });
+      setActiveThreadId(thread.id);
+      setOverlappingThreadIds([]);
+      setPopupAnchor(viewerRef.current?.getAnchorForThread(thread) ?? null);
+      if (settings.autoSendOnNewHighlight !== 'off') {
+        sendMessageRef.current(thread.id, '', settings.preferences.defaultWebSearch, {
+          presets: [settings.autoSendOnNewHighlight],
+        });
+      }
+      return;
+    }
+    const parentThread = threadsRef.current.find((t) => t.id === inside.threadId);
+    if (!parentThread) {
+      showToast('The chat this highlight was in has been deleted.');
+      return;
+    }
+    const sq = await handleCreateSideQuestion({
+      parentThread,
+      parentSideQuestionId: inside.sideQuestionId,
+      parentMessageId: inside.anchor.messageId,
+      quotedText: thread.selectedText,
+      quotedPrefix: inside.anchor.prefix,
+      quotedSuffix: inside.anchor.suffix,
+      anchor: inside.anchor,
+      parentReplyExcerpt: inside.excerpt,
+    });
+    if (liveNotes(thread).length === 0) void removePlain(thread.id);
+    setActiveThreadId(parentThread.id);
+    setFocusMessageRequest({ threadId: parentThread.id, sideQuestionId: sq.id, nonce: Date.now() });
+  };
+
   const handleUpdateThreadExcerpt = useCallback(
     (
       threadId: string,
@@ -4483,11 +4715,14 @@ export function App() {
   const handleDeleteSideQuestion = useCallback(
     async (sqId: string) => {
       setActiveSideQuestions((prev) => prev.filter((s) => s.id !== sqId));
+      for (const mark of threadsRef.current) {
+        if (mark.plain && mark.replyAnchor?.sideQuestionId === sqId && liveNotes(mark).length === 0) void removePlain(mark.id);
+      }
       await dbDeleteSideQuestion(sqId);
       void softDeleteSideQuestionInCloud(sqId);
       showToast('Side-question deleted.');
     },
-    [showToast]
+    [showToast, removePlain]
   );
 
   const handleCopyOrMoveSideQuestionToMain = useCallback(
@@ -4693,6 +4928,8 @@ export function App() {
       badgeStyle: settings.preferences.badgeStyle,
       badgeConnector: settings.preferences.badgeConnector,
       borderContrast: settings.preferences.palette.borderContrast,
+      aiLook: highlightLooks.ai,
+      plainLook: highlightLooks.plain,
     }),
     [
       settings.preferences.showThreadBadges,
@@ -4701,6 +4938,7 @@ export function App() {
       settings.preferences.badgeStyle,
       settings.preferences.badgeConnector,
       settings.preferences.palette.borderContrast,
+      highlightLooks,
     ]
   );
 
@@ -5176,6 +5414,32 @@ export function App() {
         );
       })}
       {!append && (
+        <div role="group" aria-label="New highlights" className="inline-flex shrink-0 items-center border-x border-[var(--border-subtle)] px-0.5">
+          {(['ai', 'plain'] as const).map((kind) => {
+            const selected = (selectionMode === 'box' ? 'ai' : highlighter.kind) === kind;
+            return (
+              <button
+                key={kind}
+                type="button"
+                id={`highlight-kind-${kind}`}
+                aria-pressed={selected}
+                disabled={areHighlightsLocked || (kind === 'plain' && selectionMode === 'box')}
+                onClick={() => setHighlighter((prev) => ({ ...prev, kind }))}
+                title={kind === 'ai' ? 'New highlights open an AI chat' : 'New highlights only mark the words, without a chat'}
+                className={`inline-flex min-h-6 items-center gap-1 rounded-md px-1.5 py-1 text-xs font-medium whitespace-nowrap disabled:opacity-35 ${
+                  selected
+                    ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-xs ring-1 ring-[var(--border-strong)]'
+                    : 'text-[var(--text-secondary)]'
+                }`}
+              >
+                {kind === 'plain' && <span className="h-2.5 w-2.5 rounded-full" style={{ backgroundColor: highlighter.color }} />}
+                {kind === 'ai' ? 'AI' : 'Plain'}
+              </button>
+            );
+          })}
+        </div>
+      )}
+      {!append && (
         <div className={`inline-flex shrink-0 items-center rounded-md ${
           isErasing
             ? 'bg-red-500/15 text-red-700 ring-1 ring-red-500/40 dark:text-red-300'
@@ -5260,7 +5524,7 @@ export function App() {
         }`}
       >
         <Maximize2 className="h-3 w-3 shrink-0" />
-        <span className="hidden xl:inline">Fit</span>
+        <span className="hidden min-[1600px]:inline">Fit</span>
       </button>
     </div>
   );
@@ -5441,7 +5705,7 @@ export function App() {
         cloudSyncStatus === 'error' ? 'bg-red-500' : cloudSyncStatus === 'syncing'
           ? 'bg-sky-500' : cloudUser ? 'bg-emerald-500' : 'bg-neutral-400'
       }`} />
-      {(wideToolbar || phoneToolbar) && <span>Cloud Sync</span>}
+      {(wideToolbar || phoneToolbar) && <span className={phoneToolbar ? undefined : 'hidden min-[1600px]:inline'}>Cloud Sync</span>}
     </button>
   );
 
@@ -5522,6 +5786,7 @@ export function App() {
       onDeleteThread={(id) => void handleDeleteThread(id)}
       onToggleHideThread={handleToggleHideThread}
       onDeleteMessage={handleDeleteMessage}
+      onMakePlain={handleMakePlain}
       onSaveNote={handleSaveNote}
       onDeleteNote={handleDeleteNote}
       onSwitchMessageVersion={handleSwitchMessageVersion}
@@ -5562,7 +5827,11 @@ export function App() {
     />
   ) : null;
 
+  const plainThread = plainBar && threads.find((t) => t.id === plainBar.id && t.plain);
+  const chatUnderPlain = plainBar?.under ? threads.find((t) => t.id === plainBar.under) : undefined;
+
   return (
+    <PlainHighlights value={plainContext}>
     <div className="flex h-full flex-col overflow-hidden bg-[var(--bg-canvas)] text-[var(--text-primary)]">
       {/* Hidden Global PDF File Input */}
       <input
@@ -5603,7 +5872,7 @@ export function App() {
               <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-[#0f766e] text-white">
                 <BookOpen className="h-4 w-4" />
               </span>
-              <span className="font-serif-brand hidden text-lg font-semibold tracking-tight text-[var(--text-primary)] xl:inline">
+              <span className="font-serif-brand hidden text-lg font-semibold tracking-tight text-[var(--text-primary)] min-[1330px]:inline">
                 MarginMD
               </span>
             </div>
@@ -5880,7 +6149,7 @@ export function App() {
               className="relative inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-2 py-1.5 text-xs font-medium whitespace-nowrap text-[var(--text-primary)] hover:border-[var(--accent)] lg:px-2.5"
             >
               <Settings className="h-3.5 w-3.5 shrink-0" />
-              <span className="hidden xl:inline">Settings</span>
+              <span className="hidden min-[1600px]:inline">Settings</span>
               {!hasAnyConfiguredApiKey(settings) && (
                 <span
                   className="h-2 w-2 shrink-0 rounded-full bg-amber-500"
@@ -5940,6 +6209,7 @@ export function App() {
             onClose={() => setIsSidebarOpen(false)}
             onSelectThread={handleSelectThreadFromSidebar}
             onDeleteThread={(id) => void handleDeleteThread(id)}
+            onDeletePlain={handleDeletePlain}
             onToggleHideThread={handleToggleHideThread}
           />
         )}
@@ -6000,7 +6270,7 @@ export function App() {
               isAppendMode={Boolean(appendTargetThreadId)}
               threads={threads}
               hideAllHighlights={hideAllHighlights}
-              activeThreadId={activeThreadId}
+              activeThreadId={plainBar?.id ?? activeThreadId}
               pendingThreadIds={pendingThreadIds}
               unreadThreadIds={unreadThreadIds}
               ocrPagesByPage={activeOcrPagesMap}
@@ -6279,6 +6549,30 @@ export function App() {
       )}
 
       {/* Interactive Toast Notification */}
+      {plainThread && (
+        <PlainHighlightBar
+          key={plainThread.id}
+          thread={plainThread}
+          locate={() => locateHighlight(plainThread.id) ?? viewerRef.current?.getAnchorForThread(plainThread) ?? null}
+          onClose={() => setPlainBar(null)}
+          onColor={(color) => handleColorPlain(plainThread.id, color)}
+          onSaveNote={(note) => handleSaveNote(plainThread.id, note)}
+          onDeleteNote={(note) => handleDeleteNote(plainThread.id, note)}
+          onAskAi={plainThread.replyAnchor?.isNote ? undefined : () => void handleAskAboutPlain(plainThread)}
+          onOpenChat={
+            chatUnderPlain &&
+            (() => {
+              setPlainBar(null);
+              clearUnread(chatUnderPlain.id);
+              setActiveThreadId(chatUnderPlain.id);
+              setOverlappingThreadIds([]);
+              setPopupAnchor(viewerRef.current?.getAnchorForThread(chatUnderPlain) ?? null);
+            })
+          }
+          onDelete={() => handleDeletePlain(plainThread.id)}
+        />
+      )}
+
       {toast && (
         <div
           role="status"
@@ -6394,6 +6688,7 @@ export function App() {
         getExportableModes={getAllStoredModes}
       />
     </div>
+    </PlainHighlights>
   );
 }
 

@@ -8,7 +8,6 @@ import {
   Image as ImageIcon,
   Loader2,
   MessageSquare,
-  NotebookPen,
   Quote,
   Search,
   Trash2,
@@ -35,8 +34,121 @@ interface ThreadsSidebarProps {
   onClose: () => void;
   onSelectThread: (thread: HighlightThread) => void;
   onDeleteThread: (threadId: string) => void;
+  /** Plain highlights go at once, with an undo */
+  onDeletePlain: (threadId: string) => void;
   onToggleHideThread: (threadId: string) => void;
 }
+
+type Kind = 'all' | 'chats' | 'notes' | 'plain' | 'hidden';
+
+function isKind(thread: HighlightThread, kind: Kind): boolean {
+  if (kind === 'chats') return !thread.plain;
+  if (kind === 'notes') return liveNotes(thread).length > 0;
+  if (kind === 'plain') return Boolean(thread.plain);
+  if (kind === 'hidden') return Boolean(thread.isHidden);
+  return true;
+}
+
+const EMPTY: Record<Kind, string> = {
+  all: 'Nothing saved yet',
+  chats: 'No AI chats yet',
+  notes: 'No notes yet',
+  plain: 'No plain highlights yet',
+  hidden: 'Nothing hidden',
+};
+
+/** One row of choices, of which one is always on. */
+function Switch<T extends string>({
+  label,
+  options,
+  value,
+  onChange,
+}: {
+  label: string;
+  options: ReadonlyArray<{ id: T; label: string; count?: number }>;
+  value: T;
+  onChange: (id: T) => void;
+}) {
+  return (
+    <div role="group" aria-label={label} className="flex rounded-lg bg-[var(--bg-subtle)] p-0.5">
+      {options.map((option) => (
+        <button
+          key={option.id}
+          type="button"
+          data-threads-filter={option.id}
+          aria-pressed={value === option.id}
+          onClick={() => onChange(option.id)}
+          className={`min-h-9 min-w-0 flex-auto rounded-md px-1 text-[11px] leading-tight font-medium ${
+            value === option.id
+              ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-xs ring-1 ring-[var(--border-strong)]'
+              : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+          }`}
+        >
+          {option.label}
+          {option.count !== undefined && <span className="block font-mono-code text-[10px] opacity-75">{option.count}</span>}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+const PlainRow: React.FC<{
+  thread: HighlightThread;
+  indent: number;
+  onSelect: () => void;
+  onDelete: () => void;
+  onToggleHide: () => void;
+}> = ({ thread, indent, onSelect, onDelete, onToggleHide }) => {
+  const note = liveNotes(thread).at(-1);
+  const place = thread.replyAnchor ? (thread.replyAnchor.isNote ? 'In a note' : 'In an answer') : null;
+  return (
+    <div
+      data-sidebar-thread-id={thread.id}
+      data-sidebar-plain
+      style={{ marginLeft: indent }}
+      className={`flex items-center rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] hover:border-[var(--border-strong)] ${
+        thread.isHidden ? 'opacity-60' : ''
+      }`}
+    >
+      <button type="button" onClick={onSelect} className="flex min-h-9 min-w-0 flex-1 items-center gap-2 py-1 pl-2 text-left">
+        <span className="h-5 w-1.5 shrink-0 rounded-full" style={{ backgroundColor: thread.plain?.color }} />
+        <span className="min-w-0 flex-1">
+          <span className="block truncate text-xs text-[var(--text-primary)]">
+            {cleanPdfExcerptPreview(thread.selectedText) || 'Highlight'}
+          </span>
+          {note && (
+            <span className="block truncate text-[11px] text-amber-800 dark:text-amber-300">Note: {note.text}</span>
+          )}
+        </span>
+        <span className="shrink-0 text-right font-mono-code text-[10px] text-[var(--text-muted)]">
+          p. {thread.pageNumber}
+          {thread.lessonAnchor && ' 📗'}
+          {place && <span className="block font-sans">{place}</span>}
+        </span>
+      </button>
+      {thread.isHidden && (
+        <button
+          type="button"
+          onClick={onToggleHide}
+          aria-label="Show this highlight again"
+          title="Show this highlight again"
+          className="grid size-9 shrink-0 place-items-center text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+        >
+          <Eye className="h-3.5 w-3.5" />
+        </button>
+      )}
+      <button
+        type="button"
+        onClick={onDelete}
+        aria-label="Delete this highlight"
+        title="Delete this highlight"
+        className="grid size-9 shrink-0 place-items-center text-[var(--text-muted)] hover:text-red-600 dark:hover:text-red-400"
+      >
+        <Trash2 className="h-3.5 w-3.5" />
+      </button>
+    </div>
+  );
+};
 
 function formatRelativeDate(ts: number): string {
   const diffSec = Math.floor((Date.now() - ts) / 1000);
@@ -61,46 +173,47 @@ export const ThreadsSidebar: React.FC<ThreadsSidebarProps> = ({
   onClose,
   onSelectThread,
   onDeleteThread,
+  onDeletePlain,
   onToggleHideThread,
 }) => {
-  const [filterScope, setFilterScope] = useState<'page' | 'all' | 'notes' | 'hidden'>('all');
+  const [pageOnly, setPageOnly] = useState(false);
+  const [kind, setKind] = useState<Kind>('all');
   const [query, setQuery] = useState('');
   const [confirmId, setConfirmId] = useState<string | null>(null);
 
+  const inScope = useMemo(
+    () => (pageOnly ? threads.filter((t) => t.pageNumber === currentPage) : threads),
+    [threads, pageOnly, currentPage]
+  );
   const pageCount = useMemo(
     () => threads.filter((t) => t.pageNumber === currentPage).length,
     [threads, currentPage]
   );
-
-  const hiddenCount = useMemo(
-    () => threads.filter((t) => Boolean(t.isHidden)).length,
-    [threads]
-  );
-
-  const notedCount = useMemo(() => threads.filter((t) => liveNotes(t).length > 0).length, [threads]);
-
-  const effectiveScope =
-    (filterScope === 'hidden' && hiddenCount === 0) || (filterScope === 'notes' && notedCount === 0)
-      ? 'all'
-      : filterScope;
+  const counts = useMemo(() => {
+    const count = (id: Kind) => inScope.filter((t) => isKind(t, id)).length;
+    return { all: inScope.length, chats: count('chats'), notes: count('notes'), plain: count('plain'), hidden: count('hidden') };
+  }, [inScope]);
+  const effectiveKind = kind === 'hidden' && counts.hidden === 0 ? 'all' : kind;
 
   const orderedItems = useMemo(() => {
     const q = query.trim().toLowerCase();
-    const visible = threads
-      .filter((t) => {
-        if (effectiveScope === 'page') return t.pageNumber === currentPage;
-        if (effectiveScope === 'hidden') return Boolean(t.isHidden);
-        if (effectiveScope === 'notes') return liveNotes(t).length > 0;
-        return true;
-      })
+    const visible = inScope
+      .filter((t) => isKind(t, effectiveKind))
       .filter((t) => {
         if (!q) return true;
         if (t.selectedText.toLowerCase().includes(q)) return true;
         if (liveNotes(t).some((n) => n.text.toLowerCase().includes(q))) return true;
         return t.messages.some((m) => m.text.toLowerCase().includes(q));
       });
-    return buildSidebarHierarchyList(visible, hierarchyMap);
-  }, [threads, effectiveScope, currentPage, query, hierarchyMap]);
+    // Highlights made inside an answer or a note are listed under the thread that holds it
+    const ids = new Set(visible.map((t) => t.id));
+    const isInside = (t: HighlightThread) => t.replyAnchor && ids.has(t.replyAnchor.threadId);
+    const inside = visible.filter(isInside);
+    return buildSidebarHierarchyList(visible.filter((t) => !isInside(t)), hierarchyMap).flatMap((item) => [
+      item,
+      ...inside.filter((t) => t.replyAnchor?.threadId === item.thread.id).map((thread) => ({ ...item, thread, visualDepth: item.visualDepth + 1 })),
+    ]);
+  }, [inScope, effectiveKind, query, hierarchyMap]);
 
   if (!isOpen) return null;
 
@@ -121,10 +234,9 @@ export const ThreadsSidebar: React.FC<ThreadsSidebarProps> = ({
       >
         <div className="flex items-center justify-between border-b border-[var(--border-subtle)] px-3.5 py-3">
           <div>
-            <h2 className="text-sm font-semibold text-[var(--text-primary)]">Saved Threads</h2>
+            <h2 className="text-sm font-semibold text-[var(--text-primary)]">Threads and highlights</h2>
             <p className="text-[11px] text-[var(--text-muted)]">
               {threads.length} saved in this PDF
-              {hiddenCount > 0 ? ` · ${hiddenCount} hidden` : ''}
             </p>
           </div>
           <button
@@ -137,68 +249,28 @@ export const ThreadsSidebar: React.FC<ThreadsSidebarProps> = ({
           </button>
         </div>
 
-        {/* Filter toggle: This Page vs All Pages (+ Hidden filter when any highlights are hidden) */}
         <div className="space-y-2 border-b border-[var(--border-subtle)] px-3 py-2.5">
-          <div
-            className="grid auto-cols-fr grid-flow-col rounded-lg bg-[var(--bg-subtle)] p-0.5 text-xs"
-          >
-            <button
-              type="button"
-              id="sidebar-filter-page"
-              onClick={() => setFilterScope('page')}
-              className={`rounded-md py-1.5 font-medium transition-colors ${
-                effectiveScope === 'page'
-                  ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-xs'
-                  : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-              }`}
-            >
-              Page ({pageCount})
-            </button>
-            <button
-              type="button"
-              id="sidebar-filter-all"
-              onClick={() => setFilterScope('all')}
-              className={`rounded-md py-1.5 font-medium transition-colors ${
-                effectiveScope === 'all'
-                  ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-xs'
-                  : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-              }`}
-            >
-              All ({threads.length})
-            </button>
-            {notedCount > 0 && (
-              <button
-                type="button"
-                id="sidebar-filter-notes"
-                onClick={() => setFilterScope('notes')}
-                title="Highlights with my notes"
-                aria-label={`Highlights with my notes (${notedCount})`}
-                className={`inline-flex items-center justify-center gap-1 rounded-md py-1.5 font-medium transition-colors ${
-                  effectiveScope === 'notes'
-                    ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-xs'
-                    : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-                }`}
-              >
-                <NotebookPen className="h-3 w-3 shrink-0" />
-                <span>{notedCount}</span>
-              </button>
-            )}
-            {hiddenCount > 0 && (
-              <button
-                type="button"
-                id="sidebar-filter-hidden"
-                onClick={() => setFilterScope('hidden')}
-                className={`inline-flex items-center justify-center gap-1 rounded-md py-1.5 font-medium transition-colors ${
-                  effectiveScope === 'hidden'
-                    ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-xs'
-                    : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-                }`}
-              >
-                <EyeOff className="h-3 w-3 shrink-0" />
-                <span>{hiddenCount}</span>
-              </button>
-            )}
-          </div>
+          <Switch
+            label="Where"
+            options={[
+              { id: 'page', label: `This page (${pageCount})` },
+              { id: 'book', label: `Whole book (${threads.length})` },
+            ]}
+            value={pageOnly ? 'page' : 'book'}
+            onChange={(id) => setPageOnly(id === 'page')}
+          />
+          <Switch
+            label="Kind"
+            options={[
+              { id: 'all', label: 'All', count: counts.all },
+              { id: 'chats', label: 'AI chats', count: counts.chats },
+              { id: 'notes', label: 'Notes', count: counts.notes },
+              { id: 'plain', label: 'Highlights', count: counts.plain },
+              ...(counts.hidden > 0 ? [{ id: 'hidden' as const, label: 'Hidden', count: counts.hidden }] : []),
+            ]}
+            value={effectiveKind}
+            onChange={setKind}
+          />
 
           <div className="relative">
             <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-[var(--text-muted)]" />
@@ -217,18 +289,26 @@ export const ThreadsSidebar: React.FC<ThreadsSidebarProps> = ({
           {orderedItems.length === 0 ? (
             <div className="rounded-lg border border-dashed border-[var(--border-subtle)] px-4 py-8 text-center">
               <p className="text-xs font-medium text-[var(--text-secondary)]">
-                {effectiveScope === 'page'
-                  ? `No saved threads on Page ${currentPage}`
-                  : effectiveScope === 'hidden'
-                    ? 'No hidden highlights'
-                    : 'No saved threads yet'}
+                {`${query.trim() ? 'Nothing found' : EMPTY[effectiveKind]}${pageOnly ? ` on page ${currentPage}` : ''}`}
               </p>
               <p className="mt-1 text-[11px] leading-relaxed text-[var(--text-muted)]">
-                Highlight text or drag a box around a diagram to start a persistent Gemini thread.
+                Select words, then tap Ask AI for a chat, or Highlight to only mark them.
               </p>
             </div>
           ) : (
             orderedItems.map(({ thread, depth, color, visualDepth }) => {
+              if (thread.plain) {
+                return (
+                  <PlainRow
+                    key={thread.id}
+                    thread={thread}
+                    indent={Math.min(visualDepth, 4) * 14}
+                    onSelect={() => onSelectThread(thread)}
+                    onDelete={() => onDeletePlain(thread.id)}
+                    onToggleHide={() => onToggleHideThread(thread.id)}
+                  />
+                );
+              }
               const isActive = thread.id === activeThreadId;
               const lastMsg = thread.messages[thread.messages.length - 1];
               const lastNote = liveNotes(thread).at(-1);

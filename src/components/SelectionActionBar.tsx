@@ -1,9 +1,10 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Sparkles, X } from 'lucide-react';
+import { Highlighter, Sparkles, X } from 'lucide-react';
 import { detectTouchDevice } from '../lib/device';
 import { measureRange } from '../lib/glyphWidths';
 import { normalizeAndMergeClientRects } from '../lib/pdf';
 import { normalizeMedicalSelectionSpaces } from '../lib/wordBoxes';
+import type { HighlighterKind } from '../lib/plainHighlights';
 import type { NormalizedRect, SelectionMode } from '../types';
 import type { AnchorBox } from './PdfPage';
 
@@ -32,7 +33,8 @@ interface SelectionActionBarProps {
     pageNumber: number,
     selectedText: string,
     rects: NormalizedRect[],
-    anchor: AnchorBox
+    anchor: AnchorBox,
+    kind?: HighlighterKind
   ) => void;
 }
 
@@ -231,8 +233,8 @@ export const SelectionActionBar: React.FC<SelectionActionBarProps> = React.memo(
           clearSelectionState();
           return;
         }
-        const btnWidth = 128;
-        const btnHeight = 36;
+        const btnWidth = isAppendMode ? 116 : 212;
+        const btnHeight = 44;
         const rawX = rangeRect.left + rangeRect.width / 2 - btnWidth / 2;
         buttonX = Math.max(12, Math.min(window.innerWidth - btnWidth - 12, rawX));
         const preferAbove = rangeRect.top > 72;
@@ -256,7 +258,7 @@ export const SelectionActionBar: React.FC<SelectionActionBarProps> = React.memo(
         }
         return { pageNumber, previewText, buttonX, buttonY };
       });
-    }, [selectionMode, textPencilLocked, normalizeSpaces, clearSelectionState]);
+    }, [selectionMode, textPencilLocked, normalizeSpaces, isAppendMode, clearSelectionState]);
 
     useEffect(() => {
       if (selectionMode !== 'text') {
@@ -296,7 +298,7 @@ export const SelectionActionBar: React.FC<SelectionActionBarProps> = React.memo(
         const target = e.target as HTMLElement | null;
         if (
           target &&
-          !target.closest('#ask-gemini-floating-btn') &&
+          !target.closest('#selection-floating-actions') &&
           !target.closest('#ask-gemini-touch-bar')
         ) {
           clearSelectionState();
@@ -332,7 +334,7 @@ export const SelectionActionBar: React.FC<SelectionActionBarProps> = React.memo(
       };
     }, [selectionMode, scrollContainerRef, evaluateLightSelection, clearSelectionState]);
 
-    const triggerConfirmAskGemini = useCallback(() => {
+    const createFromSelection = useCallback((kind: HighlighterKind) => {
       const stored = storedRangeRef.current;
       if (!stored) return;
       storedRangeRef.current = null;
@@ -356,7 +358,7 @@ export const SelectionActionBar: React.FC<SelectionActionBarProps> = React.memo(
         width: rangeRect.width,
         height: rangeRect.height,
       };
-      onCreateTextThread(pageNumber, selectedText, normalizedRects, anchor);
+      onCreateTextThread(pageNumber, selectedText, normalizedRects, anchor, kind);
     }, [onCreateTextThread]);
 
     const handleDismiss = useCallback(() => {
@@ -371,9 +373,8 @@ export const SelectionActionBar: React.FC<SelectionActionBarProps> = React.memo(
 
     if (!isTouchDevice) {
       return (
-        <button
-          id="ask-gemini-floating-btn"
-          type="button"
+        <div
+          id="selection-floating-actions"
           onPointerDown={(e) => {
             if (stabilizeTextSelection) e.preventDefault();
             interactingRef.current = true;
@@ -387,20 +388,30 @@ export const SelectionActionBar: React.FC<SelectionActionBarProps> = React.memo(
               interactingRef.current = false;
             }, 150);
           }}
-          onClick={(e) => {
-            e.preventDefault();
-            e.stopPropagation();
-            triggerConfirmAskGemini();
-          }}
-          className="animate-popup-in fixed z-30 flex items-center gap-1.5 rounded-full bg-[#0f766e] px-3.5 py-2 text-xs font-semibold text-white shadow-[0_10px_28px_rgba(15,23,42,0.28)] ring-1 ring-white/20 transition-colors hover:bg-[#0d645d] active:scale-[0.98]"
-          style={{
-            left: `${preview.buttonX}px`,
-            top: `${preview.buttonY}px`,
-          }}
+          className="animate-popup-in fixed z-30 flex items-center gap-1 rounded-full bg-[#171b20] p-1 text-xs font-semibold text-white shadow-[0_10px_28px_rgba(15,23,42,0.28)] ring-1 ring-white/20"
+          style={{ left: `${preview.buttonX}px`, top: `${preview.buttonY}px` }}
         >
-          <Sparkles className="h-3.5 w-3.5" />
-          <span>{isAppendMode ? 'Add area' : 'Ask AI'}</span>
-        </button>
+          {!isAppendMode && (
+            <button
+              id="plain-highlight-floating-btn"
+              type="button"
+              onClick={() => createFromSelection('plain')}
+              className="flex h-9 items-center gap-1.5 rounded-full px-3 hover:bg-white/15"
+            >
+              <Highlighter className="h-3.5 w-3.5" />
+              <span>Highlight</span>
+            </button>
+          )}
+          <button
+            id="ask-gemini-floating-btn"
+            type="button"
+            onClick={() => createFromSelection('ai')}
+            className="flex h-9 items-center gap-1.5 rounded-full bg-[#0f766e] px-3.5 hover:bg-[#0d645d] active:scale-[0.98]"
+          >
+            <Sparkles className="h-3.5 w-3.5" />
+            <span>{isAppendMode ? 'Add area' : 'Ask AI'}</span>
+          </button>
+        </div>
       );
     }
 
@@ -439,6 +450,23 @@ export const SelectionActionBar: React.FC<SelectionActionBarProps> = React.memo(
           </p>
         </div>
 
+        {!isAppendMode && (
+          <button
+            id="plain-highlight-touch-btn"
+            type="button"
+            onPointerDown={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              createFromSelection('plain');
+            }}
+            onClick={() => createFromSelection('plain')}
+            className="inline-flex shrink-0 items-center gap-1.5 rounded-xl border border-[var(--border-strong)] px-3 py-2.5 text-xs font-semibold text-[var(--text-primary)]"
+          >
+            <Highlighter className="h-3.5 w-3.5" />
+            <span>Highlight</span>
+          </button>
+        )}
+
         <button
           id="ask-gemini-touch-btn"
           type="button"
@@ -446,12 +474,12 @@ export const SelectionActionBar: React.FC<SelectionActionBarProps> = React.memo(
             e.preventDefault();
             e.stopPropagation();
             interactingRef.current = true;
-            triggerConfirmAskGemini();
+            createFromSelection('ai');
           }}
           onClick={(e) => {
             e.preventDefault();
             e.stopPropagation();
-            triggerConfirmAskGemini();
+            createFromSelection('ai');
           }}
           className="inline-flex shrink-0 items-center gap-1.5 rounded-xl bg-[#0f766e] px-3.5 py-2.5 text-xs font-semibold text-white shadow-xs transition-colors hover:bg-[#0d645d] active:scale-[0.98]"
         >
