@@ -920,21 +920,53 @@ body:has(.image-dock) :is([data-chat-scrim], [data-chat-layout="drawer"], [data-
 #note-preview .note-rich {
   font-size: 14px;
 }
-.note-rich h3 {
+.note-rich :is(h3, h4) {
   margin: 0.5em 0 0.15em;
-  font-size: 1.2em;
+  font-size: 1.25em;
   font-weight: 700;
   line-height: 1.35;
 }
-.note-rich h3:first-child {
+.note-rich h4 {
+  font-size: 1.08em;
+  font-weight: 600;
+}
+.note-rich :is(h3, h4):first-child {
   margin-top: 0;
 }
 .note-rich :is(b, strong) {
   font-weight: 700;
 }
+.note-rich :is(i, em) {
+  font-style: italic;
+}
+.note-rich :is(sub, sup) {
+  font-size: 0.72em;
+}
+.note-rich font[size="2"] {
+  font-size: 0.85em;
+}
+.note-rich font[size="3"] {
+  font-size: 1em;
+}
+.note-rich font[size="5"] {
+  font-size: 1.35em;
+}
+.note-rich font[size="6"] {
+  font-size: 1.75em;
+}
+.note-rich blockquote {
+  margin: 0 0 0 1.6em !important;
+  border: 0 !important;
+  padding: 0 !important;
+}
+.note-rich hr {
+  margin: 0.7em 0;
+  border: 0;
+  border-top: 1px solid var(--border-strong);
+}
 .note-rich :is(ul, ol) {
   margin: 0.2em 0;
-  padding-left: 1.4em;
+  padding-left: 1.6em;
 }
 .note-rich ul {
   list-style: disc;
@@ -942,6 +974,37 @@ body:has(.image-dock) :is([data-chat-scrim], [data-chat-layout="drawer"], [data-
 .note-rich ol {
   list-style: decimal;
 }
+.note-rich ul[data-check] {
+  list-style: none;
+}
+.note-rich ul[data-check] > li {
+  position: relative;
+}
+.note-rich ul[data-check] > li:not(:has(> :is(ul, ol):first-child))::before {
+  position: absolute;
+  top: 0.25em;
+  left: -1.6em;
+  width: 1.1em;
+  height: 1.1em;
+  border: 1.5px solid var(--text-secondary);
+  border-radius: 4px;
+  cursor: pointer;
+  content: "";
+}
+.note-rich ul[data-check] > li[data-done]::before {
+  border-color: #0f766e;
+  background: #0f766e url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='white' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3.5 8.5l3 3 6-7'/%3E%3C/svg%3E") center / 100% no-repeat;
+}
+.note-rich li[data-done] {
+  color: var(--text-muted);
+}
+/* The colours in noteHtml.ts, lighter so they can be read on a dark note */
+.dark .note-rich [style*="color: rgb(220, 38, 38)"] { color: #f87171 !important; }
+.dark .note-rich [style*="color: rgb(194, 65, 12)"] { color: #fb923c !important; }
+.dark .note-rich [style*="color: rgb(21, 128, 61)"] { color: #4ade80 !important; }
+.dark .note-rich [style*="color: rgb(29, 78, 216)"] { color: #60a5fa !important; }
+.dark .note-rich [style*="color: rgb(126, 34, 206)"] { color: #c084fc !important; }
+.dark .note-rich [style*="color: rgb(107, 114, 128)"] { color: #9ca3af !important; }
 .note-rich[contenteditable]:is(:empty, :has(> br:only-child))::before {
   float: left;
   height: 0;

@@ -2,6 +2,7 @@ import { openDB, type DBSchema, type IDBPDatabase } from 'idb';
 import { useSyncExternalStore } from 'react';
 import type { HighlightThread, ThreadNote } from '../types';
 import {
+  INK_BLOCK,
   isBlank,
   isBookNote,
   mergeBookNotes,
@@ -10,6 +11,7 @@ import {
   type BookNote,
   type NoteBlock,
 } from './bookNotes';
+import { deleteInkForNote, finishBoardTyping } from './inkStore';
 import { cleanNoteHtml, textToNoteHtml } from './noteHtml';
 import { getSupabaseClient } from './supabase';
 
@@ -86,6 +88,7 @@ export const useBookNote = (id: string | null) =>
   });
 export const useNoteSync = () => useSyncExternalStore(subscribe, () => sync);
 export const useOpenNote = () => useSyncExternalStore(subscribe, () => (openId && known.get(openId)) || null);
+export const useIsNoteOpen = () => useSyncExternalStore(subscribe, () => openId !== null);
 export const usePlacingNote = () => useSyncExternalStore(subscribe, () => placing);
 export const useNotePreview = () => useSyncExternalStore(subscribe, () => preview);
 
@@ -244,6 +247,20 @@ export function writeBlock(id: string, blockId: string, html: string): void {
   );
 }
 
+/** Marks the note as drawn on, or not any more. Each change counts, so a note deleted elsewhere comes back with its ink. */
+export function markNoteInk(id: string, hasInk: boolean, width: number): void {
+  const note = known.get(id);
+  if (!note) return;
+  const at = nextTime(note.updatedAt);
+  const mine = note.blocks.find((b) => b.id === INK_BLOCK);
+  if (!mine && !hasInk) return;
+  const block: NoteBlock = {
+    id: INK_BLOCK, kind: 'ink', order: 1e9, updatedAt: at,
+    ...(hasInk ? { width: (!mine?.deleted && mine?.width) || width } : { deleted: true }),
+  };
+  write({ ...note, updatedAt: at, blocks: [...note.blocks.filter((b) => b.id !== INK_BLOCK), block] }, true);
+}
+
 const textBlock = (html: string, order: number, at: number): NoteBlock => ({
   id: crypto.randomUUID(), kind: 'text', html, order, updatedAt: at,
 });
@@ -297,6 +314,7 @@ export function setNoteMirror(next: typeof mirror): void {
 
 /** Finishes with the note in the window: saves it, or removes it when nothing was written. */
 function settle(): void {
+  finishBoardTyping();
   finishTyping();
   const note = openId ? known.get(openId) : undefined;
   if (!note) return;
@@ -324,13 +342,16 @@ export function closeNote(): void {
   refresh();
 }
 
+/** List signs and spacing differ between versions of the app, and are not a change by the reader */
+const wordsOnly = (text: string) => text.replace(/^(?:[•☐☑]|\d+\.) /gm, '').replace(/\s+/g, ' ').trim();
+
 /** Opens a highlight's note large. The note itself is untouched until the reader changes something. */
 export function openThreadNote(thread: HighlightThread, note: ThreadNote): void {
   if (thread.pdfFingerprint !== openPdf) return;
   const mine = known.get(note.id);
   if (mine && !mine.deleted) {
     // Changed since in the small form, on a device that did not have the large one yet
-    if (!unsaved.has(note.id) && note.updatedAt > mine.updatedAt && note.text.trim() !== noteText(mine)) {
+    if (!unsaved.has(note.id) && note.updatedAt > mine.updatedAt && wordsOnly(note.text) !== wordsOnly(noteText(mine))) {
       const at = nextTime(mine.updatedAt);
       const order = Math.max(0, ...mine.blocks.map((b) => b.order)) + 1;
       write({ ...mine, updatedAt: at, blocks: [...mine.blocks, textBlock(textToNoteHtml(note.text), order, at)] });
@@ -399,6 +420,7 @@ export async function deleteNotesForPdf(pdf: string): Promise<void> {
   });
   await saveOnDevice(gone);
   show(gone);
+  await Promise.all(all.map((n) => deleteInkForNote(n.id)));
   void syncBookNotes();
 }
 

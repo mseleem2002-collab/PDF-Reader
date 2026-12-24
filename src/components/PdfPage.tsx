@@ -666,6 +666,26 @@ const HighlightOverlaysLayer: React.FC<HighlightOverlaysLayerProps> = React.memo
                 </g>
               );
             })}
+
+            {/* Where a plain highlight lies over an AI one: an edge, in case their colours are alike, and a dotted line
+                for the AI one, which could otherwise be covered completely */}
+            {preparedTextHighlights.map(({ thread, style, mergedRects }) => {
+              const others = preparedTextHighlights.filter((o) => Boolean(o.thread.plain) !== Boolean(thread.plain));
+              const met = mergedRects.filter((r) => others.some((o) => o.mergedRects.some((q) => rectsIntersect(r, q))));
+              if (met.length === 0) return null;
+              return (
+                <g key={`meets-${thread.id}`} data-highlight-meets={thread.plain ? 'plain' : 'ai'} stroke={style.color.accent} fill="none">
+                  {met.map((r, i) => {
+                    const [x, y, w, h] = [r.x * displayWidth, r.y * displayHeight, r.width * displayWidth, r.height * displayHeight];
+                    return thread.plain ? (
+                      <rect key={i} x={x} y={y} width={w} height={h} rx={2} strokeWidth={1.25} opacity={0.85} />
+                    ) : (
+                      <line key={i} x1={x + 1} x2={x + w - 1} y1={y + h + 1.5} y2={y + h + 1.5} strokeWidth={2} strokeLinecap="round" strokeDasharray="0.1 4" />
+                    );
+                  })}
+                </g>
+              );
+            })}
           </svg>
         )}
 
@@ -1003,17 +1023,12 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
         if (Math.abs(areaDiff) > 1e-9) return areaDiff;
         return a.createdAt - b.createdAt;
       });
-      // A plain highlight is drawn over the larger ones it lies on, so it is never hidden by them
+      // Plain highlights are drawn over every AI one, so none is hidden. Of two plain ones the smaller is on top.
       const plain = threads
         .filter((t) => t.plain)
         .map((thread) => ({ thread, area: computeThreadArea(thread, pageNumber) }))
         .sort((a, b) => b.area - a.area || a.thread.createdAt - b.thread.createdAt);
-      for (const { thread, area } of plain) {
-        const below = ordered.findLastIndex(
-          (t) => computeThreadArea(t, pageNumber) >= area * 0.98 && threadsOverlap(t, thread, pageNumber)
-        );
-        ordered.splice(below + 1, 0, thread);
-      }
+      ordered.push(...plain.map((p) => p.thread));
 
       return {
         pageHierarchy: hierarchy as Map<string, HighlightHierarchyNode>,

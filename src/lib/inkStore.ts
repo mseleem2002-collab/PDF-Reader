@@ -1,5 +1,6 @@
 import { openDB, type DBSchema, type IDBPDatabase } from 'idb';
 import { useSyncExternalStore } from 'react';
+import { flushSync } from 'react-dom';
 import { boxAround, isInkStroke, shiftStroke, type InkStroke } from './ink';
 import type { ShapeEdit } from './inkShapes';
 import { getSupabaseClient } from './supabase';
@@ -45,7 +46,14 @@ const BATCH = 200;
 /** Fetches a few changes again, in case two devices saved at the same moment */
 const REFETCH = 200;
 
+/** The page number of ink on a note. It is kept under `board:<note id>` where page ink has its PDF. */
+export const BOARD_PAGE = 0;
+const boardKey = (noteId: string) => `board:${noteId}`;
+
 let openPdf: string | null = null;
+/** The note open beside the page, and who to tell when the reader changes its ink */
+let openBoard: string | null = null;
+let onBoardInk: ((hasInk: boolean) => void) | null = null;
 let known = new Map<string, InkStroke>();
 let pages = new Map<number, readonly InkStroke[]>();
 let undoStack: Change[][] = [];
@@ -126,7 +134,7 @@ function saveNewer(strokes: readonly InkStroke[], dirty: boolean): Promise<InkSt
 function show(strokes: readonly InkStroke[]): void {
   const changed = new Set<number>();
   for (const stroke of strokes) {
-    if (stroke.pdf !== openPdf) continue;
+    if (stroke.pdf !== openPdf && stroke.pdf !== openBoard) continue;
     const mine = known.get(stroke.id);
     if (mine && mine.updatedAt >= stroke.updatedAt) continue;
     known.set(stroke.id, stroke);
@@ -140,12 +148,10 @@ function show(strokes: readonly InkStroke[]): void {
   }
 }
 
-async function loadOpenPdf(): Promise<void> {
-  const pdf = openPdf;
+async function load(pdf: string | null): Promise<void> {
   if (!pdf) return;
   try {
     const saved = await withDb((db) => db.getAllFromIndex('strokes', 'by-pdf', pdf));
-    if (openPdf !== pdf) return;
     show(saved);
     emit();
   } catch {
@@ -156,6 +162,8 @@ async function loadOpenPdf(): Promise<void> {
 export function openInk(pdf: string | null): void {
   if (pdf === openPdf) return;
   openPdf = pdf;
+  openBoard = null;
+  onBoardInk = null;
   known = new Map();
   pages = new Map();
   undoStack = [];
@@ -164,7 +172,30 @@ export function openInk(pdf: string | null): void {
   lifted = new Set();
   typing = null;
   emit();
-  void loadOpenPdf().then(syncInk);
+  void load(openPdf).then(syncInk);
+}
+
+/** Shows the ink of one note, as page `BOARD_PAGE`. */
+export function openInkBoard(noteId: string, onInk: (hasInk: boolean) => void): void {
+  closeInkBoard();
+  openBoard = boardKey(noteId);
+  onBoardInk = onInk;
+  void load(openBoard).then(syncInk);
+}
+
+export function closeInkBoard(): void {
+  if (!openBoard) return;
+  openBoard = null;
+  onBoardInk = null;
+  for (const stroke of known.values()) if (stroke.page === BOARD_PAGE) known.delete(stroke.id);
+  pages.delete(BOARD_PAGE);
+  // An undo must not change a note that is out of sight
+  const isElsewhere = (changes: Change[]) => (changes[0].before ?? changes[0].after)?.page !== BOARD_PAGE;
+  undoStack = undoStack.filter(isElsewhere);
+  redoStack = redoStack.filter(isElsewhere);
+  if (selection?.page === BOARD_PAGE) selection = null;
+  if (typing?.stroke.page === BOARD_PAGE) typing = null;
+  emit();
 }
 
 /** Shows and saves one side of a change, as a new version of each stroke. */
@@ -178,6 +209,7 @@ function apply(changes: readonly Change[], side: 'before' | 'after'): void {
   });
   show(next);
   emit();
+  if (next.some((stroke) => stroke.page === BOARD_PAGE)) onBoardInk?.(pages.has(BOARD_PAGE) && pages.get(BOARD_PAGE)!.length > 0);
   saveNewer(next, true).then(
     () => queueSync(),
     () => emit('not_saved')
@@ -192,9 +224,10 @@ function commit(changes: Change[]): void {
 }
 
 export function addStroke(stroke: Omit<InkStroke, 'id' | 'pdf' | 'createdAt' | 'updatedAt'>): InkStroke | null {
-  if (!openPdf) return null;
+  const pdf = stroke.page === BOARD_PAGE ? openBoard : openPdf;
+  if (!pdf) return null;
   const now = Date.now();
-  const added: InkStroke = { ...stroke, id: crypto.randomUUID(), pdf: openPdf, createdAt: now, updatedAt: now };
+  const added: InkStroke = { ...stroke, id: crypto.randomUUID(), pdf, createdAt: now, updatedAt: now };
   commit([{ id: added.id, before: null, after: added }]);
   return added;
 }
@@ -259,6 +292,8 @@ export function redoInk(): number | null {
   apply(changes, 'after');
   return (changes[0].before ?? changes[0].after)?.page ?? null;
 }
+
+export const deleteInkForNote = (noteId: string) => deleteInkForPdf(boardKey(noteId));
 
 /** Used when a PDF is removed together with its threads. */
 export async function deleteInkForPdf(pdf: string): Promise<void> {
@@ -338,6 +373,11 @@ export function stopTyping(): void {
   if (!typing) return;
   typing = null;
   emit();
+}
+
+/** Saves what is being typed on a note at once, because the note is about to close. */
+export function finishBoardTyping(): void {
+  if (typing?.stroke.page === BOARD_PAGE) flushSync(stopTyping);
 }
 
 // --- Lasso selection ---
@@ -537,6 +577,6 @@ function queueSync(): void {
 /** Picks up ink from another device or tab when the reader comes back, and sends the rest when they leave. */
 document.addEventListener('visibilitychange', () => {
   if (!openPdf) return;
-  if (document.visibilityState === 'visible') void loadOpenPdf().then(syncInk);
+  if (document.visibilityState === 'visible') void Promise.all([load(openPdf), load(openBoard)]).then(syncInk);
   else void syncInk();
 });

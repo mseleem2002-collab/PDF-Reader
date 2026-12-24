@@ -1,7 +1,7 @@
 import type { UpdateImages } from './lib/imageSearch';
 import { applyErase, type ThreadErase } from './lib/eraseHighlight';
 import { buildSideQuestionContext, sideQuestionTrail } from './lib/sideQuestionContext';
-import { blurActiveInput, detectTouchDevice, isIPhone } from './lib/device';
+import { blurActiveInput, detectTouchDevice, isIPhone, useIsPhoneWidth } from './lib/device';
 import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { User } from '@supabase/supabase-js';
 import {
@@ -79,6 +79,7 @@ import {
   setNoteMirror,
   syncBookNotes,
   useBookNotes,
+  useIsNoteOpen,
   usePlacingNote,
 } from './lib/bookNoteStore';
 import type { InkTool } from './lib/ink';
@@ -164,6 +165,7 @@ import {
 } from './lib/externalBridge';
 import { computePdfFingerprint } from './lib/fingerprint';
 import {
+  BOARD_PAGE,
   clearInkSelection,
   coverAllTape,
   deleteInkForPdf,
@@ -647,7 +649,8 @@ export function App() {
   const liftedTape = useLiftedTape();
   const stepInk = useCallback((step: () => number | null) => {
     const page = step();
-    if (page === null) return;
+    // Ink on a note is in view already
+    if (page === null || page === BOARD_PAGE) return;
     const box = document.querySelector(`[data-page-number="${page}"]`)?.getBoundingClientRect();
     if (!box || box.bottom < 80 || box.top > window.innerHeight - 40) viewerRef.current?.scrollToPage(page);
   }, []);
@@ -3164,6 +3167,9 @@ export function App() {
   }, []);
 
   const placingNote = usePlacingNote();
+  // The width at which `.image-dock` in index.css covers the screen
+  const isPhoneWidth = useIsPhoneWidth();
+  const isNoteFullScreen = useIsNoteOpen() && isPhoneWidth;
   // A badge that is about to be placed must be seen
   if (placingNote && !noteSettings.showBadges) setNoteSettings({ showBadges: true });
   const startNote = () => {
@@ -5692,6 +5698,18 @@ export function App() {
     </button>
   );
 
+  const inkToolbar = (
+    <InkToolbar
+      ink={ink}
+      touch={detectTouchDevice()}
+      showHighlights={!hideAllHighlights}
+      onShowHighlights={(show) => setHideAllHighlights(!show)}
+      onPickTool={pickInkTool}
+      onUndo={() => stepInk(undoInk)}
+      onRedo={() => stepInk(redoInk)}
+    />
+  );
+
   const noteButton = (
     <button
       type="button"
@@ -6400,17 +6418,7 @@ export function App() {
             {noteButton}
           </div>
         )}
-        {pdfState && isDrawing && (
-          <InkToolbar
-            ink={ink}
-            touch={detectTouchDevice()}
-            showHighlights={!hideAllHighlights}
-            onShowHighlights={(show) => setHideAllHighlights(!show)}
-            onPickTool={pickInkTool}
-            onUndo={() => stepInk(undoInk)}
-            onRedo={() => stepInk(redoInk)}
-          />
-        )}
+        {pdfState && isDrawing && !isNoteFullScreen && inkToolbar}
       </div>
 
       {storageWarning && (
@@ -6723,6 +6731,14 @@ export function App() {
           }}
           onShowInBook={showNoteInBook}
           onDelete={handleDeleteBookNote}
+          ink={ink}
+          onStartDrawing={() => {
+            pickInkTool('pen');
+            setIsDrawing(true);
+          }}
+          tools={isNoteFullScreen ? inkToolbar : null}
+          isDark={settings.theme === 'dark'}
+          onNotify={showToast}
         />
       </main>
 

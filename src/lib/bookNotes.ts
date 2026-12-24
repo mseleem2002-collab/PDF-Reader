@@ -34,10 +34,15 @@ export interface NoteBlock {
   kind: string;
   /** Text blocks */
   html?: string;
+  /** For `INK_BLOCK`: how wide the note was when it was first drawn on. The words keep that width, so ink stays on them. */
+  width?: number;
   order: number;
   updatedAt: number;
   deleted?: boolean;
 }
+
+/** Says that a note has been drawn on. The strokes themselves are in the ink store. The same id on every device. */
+export const INK_BLOCK = 'ink';
 
 /** What a badge can stand for. Used only when the reader has turned badge types on. */
 export type NoteMark = 'important' | 'mnemonic' | 'ask' | 'revise';
@@ -53,6 +58,8 @@ export const NOTE_MARKS: ReadonlyArray<{ id: NoteMark; label: string; color: str
 export const liveBlocks = (note: BookNote): NoteBlock[] =>
   note.blocks.filter((b) => !b.deleted).sort((a, b) => a.order - b.order || (a.id < b.id ? -1 : 1));
 
+export const inkBlock = (note: BookNote) => note.blocks.find((b) => b.id === INK_BLOCK && !b.deleted);
+
 const texts = new WeakMap<NoteBlock, string>();
 
 export function blockText(block: NoteBlock): string {
@@ -67,7 +74,8 @@ export function blockText(block: NoteBlock): string {
 export const noteBody = (note: BookNote): string => liveBlocks(note).map(blockText).filter(Boolean).join('\n\n');
 
 /** The plain copy kept on the highlight */
-export const noteText = (note: BookNote): string => [note.title.trim(), noteBody(note)].filter(Boolean).join('\n');
+export const noteText = (note: BookNote): string =>
+  [note.title.trim(), noteBody(note)].filter(Boolean).join('\n') || (inkBlock(note) ? 'Drawing' : '');
 
 export const isBlank = (note: BookNote): boolean =>
   !note.title.trim() && liveBlocks(note).every((b) => b.kind === 'text' && !blockText(b));

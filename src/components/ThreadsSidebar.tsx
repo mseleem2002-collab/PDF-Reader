@@ -9,6 +9,7 @@ import {
   Image as ImageIcon,
   Loader2,
   Maximize2,
+  PenLine,
   MessageSquare,
   Quote,
   Search,
@@ -20,7 +21,7 @@ import {
   type HighlightHierarchyNode,
   type SidebarHierarchyItem,
 } from '../lib/hierarchy';
-import { AMBER, liveBlocks, noteBody, NOTE_MARKS, noteText, type BookNote } from '../lib/bookNotes';
+import { AMBER, inkBlock, liveBlocks, noteBody, NOTE_MARKS, noteText, type BookNote } from '../lib/bookNotes';
 import { openThreadNote, useBookNotes } from '../lib/bookNoteStore';
 import { liveNotes } from '../lib/notes';
 import { formatUserMessagePreview } from '../lib/presets';
@@ -250,7 +251,8 @@ const NoteRow: React.FC<{
   const quote = thread && (cleanPdfExcerptPreview(thread.selectedText) || (thread.type === 'box' ? 'Picture' : 'Highlight'));
   const changedAt = Math.max(note?.updatedAt ?? 0, large?.updatedAt ?? 0);
   const createdAt = large?.createdAt ?? note?.createdAt;
-  const more = large ? liveBlocks(large).filter((b) => b.kind !== 'text').length : 0;
+  const more = large ? liveBlocks(large).filter((b) => b.kind !== 'text' && b.kind !== 'ink').length : 0;
+  const isDrawnOn = Boolean(large && inkBlock(large));
 
   return (
     <div data-sidebar-note-id={note?.id ?? large?.id} className="overflow-hidden rounded-xl border border-amber-500/40 bg-amber-500/10 hover:border-amber-500">
@@ -267,8 +269,14 @@ const NoteRow: React.FC<{
           ref={words}
           className={`text-sm leading-relaxed break-words whitespace-pre-wrap text-[var(--text-primary)] ${isWhole ? 'block' : 'line-clamp-[12]'}`}
         >
-          {body || (large?.title ? '' : <span className="text-[var(--text-muted)]">Nothing written yet</span>)}
+          {body || (large?.title || isDrawnOn ? '' : <span className="text-[var(--text-muted)]">Nothing written yet</span>)}
         </span>
+        {isDrawnOn && (
+          <span className="mt-1 flex items-center gap-1 text-[11px] text-[var(--text-secondary)]">
+            <PenLine className="h-3 w-3" />
+            Has a drawing
+          </span>
+        )}
         {more > 0 && <span className="mt-1 block text-[11px] text-[var(--text-secondary)]">+ {more} more in this note</span>}
         {quote && (
           <span className="mt-2 line-clamp-2 border-l-2 border-amber-600/50 pl-2 text-[11.5px] leading-snug break-words text-[var(--text-secondary)]">

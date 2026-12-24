@@ -47,7 +47,7 @@ Env vars: `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY` (public, built into t
 | `src/components/EraseLayer.tsx`, `src/lib/eraseHighlight.ts` | The eraser. It only changes highlights with no chat, no notes and no pictures (`isUnusedHighlight` in `App.tsx`); keep it that way, so a conversation never loses its passage |
 | `src/lib/glyphWidths.ts` | Real letter positions, learnt from the drawn page, so highlight edges sit on the words. Reads a private PDF.js field, so check it after upgrading `pdfjs-dist` |
 | `src/lib/bookNotes.ts`, `bookNoteStore.ts`, `noteHtml.ts` | Big notes: shape and merging, saving and sync, and the only HTML a note may hold |
-| `src/components/NoteWindow.tsx`, `NotePageLayer.tsx`, `NoteButtons.tsx` | The note window beside the page, badges on the page, and the placing banner, preview and page/topic button |
+| `src/components/NoteWindow.tsx`, `NoteFormatBar.tsx`, `NotePaper.tsx`, `NotePageLayer.tsx`, `NoteButtons.tsx` | The note window beside the page, its formatting bar, the sheet that can be drawn on, badges on the page, and the placing banner, preview and page/topic button |
 | `src/components/ChatPopup.tsx`, `ChatMessageBubble.tsx` | Thread window and Markdown answers |
 | `api/` | Vercel functions: AI proxy and image search, both for signed-in users only (`api/_auth.ts`) |
 
@@ -136,6 +136,7 @@ One step at a time. The owner tests each on the iPad (A2051, the 2nd generation 
    - One inside an answer or note has `replyAnchor`, empty `rects` and its parent's page. It is found again by its words. "Ask AI" there opens a side question; words in the owner's own notes have no "Ask AI". Deleting the chat deletes its marks, unless they have notes.
    - Files: `src/lib/plainHighlights.ts`, `PlainHighlightBar.tsx` (the small bar), `plainHighlightContext.ts`, `HighlightLooks.tsx`.
    - `preferences.highlightLooks` sets each kind to `band` (lower half of the words) or `block`. A plain one has a margin badge only when it has a note.
+   - Plain highlights are drawn over every AI one. Where the two meet, the plain one has an edge and the AI one a dotted line. A tap opens the smaller of the two.
    - The AI / Plain switch in the toolbar and the last colour are kept per device. The toolbar must stay on one line from 1194px up, so measure it after adding anything.
    - `ThreadsSidebar.tsx`: This page / Whole book, and All / AI chats / Notes / Highlights.
    - A tap in the sidebar goes to exactly what was tapped: the highlight, the note (alone, in the thread's Notes view) or the message, through `focusMessageRequest`. The Notes tab has one card per note, mostly the note's own words.
@@ -146,6 +147,8 @@ One step at a time. The owner tests each on the iPad (A2051, the 2nd generation 
    - 4b. Not built yet: image searches as blocks inside a note, and small previews of them on the cards. `NoteBlock.kind` is ready for it: unknown kinds are kept as they are, so older versions never lose them.
    - Notes sync through the `book_notes` table (`20261226_book_notes.sql`). Without it they stay on the one device and the window says so. A device may only replace the cloud version it has seen (`seq`); otherwise it fetches, merges block by block and tries again.
    - A highlight's note opened large keeps the id of its `ThreadNote`, whose `text` stays a plain copy (`setNoteMirror`). It becomes a big note only when something is changed. If the highlight is deleted, the big note stays as a page note.
+   - Formatting: `NoteFormatBar.tsx`. New formatting must also be allowed in `noteHtml.ts`, or it is lost on saving.
+   - Drawing on a note (**built**, December 2026) uses the same bar and `InkLayer`. Its strokes are in `ink_strokes` under `board:<note id>`, page `BOARD_PAGE` (0). The note itself only holds a block of kind `ink`, whose `width` is the sheet's width at the first stroke: the words keep that width and are scaled, so ink stays on them. Cards and previews say "Has a drawing" but do not show it yet.
    - Any HTML that enters a note must go through `cleanNoteHtml`. Notes are never sent to the AI.
    - Opening a chat below 1600px closes the note, because the chat waits hidden behind it.
 5. **Whiteboards** (agreed), using the same pens, inside notes and from a Whiteboard button in the image bar. Sync each drawing as its own item, because `imageLibrary` syncs as one bundle where the newest copy wins. No more SQL is needed: a whiteboard's own row fits in `book_notes` (`kind`), and its strokes can go in `ink_strokes` with `board:<id>` in place of the PDF.

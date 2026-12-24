@@ -1,3 +1,5 @@
+import { useSyncExternalStore } from 'react';
+
 /**
  * Reliably detects touch / iPadOS / iOS devices where native browser selection callouts
  * ("Copy | Look Up | Translate") appear above selected text and would cover floating popovers.
@@ -53,3 +55,14 @@ export function blurActiveInput(): void {
   const active = document.activeElement;
   if (active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement) active.blur();
 }
+
+const phoneWidth = typeof window.matchMedia === 'function' ? window.matchMedia('(max-width: 699.98px)') : null;
+
+export const useIsPhoneWidth = () =>
+  useSyncExternalStore(
+    (listener) => {
+      phoneWidth?.addEventListener('change', listener);
+      return () => phoneWidth?.removeEventListener('change', listener);
+    },
+    () => phoneWidth?.matches ?? false
+  );

@@ -1,9 +1,13 @@
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { Bold, Heading, Highlighter, List, MapPin, Trash2, X } from 'lucide-react';
-import { isBlank, liveBlocks, NOTE_MARKS, AMBER, type BookNote, type NoteBlock } from '../lib/bookNotes';
-import { changeNote, closeNote, placeNote, useNoteSync, useOpenNote, writeBlock, type NoteSync } from '../lib/bookNoteStore';
-import { cleanNoteHtml, HILITES } from '../lib/noteHtml';
+import { MapPin, PenLine, Trash2, Type, X } from 'lucide-react';
+import { inkBlock, isBlank, liveBlocks, NOTE_MARKS, AMBER, type BookNote, type NoteBlock } from '../lib/bookNotes';
+import { changeNote, closeNote, markNoteInk, placeNote, useNoteSync, useOpenNote, writeBlock, type NoteSync } from '../lib/bookNoteStore';
+import { closeInkBoard, openInkBoard } from '../lib/inkStore';
+import type { InkTools } from '../lib/inkTools';
+import { cleanNoteHtml } from '../lib/noteHtml';
+import { NoteFormatBar } from './NoteFormatBar';
 import { NoteMarkIcon } from './NoteMarkIcon';
+import { NotePaper } from './NotePaper';
 
 const WIDTH_KEY = 'marginmd.noteDock.width';
 
@@ -25,7 +29,7 @@ function savedWidth(): number | undefined {
 }
 
 /** One piece of writing. The browser owns its content while it is being written in. */
-const TextBlock: React.FC<{ noteId: string; block: NoteBlock; autoFocus: boolean }> = ({ noteId, block, autoFocus }) => {
+const TextBlock: React.FC<{ noteId: string; block: NoteBlock; autoFocus: boolean; isLocked: boolean }> = ({ noteId, block, autoFocus, isLocked }) => {
   const root = useRef<HTMLDivElement | null>(null);
   const shown = useRef<string | null>(null);
 
@@ -49,6 +53,12 @@ const TextBlock: React.FC<{ noteId: string; block: NoteBlock; autoFocus: boolean
     writeBlock(noteId, block.id, el.innerHTML);
   };
 
+  /** The box of a checklist line, which lies to the left of its words */
+  const boxAt = (e: React.MouseEvent): HTMLElement | null => {
+    const li = (e.target as Element).closest<HTMLElement>('ul[data-check] > li');
+    return li && e.clientX < li.getBoundingClientRect().left ? li : null;
+  };
+
   return (
     <div
       ref={root}
@@ -56,7 +66,7 @@ const TextBlock: React.FC<{ noteId: string; block: NoteBlock; autoFocus: boolean
       role="textbox"
       aria-multiline="true"
       aria-label="Note text"
-      contentEditable
+      contentEditable={!isLocked}
       suppressContentEditableWarning
       data-placeholder="Write here. The AI does not see it."
       onInput={(e) => {
@@ -64,7 +74,19 @@ const TextBlock: React.FC<{ noteId: string; block: NoteBlock; autoFocus: boolean
         // The line after a heading is normal text. Browsers disagree on this.
         const anchor = window.getSelection()?.anchorNode;
         const at = anchor instanceof Element ? anchor : anchor?.parentElement;
-        if (made && at?.closest('h3')?.textContent === '') document.execCommand('formatBlock', false, '<div>');
+        if (made && at?.closest('h3, h4')?.textContent === '') document.execCommand('formatBlock', false, '<div>');
+        // Browsers copy the size of the line before as a fixed number, which would be lost on saving
+        for (const el of root.current?.querySelectorAll<HTMLElement>('[style*="font-size"]') ?? []) el.style.removeProperty('font-size');
+        // A new line of a checklist starts unticked
+        if (made) at?.closest('li')?.removeAttribute('data-done');
+        save();
+      }}
+      onMouseDown={(e) => boxAt(e) && e.preventDefault()}
+      onClick={(e) => {
+        if (isLocked) return;
+        const li = boxAt(e);
+        if (!li) return;
+        li.toggleAttribute('data-done');
         save();
       }}
       onPaste={(e) => {
@@ -77,81 +99,6 @@ const TextBlock: React.FC<{ noteId: string; block: NoteBlock; autoFocus: boolean
       onDrop={(e) => e.preventDefault()}
       className="note-rich min-h-24 w-full outline-none"
     />
-  );
-};
-
-const toolClass = (on: boolean) =>
-  `inline-flex h-10 min-w-10 touch-manipulation items-center justify-center gap-1 rounded-lg px-2 text-xs font-medium ${
-    on ? 'bg-amber-500/25 text-[var(--text-primary)] ring-1 ring-amber-500/60' : 'text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)]'
-  }`;
-
-const FormatBar: React.FC = () => {
-  const [on, setOn] = useState({ bold: false, heading: false, list: false });
-  /** Where the reader was writing, in case a tap on the bar takes the cursor away */
-  const range = useRef<Range | null>(null);
-
-  useEffect(() => {
-    const read = () => {
-      const selection = window.getSelection();
-      const node = selection?.anchorNode;
-      const el = node instanceof Element ? node : node?.parentElement;
-      if (!selection?.rangeCount || !el?.closest('[data-note-block]')) return;
-      range.current = selection.getRangeAt(0).cloneRange();
-      setOn({
-        bold: document.queryCommandState('bold'),
-        heading: Boolean(el.closest('h3')),
-        list: Boolean(el.closest('li')),
-      });
-    };
-    document.addEventListener('selectionchange', read);
-    return () => document.removeEventListener('selectionchange', read);
-  }, []);
-
-  const run = (command: string, value?: string) => {
-    const inNote = document.activeElement?.closest('[data-note-block]');
-    if (!inNote) {
-      const start = range.current?.startContainer;
-      const lost = start?.isConnected ? (start instanceof Element ? start : start.parentElement) : null;
-      const field = lost?.closest<HTMLElement>('[data-note-block]') ?? document.querySelector<HTMLElement>('[data-note-block]');
-      field?.focus();
-      if (lost && range.current) {
-        const selection = window.getSelection();
-        selection?.removeAllRanges();
-        selection?.addRange(range.current);
-      }
-    }
-    document.execCommand('styleWithCSS', false, command === 'hiliteColor' ? 'true' : 'false');
-    document.execCommand(command, false, value);
-    document.dispatchEvent(new Event('selectionchange'));
-  };
-  const keepCursor = { onPointerDown: (e: React.PointerEvent) => e.preventDefault(), onMouseDown: (e: React.MouseEvent) => e.preventDefault() };
-
-  return (
-    <div role="toolbar" aria-label="Formatting" className="flex shrink-0 flex-wrap items-center border-b border-[var(--border-subtle)] px-2 py-0.5">
-      <button type="button" {...keepCursor} data-note-format="bold" aria-label="Bold" title="Bold" aria-pressed={on.bold} className={toolClass(on.bold)} onClick={() => run('bold')}>
-        <Bold className="h-4 w-4" />
-      </button>
-      <button type="button" {...keepCursor} data-note-format="heading" aria-label="Heading" title="Heading" aria-pressed={on.heading} className={toolClass(on.heading)}
-        onClick={() => run('formatBlock', on.heading ? '<div>' : '<h3>')}>
-        <Heading className="h-4 w-4" />
-      </button>
-      <button type="button" {...keepCursor} data-note-format="list" aria-label="Bullets" title="Bullets" aria-pressed={on.list} className={toolClass(on.list)} onClick={() => run('insertUnorderedList')}>
-        <List className="h-4 w-4" />
-      </button>
-      <span className="mx-1 h-5 w-px bg-[var(--border-subtle)]" />
-      <Highlighter className="mr-0.5 h-4 w-4 text-[var(--text-muted)]" aria-hidden="true" />
-      {HILITES.map(([name, color]) => (
-        <button key={name} type="button" {...keepCursor} data-note-hilite={name} aria-label={`${name} highlighter`} title={`${name}: select words first`}
-          className="grid h-10 w-9 touch-manipulation place-items-center" onClick={() => run('hiliteColor', color)}>
-          <span className="h-5 w-5 rounded-full bg-white ring-1 ring-black/20">
-            <span className="block h-full w-full rounded-full" style={{ backgroundColor: color }} />
-          </span>
-        </button>
-      ))}
-      <button type="button" {...keepCursor} data-note-hilite="none" className={toolClass(false)} onClick={() => run('hiliteColor', 'transparent')}>
-        Clear
-      </button>
-    </div>
   );
 };
 
@@ -234,6 +181,13 @@ interface NoteWindowProps {
   passageOf: (note: BookNote) => string | undefined;
   onShowInBook: (note: BookNote) => void;
   onDelete: (note: BookNote) => void;
+  ink: InkTools;
+  /** Turns the app's drawing tools on, with a pen ready */
+  onStartDrawing: () => void;
+  /** The drawing tools, when the note fills the screen and hides the usual ones */
+  tools: React.ReactNode;
+  isDark: boolean;
+  onNotify: (message: string) => void;
 }
 
 /** A note, large, in its own column beside the page. On a phone it takes the whole screen. */
@@ -248,7 +202,7 @@ export const NoteWindow: React.FC<NoteWindowProps> = (props) => {
 };
 
 const OpenNote: React.FC<NoteWindowProps & { note: BookNote }> = ({
-  note, side, marksOn, suggestedTopic, passageOf, onShowInBook, onDelete,
+  note, side, marksOn, suggestedTopic, passageOf, onShowInBook, onDelete, ink, onStartDrawing, tools, isDark, onNotify,
 }) => {
   const sync = useNoteSync();
   const panel = useRef<HTMLElement | null>(null);
@@ -256,6 +210,36 @@ const OpenNote: React.FC<NoteWindowProps & { note: BookNote }> = ({
   const blocks = liveBlocks(note);
   // A new note starts in the text, ready to write. An older one opens to be read, without the keyboard.
   const [isNew] = useState(() => !note.title && !note.threadId && blocks.every((b) => !b.html));
+
+  const [wantsInk, setWantsInk] = useState(false);
+  // "Done" in the drawing bar ends it here too
+  if (wantsInk && !ink.open) setWantsInk(false);
+  const isDrawing = wantsInk && ink.input !== null;
+  /** Drawing was off before, so leaving the note's drawing turns it off again */
+  const startedHere = useRef(false);
+  const paperWidth = useRef(0);
+  const draw = (start: boolean) => {
+    setWantsInk(start);
+    if (start) {
+      startedHere.current = !ink.open;
+      (document.activeElement as HTMLElement | null)?.blur();
+      window.getSelection()?.removeAllRanges();
+      if (!ink.input) onStartDrawing();
+    } else if (startedHere.current) ink.setOpen(false);
+  };
+  const endDrawing = useRef(() => {});
+  useEffect(() => {
+    endDrawing.current = () => {
+      if (isDrawing && startedHere.current) ink.setOpen(false);
+    };
+  });
+  useEffect(() => {
+    openInkBoard(note.id, (hasInk) => markNoteInk(note.id, hasInk, paperWidth.current));
+    return () => {
+      closeInkBoard();
+      endDrawing.current();
+    };
+  }, [note.id]);
 
   // Fits above the on-screen keyboard
   const measure = useCallback(() => {
@@ -278,7 +262,8 @@ const OpenNote: React.FC<NoteWindowProps & { note: BookNote }> = ({
       onKeyDown={(e) => {
         if (e.key !== 'Escape') return;
         e.stopPropagation();
-        closeNote();
+        if (isDrawing) draw(false);
+        else closeNote();
       }}
       className="image-dock note-dock flex min-h-0 flex-col overflow-hidden bg-[var(--bg-surface)] text-sm text-[var(--text-primary)]"
       style={width ? ({ '--image-dock-width': `${width}px` } as React.CSSProperties) : undefined}
@@ -297,36 +282,46 @@ const OpenNote: React.FC<NoteWindowProps & { note: BookNote }> = ({
           }}
           className="h-11 min-w-0 flex-1 bg-transparent text-[17px] font-semibold text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none"
         />
+        <button type="button" data-note-draw aria-pressed={isDrawing} title="Draw on this note with the same tools as on the page"
+          onClick={() => draw(!isDrawing)}
+          className={`inline-flex h-10 shrink-0 touch-manipulation items-center gap-1.5 rounded-lg border px-2.5 text-xs font-semibold ${
+            isDrawing
+              ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
+              : 'border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--text-primary)]'
+          }`}>
+          <PenLine className="h-4 w-4" />
+          Draw
+        </button>
         <button type="button" data-note-close aria-label="Close note" title="Close. Your note is saved." onClick={closeNote}
           className="grid size-11 shrink-0 touch-manipulation place-items-center rounded-lg hover:bg-amber-500/20">
           <X className="h-5 w-5" />
         </button>
       </header>
+      {isDrawing && tools}
       <Place note={note} marksOn={marksOn} suggestedTopic={suggestedTopic} passage={passageOf(note)} onShowInBook={() => onShowInBook(note)} />
-      <FormatBar />
-      <div
-        className="min-h-0 flex-1 cursor-text space-y-3 overflow-y-auto overscroll-contain px-4 py-3"
-        onClick={(e) => {
-          if (e.target !== e.currentTarget) return;
-          // Below the writing: go on from its end
-          const fields = e.currentTarget.querySelectorAll<HTMLElement>('[data-note-block]');
-          const last = fields[fields.length - 1];
-          if (!last) return;
-          last.focus();
-          window.getSelection()?.selectAllChildren(last);
-          window.getSelection()?.collapseToEnd();
-        }}
-      >
+      {isDrawing ? (
+        <div className="flex shrink-0 items-center gap-2 border-b border-[var(--border-subtle)] bg-[var(--accent-soft)] py-0.5 pr-1 pl-3 text-xs text-[var(--text-primary)]">
+          <span className="min-w-0 flex-1">Draw anywhere on this note, over the words too.</span>
+          <button type="button" data-note-write onClick={() => draw(false)}
+            className="inline-flex min-h-10 shrink-0 touch-manipulation items-center gap-1 rounded-lg px-2.5 font-semibold text-[var(--accent)]">
+            <Type className="h-3.5 w-3.5" />
+            Back to writing
+          </button>
+        </div>
+      ) : (
+        <NoteFormatBar />
+      )}
+      <NotePaper input={isDrawing ? ink.input : null} inkWidth={inkBlock(note)?.width} inverted={isDark} widthRef={paperWidth} onNotify={onNotify}>
         {blocks.map((block, i) =>
           block.kind === 'text' ? (
-            <TextBlock key={block.id} noteId={note.id} block={block} autoFocus={isNew && i === 0} />
-          ) : (
+            <TextBlock key={block.id} noteId={note.id} block={block} autoFocus={isNew && i === 0} isLocked={isDrawing} />
+          ) : block.kind !== 'ink' ? (
             <p key={block.id} className="rounded-lg bg-[var(--bg-subtle)] p-3 text-xs text-[var(--text-secondary)]">
               This part was made in a newer version of the app. Reload the app to see it.
             </p>
-          )
+          ) : null
         )}
-      </div>
+      </NotePaper>
       <footer className="note-foot flex shrink-0 items-center justify-between gap-2 border-t border-[var(--border-subtle)] py-0.5 pr-1 pl-3">
         <span data-note-sync={sync} className={`text-[11px] ${sync === 'not_saved' || sync === 'no_table' ? 'text-amber-800 dark:text-amber-300' : 'text-[var(--text-muted)]'}`}>
           {SYNC_TEXT[sync]}

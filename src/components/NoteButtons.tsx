@@ -1,6 +1,6 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Maximize2, NotebookPen, Trash2, X } from 'lucide-react';
-import { blockText, isNoteHere, liveBlocks, noteBody, type BookNote } from '../lib/bookNotes';
+import { blockText, isNoteHere, liveBlocks, noteText, type BookNote } from '../lib/bookNotes';
 import { openNote, placeNote, previewNote, useBookNote, useNotePreview, usePlacingNote } from '../lib/bookNoteStore';
 
 const EDGE = 8;
@@ -66,7 +66,7 @@ export const NotesHere: React.FC<{ notes: readonly BookNote[]; page: number; top
                   openNote(note.id);
                 }}
                 className="block min-h-11 w-full rounded-lg px-2.5 py-1.5 text-left hover:bg-amber-500/15">
-                <span className="line-clamp-1 text-sm font-medium text-[var(--text-primary)]">{note.title || noteBody(note) || 'New note'}</span>
+                <span className="line-clamp-1 text-sm font-medium text-[var(--text-primary)]">{noteText(note) || 'New note'}</span>
                 <span className="line-clamp-1 text-[11px] text-[var(--text-secondary)]">
                   {note.place === 'topic' ? `Topic: ${note.topic || 'not named'}` : `Whole page ${note.page}`}
                 </span>
@@ -124,7 +124,9 @@ export const NotePreview: React.FC<{ onDelete: (note: BookNote) => void }> = ({ 
         {note.title && <p className="text-sm font-semibold break-words">{note.title}</p>}
         {liveBlocks(note).map((block) =>
           // Only ever the few tags `cleanNoteHtml` allows: the store cleans every note it saves or receives
-          blockText(block) ? <div key={block.id} className="note-rich" dangerouslySetInnerHTML={{ __html: block.html ?? '' }} /> : null
+          block.kind === 'ink' ? (
+            <p key={block.id} className="text-xs text-[var(--text-secondary)]">Has a drawing. Open it large to see it.</p>
+          ) : blockText(block) ? <div key={block.id} className="note-rich" dangerouslySetInnerHTML={{ __html: block.html ?? '' }} /> : null
         )}
       </div>
       <div className="flex justify-between border-t border-[var(--border-subtle)] p-1">

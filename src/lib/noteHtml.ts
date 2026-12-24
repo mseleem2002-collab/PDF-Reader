@@ -1,6 +1,6 @@
 /**
- * The writing inside a big note is a small, fixed set of HTML: bold, italic, underline, headings, lists and a
- * highlighter. Everything else is dropped, whether it was pasted, imported or synced, so a note can never run code.
+ * The writing inside a big note is a small, fixed set of HTML. Everything else is dropped, whether it was pasted,
+ * imported or synced, so a note can never run code. A new kind of formatting must be added here, or it is lost.
  */
 
 /** Seen on light and dark backgrounds alike, so they are see-through */
@@ -8,28 +8,53 @@ export const HILITES = [
   ['Yellow', 'rgba(250, 204, 21, 0.4)'],
   ['Green', 'rgba(74, 222, 128, 0.4)'],
   ['Pink', 'rgba(244, 114, 182, 0.4)'],
+  ['Blue', 'rgba(56, 189, 248, 0.4)'],
+  ['Orange', 'rgba(251, 146, 60, 0.45)'],
+  ['Purple', 'rgba(192, 132, 252, 0.4)'],
+] as const;
+
+/** `index.css` gives each a lighter version for dark mode */
+export const TEXT_COLORS = [
+  ['Red', 'rgb(220, 38, 38)'],
+  ['Orange', 'rgb(194, 65, 12)'],
+  ['Green', 'rgb(21, 128, 61)'],
+  ['Blue', 'rgb(29, 78, 216)'],
+  ['Purple', 'rgb(126, 34, 206)'],
+  ['Grey', 'rgb(107, 114, 128)'],
+] as const;
+
+/** Zero-width space */
+export const CURSOR_HOLD = '\u200b';
+
+/** The browser's own numbers for text size. 3 is normal. */
+export const TEXT_SIZES = [
+  ['Small', '2'],
+  ['Normal', '3'],
+  ['Large', '5'],
+  ['Huge', '6'],
 ] as const;
 
 const KEPT: Record<string, string> = {
-  B: 'b', STRONG: 'b', I: 'i', EM: 'i', U: 'u', UL: 'ul', OL: 'ol', LI: 'li', BR: 'br', P: 'div', DIV: 'div',
-  H1: 'h3', H2: 'h3', H3: 'h3', H4: 'h3', H5: 'h3', H6: 'h3', BLOCKQUOTE: 'div', TR: 'div',
+  B: 'b', STRONG: 'b', I: 'i', EM: 'i', U: 'u', S: 's', STRIKE: 's', DEL: 's', SUB: 'sub', SUP: 'sup',
+  UL: 'ul', OL: 'ol', LI: 'li', BR: 'br', HR: 'hr', P: 'div', DIV: 'div', TR: 'div',
+  H1: 'h3', H2: 'h3', H3: 'h3', H4: 'h4', H5: 'h4', H6: 'h4',
+  // Set in from the left
+  BLOCKQUOTE: 'blockquote',
 };
 const DROPPED = new Set(['SCRIPT', 'STYLE', 'TEMPLATE', 'IFRAME', 'OBJECT', 'NOSCRIPT', 'TITLE', 'HEAD', 'META', 'LINK', 'SVG', 'MATH']);
-const BLOCKS = new Set(['DIV', 'H3', 'LI', 'UL', 'OL']);
+const BLOCKS = new Set(['DIV', 'H3', 'H4', 'LI', 'UL', 'OL', 'BLOCKQUOTE', 'HR']);
+const ALIGNED = new Set(['div', 'h3', 'h4', 'li']);
 
 const parse = (html: string) => new DOMParser().parseFromString(`<body>${html}</body>`, 'text/html');
 const rgb = (color: string) => (color.match(/[\d.]+/g) ?? []).slice(0, 3).join();
 
-function hiliteOf(el: HTMLElement): string | null {
-  const color = el.style?.backgroundColor;
-  if (!color) return null;
-  return HILITES.find(([, hilite]) => rgb(hilite) === rgb(color))?.[1] ?? null;
-}
+const known = (colors: ReadonlyArray<readonly [string, string]>, color: string | undefined): string | null =>
+  (color && colors.find(([, c]) => rgb(c) === rgb(color))?.[1]) || null;
 
 function copyInto(target: HTMLElement, source: Node, doc: Document): void {
   for (const child of source.childNodes) {
     if (child.nodeType === Node.TEXT_NODE) {
-      target.append(child.nodeValue ?? '');
+      target.append((child.nodeValue ?? '').replaceAll(CURSOR_HOLD, ''));
       continue;
     }
     if (!(child.nodeType === Node.ELEMENT_NODE) || DROPPED.has(child.nodeName.toUpperCase())) continue;
@@ -42,10 +67,20 @@ function copyInto(target: HTMLElement, source: Node, doc: Document): void {
       return next;
     };
     const tag = KEPT[el.nodeName.toUpperCase()];
-    if (tag) wrap(tag);
-    if (tag === 'br') continue;
+    if (tag) {
+      const made = wrap(tag);
+      const align = el.style?.textAlign || el.getAttribute('align');
+      if (ALIGNED.has(tag) && (align === 'center' || align === 'right')) made.style.textAlign = align;
+      if (tag === 'ul' && el.hasAttribute('data-check')) made.setAttribute('data-check', '');
+      if (tag === 'li' && el.hasAttribute('data-done')) made.setAttribute('data-done', '');
+    }
+    if (tag === 'br' || tag === 'hr') continue;
     if (!tag && Number.parseInt(el.style?.fontWeight || '', 10) >= 600) wrap('b');
-    const hilite = hiliteOf(el);
+    const size = el.nodeName.toUpperCase() === 'FONT' ? el.getAttribute('size') : null;
+    if (size && size !== '3' && TEXT_SIZES.some(([, s]) => s === size)) wrap('font').setAttribute('size', size);
+    const color = known(TEXT_COLORS, el.style?.color);
+    if (color) wrap('span').style.color = color;
+    const hilite = known(HILITES, el.style?.backgroundColor);
     if (hilite) wrap('span').style.backgroundColor = hilite;
     copyInto(into, el, doc);
   }
@@ -58,11 +93,16 @@ export function cleanNoteHtml(html: string): string {
   return doc.body.innerHTML;
 }
 
-/** The words alone, one line for each line, with "• " before list items. */
+/** The words alone, one line for each line, with a sign before list items. */
 export function noteHtmlToText(html: string): string {
   let text = '';
   const newLine = () => {
     if (text && !text.endsWith('\n')) text += '\n';
+  };
+  const signOf = (li: HTMLElement): string => {
+    const list = li.parentElement;
+    if (list?.nodeName === 'OL') return `${[...list.children].filter((c) => c.nodeName === 'LI').indexOf(li) + 1}. `;
+    return list?.hasAttribute('data-check') ? (li.hasAttribute('data-done') ? '☑ ' : '☐ ') : '• ';
   };
   const read = (node: Node) => {
     for (const child of node.childNodes) {
@@ -77,7 +117,7 @@ export function noteHtmlToText(html: string): string {
       }
       const isBlock = BLOCKS.has(name);
       if (isBlock) newLine();
-      if (name === 'LI') text += '• ';
+      if (name === 'LI') text += signOf(child as HTMLElement);
       read(child);
       if (isBlock) newLine();
     }
