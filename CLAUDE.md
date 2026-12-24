@@ -40,7 +40,7 @@ Env vars: `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY` (public, built into t
 | `marginmd-relay-extension/` | Chrome extension that runs those jobs in a Gemini tab. See its own README |
 | `marginmd-relay-extension/completion.js` | Decides if Gemini has finished, is still working or has failed. The app must not add its own answer time limit on top: `pcRelay.ts` only watches for a silent PC, resends once on a clear failure, and then the fallback chain runs |
 | `src/components/ThreadImages.tsx`, `ImageWindow.tsx`, `ImageViewer.tsx` | Image search and the picture viewer. Search renders into `#image-search-host` in `App.tsx`, so it takes its own column beside the page and must not cover it unless the reader floats it |
-| `src/lib/db.ts` | IndexedDB storage on the device |
+| `src/lib/db.ts` | IndexedDB storage on the device. **Never `put` or read a `pdfs` record just for its page number or name:** the browser then writes or loads the whole book, which broke saving on the owner's nearly full iPad. Those facts are in localStorage (`readFacts`, `writeFacts`) |
 | `src/lib/deviceDb.ts` | Device storage for notes and ink: `withDb` reopens and retries when Safari drops the connection, `change` reports the browser's real error, and `keepUntilSaved` holds refused saves (spare copy in localStorage, sent to the cloud, retried) until the device takes them |
 | `src/lib/cloudSync.ts` | Sync between devices through Supabase |
 | `src/components/PdfViewer.tsx`, `PdfPage.tsx` | PDF rendering, highlights, Pencil input |

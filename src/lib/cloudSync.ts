@@ -747,7 +747,7 @@ export async function performFullCloudSync(): Promise<CloudSyncSummary> {
         }
       }
     } else if (row.last_opened_at > localSummary.lastOpenedAt) {
-      await updatePdfReadingState(row.pdf_fingerprint, {
+      updatePdfReadingState(row.pdf_fingerprint, {
         lastPage: row.last_page || localSummary.lastPage,
         lastZoom: row.last_zoom ?? null,
         lastOpenedAt: row.last_opened_at,
@@ -767,11 +767,11 @@ export async function performFullCloudSync(): Promise<CloudSyncSummary> {
 
     if (!needsUpload) continue;
 
-    const fullRecord = await getStoredPdf(summary.pdfFingerprint);
-    if (!fullRecord) continue;
-
     let storagePath = remote?.storage_path ?? null;
-    if (!storagePath) {
+    // Only when it will be sent, because this loads the whole book
+    if (!storagePath && summary.size <= MAX_CLOUD_PDF_BYTES) {
+      const fullRecord = await getStoredPdf(summary.pdfFingerprint);
+      if (!fullRecord) continue;
       storagePath = await uploadPdfBinaryBestEffort(
         userId,
         fullRecord.pdfFingerprint,
@@ -783,14 +783,14 @@ export async function performFullCloudSync(): Promise<CloudSyncSummary> {
     const { error: pdfUpsertErr } = await supabase.from('pdf_documents').upsert(
       {
         user_id: userId,
-        pdf_fingerprint: fullRecord.pdfFingerprint,
-        name: fullRecord.name,
-        size: fullRecord.size,
+        pdf_fingerprint: summary.pdfFingerprint,
+        name: summary.name,
+        size: summary.size,
         storage_path: storagePath,
-        last_page: fullRecord.lastPage,
-        last_zoom: fullRecord.lastZoom,
-        last_opened_at: fullRecord.lastOpenedAt,
-        created_at: fullRecord.createdAt,
+        last_page: summary.lastPage,
+        last_zoom: summary.lastZoom,
+        last_opened_at: summary.lastOpenedAt,
+        created_at: summary.createdAt,
         updated_at: Date.now(),
         deleted_at: null,
       },

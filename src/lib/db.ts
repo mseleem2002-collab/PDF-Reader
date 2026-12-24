@@ -310,39 +310,40 @@ function getDb(): Promise<IDBPDatabase<StudyReaderDB>> {
   return dbPromise;
 }
 
+/** Waits before each new try, in milliseconds */
+const RETRY_AFTER = [50, 400, 1500];
+
 /**
- * Executes an IndexedDB operation with a single automatic handle-reset + retry
- * when stale WebKit/Safari connections or multi-tab version changes occur.
+ * Executes an IndexedDB operation, and tries again on a fresh connection when stale WebKit/Safari
+ * connections or multi-tab version changes get in the way.
  */
 async function withDbRetry<T>(
   opName: string,
   storeName: string,
   fn: (db: IDBPDatabase<StudyReaderDB>) => Promise<T>
 ): Promise<T> {
-  try {
-    const db = await getDb();
-    return await fn(db);
-  } catch (err) {
-    const { name, message } = getErrorInfo(err);
-    if (isRetryableIdbError(err)) {
-      console.warn(
-        `[MarginMD IDB] ${opName} on "${storeName}" hit ${name}: ${message}. Resetting DB handle and retrying once…`
-      );
-      resetDbHandle(true);
-      try {
-        const freshDb = await getDb();
-        return await fn(freshDb);
-      } catch (retryErr) {
-        const retryInfo = getErrorInfo(retryErr);
-        console.error(
-          `[MarginMD IDB] ${opName} retry failed on "${storeName}" (${retryInfo.name}): ${retryInfo.message}`
-        );
-        throw retryErr;
+  for (let attempt = 0; ; attempt++) {
+    const used = getDb();
+    try {
+      return await fn(await used);
+    } catch (err) {
+      const { name, message } = getErrorInfo(err);
+      if (!isRetryableIdbError(err) || attempt === RETRY_AFTER.length) {
+        console.error(`[MarginMD IDB] ${opName} failed on "${storeName}" (${name}): ${message}`);
+        throw err;
       }
+      console.warn(`[MarginMD IDB] ${opName} on "${storeName}" hit ${name}: ${message}. Trying again…`);
+      // Another operation may have opened a new connection by now
+      if (dbPromise === used) resetDbHandle(true);
+      await new Promise((resolve) => window.setTimeout(resolve, RETRY_AFTER[attempt]));
     }
-    console.error(`[MarginMD IDB] ${opName} failed on "${storeName}" (${name}): ${message}`);
-    throw err;
   }
+}
+
+/** When a write fails its own error is thrown. Without this, `idb` also reports a bare "AbortError" as not handled. */
+function writing<T extends { done: Promise<void> }>(tx: T): T {
+  tx.done.catch(() => {});
+  return tx;
 }
 
 function assertValidKey(key: string, storeName: string, opName: string): string {
@@ -406,6 +407,37 @@ export function setLastOpenedPdfFingerprint(fingerprint: string | null): void {
   }
 }
 
+/**
+ * Everything about a saved PDF but its bytes. It is kept outside the PDF's record, because changing one field there
+ * makes the browser write the whole book again, and reading one loads it. The record's own fields are only the first
+ * values, or those of an older version of the app.
+ */
+type PdfFacts = Omit<StoredPdfRecord, 'blob'>;
+const factsKey = (pdfFingerprint: string) => `marginmd.pdf.${pdfFingerprint}`;
+
+function readFacts(pdfFingerprint: string): Partial<PdfFacts> {
+  try {
+    const facts: unknown = JSON.parse(localStorage.getItem(factsKey(pdfFingerprint)) ?? '{}');
+    return facts && typeof facts === 'object' ? facts : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeFacts(pdfFingerprint: string, facts: Partial<PdfFacts>): void {
+  try {
+    localStorage.setItem(factsKey(pdfFingerprint), JSON.stringify({ ...readFacts(pdfFingerprint), ...facts }));
+  } catch {
+    // Only the reading position is lost
+  }
+}
+
+const isComplete = (facts: Partial<PdfFacts>): facts is PdfFacts =>
+  typeof facts.pdfFingerprint === 'string' && typeof facts.name === 'string' &&
+  [facts.size, facts.lastPage, facts.lastOpenedAt, facts.createdAt].every(Number.isFinite);
+
+const factsOf = ({ blob: _blob, ...facts }: StoredPdfRecord): PdfFacts => facts;
+
 export type SavePdfResult =
   | { saved: true }
   | { saved: false; quotaExceeded: boolean; message: string };
@@ -414,10 +446,13 @@ export async function savePdfRecord(record: StoredPdfRecord): Promise<SavePdfRes
   requestPersistentStorageSilently();
   try {
     await withDbRetry('put', 'pdfs', async (db) => {
-      const tx = db.transaction('pdfs', 'readwrite');
+      // The fingerprint comes from the bytes, so a book that is there needs no second copy
+      if ((await db.getKey('pdfs', record.pdfFingerprint)) !== undefined) return;
+      const tx = writing(db.transaction('pdfs', 'readwrite'));
       await tx.store.put(record);
       await tx.done;
     });
+    writeFacts(record.pdfFingerprint, factsOf(record));
     broadcastStorageChange('pdfs', 'upsert', {
       key: record.pdfFingerprint,
       pdfFingerprint: record.pdfFingerprint,
@@ -433,10 +468,11 @@ export async function savePdfRecord(record: StoredPdfRecord): Promise<SavePdfRes
 
 export async function getStoredPdf(pdfFingerprint: string): Promise<StoredPdfRecord | undefined> {
   if (!pdfFingerprint) return undefined;
-  return withDbRetry('get', 'pdfs', (db) => db.get('pdfs', pdfFingerprint));
+  const record = await withDbRetry('get', 'pdfs', (db) => db.get('pdfs', pdfFingerprint));
+  return record && { ...record, ...readFacts(pdfFingerprint) };
 }
 
-export async function updatePdfReadingState(
+export function updatePdfReadingState(
   pdfFingerprint: string,
   updates: {
     lastPage?: number;
@@ -444,35 +480,14 @@ export async function updatePdfReadingState(
     lastModeId?: string;
     lastOpenedAt?: number;
   }
-): Promise<void> {
+): void {
   if (!pdfFingerprint) return;
-  try {
-    await withDbRetry('updateReadingState', 'pdfs', async (db) => {
-      const tx = db.transaction('pdfs', 'readwrite');
-      const store = tx.objectStore('pdfs');
-      const existing = await store.get(pdfFingerprint);
-      if (!existing) {
-        await tx.done;
-        return;
-      }
-      await store.put({
-        ...existing,
-        lastPage: updates.lastPage !== undefined ? updates.lastPage : existing.lastPage,
-        lastZoom: updates.lastZoom !== undefined ? updates.lastZoom : existing.lastZoom,
-        lastModeId: updates.lastModeId !== undefined ? updates.lastModeId : existing.lastModeId,
-        lastOpenedAt:
-          updates.lastOpenedAt !== undefined ? updates.lastOpenedAt : existing.lastOpenedAt,
-      });
-      await tx.done;
-    });
-  } catch {
-    // Ignore transient storage errors while updating reading position
-  }
+  writeFacts(pdfFingerprint, Object.fromEntries(Object.entries(updates).filter(([, value]) => value !== undefined)));
 }
 
 export async function listSavedPdfs(): Promise<SavedPdfSummary[]> {
   return withDbRetry('listSavedPdfs', 'pdfs+threads', async (db) => {
-    const tx = db.transaction(['pdfs', 'threads'], 'readonly');
+    const tx = db.transaction('threads', 'readonly');
 
     const threadCounts = new Map<string, number>();
     let threadCursor = await tx.objectStore('threads').index('by-pdf').openKeyCursor();
@@ -482,26 +497,20 @@ export async function listSavedPdfs(): Promise<SavedPdfSummary[]> {
       threadCursor = await threadCursor.continue();
     }
 
-    const summaries: SavedPdfSummary[] = [];
-    let pdfCursor = await tx.objectStore('pdfs').index('by-last-opened').openCursor(null, 'prev');
-    while (pdfCursor) {
-      const rec = pdfCursor.value;
-      summaries.push({
-        pdfFingerprint: rec.pdfFingerprint,
-        name: rec.name,
-        size: rec.size,
-        lastPage: rec.lastPage,
-        lastZoom: rec.lastZoom,
-        lastModeId: rec.lastModeId,
-        lastOpenedAt: rec.lastOpenedAt,
-        createdAt: rec.createdAt,
-        threadCount: threadCounts.get(rec.pdfFingerprint) ?? 0,
-      });
-      pdfCursor = await pdfCursor.continue();
-    }
-
     await tx.done;
-    return summaries;
+
+    const summaries: SavedPdfSummary[] = [];
+    for (const fp of await db.getAllKeys('pdfs')) {
+      let facts = readFacts(fp);
+      if (!isComplete(facts)) {
+        const record = await db.get('pdfs', fp);
+        if (!record) continue;
+        facts = { ...factsOf(record), ...facts };
+        writeFacts(fp, facts);
+      }
+      summaries.push({ ...(facts as PdfFacts), threadCount: threadCounts.get(fp) ?? 0 });
+    }
+    return summaries.sort((a, b) => b.lastOpenedAt - a.lastOpenedAt);
   });
 }
 
@@ -515,7 +524,7 @@ export async function deleteStoredPdf(
     : ['pdfs', 'ocr_pages'];
 
   await withDbRetry('deleteStoredPdf', stores.join('+'), async (db) => {
-    const tx = db.transaction(stores, 'readwrite');
+    const tx = writing(db.transaction(stores, 'readwrite'));
     await tx.objectStore('pdfs').delete(validFp);
 
     // Clean local OCR cache for deleted PDF
@@ -544,6 +553,11 @@ export async function deleteStoredPdf(
     await tx.done;
   });
 
+  try {
+    localStorage.removeItem(factsKey(validFp));
+  } catch {
+    // Harmless when it stays
+  }
   if (getLastOpenedPdfFingerprint() === validFp) {
     setLastOpenedPdfFingerprint(null);
   }
@@ -575,7 +589,7 @@ export async function getThread(id: string): Promise<HighlightThread | undefined
 export async function saveThread(thread: HighlightThread): Promise<void> {
   assertValidKey(thread.id, 'threads', 'saveThread');
   await withDbRetry('put', 'threads', async (db) => {
-    const tx = db.transaction('threads', 'readwrite');
+    const tx = writing(db.transaction('threads', 'readwrite'));
     await tx.store.put(thread);
     await tx.done;
   });
@@ -588,7 +602,7 @@ export async function saveThread(thread: HighlightThread): Promise<void> {
 export async function deleteThread(id: string): Promise<void> {
   const validId = assertValidKey(id, 'threads', 'deleteThread');
   await withDbRetry('delete', 'threads+images', async (db) => {
-    const tx = db.transaction(['threads', 'images'], 'readwrite');
+    const tx = writing(db.transaction(['threads', 'images'], 'readwrite'));
     await tx.objectStore('threads').delete(validId);
     const imgIdx = tx.objectStore('images').index('by-thread');
     let cursor = await imgIdx.openCursor(validId);
@@ -604,7 +618,7 @@ export async function deleteThread(id: string): Promise<void> {
 export async function saveAllThreads(threads: HighlightThread[]): Promise<void> {
   if (threads.length === 0) return;
   await withDbRetry('putAll', 'threads', async (db) => {
-    const tx = db.transaction('threads', 'readwrite');
+    const tx = writing(db.transaction('threads', 'readwrite'));
     for (const t of threads) {
       if (t.id) await tx.store.put(t);
     }
@@ -770,7 +784,7 @@ export async function mergeIncomingThread(incoming: HighlightThread): Promise<{
         messages: filteredMessages,
         ...(deletedSet.size > 0 ? { deletedMessageIds: Array.from(deletedSet) } : {}),
       };
-      const tx = db.transaction('threads', 'readwrite');
+      const tx = writing(db.transaction('threads', 'readwrite'));
       await tx.store.put(normalized);
       await tx.done;
       return { thread: normalized, localChanged: true, remoteMissingData: false };
@@ -898,7 +912,7 @@ export async function mergeIncomingThread(incoming: HighlightThread): Promise<{
       (!existing.contextSnapshot && Boolean(incoming.contextSnapshot));
 
     if (localChanged) {
-      const tx = db.transaction('threads', 'readwrite');
+      const tx = writing(db.transaction('threads', 'readwrite'));
       await tx.store.put(mergedThread);
       await tx.done;
     }
@@ -963,7 +977,7 @@ export async function importAndMergeThreads(rawJson: string): Promise<ImportSumm
   }
 
   const summary = await withDbRetry('importAndMergeThreads', 'threads', async (db) => {
-    const tx = db.transaction('threads', 'readwrite');
+    const tx = writing(db.transaction('threads', 'readwrite'));
     const store = tx.objectStore('threads');
 
     let added = 0;
@@ -1046,7 +1060,7 @@ export async function getAllStoredModes(): Promise<StudyMode[]> {
 export async function saveStudyMode(mode: StudyMode): Promise<void> {
   assertValidKey(mode.id, 'modes', 'saveStudyMode');
   await withDbRetry('put', 'modes', async (db) => {
-    const tx = db.transaction('modes', 'readwrite');
+    const tx = writing(db.transaction('modes', 'readwrite'));
     await tx.store.put(mode);
     await tx.done;
   });
@@ -1056,7 +1070,7 @@ export async function saveStudyMode(mode: StudyMode): Promise<void> {
 export async function deleteStoredStudyMode(modeId: string): Promise<void> {
   const validId = assertValidKey(modeId, 'modes', 'deleteStoredStudyMode');
   await withDbRetry('delete', 'modes', async (db) => {
-    const tx = db.transaction('modes', 'readwrite');
+    const tx = writing(db.transaction('modes', 'readwrite'));
     await tx.store.delete(validId);
     await tx.done;
   });
@@ -1071,13 +1085,13 @@ export async function mergeIncomingStudyMode(incoming: StudyMode): Promise<{
   const res = await withDbRetry('mergeIncomingStudyMode', 'modes', async (db) => {
     const existing = await db.get('modes', incoming.id);
     if (!existing) {
-      const tx = db.transaction('modes', 'readwrite');
+      const tx = writing(db.transaction('modes', 'readwrite'));
       await tx.store.put(incoming);
       await tx.done;
       return { localChanged: true, remoteMissingData: false, mode: incoming };
     }
     if ((incoming.updatedAt || 0) > (existing.updatedAt || 0)) {
-      const tx = db.transaction('modes', 'readwrite');
+      const tx = writing(db.transaction('modes', 'readwrite'));
       await tx.store.put(incoming);
       await tx.done;
       return { localChanged: true, remoteMissingData: false, mode: incoming };
@@ -1107,7 +1121,7 @@ export async function getAllStoredPresets(): Promise<StoredPresetConfig[]> {
 export async function saveStoredPreset(preset: StoredPresetConfig): Promise<void> {
   assertValidKey(preset.id, 'presets', 'saveStoredPreset');
   await withDbRetry('put', 'presets', async (db) => {
-    const tx = db.transaction('presets', 'readwrite');
+    const tx = writing(db.transaction('presets', 'readwrite'));
     await tx.store.put(preset);
     await tx.done;
   });
@@ -1116,7 +1130,7 @@ export async function saveStoredPreset(preset: StoredPresetConfig): Promise<void
 
 export async function saveAllStoredPresets(presets: StoredPresetConfig[]): Promise<void> {
   await withDbRetry('putAll', 'presets', async (db) => {
-    const tx = db.transaction('presets', 'readwrite');
+    const tx = writing(db.transaction('presets', 'readwrite'));
     for (const p of presets) {
       if (p.id) await tx.store.put(p);
     }
@@ -1128,7 +1142,7 @@ export async function saveAllStoredPresets(presets: StoredPresetConfig[]): Promi
 export async function deleteStoredPreset(presetId: string): Promise<void> {
   const validId = assertValidKey(presetId, 'presets', 'deleteStoredPreset');
   await withDbRetry('delete', 'presets', async (db) => {
-    const tx = db.transaction('presets', 'readwrite');
+    const tx = writing(db.transaction('presets', 'readwrite'));
     await tx.store.delete(validId);
     await tx.done;
   });
@@ -1138,7 +1152,7 @@ export async function deleteStoredPreset(presetId: string): Promise<void> {
 export async function clearBuiltInPresetOverrides(): Promise<void> {
   await withDbRetry('clearBuiltInPresetOverrides', 'presets', async (db) => {
     const all = await db.getAll('presets');
-    const tx = db.transaction('presets', 'readwrite');
+    const tx = writing(db.transaction('presets', 'readwrite'));
     for (const p of all) {
       if (p.isBuiltIn && p.id) {
         await tx.store.delete(p.id);
@@ -1157,13 +1171,13 @@ export async function mergeIncomingPreset(incoming: StoredPresetConfig): Promise
   const res = await withDbRetry('mergeIncomingPreset', 'presets', async (db) => {
     const existing = await db.get('presets', incoming.id);
     if (!existing) {
-      const tx = db.transaction('presets', 'readwrite');
+      const tx = writing(db.transaction('presets', 'readwrite'));
       await tx.store.put(incoming);
       await tx.done;
       return { localChanged: true, remoteMissingData: false, preset: incoming };
     }
     if ((incoming.updatedAt || 0) > (existing.updatedAt || 0)) {
-      const tx = db.transaction('presets', 'readwrite');
+      const tx = writing(db.transaction('presets', 'readwrite'));
       await tx.store.put(incoming);
       await tx.done;
       return { localChanged: true, remoteMissingData: false, preset: incoming };
@@ -1220,7 +1234,7 @@ export async function getSideQuestion(id: string): Promise<SideQuestionThread | 
 export async function saveSideQuestion(sq: SideQuestionThread): Promise<void> {
   assertValidKey(sq.id, 'side_questions', 'saveSideQuestion');
   await withDbRetry('put', 'side_questions', async (db) => {
-    const tx = db.transaction('side_questions', 'readwrite');
+    const tx = writing(db.transaction('side_questions', 'readwrite'));
     await tx.store.put(sq);
     await tx.done;
   });
@@ -1233,7 +1247,7 @@ export async function saveSideQuestion(sq: SideQuestionThread): Promise<void> {
 export async function deleteSideQuestion(id: string): Promise<void> {
   const validId = assertValidKey(id, 'side_questions', 'deleteSideQuestion');
   await withDbRetry('delete', 'side_questions', async (db) => {
-    const tx = db.transaction('side_questions', 'readwrite');
+    const tx = writing(db.transaction('side_questions', 'readwrite'));
     await tx.store.delete(validId);
     await tx.done;
   });
@@ -1248,7 +1262,7 @@ export async function mergeIncomingSideQuestion(incoming: SideQuestionThread): P
   const res = await withDbRetry('mergeIncomingSideQuestion', 'side_questions', async (db) => {
     const existing = await db.get('side_questions', incoming.id);
     if (!existing) {
-      const tx = db.transaction('side_questions', 'readwrite');
+      const tx = writing(db.transaction('side_questions', 'readwrite'));
       await tx.store.put(incoming);
       await tx.done;
       return { sq: incoming, localChanged: true, remoteMissingData: false };
@@ -1296,7 +1310,7 @@ export async function mergeIncomingSideQuestion(incoming: SideQuestionThread): P
       (!existing.imageLibrary && Boolean(incoming.imageLibrary)) ||
       parentSideQuestionId !== existing.parentSideQuestionId || newerUpdatedAt > existing.updatedAt;
     if (localChanged) {
-      const tx = db.transaction('side_questions', 'readwrite');
+      const tx = writing(db.transaction('side_questions', 'readwrite'));
       await tx.store.put(mergedSq);
       await tx.done;
     }
@@ -1350,7 +1364,7 @@ export async function getAllOcrPagesForPdf(pdfFingerprint: string): Promise<Stor
 export async function saveStoredOcrPage(record: StoredOcrPage): Promise<void> {
   assertValidKey(record.id, 'ocr_pages', 'saveStoredOcrPage');
   await withDbRetry('put', 'ocr_pages', async (db) => {
-    const tx = db.transaction('ocr_pages', 'readwrite');
+    const tx = writing(db.transaction('ocr_pages', 'readwrite'));
     await tx.store.put(record);
     await tx.done;
   });
@@ -1370,7 +1384,7 @@ export async function deleteStoredOcrPage(
     'deleteStoredOcrPage'
   );
   await withDbRetry('delete', 'ocr_pages', async (db) => {
-    const tx = db.transaction('ocr_pages', 'readwrite');
+    const tx = writing(db.transaction('ocr_pages', 'readwrite'));
     await tx.store.delete(key);
     await tx.done;
   });
@@ -1380,7 +1394,7 @@ export async function deleteStoredOcrPage(
 export async function clearOcrPagesForPdf(pdfFingerprint: string): Promise<void> {
   const validFp = assertValidKey(pdfFingerprint, 'ocr_pages', 'clearOcrPagesForPdf');
   await withDbRetry('clearOcrPagesForPdf', 'ocr_pages', async (db) => {
-    const tx = db.transaction('ocr_pages', 'readwrite');
+    const tx = writing(db.transaction('ocr_pages', 'readwrite'));
     const idx = tx.store.index('by-pdf');
     let cursor = await idx.openCursor(validFp);
     while (cursor) {
@@ -1415,7 +1429,7 @@ export async function saveUsageRecord(record: LocalUsageRecord): Promise<void> {
   if (!record.key) return;
   try {
     await withDbRetry('put', 'api_usage', async (db) => {
-      const tx = db.transaction('api_usage', 'readwrite');
+      const tx = writing(db.transaction('api_usage', 'readwrite'));
       await tx.store.put(record);
       await tx.done;
     });
@@ -1427,7 +1441,7 @@ export async function saveUsageRecord(record: LocalUsageRecord): Promise<void> {
 export async function clearAllUsageRecords(): Promise<void> {
   try {
     await withDbRetry('clear', 'api_usage', async (db) => {
-      const tx = db.transaction('api_usage', 'readwrite');
+      const tx = writing(db.transaction('api_usage', 'readwrite'));
       await tx.store.clear();
       await tx.done;
     });
@@ -1441,7 +1455,7 @@ export async function clearAllUsageRecords(): Promise<void> {
 export async function saveStoredImage(record: StoredImageRecord): Promise<void> {
   assertValidKey(record.id, 'images', 'saveStoredImage');
   await withDbRetry('put', 'images', async (db) => {
-    const tx = db.transaction('images', 'readwrite');
+    const tx = writing(db.transaction('images', 'readwrite'));
     await tx.store.put(record);
     await tx.done;
   });
@@ -1472,7 +1486,7 @@ export async function deleteStoredImage(id: string): Promise<void> {
   if (!id) return;
   try {
     await withDbRetry('delete', 'images', async (db) => {
-      const tx = db.transaction('images', 'readwrite');
+      const tx = writing(db.transaction('images', 'readwrite'));
       await tx.store.delete(id);
       await tx.done;
     });
@@ -1485,7 +1499,7 @@ export async function deleteStoredImage(id: string): Promise<void> {
 export async function clearAllStoredImages(): Promise<void> {
   try {
     await withDbRetry('clear', 'images', async (db) => {
-      const tx = db.transaction('images', 'readwrite');
+      const tx = writing(db.transaction('images', 'readwrite'));
       await tx.store.clear();
       await tx.done;
     });

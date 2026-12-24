@@ -929,7 +929,7 @@ export function App() {
     const activePdf = pdfStateRef.current;
     if (activePdf && settingsRef.current.preferences.modePersistence === 'per_pdf') {
       setSavedModeForPdf(activePdf.fingerprint, modeId);
-      void updatePdfReadingState(activePdf.fingerprint, { lastModeId: modeId });
+      updatePdfReadingState(activePdf.fingerprint, { lastModeId: modeId });
     }
   }, []);
 
@@ -1713,7 +1713,7 @@ export function App() {
         });
 
         setLastOpenedPdfFingerprint(record.pdfFingerprint);
-        await updatePdfReadingState(record.pdfFingerprint, { lastOpenedAt: Date.now() });
+        updatePdfReadingState(record.pdfFingerprint, { lastOpenedAt: Date.now() });
         await refreshSavedPdfs();
       } catch (err) {
         console.error('Error restoring cached PDF:', err);
@@ -1757,7 +1757,7 @@ export function App() {
     const fp = pdfState.fingerprint;
     const nextZoom = fitWidthMode ? null : manualScale;
     const timer = window.setTimeout(() => {
-      void updatePdfReadingState(fp, { lastPage: currentPage, lastZoom: nextZoom });
+      updatePdfReadingState(fp, { lastPage: currentPage, lastZoom: nextZoom });
       void pushPdfReadingStateToCloud(fp, { lastPage: currentPage, lastZoom: nextZoom });
     }, 450);
     return () => window.clearTimeout(timer);
