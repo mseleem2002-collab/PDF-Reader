@@ -142,6 +142,7 @@ import {
 import { computePdfFingerprint } from './lib/fingerprint';
 import {
   clearInkSelection,
+  coverAllTape,
   deleteInkForPdf,
   deleteSelectedInk,
   openInk,
@@ -149,6 +150,7 @@ import {
   selectedInk,
   syncInk,
   undoInk,
+  useLiftedTape,
 } from './lib/inkStore';
 import { liveNotes, putNote } from './lib/notes';
 import {
@@ -576,6 +578,7 @@ export function App() {
     openInk(pdfState?.fingerprint ?? null);
   }, [pdfState?.fingerprint]);
 
+  const liftedTape = useLiftedTape();
   const stepInk = useCallback((step: () => number | null) => {
     const page = step();
     if (page === null) return;
@@ -5300,6 +5303,15 @@ export function App() {
                 className="accent-[#0f766e]"
               />
             </label>
+            {liftedTape.size > 0 && (
+              <button
+                type="button"
+                onClick={coverAllTape}
+                className="flex min-h-9 w-full items-center rounded-lg px-2.5 py-1.5 text-left text-[var(--accent)] hover:bg-[var(--bg-subtle)]"
+              >
+                Cover all tape again ({liftedTape.size})
+              </button>
+            )}
             <label className="flex cursor-pointer items-center justify-between rounded-lg px-2.5 py-1.5 hover:bg-[var(--bg-subtle)]">
               <span>Show margin badges</span>
               <input

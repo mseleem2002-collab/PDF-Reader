@@ -1,12 +1,13 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
-  Check, Copy, Ellipsis, Eraser, Eye, EyeOff, Hand, Highlighter, Lasso, PenLine, PenTool, Plus, Pointer, Redo2, Shapes, Trash2, Undo2,
+  Bandage, Check, Copy, Ellipsis, Eraser, Eye, EyeOff, Hand, Highlighter, Lasso, PenLine, PenTool, Plus, Pointer, Redo2, Shapes, Trash2, Undo2,
 } from 'lucide-react';
 import {
-  changeStrokes, deleteSelectedInk, duplicateSelectedInk, selectedInk, useInkSelection, useInkState, type InkSync,
+  changeStrokes, coverAllTape, deleteSelectedInk, duplicateSelectedInk, liftAllTape, selectedInk, useInkSelection, useInkState,
+  type InkSync,
 } from '../lib/inkStore';
 import type { InkTool } from '../lib/ink';
-import { COLORS, MORE_COLORS, WIDTHS, type InkTools } from '../lib/inkTools';
+import { COLORS, ERASER_SIZES, MORE_COLORS, WIDTHS, type InkTools } from '../lib/inkTools';
 
 const SYNC_NOTES: Partial<Record<InkSync, readonly [label: string, help: string]>> = {
   signed_out: ['This device only', 'Sign in to Cloud Sync to see your drawings on your other devices'],
@@ -19,6 +20,7 @@ const TOOLS: ReadonlyArray<readonly [id: InkTool, label: string, icon: typeof Pe
   ['pen', 'Pen', PenLine],
   ['fountain', 'Fountain', PenTool],
   ['marker', 'Marker', Highlighter],
+  ['tape', 'Tape', Bandage],
   ['lasso', 'Lasso', Lasso],
   ['shape', 'Make shape', Shapes],
   ['eraser', 'Erase ink', Eraser],
@@ -93,7 +95,7 @@ export const InkToolbar: React.FC<{
 }> = ({ ink, touch, showHighlights, onShowHighlights, onPickTool, onUndo, onRedo }) => {
   const { canUndo, canRedo, sync } = useInkState();
   const { prefs, tool, change } = ink;
-  const pen = tool === 'pen' || tool === 'fountain' || tool === 'marker' ? tool : null;
+  const pen = tool === 'pen' || tool === 'fountain' || tool === 'marker' || tool === 'tape' ? tool : null;
   useInkSelection();
   const picked = tool === 'lasso' ? selectedInk() : [];
   const pickedPens = picked.filter((s) => s.tool === 'pen');
@@ -122,9 +124,11 @@ export const InkToolbar: React.FC<{
   const colorButtons = (label: string) => {
     if (!palette) return null;
     // A colour from the second row stays in view after that row is closed
-    const extra = color && !COLORS[palette].some(([, c]) => c === color) ? [['Current colour', color] as const] : [];
+    // and takes the last one's place, because the bar is full on an iPad
+    const isExtra = color && !COLORS[palette].some(([, c]) => c === color);
+    const shown = isExtra ? [...COLORS[palette].slice(0, -1), ['Current colour', color] as const] : COLORS[palette];
     return (
-      <Colors label={label} colors={[...COLORS[palette], ...extra]} current={color} onPick={pickColor}>
+      <Colors label={label} colors={shown} current={color} onPick={pickColor}>
         <button type="button" aria-label="More colours" title="More colours" aria-expanded={moreColors}
           onClick={() => setRow(moreColors ? null : 'colors')}
           className={`inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg ${moreColors ? chosen : ''}`}>
@@ -179,12 +183,49 @@ export const InkToolbar: React.FC<{
       {pen && (
         <>
           {colorButtons('Ink colour')}
-          <div role="group" aria-label="Ink thickness" className={group}>
-            {WIDTHS[pen].map(([name, width], i) => (
-              <button key={name} type="button" aria-label={name} title={name} aria-pressed={prefs[pen].width === width}
-                onClick={() => change({ [pen]: { ...prefs[pen], width } })}
-                className={`${button} ${prefs[pen].width === width ? chosen : quiet}`}>
-                <span className="w-4 rounded-full bg-current" style={{ height: `${[1.5, 3, 6][i]}px` }} />
+          {pen !== 'tape' && (
+            <div role="group" aria-label="Ink thickness" className={group}>
+              {WIDTHS[pen].map(([name, width], i) => (
+                <button key={name} type="button" aria-label={name} title={name} aria-pressed={prefs[pen].width === width}
+                  onClick={() => change({ [pen]: { ...prefs[pen], width } })}
+                  className={`${button} ${prefs[pen].width === width ? chosen : quiet}`}>
+                  <span className="w-4 rounded-full bg-current" style={{ height: `${[1.5, 3, 6][i]}px` }} />
+                </button>
+              ))}
+            </div>
+          )}
+        </>
+      )}
+
+      {tool === 'tape' && (
+        <div role="group" aria-label="All tape in this book" className={group}>
+          <button type="button" onClick={coverAllTape} className={`${button} ${quiet}`}>Cover all</button>
+          <button type="button" onClick={liftAllTape} className={`${button} ${quiet}`}>Lift all</button>
+        </div>
+      )}
+
+      {tool === 'eraser' && (
+        <>
+          <div role="group" aria-label="What the eraser removes" className={group}>
+            {(
+              [
+                [false, 'Whole line', 'Removes every line it touches'],
+                [true, 'Part', 'Rubs out only the part it touches'],
+              ] as const
+            ).map(([cuts, label, help]) => (
+              <button key={label} type="button" title={help} aria-pressed={prefs.eraser.cuts === cuts}
+                onClick={() => change({ eraser: { ...prefs.eraser, cuts } })}
+                className={`${button} px-2.5 ${prefs.eraser.cuts === cuts ? chosen : quiet}`}>
+                {label}
+              </button>
+            ))}
+          </div>
+          <div role="group" aria-label="Eraser size" className={group}>
+            {ERASER_SIZES.map(([name, reach], i) => (
+              <button key={name} type="button" aria-label={name} title={name} aria-pressed={prefs.eraser.reach === reach}
+                onClick={() => change({ eraser: { ...prefs.eraser, reach } })}
+                className={`${button} ${prefs.eraser.reach === reach ? chosen : quiet}`}>
+                <span className="rounded-full border-[1.5px] border-current" style={{ width: 7 + i * 5, height: 7 + i * 5 }} />
               </button>
             ))}
           </div>

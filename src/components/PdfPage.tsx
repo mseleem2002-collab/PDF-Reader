@@ -2842,6 +2842,7 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
           inverted={pdfReadingFilter === 'smart_dark'}
           onTapHighlight={openExistingHighlightAtClientPoint}
           onNotify={onNotify}
+          getWords={ensureWordGeometryReady}
         />
 
         {/* Subtle page number watermark */}

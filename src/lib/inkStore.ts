@@ -161,6 +161,7 @@ export function openInk(pdf: string | null): void {
   undoStack = [];
   redoStack = [];
   selection = null;
+  lifted = new Set();
   emit();
   void loadOpenPdf().then(syncInk);
 }
@@ -215,6 +216,20 @@ export function changeStrokes(strokes: readonly InkStroke[], change: (stroke: In
   commit(strokes.map((stroke) => ({ id: stroke.id, before: stroke, after: change(stroke) })));
 }
 
+/** Leaves only the given pieces of each stroke. One undo makes them whole again. */
+export function cutStrokes(cuts: ReadonlyArray<readonly [stroke: InkStroke, pieces: number[][]]>): void {
+  const now = Date.now();
+  commit(
+    cuts.flatMap(([stroke, [first, ...others]]) => [
+      { id: stroke.id, before: stroke, after: first ? { ...stroke, points: first } : null },
+      ...others.map((points) => {
+        const id = crypto.randomUUID();
+        return { id, before: null, after: { ...stroke, id, points, updatedAt: now } };
+      }),
+    ])
+  );
+}
+
 export function eraseStrokes(strokes: readonly InkStroke[]): void {
   commit(strokes.map((stroke) => ({ id: stroke.id, before: stroke, after: null })));
 }
@@ -257,6 +272,30 @@ export async function deleteInkForPdf(pdf: string): Promise<void> {
     emit();
   }
   void syncInk();
+}
+
+// --- Cover tape ---
+
+/** Tape the reader has lifted. Not saved: everything is covered again next time the book is opened. */
+let lifted: ReadonlySet<string> = new Set();
+
+export const useLiftedTape = () => useSyncExternalStore(subscribe, () => lifted);
+
+export function toggleTape(id: string): void {
+  const next = new Set(lifted);
+  if (!next.delete(id)) next.add(id);
+  lifted = next;
+  emit();
+}
+
+export function coverAllTape(): void {
+  lifted = new Set();
+  emit();
+}
+
+export function liftAllTape(): void {
+  lifted = new Set([...pages.values()].flat().flatMap((s) => (s.nib === 'tape' ? [s.id] : [])));
+  emit();
 }
 
 // --- Lasso selection ---

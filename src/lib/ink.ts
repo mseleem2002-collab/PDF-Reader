@@ -1,6 +1,6 @@
 export type InkPen = 'pen' | 'marker';
 /** The pens the reader can pick. Each keeps its own colour and thickness. */
-export type PenTool = InkPen | 'fountain';
+export type PenTool = InkPen | 'fountain' | 'tape';
 export type InkTool = PenTool | 'eraser' | 'shape' | 'lasso';
 
 /**
@@ -15,8 +15,10 @@ export interface InkStroke {
   /**
    * A fountain pen stroke is a 'pen' stroke whose thickness follows the pressure. It is not a `tool` of its own,
    * because a device with an older version of the app drops strokes whose tool it does not know.
+   * Tape is a 'marker' stroke for the same reason: a level line of two points, `width` tall, that hides what is
+   * under it until it is tapped.
    */
-  nib?: 'fountain';
+  nib?: 'fountain' | 'tape';
   color: string;
   width: number;
   /** x, y, pressure (0 to 100), repeated */
@@ -33,6 +35,10 @@ export interface InkInput {
   color: string;
   width: number;
   fingerDraws: boolean;
+  /** The eraser rubs out only what it touches, instead of whole strokes */
+  eraserCuts: boolean;
+  /** The eraser's size on screen, in pixels from its centre */
+  eraserReach: number;
   /** Keeping the pen still at the end of a stroke turns it into a real shape */
   holdForShape: boolean;
   /** Draw only: highlights cannot be opened or changed. Otherwise a finger tap or a click opens one. */
@@ -215,6 +221,10 @@ function boundsOf(stroke: InkStroke): [number, number, number, number] {
 
 /** Whether the eraser, a circle at x, y, touches any part of the stroke. */
 export function touchesStroke(stroke: InkStroke, x: number, y: number, radius: number): boolean {
+  if (stroke.nib === 'tape') {
+    const { left, top, right, bottom } = boxAround([stroke]);
+    return x >= left - radius && x <= right + radius && y >= top - radius && y <= bottom + radius;
+  }
   const reach = radius + stroke.width / 2;
   const [left, top, right, bottom] = boundsOf(stroke);
   if (x < left - reach || x > right + reach || y < top - reach || y > bottom + reach) return false;
@@ -241,9 +251,11 @@ export function boxAround(strokes: readonly InkStroke[]): InkBox {
   const box = { left: Infinity, top: Infinity, right: -Infinity, bottom: -Infinity };
   for (const s of strokes) {
     const [left, top, right, bottom] = boundsOf(s);
-    box.left = Math.min(box.left, left - s.width / 2);
+    // Tape has square ends, so it is no longer than its line
+    const end = s.nib === 'tape' ? 0 : s.width / 2;
+    box.left = Math.min(box.left, left - end);
     box.top = Math.min(box.top, top - s.width / 2);
-    box.right = Math.max(box.right, right + s.width / 2);
+    box.right = Math.max(box.right, right + end);
     box.bottom = Math.max(box.bottom, bottom + s.width / 2);
   }
   return box;
@@ -296,6 +308,98 @@ export function isLassoed(stroke: InkStroke, loop: readonly number[]): boolean {
     total += length;
   }
   return total === 0 ? p.length > 0 && isInside(loop, p[0], p[1]) : inside > total / 2;
+}
+
+/** The height of tape pulled where there is no text */
+const PLAIN_TAPE = 230;
+
+/**
+ * Tape between two corners, fitted to the words so no part of a letter shows. A drag along a line of text covers that
+ * line, up to whole words. A taller drag covers the box between the corners, grown to hold the lines inside it.
+ */
+export function tapeBetween(x0: number, y0: number, x1: number, y1: number, words: readonly InkBox[]) {
+  let [left, right] = [Math.min(x0, x1), Math.max(x0, x1)];
+  const across = words.filter((w) => w.right > left && w.left < right);
+  const middle = (w: InkBox) => (w.top + w.bottom) / 2;
+  const off = (w: InkBox) => Math.abs(middle(w) - y0);
+  const nearest = across.reduce<InkBox | null>((best, w) => (!best || off(w) < off(best) ? w : best), null);
+  const height = nearest ? nearest.bottom - nearest.top : PLAIN_TAPE;
+  const isBox = Math.abs(y1 - y0) > height * 0.9;
+
+  let [top, bottom] = [Math.min(y0, y1), Math.max(y0, y1)];
+  let covered: InkBox[];
+  if (isBox) {
+    covered = across.filter((w) => middle(w) > top && middle(w) < bottom);
+  } else if (nearest && off(nearest) < height) {
+    covered = across.filter((w) => Math.abs(middle(w) - middle(nearest)) < height / 2);
+    [top, bottom] = [middle(nearest), middle(nearest)];
+    for (const w of covered) {
+      const half = (w.left + w.right) / 2;
+      const [startsIn, endsIn] = [w.left < left && w.right > left, w.left < right && w.right > right];
+      // An end inside a word moves to that word's nearer edge
+      if (startsIn && endsIn) [left, right] = [w.left, w.right];
+      else if (startsIn) left = left < half ? w.left : w.right;
+      else if (endsIn) right = right > half ? w.right : w.left;
+    }
+  } else {
+    covered = [];
+    [top, bottom] = [y0 - PLAIN_TAPE / 2, y0 + PLAIN_TAPE / 2];
+  }
+  for (const w of covered) {
+    const spare = (w.bottom - w.top) * 0.08;
+    top = Math.min(top, w.top - spare);
+    bottom = Math.max(bottom, w.bottom + spare);
+  }
+  const y = Math.round((top + bottom) / 2);
+  return { width: Math.round(bottom - top), points: [Math.round(left), y, 50, Math.round(right), y, 50] };
+}
+
+/** How close the middle of a stroke is to the line a to b that the eraser moved along */
+function gapTo(x: number, y: number, [ax, ay, bx, by]: readonly [number, number, number, number]): number {
+  const [dx, dy] = [bx - ax, by - ay];
+  const t = Math.max(0, Math.min(1, ((x - ax) * dx + (y - ay) * dy) / (dx * dx + dy * dy || 1)));
+  return Math.hypot(x - ax - t * dx, y - ay - t * dy);
+}
+
+/**
+ * What is left of a line after the eraser moves over it, as separate lines. Returns the same array if it was missed.
+ * `reach` is the eraser's radius plus half the line's thickness, so the round end of each piece stops at its edge.
+ */
+export function cutLine(points: number[], eraser: readonly [number, number, number, number], reach: number): number[][] {
+  const pieces: number[][] = [];
+  let piece: number[] = [];
+  let last: number[] | null = null;
+  let missed = true;
+  const visit = (point: number[], isCorner: boolean) => {
+    if (gapTo(point[0], point[1], eraser) <= reach) {
+      missed = false;
+      // The line runs right up to the eraser
+      if (piece.length > 0 && last) piece.push(...last);
+      if (piece.length > 0) pieces.push(piece);
+      piece = [];
+      last = null;
+      return;
+    }
+    if (isCorner || piece.length === 0) {
+      piece.push(...point);
+      last = null;
+    } else {
+      last = point;
+    }
+  };
+  visit(points.slice(0, 3), true);
+  for (let i = 3; i < points.length; i += 3) {
+    const [from, to] = [points.slice(i - 3, i), points.slice(i, i + 3)];
+    // Finer than the eye can see at normal zoom, and never so coarse that the eraser slips through
+    const steps = Math.max(1, Math.ceil(Math.hypot(to[0] - from[0], to[1] - from[1]) / Math.min(12, reach)));
+    for (let k = 1; k <= steps; k++) {
+      visit(k === steps ? to : from.map((v, j) => Math.round(v + ((to[j] - v) * k) / steps)), k === steps);
+    }
+  }
+  if (missed) return [points];
+  if (piece.length > 0) pieces.push(piece);
+  // A lone point left at the edge would show as a speck
+  return pieces.filter((p) => p.length > 3);
 }
 
 export function isInkStroke(value: unknown): value is InkStroke {
