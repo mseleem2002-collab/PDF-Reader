@@ -650,7 +650,7 @@ export function App() {
   const stepInk = useCallback((step: () => number | null) => {
     const page = step();
     // Ink on a note is in view already
-    if (page === null || page === BOARD_PAGE) return;
+    if (page === null || page <= BOARD_PAGE) return;
     const box = document.querySelector(`[data-page-number="${page}"]`)?.getBoundingClientRect();
     if (!box || box.bottom < 80 || box.top > window.innerHeight - 40) viewerRef.current?.scrollToPage(page);
   }, []);

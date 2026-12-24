@@ -867,6 +867,8 @@ export interface NoteSettings {
   showBadges: boolean;
   /** The button for notes that belong to the page or its topic */
   topicButton: boolean;
+  /** Drawing on a picture in a note: part of the picture, or of the note across it */
+  pictureInk: 'inside' | 'across';
 }
 
 export interface PassmedBookConfig {

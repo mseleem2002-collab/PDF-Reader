@@ -31,6 +31,7 @@ import { stripMarkdownForSearch } from '../lib/pdfSearch';
 import { getEffectiveSideQuestionExcerpt } from '../lib/pdfTextOrganizer';
 import { NoteMarkIcon } from './NoteMarkIcon';
 import { NoteTiles } from './NotePreviews';
+import { NoteWords } from './NoteWords';
 import { useNoteLook } from '../lib/noteLook';
 import type { ChatMessage, HighlightThread, SideQuestionThread, ThreadNote, ThreadRequestState } from '../types';
 
@@ -117,7 +118,7 @@ function Switch<T extends string>({
 const PlainRow: React.FC<{
   thread: HighlightThread;
   /** The words of its newest note */
-  noteText?: string;
+  noteText?: React.ReactNode;
   indent: number;
   onSelect: () => void;
   onDelete: () => void;
@@ -218,10 +219,10 @@ const LastMessage: React.FC<{ message?: ChatMessage; onSelect: (messageId: strin
     </button>
   ) : null;
 
-function newestNote(thread: HighlightThread, largeNotes: ReadonlyMap<string, BookNote>): string | undefined {
+function newestNote(thread: HighlightThread, largeNotes: ReadonlyMap<string, BookNote>): React.ReactNode {
   const note = liveNotes(thread).at(-1);
   const large = note && largeNotes.get(note.id);
-  return large ? noteText(large) : note?.text;
+  return large ? <NoteWords note={large} /> : note?.text;
 }
 
 const cardAction = 'inline-flex min-h-9 items-center gap-1 rounded-lg px-2 text-[11px] font-medium text-amber-800 hover:bg-amber-500/15 dark:text-amber-300';

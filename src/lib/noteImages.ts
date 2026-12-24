@@ -1,60 +1,106 @@
 import type { ImageGrid, ImageLibrary } from '../types';
-import { blockText, liveBlocks, type BookNote, type NoteBlock, type NotePicture } from './bookNotes';
-import { gridKey } from './imageSearch';
-
-/** What a note shows, from top to bottom. Pictures of one search are one part, wherever their blocks are. */
-export type NotePart =
-  | { id: string; kind: 'text' | 'unknown'; block: NoteBlock }
-  | NoteImagePart;
-
-export interface NoteImagePart {
-  id: string;
-  kind: 'images';
-  search?: NoteBlock & { search: ImageGrid };
-  pictures: PictureBlock[];
-}
+import { blockText, inkBlock, liveBlocks, type BookNote, type NoteBlock, type NotePicture, type PicturePlace } from './bookNotes';
+import { gridKey, shape } from './imageSearch';
 
 export type PictureBlock = NoteBlock & { picture: NotePicture };
+type SearchBlock = NoteBlock & { search: ImageGrid };
 
 // Notes also come from backups and other versions of the app, so nothing is taken for granted
 const isPicture = (b: NoteBlock): b is PictureBlock =>
   b.kind === 'picture' && typeof b.picture?.imageUrl === 'string' && typeof b.picture.title === 'string';
-const isSearch = (b: NoteBlock): b is NoteBlock & { search: ImageGrid } =>
+const isSearch = (b: NoteBlock): b is SearchBlock =>
   b.kind === 'search' && typeof b.search?.query === 'string' && Array.isArray(b.search.images);
+const isPlaced = ({ at }: NoteBlock) => at !== undefined && [at.x, at.y, at.w].every(Number.isFinite) && at.w > 0;
 
-export function noteParts(note: BookNote): NotePart[] {
-  const parts: NotePart[] = [];
-  const groups = new Map<string, NoteImagePart>();
-  for (const block of liveBlocks(note)) {
-    if (block.kind === 'ink') continue;
-    if (!isPicture(block) && !isSearch(block)) {
-      parts.push({ id: block.id, kind: block.kind === 'text' ? 'text' : 'unknown', block });
-      continue;
+/** Space around the words, as in the sheet's `px-4 py-3` */
+export const PAD_X = 16;
+export const PAD_Y = 12;
+/** Between a picture and the words beside it */
+const GAP = 12;
+/** A narrower strip of words beside a picture is hard to read */
+const LEAST_WORDS = 96;
+
+/** Pictures from the first version, which stood in rows after a piece of writing */
+interface PictureRows {
+  /** How many paragraphs come before them */
+  after: number;
+  /** Pixels between those and the first row, and how many of them stay free of words */
+  lead: number;
+  room: number;
+  pictures: PictureBlock[];
+}
+
+export interface Sheet {
+  html: string;
+  pictures: PictureBlock[];
+  rows: PictureRows[];
+  /** Made in a newer version of the app */
+  unknown: NoteBlock[];
+  /** The width the words are laid out in, in pixels. Without it they simply fill the window. */
+  width?: number;
+}
+
+const sheets = new WeakMap<BookNote, Sheet>();
+const INLINE_END = /^(DIV|H3|H4|UL|OL|BLOCKQUOTE|HR|BR)$/;
+
+/** One sheet of words, and the pictures lying on it */
+export function sheetOf(note: BookNote): Sheet {
+  const known = sheets.get(note);
+  if (known) return known;
+  const live = liveBlocks(note);
+  const pictures = live.filter(isPicture);
+  const texts = live.filter((b) => b.kind === 'text');
+  const rows = new Map<string, PictureRows>();
+  let html = texts[0]?.html ?? '';
+  if (texts.length > 1 || pictures.some((b) => !isPlaced(b))) {
+    const body = document.implementation.createHTMLDocument('').body;
+    let empty = 0;
+    for (const block of live) {
+      if (block.kind === 'text') {
+        const box = body.ownerDocument.createElement('div');
+        box.innerHTML = block.html ?? '';
+        if (!blockText(block) && !box.querySelector('hr')) {
+          empty += 40;
+          continue;
+        }
+        const last = body.lastChild;
+        const first = box.firstChild;
+        // Two lines without an element of their own would run into one
+        if (last && first && !INLINE_END.test(last.nodeName) && !INLINE_END.test(first.nodeName)) body.append(body.ownerDocument.createElement('br'));
+        body.append(...box.childNodes);
+        empty = 0;
+      } else if (isPicture(block) && !isPlaced(block)) {
+        const id = block.group ?? block.id;
+        const group = rows.get(id);
+        if (group) group.pictures.push(block);
+        else {
+          const room = 12 + (live.some((b) => b.id === id && isSearch(b)) ? 40 : 0) + (block.gap ?? 0);
+          rows.set(id, { after: body.childNodes.length, lead: empty + room, room, pictures: [block] });
+          empty = 0;
+        }
+      }
     }
-    const id = isPicture(block) ? (block.group ?? block.id) : block.id;
-    let part = groups.get(id);
-    if (!part) {
-      part = { id, kind: 'images', pictures: [] };
-      groups.set(id, part);
-      parts.push(part);
-    }
-    if (isPicture(block)) part.pictures.push(block);
-    else part.search = block;
+    html = body.innerHTML;
   }
-  return parts;
+  const sheet: Sheet = {
+    html,
+    pictures,
+    rows: [...rows.values()],
+    unknown: live.filter((b) => b.kind !== 'text' && b.kind !== 'ink' && !isPicture(b) && !isSearch(b)),
+    width: inkBlock(note)?.width ?? pictures.find((b) => b.sheet)?.sheet,
+  };
+  sheets.set(note, sheet);
+  return sheet;
 }
 
-/** The least height of a piece of writing. Next to pictures it is one line, elsewhere there is room to tap. */
-export function textRoom(parts: readonly NotePart[], index: number): string {
-  return parts[index - 1]?.kind === 'images' || parts[index + 1]?.kind === 'images' ? 'min-h-7' : 'min-h-24';
-}
-
-export const notePictures = (note: BookNote): PictureBlock[] =>
-  noteParts(note).flatMap((part) => (part.kind === 'images' ? part.pictures : []));
+export const notePictures = (note: BookNote): PictureBlock[] => liveBlocks(note).filter(isPicture);
 
 /** The words of the note's image searches, so the notes list can be searched by them */
 export const noteSearchWords = (note: BookNote): string =>
   liveBlocks(note).flatMap((b) => (isSearch(b) ? [b.search.query] : [])).join('\n');
+
+export const searchOf = (note: BookNote, picture: PictureBlock): ImageGrid | undefined =>
+  liveBlocks(note).filter(isSearch).find((b) => b.id === picture.group)?.search;
 
 /** The note's pictures and searches in the form the image search window works with */
 export function noteLibrary(note: BookNote): ImageLibrary {
@@ -63,79 +109,231 @@ export function noteLibrary(note: BookNote): ImageLibrary {
   return { attachments: notePictures(note).map((b) => b.picture), grids: [...grids.values()] };
 }
 
-const lastOrder = (part: NotePart) =>
-  part.kind === 'images' ? Math.max(...[...(part.search ? [part.search] : []), ...part.pictures].map((b) => b.order)) : part.block.order;
-const firstOrder = (part: NotePart) =>
-  part.kind === 'images' ? Math.min(...[...(part.search ? [part.search] : []), ...part.pictures].map((b) => b.order)) : part.block.order;
-
-/** A step so small that a group's pictures stay before whatever follows it */
-const STEP = 1e-6;
-const textAt = (html: string, order: number): NoteBlock => ({ id: crypto.randomUUID(), kind: 'text', html, order, updatedAt: 0 });
-
-export interface NewGroupPlace {
-  /** The part it goes below. The end of the note when that part is not there. */
-  after: string | null;
-  /** Divides that part's writing in two, around the pictures */
-  split?: { before: string; after: string };
-  gap?: number;
+/** The `search` blocks whose results changed or that are no longer wanted */
+export function changedSearches(note: BookNote, grids: readonly ImageGrid[]): NoteBlock[] {
+  const byKey = new Map(grids.map((grid) => [gridKey(grid), grid]));
+  return liveBlocks(note).filter(isSearch).flatMap((b) => {
+    const grid = byKey.get(gridKey(b.search));
+    return !grid ? [removed(b)] : grid === b.search ? [] : [{ ...b, search: grid }];
+  });
 }
 
-const picture = (image: NotePicture, group: string, order: number, gap?: number): NoteBlock => {
-  const { id, title, imageUrl, thumbnailUrl, width, height, source, domain, link, copyUrl } = image;
+// --- Where pictures lie ---
+
+export const heightOf = (block: PictureBlock, at: PicturePlace) => at.w / shape(block.picture);
+
+/** The first free place at this height, on the right first, then on the left, and otherwise below what is in the way */
+export function freePlace(note: BookNote, image: NotePicture, y: number, width: number): PicturePlace {
+  const pad = PAD_X / width;
+  const gap = GAP / width;
+  const w = (1 - 2 * pad - gap) / 2;
+  const h = w / shape(image);
+  const taken = notePictures(note).flatMap((b) => (b.at ? [{ ...b.at, h: heightOf(b, b.at) }] : []));
+  for (let top = y; ; ) {
+    const inTheWay = (x: number) => taken.filter((r) => x < r.x + r.w && x + w > r.x && top < r.y + r.h + gap / 2 && top + h + gap / 2 > r.y);
+    for (const x of [1 - pad - w, pad]) if (inTheWay(x).length === 0) return { x, y: top, w };
+    top = Math.min(...[...inTheWay(pad), ...inTheWay(1 - pad - w)].map((r) => r.y + r.h)) + gap;
+  }
+}
+
+/** The blocks to put in the note for a new picture */
+export function newPicture(note: BookNote, image: NotePicture, grid: ImageGrid | undefined, at: PicturePlace, sheet: number): { id: string; blocks: NoteBlock[] } {
+  const { id: imageId, title, imageUrl, thumbnailUrl, width, height, source, domain, link, copyUrl } = image;
+  const order = Math.max(0, ...liveBlocks(note).filter((b) => b.kind !== 'ink').map((b) => b.order)) + 1;
+  const known = grid && liveBlocks(note).filter(isSearch).find((b) => gridKey(b.search) === gridKey(grid));
+  const search: NoteBlock | undefined = grid && !known ? { id: crypto.randomUUID(), kind: 'search', search: grid, order, updatedAt: 0 } : undefined;
+  const group = known?.id ?? search?.id;
+  const id = crypto.randomUUID();
   return {
-    id: crypto.randomUUID(), kind: 'picture', group, order, updatedAt: 0, ...(gap ? { gap } : {}),
-    picture: { id, title, imageUrl, thumbnailUrl, width, height, source, domain, link, ...(copyUrl ? { copyUrl } : {}) },
+    id,
+    blocks: [
+      ...(search ? [search] : []),
+      {
+        id, kind: 'picture', order: order + 1, updatedAt: 0, at, sheet, ...(group ? { group } : {}),
+        picture: { id: imageId, title, imageUrl, thumbnailUrl, width, height, source, domain, link, ...(copyUrl ? { copyUrl } : {}) },
+      },
+    ],
   };
-};
-
-/** The blocks to put in the note for a picture that starts a new group. There is always writing above and below one. */
-export function newGroup(note: BookNote, image: NotePicture, grid: ImageGrid | undefined, place: NewGroupPlace): { group: string; blocks: NoteBlock[] } {
-  const parts = noteParts(note);
-  const found = parts.findIndex((p) => p.id === place.after);
-  const at = found < 0 ? parts.length - 1 : found;
-  const above = parts[at] as NotePart | undefined;
-  const below = parts[at + 1] as NotePart | undefined;
-  const from = above ? lastOrder(above) : 0;
-  const to = below ? firstOrder(below) : from + 4;
-  const quarter = (n: number) => from + ((to - from) * n) / 4;
-
-  const group = crypto.randomUUID();
-  const blocks: NoteBlock[] = [];
-  if (place.split && above?.kind === 'text') blocks.push({ ...above.block, html: place.split.before });
-  if (above?.kind !== 'text') blocks.push(textAt('', quarter(1)));
-  const order = quarter(2);
-  if (grid) blocks.push({ id: group, kind: 'search', search: grid, order, updatedAt: 0 });
-  blocks.push(picture(image, group, order + STEP, place.gap));
-  if (place.split?.after || below?.kind !== 'text') blocks.push(textAt(place.split?.after ?? '', quarter(3)));
-  return { group, blocks };
 }
 
-export function addToGroup(note: BookNote, image: NotePicture, group: string): NoteBlock[] {
-  const part = noteParts(note).find((p) => p.id === group);
-  if (part?.kind !== 'images') return [];
-  const gap = Math.max(0, ...part.pictures.map((b) => b.gap ?? 0));
-  return [picture(image, group, lastOrder(part) + STEP, gap)];
-}
-
-/** Which blocks go when these pictures do: also a search left without any, and an empty line that was only there for it */
+/** What goes with these pictures: them, and a search left without any */
 export function withoutPictures(note: BookNote, gone: readonly PictureBlock[]): NoteBlock[] {
   const ids = new Set(gone.map((b) => b.id));
-  const parts = noteParts(note);
-  const out: NoteBlock[] = [...gone];
-  const dropped = new Set<string>();
-  parts.forEach((part, i) => {
-    if (part.kind !== 'images' || !part.pictures.some((b) => ids.has(b.id)) || part.pictures.some((b) => !ids.has(b.id))) return;
-    if (part.search) out.push(part.search);
-    const above = parts[i - 1];
-    const below = parts[i + 1];
-    if (above?.kind !== 'text' || below?.kind !== 'text' || dropped.has(above.id)) return;
-    const empty = [below, above].find((p) => !blockText(p.block));
-    if (!empty) return;
-    dropped.add(empty.id);
-    out.push(empty.block);
-  });
-  return out;
+  const kept = new Set(notePictures(note).filter((b) => !ids.has(b.id)).map((b) => b.group));
+  const groups = new Set(gone.map((b) => b.group));
+  return [...gone, ...liveBlocks(note).filter((b) => isSearch(b) && groups.has(b.id) && !kept.has(b.id))];
 }
 
 /** An empty marker, so other devices delete the block too */
 export const removed = ({ id, kind, order }: NoteBlock): NoteBlock => ({ id, kind, order, updatedAt: 0, deleted: true });
+
+// --- Words around pictures ---
+
+export interface SheetItem {
+  block: PictureBlock;
+  at: PicturePlace;
+}
+
+/** What a picture's place hangs on, so it moves with the words around it */
+export interface Anchor {
+  node: ChildNode | null;
+  /** From the top of that paragraph, in pixels */
+  dy: number;
+}
+
+export interface SheetElements {
+  /** Holds the words and the bands */
+  page: HTMLElement;
+  /** An empty element before the words */
+  bands: HTMLElement;
+  words: HTMLElement;
+}
+
+const innerWidth = ({ page }: SheetElements) => page.clientWidth - 2 * PAD_X;
+
+/** A paragraph's place on the sheet, in its own pixels */
+function lineOf({ page }: SheetElements, node: ChildNode): { top: number; bottom: number } {
+  const range = document.createRange();
+  range.selectNode(node);
+  const box = node instanceof Element ? node.getBoundingClientRect() : range.getBoundingClientRect();
+  const sheet = page.getBoundingClientRect();
+  const scale = sheet.width / page.offsetWidth || 1;
+  return { top: (box.top - sheet.top) / scale, bottom: (box.bottom - sheet.top) / scale };
+}
+
+/**
+ * Makes the words flow around the pictures. The sheet is cut into bands at the edges of the pictures, and in each band
+ * floats leave free only the widest strip without a picture. Unlike floating the pictures themselves, this allows any
+ * place, and nothing has to be put among the words, where typing could damage it.
+ */
+function setBands(els: SheetElements, items: readonly SheetItem[]): void {
+  const inner = innerWidth(els);
+  const sheet = els.page.clientWidth;
+  const boxes = items.map(({ block, at }) => ({
+    left: Math.max(0, at.x * sheet - PAD_X - GAP),
+    right: Math.min(inner, (at.x + at.w) * sheet - PAD_X + GAP),
+    // A line that ends where the picture begins stays above it
+    top: Math.max(0, Math.round((at.y - (at.room ?? 0)) * sheet - PAD_Y + 1)),
+    bottom: Math.max(0, Math.round((at.y + heightOf(block, at)) * sheet - PAD_Y + (at.alone ? GAP : 8))),
+    alone: at.alone,
+  }));
+  const edges = [...new Set([0, ...boxes.flatMap((b) => [b.top, b.bottom])])].sort((a, b) => a - b);
+  const bands: { height: number; left: number; right: number }[] = [];
+  for (let i = 0; i + 1 < edges.length; i++) {
+    const here = boxes.filter((b) => b.top <= edges[i] && b.bottom >= edges[i + 1]).sort((a, b) => a.left - b.left);
+    let [from, to, reach] = [0, 0, 0];
+    for (const b of [...here, { left: inner, right: inner }]) {
+      if (b.left - reach > to - from) [from, to] = [reach, b.left];
+      reach = Math.max(reach, b.right);
+    }
+    if (here.some((b) => b.alone) || to - from < LEAST_WORDS) from = to = Math.floor(inner / 2);
+    const band = { height: edges[i + 1] - edges[i], left: Math.ceil(from), right: Math.ceil(inner - to) };
+    const last = bands.at(-1);
+    if (last && last.left === band.left && last.right === band.right) last.height += band.height;
+    else bands.push(band);
+  }
+  const key = JSON.stringify([inner, bands]);
+  if (els.bands.dataset.bands === key) return;
+  els.bands.dataset.bands = key;
+  els.bands.replaceChildren(...bands.flatMap((band) => (['left', 'right'] as const).map((side) => {
+    const el = document.createElement('div');
+    el.style.cssText = `float:${side};clear:${side};width:${Math.min(band[side], inner)}px;height:${band.height}px`;
+    return el;
+  })));
+}
+
+/** The old rows, laid out as they were */
+function placeRows(els: SheetElements, rows: PictureRows, top: number): SheetItem[] {
+  const sheet = els.page.clientWidth;
+  const inner = innerWidth(els);
+  const { pictures } = rows;
+  const out: SheetItem[] = [];
+  let y = top;
+  let line: { block: PictureBlock; width: number; grow: number; most: number }[] = [];
+  const endLine = () => {
+    if (line.length === 0) return;
+    const growing = new Set(line.filter((p) => p.grow > 0));
+    let free = inner - 8 * (line.length - 1) - line.reduce((sum, p) => sum + p.width, 0);
+    while (free > 0.5 && growing.size > 0) {
+      const share = free / [...growing].reduce((sum, p) => sum + p.grow, 0);
+      for (const p of [...growing]) {
+        const by = Math.min(share * p.grow, p.most - p.width);
+        p.width += by;
+        free -= by;
+        if (p.width >= p.most - 0.5) growing.delete(p);
+      }
+    }
+    let x = PAD_X;
+    let height = 0;
+    for (const { block, width } of line) {
+      out.push({ block, at: { x: x / sheet, y: y / sheet, w: width / sheet, ...(out.length === 0 ? { room: rows.room / sheet } : {}), alone: true } });
+      x += width + 8;
+      height = Math.max(height, width / shape(block.picture));
+    }
+    y += height + 8;
+    line = [];
+  };
+  for (const block of pictures) {
+    const ratio = shape(block.picture);
+    const next = block.size
+      ? { block, width: (inner + 8) * block.size - 8, grow: 0, most: inner }
+      : pictures.length === 1
+      ? { block, width: inner, grow: 0, most: inner }
+      : { block, width: Math.min(inner, ratio * 150), grow: ratio, most: ratio * 290 };
+    if (line.length > 0 && line.reduce((sum, p) => sum + p.width + 8, 0) + next.width > inner + 1) endLine();
+    line.push(next);
+  }
+  endLine();
+  return out;
+}
+
+const settled = (a: number, b: number) => Math.abs(a - b) < 0.5;
+
+/**
+ * Lays the sheet out and returns where every picture is. Pictures with an anchor follow their paragraph, whose own
+ * place depends on the pictures above it, so this goes round until nothing moves.
+ */
+export function layOut(els: SheetElements, items: readonly SheetItem[], rows: readonly PictureRows[] = [], anchors?: ReadonlyMap<string, Anchor>): SheetItem[] {
+  const sheet = els.page.clientWidth;
+  if (!sheet) return [...items];
+  let now = [...items];
+  for (let round = 0; round < 6; round++) {
+    setBands(els, now);
+    const next = now.map((item) => {
+      const anchor = anchors?.get(item.block.id);
+      if (!anchor || (anchor.node && !anchor.node.isConnected)) return item;
+      const y = Math.max(PAD_Y / 2, (anchor.node ? lineOf(els, anchor.node).top : PAD_Y) + anchor.dy);
+      return settled(y, item.at.y * sheet) ? item : { ...item, at: { ...item.at, y: y / sheet } };
+    });
+    const done = next.every((item, i) => item === now[i]);
+    now = next;
+    if (done) break;
+  }
+  let below = 0;
+  let place = -1;
+  for (const group of rows) {
+    setBands(els, now);
+    const node = els.words.childNodes[group.after - 1];
+    // Two groups with no words between them
+    const top = (place === group.after ? below : node ? lineOf(els, node).bottom : PAD_Y) + group.lead;
+    const placed = placeRows(els, group, top);
+    now = [...now, ...placed];
+    below = Math.max(...placed.map(({ block, at }) => (at.y + heightOf(block, at)) * sheet));
+    place = group.after;
+  }
+  setBands(els, now);
+  return now;
+}
+
+/** The last paragraph that begins above this picture. Call it with the bands in place. */
+export function anchorFor(els: SheetElements, at: PicturePlace): Anchor {
+  const y = at.y * els.page.clientWidth;
+  let anchor: Anchor = { node: null, dy: y - PAD_Y };
+  for (const node of els.words.childNodes) {
+    if (node.nodeName === 'BR') continue;
+    const { top } = lineOf(els, node);
+    if (top > y + 1) break;
+    anchor = { node, dy: y - top };
+  }
+  return anchor;
+}

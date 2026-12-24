@@ -33,6 +33,8 @@ interface ToolsProps extends Props {
   /** Where added pictures go, as the reader reads it */
   place?: 'thread' | 'note';
   onSearchClosed?: () => void;
+  /** What the viewer shows in place of the plain picture, such as one with ink on it */
+  large?: (image: Attachment) => ReactNode;
 }
 
 const empty: ImageLibrary = { attachments: [], grids: [] };
@@ -101,7 +103,7 @@ export function ThreadImages(props: Props) {
 }
 
 /** The image search and the picture viewer, for a thread or a note */
-export function ImageTools({ ref, onSearchClosed, ...props }: ToolsProps) {
+export function ImageTools({ ref, onSearchClosed, large, ...props }: ToolsProps) {
   const { id, side = false, place = 'thread', onUpdate } = props;
   const { attachments } = props.library ?? empty;
   const [open, setOpen] = useState<{ grid?: ImageGrid }>();
@@ -218,7 +220,7 @@ export function ImageTools({ ref, onSearchClosed, ...props }: ToolsProps) {
             select: index => setPreview({ ...preview, index }),
           } : undefined}
           footer={<>{alertMessage(saveError)}{details(activeImage)}</>}>
-          <PreviewImage key={activeImage.copyUrl ?? activeImage.imageUrl} full image={activeImage} />
+          {large?.(activeImage) ?? <PreviewImage key={activeImage.copyUrl ?? activeImage.imageUrl} full image={activeImage} />}
         </ImageViewer>
       )}
     </>

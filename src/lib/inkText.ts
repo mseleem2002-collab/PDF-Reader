@@ -55,3 +55,6 @@ export function layoutText(stroke: InkStroke): InkStroke {
   }
   return { ...stroke, textWish, textSize: Math.round(size * 10) / 10 };
 }
+
+/** Sizes go with the width of the sheet. Typed ink as small as on a book page would be hard to read beside a note's words. */
+export const TEXT_SCALE = 1.4;

@@ -1,10 +1,10 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Maximize2, NotebookPen, Trash2, X } from 'lucide-react';
-import { blockText, isNoteHere, noteText, type BookNote } from '../lib/bookNotes';
-import { noteParts } from '../lib/noteImages';
-import { NotePictures } from './NotePictures';
+import { isNoteHere, type BookNote } from '../lib/bookNotes';
+import { sheetOf } from '../lib/noteImages';
 import { SmallSheet } from './NotePreviews';
 import { useNoteLook } from '../lib/noteLook';
+import { NoteWords } from './NoteWords';
 import { openNote, placeNote, previewNote, useBookNote, useNotePreview, usePlacingNote } from '../lib/bookNoteStore';
 
 const EDGE = 8;
@@ -70,7 +70,7 @@ export const NotesHere: React.FC<{ notes: readonly BookNote[]; page: number; top
                   openNote(note.id);
                 }}
                 className="block min-h-11 w-full rounded-lg px-2.5 py-1.5 text-left hover:bg-amber-500/15">
-                <span className="line-clamp-1 text-sm font-medium text-[var(--text-primary)]">{noteText(note) || 'New note'}</span>
+                <span className="line-clamp-1 text-sm font-medium text-[var(--text-primary)]"><NoteWords note={note} /></span>
                 <span className="line-clamp-1 text-[11px] text-[var(--text-secondary)]">
                   {note.place === 'topic' ? `Topic: ${note.topic || 'not named'}` : `Whole page ${note.page}`}
                 </span>
@@ -134,11 +134,10 @@ export const NotePreview: React.FC<{ onDelete: (note: BookNote) => void }> = ({ 
     <div ref={root} id="note-preview" role="dialog" aria-label="Note" className="fixed z-[60] w-80 max-w-[calc(100vw-16px)] overflow-hidden rounded-xl border border-amber-600/50 bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-xl">
       <div className="max-h-[36vh] space-y-2 overflow-y-auto px-3.5 py-3">
         {note.title && <p className="text-sm font-semibold break-words">{note.title}</p>}
-        {look.strokes && look.strokes.length > 0 ? <SmallSheet note={note} strokes={look.strokes} /> : look.strokes && noteParts(note).map((part) =>
+        {look.strokes && (look.strokes.length > 0 || sheetOf(note).pictures.length > 0
+          ? <SmallSheet note={note} strokes={look.strokes} />
           // Only ever the few tags `cleanNoteHtml` allows: the store cleans every note it saves or receives
-          part.kind === 'images' ? <NotePictures key={part.id} part={part} />
-            : blockText(part.block) ? <div key={part.id} className="note-rich" dangerouslySetInnerHTML={{ __html: part.block.html ?? '' }} /> : null
-        )}
+          : <div className="note-rich" dangerouslySetInnerHTML={{ __html: sheetOf(note).html }} />)}
       </div>
       <div className="flex justify-between border-t border-[var(--border-subtle)] p-1">
         <button type="button" data-preview-open className={`${action} text-amber-800 dark:text-amber-300`} onClick={() => openNote(note.id)}>

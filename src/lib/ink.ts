@@ -494,12 +494,21 @@ function gapTo(x: number, y: number, [ax, ay, bx, by]: readonly [number, number,
  * `reach` is the eraser's radius plus half the line's thickness, so the round end of each piece stops at its edge.
  */
 export function cutLine(points: number[], eraser: readonly [number, number, number, number], reach: number): number[][] {
+  return leaveOut(points, (x, y) => gapTo(x, y, eraser) <= reach, Math.min(12, reach));
+}
+
+/** What is left of a line outside these boxes. Returns the same array if it touches none of them. */
+export function lineOutside(points: number[], boxes: readonly InkBox[]): number[][] {
+  return leaveOut(points, (x, y) => boxes.some((b) => x > b.left && x < b.right && y > b.top && y < b.bottom), 12);
+}
+
+function leaveOut(points: number[], isGone: (x: number, y: number) => boolean, step: number): number[][] {
   const pieces: number[][] = [];
   let piece: number[] = [];
   let last: number[] | null = null;
   let missed = true;
   const visit = (point: number[], isCorner: boolean) => {
-    if (gapTo(point[0], point[1], eraser) <= reach) {
+    if (isGone(point[0], point[1])) {
       missed = false;
       // The line runs right up to the eraser
       if (piece.length > 0 && last) piece.push(...last);
@@ -519,7 +528,7 @@ export function cutLine(points: number[], eraser: readonly [number, number, numb
   for (let i = 3; i < points.length; i += 3) {
     const [from, to] = [points.slice(i - 3, i), points.slice(i, i + 3)];
     // Finer than the eye can see at normal zoom, and never so coarse that the eraser slips through
-    const steps = Math.max(1, Math.ceil(Math.hypot(to[0] - from[0], to[1] - from[1]) / Math.min(12, reach)));
+    const steps = Math.max(1, Math.ceil(Math.hypot(to[0] - from[0], to[1] - from[1]) / step));
     for (let k = 1; k <= steps; k++) {
       visit(k === steps ? to : from.map((v, j) => Math.round(v + ((to[j] - v) * k) / steps)), k === steps);
     }

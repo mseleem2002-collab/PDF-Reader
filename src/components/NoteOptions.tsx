@@ -48,5 +48,7 @@ export const NoteOptions: React.FC<{ notes: NoteSettings; onChange: (notes: Note
       options={ON_OFF} onChange={(showBadges) => onChange({ ...notes, showBadges })} />
     <Choice id="topic" label="Page and topic notes button" hint="Appears in the corner while you read a page or topic that has notes" value={notes.topicButton}
       options={ON_OFF} onChange={(topicButton) => onChange({ ...notes, topicButton })} />
+    <Choice id="picture-ink" label="Drawing on pictures in a note" hint="Inside: your marks belong to the picture and move and grow with it. Across: one drawing over the whole note, which stays where it is"
+      value={notes.pictureInk} options={[['inside', 'Inside the picture'], ['across', 'Across the note']]} onChange={(pictureInk) => onChange({ ...notes, pictureInk })} />
   </div>
 );

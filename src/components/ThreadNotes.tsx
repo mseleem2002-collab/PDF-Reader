@@ -161,7 +161,8 @@ export const NoteCard: React.FC<{
       </p>
       {draft === null ? (
         <>
-          <NoteText key={note.updatedAt} note={note} />
+          {/* With tape in the note, the sheet itself is shown below, tape and all */}
+          {!(large && look.isCovered) && <NoteText key={note.updatedAt} note={note} />}
           {large && <div className="mt-1.5"><NoteTiles note={large} look={look} /></div>}
           <div className="-ml-2 flex flex-wrap items-center">
             {onUseInChat && (

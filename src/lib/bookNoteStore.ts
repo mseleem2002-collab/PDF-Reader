@@ -5,6 +5,7 @@ import {
   INK_BLOCK,
   isBlank,
   isBookNote,
+  liveBlocks,
   mergeBookNotes,
   noteText,
   noteVersion,
@@ -237,26 +238,29 @@ export function changeNote(id: string, change: Partial<NoteHead>, typing = false
   write({ ...note, ...change, headAt: at, updatedAt: at }, typing);
 }
 
-export function writeBlock(id: string, blockId: string, html: string): void {
+/** Saves the words of the sheet. Older notes could hold several pieces of writing, which become one here. */
+export function writeSheet(id: string, html: string): void {
   const note = known.get(id);
   if (!note) return;
   const at = nextTime(note.updatedAt);
-  write(
-    { ...note, updatedAt: at, blocks: note.blocks.map((b) => (b.id === blockId ? { ...b, html, updatedAt: at } : b)) },
-    true
+  const [first, ...others] = liveBlocks(note).filter((b) => b.kind === 'text');
+  const gone = new Set(others.map((b) => b.id));
+  const blocks = note.blocks.map((b): NoteBlock =>
+    b.id === first?.id ? { ...b, html, updatedAt: at } : gone.has(b.id) ? { id: b.id, kind: b.kind, order: b.order, updatedAt: at, deleted: true } : b
   );
+  write({ ...note, updatedAt: at, blocks: first ? blocks : [...blocks, textBlock(html, 0, at)] }, true);
 }
 
 /** The note as it is this moment, for work that ends later */
 export const noteNow = (id: string): BookNote | undefined => known.get(id);
 
 /** Adds these blocks, or puts them in place of the ones with the same ids */
-export function putBlocks(id: string, blocks: readonly NoteBlock[]): void {
+export function putBlocks(id: string, blocks: readonly NoteBlock[], typing = false): void {
   const note = known.get(id);
   if (!note || note.deleted || blocks.length === 0) return;
   const at = nextTime(note.updatedAt);
   const ids = new Set(blocks.map((b) => b.id));
-  write({ ...note, updatedAt: at, blocks: [...note.blocks.filter((b) => !ids.has(b.id)), ...blocks.map((b) => ({ ...b, updatedAt: at }))] });
+  write({ ...note, updatedAt: at, blocks: [...note.blocks.filter((b) => !ids.has(b.id)), ...blocks.map((b) => ({ ...b, updatedAt: at }))] }, typing);
 }
 
 /** Marks the note as drawn on, or not any more. Each change counts, so a note deleted elsewhere comes back with its ink. */

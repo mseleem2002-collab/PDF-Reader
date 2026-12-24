@@ -1,19 +1,21 @@
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Images, MapPin, PenLine, Trash2, Type, X } from 'lucide-react';
-import { inkBlock, isBlank, liveBlocks, NOTE_MARKS, AMBER, type BookNote, type NoteBlock } from '../lib/bookNotes';
-import { changeNote, closeNote, finishTyping, markNoteInk, placeNote, putBlocks, useNoteSync, useOpenNote, writeBlock, type NoteSync } from '../lib/bookNoteStore';
-import { closeInkBoard, openInkBoard } from '../lib/inkStore';
+import { isBlank, NOTE_MARKS, AMBER, type BookNote, type PicturePlace } from '../lib/bookNotes';
+import { changeNote, closeNote, finishTyping, markNoteInk, noteNow, placeNote, putBlocks, useNoteSync, useOpenNote, type NoteSync } from '../lib/bookNoteStore';
+import { INK_UNITS, boxAround } from '../lib/ink';
+import { BOARD_PAGE, closeInkBoard, openInkBoard, picturePage, rehomeInk, usePageInk } from '../lib/inkStore';
 import type { InkTools } from '../lib/inkTools';
 import { cleanNoteHtml } from '../lib/noteHtml';
-import { noteLibrary, noteParts, textRoom } from '../lib/noteImages';
+import { heightOf, noteLibrary, notePictures, searchOf, sheetOf, type PictureBlock, type SheetItem } from '../lib/noteImages';
 import { ImageViewerLayout } from '../lib/imageViewerLayout';
 import type { PreferencesConfig, RelayPresenceStatus } from '../types';
 import { NoteFormatBar } from './NoteFormatBar';
 import { NoteMarkIcon } from './NoteMarkIcon';
 import { NotePaper } from './NotePaper';
-import { NotePictures } from './NotePictures';
+import { LargePicture, NotePictures, PictureBar } from './NotePictures';
 import { ImageTools, type ImageToolsHandle } from './ThreadImages';
 import { useNoteImages, type NoteNotify } from './useNoteImages';
+import { useNoteSheet } from './useNoteSheet';
 
 const WIDTH_KEY = 'marginmd.noteDock.width';
 
@@ -34,29 +36,28 @@ function savedWidth(): number | undefined {
   }
 }
 
-/** One piece of writing. The browser owns its content while it is being written in. */
-const TextBlock: React.FC<{ noteId: string; block: NoteBlock; autoFocus: boolean; isLocked: boolean; room: string }> = ({ noteId, block, autoFocus, isLocked, room }) => {
-  const root = useRef<HTMLDivElement | null>(null);
+/** The writing. The browser owns its content while it is being written in. */
+const SheetWords: React.FC<{ html: string; field: React.RefObject<HTMLDivElement | null>; onInput: () => void; hasPictures: boolean; autoFocus: boolean; isLocked: boolean }> = ({
+  html, field: root, onInput, hasPictures, autoFocus, isLocked,
+}) => {
   const shown = useRef<string | null>(null);
 
   useLayoutEffect(() => {
     const el = root.current;
-    const html = block.html ?? '';
     // Never while writing in it: that would move the cursor
     if (!el || shown.current === html || (shown.current !== null && document.activeElement === el)) return;
     shown.current = html;
-    el.innerHTML = cleanNoteHtml(html);
-  }, [block.html]);
+    el.replaceChildren();
+    el.insertAdjacentHTML('afterbegin', cleanNoteHtml(html));
+  }, [html, root]);
 
   useEffect(() => {
     if (autoFocus) root.current?.focus();
-  }, [autoFocus]);
+  }, [autoFocus, root]);
 
   const save = () => {
-    const el = root.current;
-    if (!el) return;
-    shown.current = el.innerHTML;
-    writeBlock(noteId, block.id, el.innerHTML);
+    shown.current = root.current?.innerHTML ?? null;
+    onInput();
   };
 
   /** The box of a checklist line, which lies to the left of its words */
@@ -68,13 +69,13 @@ const TextBlock: React.FC<{ noteId: string; block: NoteBlock; autoFocus: boolean
   return (
     <div
       ref={root}
-      data-note-block={block.id}
+      data-note-block
       role="textbox"
       aria-multiline="true"
       aria-label="Note text"
       contentEditable={!isLocked}
       suppressContentEditableWarning
-      data-placeholder={room === 'min-h-24' ? 'Write here. The AI does not see it.' : 'Write here'}
+      data-placeholder={hasPictures ? 'Write here' : 'Write here. The AI does not see it.'}
       onInput={(e) => {
         const made = (e.nativeEvent as InputEvent).inputType === 'insertParagraph';
         // The line after a heading is normal text. Browsers disagree on this.
@@ -103,7 +104,7 @@ const TextBlock: React.FC<{ noteId: string; block: NoteBlock; autoFocus: boolean
         else if (text) document.execCommand('insertText', false, text);
       }}
       onDrop={(e) => e.preventDefault()}
-      className={`note-rich ${room} w-full outline-none`}
+      className={`note-rich min-h-24 w-full outline-none ${hasPictures ? 'note-wraps' : ''}`}
     />
   );
 };
@@ -216,13 +217,54 @@ const OpenNote: React.FC<NoteWindowProps & { note: BookNote }> = ({
   const sync = useNoteSync();
   const panel = useRef<HTMLElement | null>(null);
   const [width, setWidth] = useState(savedWidth);
-  const blocks = liveBlocks(note);
-  const parts = noteParts(note);
-  const images = useNoteImages(note, panel, onNotify);
+  const content = sheetOf(note);
+  const boardInk = usePageInk(BOARD_PAGE);
+  const [selected, setSelected] = useState<string | null>(null);
+  const across = preferences.notes.pictureInk === 'across';
+  /**
+   * Ink that was drawn on this picture in an older version, or across it, becomes the picture's own, so it moves along.
+   * Ink older than the picture's last change was not drawn on it: the picture was moved over it.
+   */
+  const adoptInk = ({ block, at }: SheetItem) => {
+    const isOld = !block.at;
+    if (across) return;
+    const near = INK_UNITS * 0.004;
+    const [left, top, right, bottom] = [at.x, at.y, at.x + at.w, at.y + heightOf(block, at)].map((v) => v * INK_UNITS);
+    const inside = boardInk.filter((s) => {
+      if (s.createdAt < block.updatedAt && !isOld) return false;
+      const box = boxAround([s]);
+      return box.left > left - near && box.right < right + near && box.top > top - near && box.bottom < bottom + near;
+    });
+    const sized = (v: number | undefined) => v && v / at.w;
+    rehomeInk(inside, (s) => ({
+      ...s,
+      page: picturePage(block.id),
+      width: s.width / at.w,
+      points: s.points.map((v, i) => (i % 3 === 2 ? v : Math.round((v - (i % 3 === 0 ? left : top)) / at.w))),
+      ...(s.textSize ? { textSize: sized(s.textSize) } : {}),
+      ...(s.textWish ? { textWish: sized(s.textWish) } : {}),
+      ...(s.textWidth ? { textWidth: sized(s.textWidth) } : {}),
+    }));
+  };
+  const sheet = useNoteSheet(note, (items) => items.forEach(adoptInk));
+  const images = useNoteImages(note, panel, sheet, onNotify);
+  const picked = sheet.items.find((item) => item.block.id === selected);
+  /** How pictures lay before each change, for the undo button */
+  const [past, setPast] = useState<readonly { id: string; at: PicturePlace }[]>([]);
+  const remember = ({ block, at }: SheetItem) => setPast((all) => [...all.slice(-49), { id: block.id, at }]);
+  const putBack = () => {
+    const last = past.at(-1);
+    if (!last) return;
+    setPast(past.slice(0, -1));
+    const block = notePictures(note).find((b) => b.id === last.id);
+    if (!block) return;
+    putBlocks(note.id, [{ ...block, at: last.at }]);
+    setSelected(block.id);
+  };
   const imageTools = useRef<ImageToolsHandle>(null);
   const passage = passageOf(note);
   // A new note starts in the text, ready to write. An older one opens to be read, without the keyboard.
-  const [isNew] = useState(() => !note.title && !note.threadId && blocks.every((b) => !b.html));
+  const [isNew] = useState(() => !note.title && !note.threadId && !content.html && content.pictures.length === 0);
 
   const [wantsInk, setWantsInk] = useState(false);
   // "Done" in the drawing bar ends it here too
@@ -234,6 +276,8 @@ const OpenNote: React.FC<NoteWindowProps & { note: BookNote }> = ({
   const draw = (start: boolean) => {
     setWantsInk(start);
     if (start) {
+      setSelected(null);
+      sheet.items.forEach(adoptInk);
       startedHere.current = !ink.open;
       (document.activeElement as HTMLElement | null)?.blur();
       window.getSelection()?.removeAllRanges();
@@ -247,7 +291,10 @@ const OpenNote: React.FC<NoteWindowProps & { note: BookNote }> = ({
     };
   });
   useEffect(() => {
-    openInkBoard(note.id, (hasInk) => markNoteInk(note.id, hasInk, paperWidth.current));
+    openInkBoard(note.id, (hasInk) => {
+      const now = noteNow(note.id);
+      markNoteInk(note.id, hasInk, (now && sheetOf(now).width) ?? paperWidth.current);
+    });
     return () => {
       closeInkBoard();
       endDrawing.current();
@@ -266,6 +313,18 @@ const OpenNote: React.FC<NoteWindowProps & { note: BookNote }> = ({
     return () => view?.removeEventListener('resize', measure);
   }, [measure]);
 
+  const avoid = across ? undefined : sheet.items.map(({ block, at }) => ({
+    left: at.x * INK_UNITS, right: (at.x + at.w) * INK_UNITS, top: at.y * INK_UNITS, bottom: (at.y + heightOf(block, at)) * INK_UNITS,
+  }));
+  const openLarge = (id: string) => {
+    images.begin(sheet.items.find((item) => item.block.id === id)?.at.y);
+    imageTools.current?.show(content.pictures.map((b) => b.picture), content.pictures.findIndex((b) => b.id === id));
+  };
+  const removePicture = (block: PictureBlock) => {
+    setSelected(null);
+    images.remove(block);
+  };
+
   return (
     <ImageViewerLayout value={preferences.imageSearch.viewerLayout}>
     <section
@@ -273,10 +332,14 @@ const OpenNote: React.FC<NoteWindowProps & { note: BookNote }> = ({
       id="note-window"
       role="dialog"
       aria-label="Note"
+      onPointerDown={(e) => {
+        if (selected && !(e.target as Element).closest('[data-note-picture], [data-picture-frame], [data-picture-bar], [data-image-window]')) setSelected(null);
+      }}
       onKeyDown={(e) => {
         if (e.key !== 'Escape') return;
         e.stopPropagation();
         if (isDrawing) draw(false);
+        else if (selected) setSelected(null);
         else closeNote();
       }}
       className="image-dock note-dock flex min-h-0 flex-col overflow-hidden bg-[var(--bg-surface)] text-sm text-[var(--text-primary)]"
@@ -311,6 +374,7 @@ const OpenNote: React.FC<NoteWindowProps & { note: BookNote }> = ({
             if (isDrawing) draw(false);
             // The search starts with the title, which may have been typed just now
             finishTyping();
+            setSelected(null);
             images.begin();
             imageTools.current?.search();
           }}
@@ -327,40 +391,64 @@ const OpenNote: React.FC<NoteWindowProps & { note: BookNote }> = ({
       <Place note={note} marksOn={marksOn} suggestedTopic={suggestedTopic} passage={passage} onShowInBook={() => onShowInBook(note)} />
       {isDrawing ? (
         <div className="flex shrink-0 items-center gap-2 border-b border-[var(--border-subtle)] bg-[var(--accent-soft)] py-0.5 pr-1 pl-3 text-xs text-[var(--text-primary)]">
-          <span className="min-w-0 flex-1">Draw anywhere on this note, over the words too.</span>
+          <span className="min-w-0 flex-1">
+            {avoid?.length ? 'Draw over the words, or on a picture. What you draw on a picture moves with it.' : 'Draw anywhere on this note, over the words too.'}
+          </span>
           <button type="button" data-note-write onClick={() => draw(false)}
             className="inline-flex min-h-10 shrink-0 touch-manipulation items-center gap-1 rounded-lg px-2.5 font-semibold text-[var(--accent)]">
             <Type className="h-3.5 w-3.5" />
             Back to writing
           </button>
         </div>
+      ) : picked ? (
+        <PictureBar
+          item={picked}
+          found={searchOf(note, picked.block)?.query}
+          onDraw={() => draw(true)}
+          onOpen={() => openLarge(picked.block.id)}
+          onUndo={past.length > 0 ? putBack : undefined}
+          onBeside={() => {
+            sheet.commit();
+            remember(picked);
+            const now = noteNow(note.id);
+            const block = now && notePictures(now).find((b) => b.id === picked.block.id);
+            if (block?.at) putBlocks(note.id, [{ ...block, at: { ...block.at, alone: !block.at.alone || undefined } }]);
+          }}
+          onSearch={() => {
+            images.begin(picked.at.y);
+            imageTools.current?.search(searchOf(note, picked.block));
+          }}
+          onRemove={() => removePicture(picked.block)}
+          onClose={() => setSelected(null)}
+        />
       ) : (
         <NoteFormatBar />
       )}
-      <NotePaper input={isDrawing ? ink.input : null} inkWidth={inkBlock(note)?.width} inverted={isDark} widthRef={paperWidth} onNotify={onNotify}>
-        {parts.map((part, i) =>
-          part.kind === 'images' ? (
-            <NotePictures key={part.id} part={part} edit={{
-              onSearch: () => {
-                images.begin(part.id, part.search?.search);
-                imageTools.current?.search(part.search?.search);
-              },
-              onOpen: (index) => {
-                images.begin(part.id, part.search?.search);
-                imageTools.current?.show(part.pictures.map((b) => b.picture), index, part.search?.search);
-              },
-              onResize: (sizes) => putBlocks(note.id, part.pictures.map((b) => ({ ...b, size: sizes[b.id] ?? b.size }))),
-              onFit: () => putBlocks(note.id, part.pictures.map(({ size: _size, ...b }) => b)),
-              onRemove: () => images.remove(part.pictures),
-            }} />
-          ) : part.kind === 'text' ? (
-            <TextBlock key={part.id} noteId={note.id} block={part.block} autoFocus={isNew && i === 0} isLocked={isDrawing} room={textRoom(parts, i)} />
-          ) : (
-            <p key={part.id} className="rounded-lg bg-[var(--bg-subtle)] p-3 text-xs text-[var(--text-secondary)]">
-              This part was made in a newer version of the app. Reload the app to see it.
-            </p>
-          )
-        )}
+      <NotePaper input={isDrawing ? ink.input : null} inkWidth={content.width} inverted={isDark} widthRef={paperWidth} onNotify={onNotify}
+        page={sheet.page}
+        avoid={avoid}
+        pictures={(width, natural) => (
+          <NotePictures
+            sheet={sheet} width={width} natural={natural} ink={boardInk} across={across} isLocked={isDrawing} inverted={isDark}
+            input={isDrawing && !across ? ink.input : null}
+            selected={selected} onSelect={setSelected} onNotify={onNotify}
+            onGrab={(item) => {
+              // Ink is given to the picture where it lies now
+              adoptInk(item);
+              sheet.commit();
+              remember(item);
+            }}
+            onOpen={(block) => openLarge(block.id)}
+            onRemove={removePicture}
+          />
+        )}>
+        <div ref={sheet.bands} className="contents" />
+        <SheetWords html={content.html} field={sheet.words} onInput={sheet.onInput} hasPictures={content.pictures.length > 0} autoFocus={isNew} isLocked={isDrawing} />
+        {content.unknown.map((block) => (
+          <p key={block.id} className="mt-3 rounded-lg bg-[var(--bg-subtle)] p-3 text-xs text-[var(--text-secondary)]">
+            This part was made in a newer version of the app. Reload the app to see it.
+          </p>
+        ))}
       </NotePaper>
       <footer className="note-foot flex shrink-0 items-center justify-between gap-2 border-t border-[var(--border-subtle)] py-0.5 pr-1 pl-3">
         <span data-note-sync={sync} className={`text-[11px] ${sync === 'not_saved' || sync === 'no_table' ? 'text-amber-800 dark:text-amber-300' : 'text-[var(--text-muted)]'}`}>
@@ -409,8 +497,13 @@ const OpenNote: React.FC<NoteWindowProps & { note: BookNote }> = ({
       presence={relayPresence}
       onUpdate={images.onUpdate}
       onSearchClosed={() => {
-        const group = images.lastGroup();
-        if (group) panel.current?.querySelector(`[data-note-images="${group}"]`)?.scrollIntoView({ block: 'nearest' });
+        if (!images.added) return;
+        setSelected(images.added);
+        panel.current?.querySelector(`[data-note-picture="${images.added}"]`)?.scrollIntoView({ block: 'nearest' });
+      }}
+      large={(image) => {
+        const block = content.pictures.find((b) => b.picture.imageUrl === image.imageUrl);
+        return block && <LargePicture block={block} />;
       }}
     />
     </ImageViewerLayout>

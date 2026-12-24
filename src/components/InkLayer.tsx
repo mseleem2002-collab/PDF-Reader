@@ -4,6 +4,7 @@ import {
   boxAround,
   holdsPoint,
   isClosedShape,
+  lineOutside,
   isSolidAt,
   cutLine,
   INK_UNITS,
@@ -26,6 +27,7 @@ import type { WordGeometry } from '../lib/pdfWordGeometry';
 import {
   BOARD_PAGE,
   addStroke,
+  addStrokes,
   changeStrokes,
   clearInkSelection,
   cutStrokes,
@@ -168,9 +170,11 @@ interface InkLayerProps {
   onNotify?: (message: string) => void;
   /** The words on the page, for fitting tape to them */
   getWords: () => WordGeometry[];
+  /** Where pen and marker lines may not go, in ink units: the pictures of a note */
+  avoid?: readonly InkBox[];
 }
 
-export const InkLayer: React.FC<InkLayerProps> = ({ pageNumber, aspect, pageWidth, visible, input, inverted, onTapHighlight, onNotify, getWords }) => {
+export const InkLayer: React.FC<InkLayerProps> = ({ pageNumber, aspect, pageWidth, visible, input, inverted, onTapHighlight, onNotify, getWords, avoid }) => {
   const strokes = usePageInk(pageNumber);
   const [erasing, setErasing] = useState<ReadonlySet<string>>(new Set());
   const selection = useInkSelection();
@@ -236,7 +240,7 @@ export const InkLayer: React.FC<InkLayerProps> = ({ pageNumber, aspect, pageWidt
         {/* Light ink on a note needs an edge to be seen over a white picture */}
         <div
           className="absolute inset-0"
-          style={{ filter: inverted ? `invert(1) hue-rotate(180deg)${pageNumber === BOARD_PAGE ? ' drop-shadow(0 0 1px #000)' : ''}` : undefined }}
+          style={{ filter: inverted ? `invert(1) hue-rotate(180deg)${pageNumber <= BOARD_PAGE ? ' drop-shadow(0 0 1px #000)' : ''}` : undefined }}
         >
           {runs.map((run, i) => {
             const last = run[run.length - 1];
@@ -297,6 +301,7 @@ export const InkLayer: React.FC<InkLayerProps> = ({ pageNumber, aspect, pageWidt
           onTapHighlight={onTapHighlight}
           onNotify={onNotify}
           getWords={getWords}
+          avoid={avoid}
           isTyping={typing !== null}
         />
       )}
@@ -363,8 +368,9 @@ const InkSurface: React.FC<{
   onTapHighlight: InkLayerProps['onTapHighlight'];
   onNotify: InkLayerProps['onNotify'];
   getWords: InkLayerProps['getWords'];
+  avoid: InkLayerProps['avoid'];
   isTyping: boolean;
-}> = ({ pageNumber, input, visible, strokes, selected, aspect, pageWidth, shift, onShift, onDrafts, live, onErasing, onCuts, onTapHighlight, onNotify, getWords, isTyping }) => {
+}> = ({ pageNumber, input, visible, strokes, selected, aspect, pageWidth, shift, onShift, onDrafts, live, onErasing, onCuts, onTapHighlight, onNotify, getWords, avoid, isTyping }) => {
   const ringRef = useRef<HTMLDivElement | null>(null);
   const surfaceRef = useRef<HTMLDivElement | null>(null);
   const gestureRef = useRef<Gesture | null>(null);
@@ -817,14 +823,22 @@ const InkSurface: React.FC<{
       if (caught.length === 0) onNotify?.('There is no ink inside that loop. The lasso picks up drawings, not the book or highlights.');
     } else if (g.kind === 'draw') {
       const { color, width } = input;
-      const drawn = addStroke({
+      const look = {
         page: pageNumber,
-        tool: input.tool === 'marker' ? 'marker' : 'pen',
+        tool: input.tool === 'marker' ? ('marker' as const) : ('pen' as const),
         ...(input.tool === 'fountain' ? { nib: 'fountain' as const } : {}),
         color,
         width,
-        points: g.path.points,
-      });
+      };
+      const whole = g.shape?.points ?? g.path.points;
+      const pieces = avoid?.length ? lineOutside(whole, avoid) : [whole];
+      if (pieces.length !== 1 || pieces[0] !== whole) {
+        // It ran over a picture, so only the parts beside the picture stay
+        addStrokes(pieces.map((points) => ({ ...look, points })));
+        clear();
+        return;
+      }
+      const drawn = addStroke({ ...look, points: g.path.points });
       // Two steps, so one undo gives back the drawing and a second removes it
       if (drawn && g.shape) replaceWithShapes([{ from: [drawn], shape: g.shape }]);
     }

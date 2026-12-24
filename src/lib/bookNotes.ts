@@ -41,15 +41,28 @@ export interface NoteBlock {
   search?: ImageGrid;
   /** `picture` blocks, one for each picture, so two devices can add and resize without losing each other's change */
   picture?: NotePicture;
-  /** The `search` block a picture was found with. Its pictures are shown together, even once that block is gone. */
+  /** The `search` block a picture was found with */
   group?: string;
-  /** How much of the row a picture takes, from 0 to 1. Without it the app chooses. */
+  /** Where a picture lies and how wide it is, as parts of the sheet's width. Its height follows from its shape. */
+  at?: PicturePlace;
+  /** How wide the sheet was, in pixels, when the picture was placed. The words keep that width, so they flow around it the same way everywhere. */
+  sheet?: number;
+  /** The first version put pictures in rows between pieces of writing. Read by `sheetOf` only. */
   size?: number;
-  /** Empty space above a picture's group, in the note's own pixels, so it does not land under a drawing */
   gap?: number;
   order: number;
   updatedAt: number;
   deleted?: boolean;
+}
+
+export interface PicturePlace {
+  x: number;
+  y: number;
+  w: number;
+  /** No words beside it, only above and below */
+  alone?: boolean;
+  /** Space kept free above it */
+  room?: number;
 }
 
 /** The copy in the reader's own storage is `copyUrl` */

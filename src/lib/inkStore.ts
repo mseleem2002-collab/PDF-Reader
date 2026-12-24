@@ -48,6 +48,17 @@ const REFETCH = 200;
 
 /** The page number of ink on a note. It is kept under `board:<note id>` where page ink has its PDF. */
 export const BOARD_PAGE = 0;
+const isBoard = (page: number) => page <= BOARD_PAGE;
+
+/**
+ * Ink on a picture of a note is kept with the note, on a page of its own below zero. It is measured from the picture,
+ * so it moves and grows with it. The number comes from the picture's id, so every device finds the same one.
+ */
+export function picturePage(pictureId: string): number {
+  let hash = 0;
+  for (const letter of pictureId) hash = (Math.imul(hash, 31) + letter.charCodeAt(0)) | 0;
+  return -1 - (hash & 0x3fffffff);
+}
 const boardKey = (noteId: string) => `board:${noteId}`;
 
 let openPdf: string | null = null;
@@ -210,14 +221,14 @@ export function closeInkBoard(): void {
   if (!openBoard) return;
   openBoard = null;
   onBoardInk = null;
-  for (const stroke of known.values()) if (stroke.page === BOARD_PAGE) known.delete(stroke.id);
-  pages.delete(BOARD_PAGE);
+  for (const stroke of known.values()) if (isBoard(stroke.page)) known.delete(stroke.id);
+  for (const page of [...pages.keys()]) if (isBoard(page)) pages.delete(page);
   // An undo must not change a note that is out of sight
-  const isElsewhere = (changes: Change[]) => (changes[0].before ?? changes[0].after)?.page !== BOARD_PAGE;
+  const isElsewhere = (changes: Change[]) => !isBoard((changes[0].before ?? changes[0].after)?.page ?? 1);
   undoStack = undoStack.filter(isElsewhere);
   redoStack = redoStack.filter(isElsewhere);
-  if (selection?.page === BOARD_PAGE) selection = null;
-  if (typing?.stroke.page === BOARD_PAGE) typing = null;
+  if (selection && isBoard(selection.page)) selection = null;
+  if (typing && isBoard(typing.stroke.page)) typing = null;
   emit();
 }
 
@@ -232,7 +243,7 @@ function apply(changes: readonly Change[], side: 'before' | 'after'): void {
   });
   show(next);
   emit();
-  if (next.some((stroke) => stroke.page === BOARD_PAGE)) onBoardInk?.(pages.has(BOARD_PAGE) && pages.get(BOARD_PAGE)!.length > 0);
+  if (next.some((stroke) => isBoard(stroke.page))) onBoardInk?.([...pages].some(([page, list]) => isBoard(page) && list.length > 0));
   saveNewer(next, true).then(
     () => queueSync(),
     () => emit('not_saved')
@@ -247,12 +258,38 @@ function commit(changes: Change[]): void {
 }
 
 export function addStroke(stroke: Omit<InkStroke, 'id' | 'pdf' | 'createdAt' | 'updatedAt'>): InkStroke | null {
-  const pdf = stroke.page === BOARD_PAGE ? openBoard : openPdf;
-  if (!pdf) return null;
+  return addStrokes([stroke])[0] ?? null;
+}
+
+/** One undo takes them all away. */
+export function addStrokes(strokes: ReadonlyArray<Omit<InkStroke, 'id' | 'pdf' | 'createdAt' | 'updatedAt'>>): InkStroke[] {
   const now = Date.now();
-  const added: InkStroke = { ...stroke, id: crypto.randomUUID(), pdf, createdAt: now, updatedAt: now };
-  commit([{ id: added.id, before: null, after: added }]);
+  const added = strokes.flatMap((stroke, i): InkStroke[] => {
+    const pdf = isBoard(stroke.page) ? openBoard : openPdf;
+    return pdf ? [{ ...stroke, id: crypto.randomUUID(), pdf, createdAt: now + i, updatedAt: now }] : [];
+  });
+  commit(added.map((stroke) => ({ id: stroke.id, before: null, after: stroke })));
   return added;
+}
+
+/**
+ * Gives ink that was drawn across a picture to the picture itself. Not a step to undo. The new ids come from the old
+ * ones, so two devices doing the same do not make it twice.
+ */
+export function rehomeInk(strokes: readonly InkStroke[], change: (stroke: InkStroke) => InkStroke): void {
+  if (strokes.length === 0) return;
+  const now = Date.now();
+  const ids = new Set(strokes.map((s) => s.id));
+  const next = strokes.flatMap((s): InkStroke[] => {
+    const updatedAt = Math.max(now, s.updatedAt + 1);
+    return [{ ...s, points: [], deleted: true, updatedAt }, { ...change(s), id: `${s.id}-p`, updatedAt }];
+  });
+  show(next);
+  const isApart = (changes: Change[]) => !changes.some((c) => ids.has(c.id));
+  undoStack = undoStack.filter(isApart);
+  redoStack = redoStack.filter(isApart);
+  emit();
+  saveNewer(next, true).then(() => queueSync(), () => emit('not_saved'));
 }
 
 /** One undo brings the hand-drawn strokes back. */
@@ -400,7 +437,7 @@ export function stopTyping(): void {
 
 /** Saves what is being typed on a note at once, because the note is about to close. */
 export function finishBoardTyping(): void {
-  if (typing?.stroke.page === BOARD_PAGE) flushSync(stopTyping);
+  if (typing && isBoard(typing.stroke.page)) flushSync(stopTyping);
 }
 
 // --- Lasso selection ---

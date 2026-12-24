@@ -968,6 +968,10 @@ body:has(.image-dock) :is([data-chat-scrim], [data-chat-layout="drawer"], [data-
   margin: 0.2em 0;
   padding-left: 1.6em;
 }
+/* Beside a picture a list moves over as a whole, with its bullets and boxes */
+.note-wraps :is(ul, ol) {
+  display: flow-root;
+}
 .note-rich ul {
   list-style: disc;
 }
