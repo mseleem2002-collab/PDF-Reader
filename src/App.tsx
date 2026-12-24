@@ -4055,7 +4055,17 @@ export function App() {
       );
       if (!trimmed && chosenPresets.length === 0) return;
 
-      const sq = activeSideQuestionsRef.current.find((s) => s.id === sqId);
+      const savedSq = activeSideQuestionsRef.current.find((s) => s.id === sqId);
+      // "Send again" after a failure reuses the question that is still waiting for its answer.
+      const last = savedSq?.messages.at(-1);
+      const unanswered =
+        last?.role === 'user' && last.text === trimmed &&
+        (last.presets ?? []).join() === chosenPresets.join()
+          ? last
+          : undefined;
+      const sq = savedSq && unanswered
+        ? { ...savedSq, messages: savedSq.messages.slice(0, -1) }
+        : savedSq;
       const parentThread = sq
         ? threadsRef.current.find((t) => t.id === sq.parentThreadId)
         : undefined;
@@ -4071,7 +4081,7 @@ export function App() {
 
       const now = Date.now();
       const userMsg: ChatMessage = {
-        id: generateId(),
+        id: unanswered?.id ?? generateId(),
         role: 'user',
         text: trimmed,
         timestamp: now,
@@ -4185,6 +4195,7 @@ export function App() {
             routingMode: sqRoutePlan.routingMode,
             useWebSearch,
             sideQuestionContext,
+            disableFallback: options?.disableFallback,
             signal: controller.signal,
             onTokenDelta,
             onActiveAgent: (_agentId, label) => {

@@ -1728,7 +1728,7 @@ export const PreferencesHub: React.FC<PreferencesHubProps> = ({
 
                 <label className="space-y-1 text-xs">
                   <span className="block font-medium text-[var(--text-secondary)]">
-                    PC Relay Job Timeout (30–300s, default 120s)
+                    Give up if the PC goes silent for (30–300s, default 120s)
                   </span>
                   <input
                     type="number"

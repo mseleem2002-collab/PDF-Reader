@@ -902,10 +902,10 @@ export const ChatMessageBubble: React.FC<ChatMessageBubbleProps> = React.memo(
                     disabled={isSending}
                     onClick={() => onRetryOriginalAgent(msg, previousUserMsg)}
                     title={`Retry with original agent (${msg.originalAgentLabel || msg.originalAgentId})`}
-                    className="inline-flex h-7 shrink-0 items-center gap-1 rounded-full border border-amber-400/70 bg-amber-50 px-2 text-[10px] font-medium text-amber-900 transition-colors hover:bg-amber-100 disabled:opacity-45 dark:border-amber-700 dark:bg-amber-950/40 dark:text-amber-200"
+                    className="inline-flex h-9 shrink-0 items-center gap-1 rounded-full border border-amber-400/70 bg-amber-50 px-3 text-[11px] font-medium text-amber-900 transition-colors hover:bg-amber-100 disabled:opacity-45 dark:border-amber-700 dark:bg-amber-950/40 dark:text-amber-200"
                   >
                     <RefreshCw className="h-2.5 w-2.5" />
-                    <span>Retry original</span>
+                    <span>{msg.originalAgentId.startsWith('relay:') ? 'Ask Gemini again' : 'Retry original'}</span>
                   </button>
                 )}
 

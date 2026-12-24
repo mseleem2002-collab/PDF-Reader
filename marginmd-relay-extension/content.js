@@ -159,6 +159,10 @@
   const RATE_LIMIT_TEXT_REGEX =
     /(you(?:'|’)ve reached (?:your|the) (?:usage |message |model )?limit|reached your limit|usage limit|too many requests|quota exceeded|limit resets|temporarily unavailable due to high demand|try again (?:later|in \d+))/i;
 
+  // Gemini's own failure messages. Only tested on very short replies and on banners.
+  const GEMINI_ERROR_TEXT_REGEX =
+    /something went wrong|\bI(?:'|’)?(?:ve| have)? encountered an error|an error (?:has )?occurred|(?:couldn(?:'|’)t|could not|can(?:'|’)t) (?:complete|finish|process) (?:your|this|that) request|you stopped this response|hard time fulfilling your request|there was (?:an error|a problem) (?:with|processing|generating)/i;
+
   const TRANSIENT_STATUS_REGEX =
     /^(?:searching(?:\s+the\s+web)?|thinking|show\s+thinking|hide\s+thinking|analyzing|generating\s+image|creating\s+image|just\s+a\s+sec|loading|working\s+on\s+it|checking(?:\s+sources)?|looking\s+up|reading(?:\s+sources)?)(?:[\s.…·•:-]*(?:searching(?:\s+the\s+web)?|thinking|show\s+thinking|analyzing|generating\s+image|creating\s+image|just\s+a\s+sec|loading))?[\s.…]*$/i;
 
@@ -2123,6 +2127,16 @@
     return false;
   }
 
+  /** Gemini adds its rating and redo buttons only once a turn has completely finished. */
+  function isTurnFinished(wrapper) {
+    const root = resolveTurnRoot(wrapper);
+    const parent = root.parentElement;
+    const scope = parent && parent.querySelectorAll('model-response').length === 1 ? parent : root;
+    return Array.from(scope.querySelectorAll(
+      'button[aria-label*="Good response"], button[aria-label*="Bad response"], button[aria-label*="Redo"]'
+    )).some(isElementVisible);
+  }
+
   function isTransientStatusText(text) {
     const clean = String(text || '')
       .replace(/[*_`~#>]/g, ' ')
@@ -2199,6 +2213,20 @@
     '[aria-label*="citation" i]', '[role="doc-noteref"]',
   ].join(',');
   const CONTROL = 'button, [role="button"], [role="tab"], summary, mat-button-toggle';
+
+  // Gemini wraps each cited sentence in <span class="citation-12"> and puts the source
+  // button inside or after it. Only the button is a source. The sentence is the answer.
+  function isSourceChip(el) {
+    if (/^(?:inline-)?(?:sources?|citations?)-/.test(el.localName)) return true;
+    if (!el.matches(SOURCES)) return false;
+    if (el.matches(CONTROL) || el.matches('a, sup') || !/citation/i.test(el.getAttribute('class') || '')) return true;
+    if (Array.prototype.some.call(el.classList, (name) => /^citation-(?:[a-z]+-)?\d+$/i.test(name))) return false;
+    // Unknown citation wrapper: keep it when it holds a phrase of its own, outside links and buttons.
+    const own = turnElements(el).filter((node) => node === el ||
+      !node.closest('a, sup, button, [role="button"], source-footnote, source-inline-chip, source-inline-chips')).flatMap((node) => Array.from(node.childNodes))
+      .filter((node) => node.nodeType === Node.TEXT_NODE).map((node) => node.textContent).join(' ').trim();
+    return own.split(/\s+/).length < 6;
+  }
 
   function controlLabel(el) {
     return (el.getAttribute('aria-label') || el.getAttribute('title') || el.textContent || '')
@@ -2330,7 +2358,7 @@
       for (const el of turnElements(root)) if (el.matches('a[href]')) anchors.add(el);
     };
     for (const el of elements) {
-      if (el.matches(SOURCES)) {
+      if (isSourceChip(el)) {
         const link = el.closest('a[href]');
         if (link) anchors.add(link);
         else add(el);
@@ -2629,6 +2657,11 @@
   }
 
   function detectGeminiRuntimeError(responseText = '') {
+    const reply = String(responseText || '').replace(/\s+/g, ' ').trim();
+    const isFailure = (txt) => GEMINI_ERROR_TEXT_REGEX.test(txt) && !/limit|quota/i.test(txt);
+    if (reply.length < 200 && isFailure(reply)) {
+      return { errorCode: 'GEMINI_ERROR', errorDetail: reply };
+    }
     // 1. Check visible toast/alert/error banners
     try {
       const banners = Array.from(
@@ -2641,6 +2674,10 @@
         if (!txt) continue;
         if (RATE_LIMIT_TEXT_REGEX.test(txt)) {
           return { errorCode: 'RATE_LIMIT', errorDetail: txt.slice(0, 220) };
+        }
+        // An old banner must not discard a real answer.
+        if (!reply && isFailure(txt)) {
+          return { errorCode: 'GEMINI_ERROR', errorDetail: txt.slice(0, 220) };
         }
       }
     } catch {
@@ -2975,7 +3012,7 @@
       el.classList.contains('tool-status') ||
       el.classList.contains('katex-html') ||
       el.classList.contains('katex-mathml') ||
-      el.matches(SOURCES)
+      isSourceChip(el)
     ) {
       return true;
     }
@@ -3083,13 +3120,14 @@
 
   function serializeListItem(li, tag, index, startNum, ctx) {
     const depth = ctx.listDepth || 0;
-    const indent = '  '.repeat(depth);
+    const indent = ctx.listIndent || '';
     const prefix = tag === 'ol' ? `${startNum + index}. ` : '- ';
-    const contIndent = '  '.repeat(depth + 1);
+    // Markdown nests by the width of the marker: 3 spaces under "1. ", 2 under "- ".
+    const contIndent = indent + ' '.repeat(prefix.length);
 
     const parts = [];
     for (const child of Array.from(li.childNodes)) {
-      const serialized = serializeNode(child, { ...ctx, listDepth: depth + 1 });
+      const serialized = serializeNode(child, { ...ctx, listDepth: depth + 1, listIndent: contIndent });
       if (serialized) parts.push(serialized);
     }
 
@@ -3105,7 +3143,7 @@
       if (i === 0) return `${indent}${prefix}${line}`;
       if (!line.trim()) return '';
       // Nested list items already include their own indentation
-      if (/^\s*([-*+]|\d+\.)\s/.test(line)) return line;
+      if (line.startsWith(contIndent) || /^\s*([-*+]|\d+\.)\s/.test(line)) return line;
       return `${contIndent}${line}`;
     });
     return formatted.join('\n');
@@ -3965,6 +4003,7 @@
     }
 
     const generating = isGenerating(selectors);
+    const stopVisible = Boolean(queryFirstVisible(selectors && selectors.stopButton));
     const locked = jobId ? lockedSendMetaByJobId.get(jobId) : null;
     const lockedModel = locked ? locked.sendTimeModel : readActiveModelLabel(selectors);
     const lockedThinking = locked
@@ -3981,6 +4020,8 @@
         textLength: 0,
         snapshotHash: '0:0',
         isGenerating: generating,
+        stopVisible,
+        turnFinished: false,
         isTransientStatus: false,
         hasPendingImages: false,
         hasReadyImages: false,
@@ -4067,6 +4108,8 @@
       textLength,
       snapshotHash: quickHash(snapshotBasis),
       isGenerating: generating,
+      stopVisible,
+      turnFinished: isTurnFinished(targetWrapper),
       isTransientStatus: isTransient,
       hasPendingImages: imgState.hasPendingImages,
       hasReadyImages: imgState.hasReadyImages,

@@ -9,9 +9,10 @@
  *     3. `bound_rotate`: Reuses bound chat up to N jobs (default 10), then rotates.
  * - Model & Thinking Controls: popup default Model + Thinking Level + `Allow MarginMD app to override`
  *   toggle (ON by default); writes `resolved_model` & `resolved_thinking` back to `bridge_jobs`.
- * - Background-driven 1s polling loop with layered completion detection & 120s default timeout.
+ * - Polls the page until Gemini has finished or clearly failed (`completion.js`). No fixed answer time.
  */
 
+import { createCompletionTracker } from './completion.js';
 import { searchGoogleImages } from './imageSearch.js';
 import { RealtimeClient } from './vendor/realtime-js.js';
 
@@ -55,7 +56,7 @@ const DEFAULT_THINKING_LABELS = {
 };
 
 const EXTENSION_VERSION =
-  (chrome.runtime && chrome.runtime.getManifest && chrome.runtime.getManifest().version) || '1.5.0';
+  (chrome.runtime && chrome.runtime.getManifest && chrome.runtime.getManifest().version) || '1.6.0';
 const PRESENCE_MARKER = '__marginmd_presence__';
 const IMAGE_MAX_WIDTH = 1400;
 const IMAGE_QUALITY = 0.82;
@@ -1453,213 +1454,75 @@ async function waitForGeminiCompletion({
   jobId,
   initialCount,
   prevLastTextHash,
-  timeoutMs,
+  quietMs,
   lockedSendTimeModel = '',
   lockedSendTimeThinking = null,
   expectsImage = false,
 }) {
-  const deadline = Date.now() + timeoutMs;
-  let lastSnapshotHash = '';
-  let lastChangeAt = 0;
-  let actionButtonsSince = 0;
-  let pendingImageSince = 0;
+  const tracker = createCompletionTracker({ startedAt: Date.now(), quietMs, expectsImage });
+  const authoritative = {
+    actualModel: lockedSendTimeModel || currentActiveModel || '',
+    actualThinking: lockedSendTimeModel ? lockedSendTimeThinking : currentActiveThinking || null,
+  };
+  const failed = (errorCode, errorDetail) => ({
+    ok: false, errorCode, errorDetail, error: errorDetail, ...authoritative,
+  });
+  const readPage = (extra) => chrome.tabs.sendMessage(tabId, {
+    type: 'POLL_GEMINI_RESPONSE',
+    jobId,
+    selectors: config.selectors,
+    initialCount,
+    prevLastTextHash,
+    expectsImage,
+    ...extra,
+  });
   let pollTicks = 0;
-  const hasLockedModel = Boolean(lockedSendTimeModel);
-  const authoritativeModel = lockedSendTimeModel || currentActiveModel || '';
-  const authoritativeThinking = hasLockedModel
-    ? lockedSendTimeThinking
-    : currentActiveThinking || null;
+  let emptyCollects = 0;
 
-  const IMAGE_LOAD_MAX_WAIT_MS = 20_000;
-  const VISUAL_SETTLE_AFTER_TEXT_MS = 1200;
-
-  while (Date.now() < deadline) {
+  while (true) {
     await sleep(350);
     pollTicks += 1;
 
-    if (pollTicks % 14 === 0) {
-      if (await isJobCancelledRemotely(jobId)) {
-        return { ok: false, cancelled: true, error: 'Job cancelled by MarginMD client.' };
-      }
+    if (pollTicks % 14 === 0 && await isJobCancelledRemotely(jobId)) {
+      return { ok: false, cancelled: true, error: 'Job cancelled by MarginMD client.' };
     }
 
-    let poll;
+    let poll = null;
     try {
-      poll = await chrome.tabs.sendMessage(tabId, {
-        type: 'POLL_GEMINI_RESPONSE',
-        jobId,
-        selectors: config.selectors,
-        initialCount,
-        prevLastTextHash,
-        includeMarkdown: false,
-        includeImages: false,
-        expectsImage,
-      });
+      poll = await readPage({ includeMarkdown: false, includeImages: false });
     } catch {
+      if (!await chrome.tabs.get(tabId).catch(() => null)) {
+        return failed('NO_RESPONSE', 'The Gemini relay tab was closed before the answer was ready.');
+      }
       await ensureContentScriptReady(tabId);
-      continue;
     }
 
-    if (!poll || !poll.ok) continue;
+    const verdict = tracker.step(poll?.ok ? poll : null, Date.now());
+    if (verdict.action === 'fail') return failed(verdict.errorCode, verdict.errorDetail);
+    if (verdict.action !== 'collect') continue;
 
-    // Abort cleanly on detected Gemini Web rate-limit banner/response
-    if (poll.errorCode === 'RATE_LIMIT') {
-      return {
-        ok: false,
-        errorCode: 'RATE_LIMIT',
-        errorDetail: poll.errorDetail || 'Gemini Web reported a usage/rate limit.',
-        error: poll.errorDetail || 'Gemini Web reported a usage/rate limit.',
-        actualModel: authoritativeModel,
-        actualThinking: authoritativeThinking,
-      };
+    const finalPoll = await readPage({
+      includeMarkdown: true, includeImages: true, imageWaitBudgetMs: 3000,
+    }).catch(() => null);
+    if (finalPoll?.errorCode === 'RATE_LIMIT') {
+      return failed('RATE_LIMIT', finalPoll.errorDetail || 'Gemini Web reported a usage/rate limit.');
     }
-
-    const now = Date.now();
-    const hasVisualOrImage = Boolean(poll.hasImages || poll.hasVisuals || poll.hasReadyImages);
-    const hasContent = poll.hasNewResponse && (poll.textLength > 0 || hasVisualOrImage);
-    if (!hasContent) {
-      actionButtonsSince = 0;
-      continue;
-    }
-
-    // Track pending or expected generated image load (wait up to 20s for complete && naturalWidth >= 120)
-    const needsImageWait = Boolean(
-      poll.hasPendingImages || (poll.imageExpected && !poll.hasReadyImages)
-    );
-    if (needsImageWait) {
-      if (!pendingImageSince) pendingImageSince = now;
-    } else {
-      pendingImageSince = 0;
-    }
-    const waitingForImages =
-      needsImageWait && now - pendingImageSince < IMAGE_LOAD_MAX_WAIT_MS;
-
-    // Never finalize while generating indicators or transient status phrases are present
-    if (poll.isGenerating || poll.isTransientStatus) {
-      lastSnapshotHash = poll.snapshotHash || '';
-      lastChangeAt = now;
-      actionButtonsSince = 0;
-      continue;
-    }
-
-    if (poll.snapshotHash !== lastSnapshotHash) {
-      lastSnapshotHash = poll.snapshotHash || '';
-      lastChangeAt = now;
-      actionButtonsSince = 0;
-      continue;
-    }
-
-    if (waitingForImages) {
-      continue;
-    }
-
-    if (poll.hasActionButtons) {
-      if (!actionButtonsSince) actionButtonsSince = now;
-    } else {
-      actionButtonsSince = 0;
-    }
-
-    const stableMs = lastChangeAt ? now - lastChangeAt : 0;
-    const actionSettleMs = actionButtonsSince ? now - actionButtonsSince : 0;
-
-    // When the response contains any visual container (img, svg, canvas, iframe, visual card),
-    // wait ~1.2s after text/snapshot stabilizes so diagrams and animations finish painting.
-    if (hasVisualOrImage && stableMs < VISUAL_SETTLE_AFTER_TEXT_MS) {
-      continue;
-    }
-
-    // Finalize once generating indicators & transient phrases clear AND either:
-    // (1) Post-response action bar (Copy / Thumbs) has settled (~400ms), OR
-    // (2) Substantive non-placeholder content has remained unchanged for ~2.5s
-    const actionComplete = Boolean(poll.hasActionButtons) && actionSettleMs >= 400;
-    const stabilityComplete = stableMs >= 2500;
-
-    if (actionComplete || stabilityComplete) {
-      const remainingImageWaitMs = pendingImageSince
-        ? Math.max(0, IMAGE_LOAD_MAX_WAIT_MS - (Date.now() - pendingImageSince))
-        : IMAGE_LOAD_MAX_WAIT_MS;
-      const finalPoll = await chrome.tabs.sendMessage(tabId, {
-        type: 'POLL_GEMINI_RESPONSE',
-        jobId,
-        selectors: config.selectors,
-        initialCount,
-        prevLastTextHash,
-        includeMarkdown: true,
-        includeImages: true,
-        expectsImage,
-        imageWaitBudgetMs: remainingImageWaitMs,
-      });
-      if (finalPoll && finalPoll.errorCode === 'RATE_LIMIT') {
-        return {
-          ok: false,
-          errorCode: 'RATE_LIMIT',
-          errorDetail: finalPoll.errorDetail || 'Gemini Web reported a usage/rate limit.',
-          error: finalPoll.errorDetail || 'Gemini Web reported a usage/rate limit.',
-          actualModel: authoritativeModel,
-          actualThinking: authoritativeThinking,
-        };
-      }
-      if (
-        finalPoll &&
-        finalPoll.ok &&
-        !finalPoll.isTransientStatus &&
-        (finalPoll.markdown || (Array.isArray(finalPoll.images) && finalPoll.images.length > 0))
-      ) {
-        return {
-          ok: true,
-          markdown: finalPoll.markdown || '',
-          images: Array.isArray(finalPoll.images) ? finalPoll.images : [],
-          imageDiagnostics: finalPoll.imageDiagnostics || null,
-          actualModel: authoritativeModel,
-          actualThinking: authoritativeThinking,
-        };
-      }
-    }
-  }
-
-  // Last-chance scrape before timing out (only if non-transient and not actively generating)
-  try {
-    const finalPoll = await chrome.tabs.sendMessage(tabId, {
-      type: 'POLL_GEMINI_RESPONSE',
-      jobId,
-      selectors: config.selectors,
-      initialCount,
-      prevLastTextHash,
-      includeMarkdown: true,
-      includeImages: true,
-      expectsImage,
-      imageWaitBudgetMs: 3000,
-    });
-    if (
-      finalPoll &&
-      finalPoll.ok &&
-      finalPoll.hasNewResponse &&
-      !finalPoll.isGenerating &&
-      !finalPoll.isTransientStatus &&
-      (finalPoll.markdown || (Array.isArray(finalPoll.images) && finalPoll.images.length > 0))
-    ) {
+    if (finalPoll?.ok && !finalPoll.isTransientStatus &&
+        (finalPoll.markdown || finalPoll.images?.length > 0)) {
       return {
         ok: true,
         markdown: finalPoll.markdown || '',
         images: Array.isArray(finalPoll.images) ? finalPoll.images : [],
         imageDiagnostics: finalPoll.imageDiagnostics || null,
-        actualModel: authoritativeModel,
-        actualThinking: authoritativeThinking,
+        ...authoritative,
       };
     }
-  } catch {
-    // Ignore
+    emptyCollects += 1;
+    if (emptyCollects >= 10) {
+      return failed('EMPTY_REPLY', 'Gemini finished, but its answer could not be read from the page.');
+    }
+    await sleep(1000);
   }
-
-  const timeoutDetail = `Timed out after ${Math.round(timeoutMs / 1000)}s waiting for Gemini Web completion.`;
-  return {
-    ok: false,
-    errorCode: 'TIMEOUT',
-    errorDetail: timeoutDetail,
-    error: timeoutDetail,
-    actualModel: authoritativeModel,
-    actualThinking: authoritativeThinking,
-  };
 }
 
 async function handleBridgeJob(job) {
@@ -1833,13 +1696,14 @@ async function handleBridgeJob(job) {
         `${plan.prompt || ''}\n${claimed.prompt || ''}`
       )
     );
-    const timeoutMs = Math.max(30, Math.min(300, Number(config.timeoutSeconds) || 120)) * 1000;
+    // Only how long Gemini may show no sign of working. It never cuts off a working answer.
+    const quietMs = Math.max(30, Math.min(300, Number(config.timeoutSeconds) || 120)) * 1000;
     const result = await waitForGeminiCompletion({
       tabId: tab.id,
       jobId: job.id,
       initialCount: submitRes.initialCount || 0,
       prevLastTextHash: submitRes.prevLastTextHash || '',
-      timeoutMs,
+      quietMs,
       lockedSendTimeModel: sendTimeModel,
       lockedSendTimeThinking: sendTimeThinking,
       expectsImage,

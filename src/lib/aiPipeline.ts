@@ -1487,7 +1487,8 @@ function formatFailoverBadgeReason(err: AiPipelineError): string {
   if (err.limitSource === 'free_tier_grounding') return 'No Free Search';
   if (err.relayErrorCode) {
     const tag = err.errorDetail?.match(/\[(?:url|path)=[^\]]*\]\s*$/)?.[0];
-    return tag ? `${err.relayErrorCode} ${tag}` : err.relayErrorCode;
+    const label = RELAY_FAILURE_LABELS[err.relayErrorCode] ?? err.relayErrorCode;
+    return tag ? `${label} ${tag}` : label;
   }
   if (err.status === 503) return '503';
   if (err.status === 429 || err.code === 'rate_limit') return '429';
@@ -1550,6 +1551,17 @@ const attemptKey = (agentId: string, relayModel?: string): string =>
   agentId === PC_RELAY_AGENT_ID ? `${agentId}:${relayModel ?? 'gemini_auto'}` : agentId;
 
 /** Another relay model can only help when this model was the problem, not the PC or the connection. */
+/** Last-resort limit only. `executePcRelayJob` decides when Gemini or the PC has really failed. */
+const RELAY_SAFETY_LIMIT_SEC = 60 * 60;
+
+const RELAY_FAILURE_LABELS: Record<string, string> = {
+  GEMINI_ERROR: 'Gemini error',
+  NO_RESPONSE: 'Gemini did not answer',
+  EMPTY_REPLY: 'Empty answer',
+  PC_SILENT: 'PC stopped responding',
+  TIMEOUT: 'Timeout',
+};
+
 const isRelayModelFailure = (err: AiPipelineError): boolean =>
   err.code === 'rate_limit' || err.code === 'model_unavailable' || err.code === 'dom_switch_failed';
 
@@ -2133,7 +2145,7 @@ export async function dispatchAiPipeline(
     isAutoChain = false
   ): Promise<SingleCallResult> => {
     const effectiveTimeoutSec = target.isRelay
-      ? Math.max(30, Math.min(300, prefs.pcRelay.timeoutSeconds || 120))
+      ? RELAY_SAFETY_LIMIT_SEC
       : Math.max(5, timeoutSec);
     const tCtrl = createTimeoutController(signal, effectiveTimeoutSec * 1000);
     try {
@@ -2351,7 +2363,7 @@ export async function dispatchAiPipeline(
     }
   }
 
-  // Primary attempt + short jittered retries (never auto-retry PC Relay)
+  // Primary attempt + short jittered retries (PC Relay does its own single resend)
   if (!skippedPrimaryPreFlight) {
     const maxRetries = !allowAutoFailover || primaryResolved.isRelay ? 0 : fallback.primaryRetries;
     for (let attempt = 0; attempt <= maxRetries; attempt++) {

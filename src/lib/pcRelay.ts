@@ -20,6 +20,10 @@ import { getSupabaseClient } from './supabase';
 const PC_RELAY_PICKUP_TIMEOUT_MS = 15_000;
 /** Absolute ceiling for a claimed job even if the PC keeps reporting activity. */
 const PC_RELAY_MAX_TOTAL_MS = 15 * 60_000;
+/** Clear failures worth sending to Gemini once more before any fallback. A slow answer is not one. */
+const RESEND_CODES = new Set([
+  'GEMINI_ERROR', 'NO_RESPONSE', 'EMPTY_REPLY', 'SEND_FAILED', 'INJECT_TRUNCATED', 'PC_SILENT',
+]);
 
 /**
  * Computes a stable SHA-256 hex digest of the user's pairing token so raw tokens
@@ -690,6 +694,7 @@ export async function executePcRelayJob(params: {
       void notifyRelayJobReady(tokenHash);
       onStatusNotice?.('PC Relay: Queued → Waiting for PC…');
 
+      // Silence from the PC itself, which reports every few seconds while Gemini works.
       const effectiveTimeoutSec = Math.max(30, Math.min(300, relaySettings.timeoutSeconds || 120));
 
       const cancelRemoteJob = () => {
@@ -706,7 +711,9 @@ export async function executePcRelayJob(params: {
 
       const result = await new Promise<RelayJobResult>((resolve, reject) => {
         let settled = false;
-        const queuedAt = Date.now();
+        let queuedAt = Date.now();
+        let lastTickAt = Date.now();
+        let checkingPc = false;
         let claimedAt = 0;
         let lastActivityAt = 0;
         let lastActivityStamp = '';
@@ -750,7 +757,10 @@ export async function executePcRelayJob(params: {
               lastActivityStamp = stamp;
               lastActivityAt = Date.now();
             }
-            onStatusNotice?.('PC Relay: Running on PC (Gemini Web)…');
+            const waited = Math.floor((Date.now() - claimedAt) / 15_000) * 15;
+            onStatusNotice?.(waited < 30
+              ? 'PC Relay: Running on PC (Gemini Web)…'
+              : `PC Relay: Waiting for Gemini (${Math.floor(waited / 60)}:${String(waited % 60).padStart(2, '0')})…`);
             return;
           }
           if (updated.status === 'completed') {
@@ -836,20 +846,51 @@ export async function executePcRelayJob(params: {
         //  1. Pickup: if the PC never claims the queued job within PC_RELAY_PICKUP_TIMEOUT_MS, fail fast.
         //  2. Generation: once running, the deadline slides forward whenever the PC reports activity
         //     (updated_at / partial text changes); only a silent PC for effectiveTimeoutSec aborts.
-        const failTimeout = (message: string) => {
+        const failTimeout = (message: string, relayErrorCode = 'TIMEOUT') => {
           cancelRemoteJob();
-          finish(() =>
-            reject(new AiPipelineError(message, 'timeout', { relayErrorCode: 'TIMEOUT' }))
-          );
+          finish(() => reject(new AiPipelineError(message, 'timeout', { relayErrorCode })));
+        };
+        // The PC may still be answering a question from another device or chat.
+        const checkPickup = async () => {
+          checkingPc = true;
+          const { data } = await supabase.from('bridge_jobs')
+            .select('response_markdown,updated_at').eq('pairing_token_hash', tokenHash)
+            .eq('prompt', RELAY_PRESENCE_MARKER).limit(1).maybeSingle();
+          checkingPc = false;
+          if (settled || claimedAt) return;
+          let busy = false;
+          try {
+            busy = JSON.parse(data?.response_markdown || '{}').status === 'busy' &&
+              Date.parse(data?.updated_at || '') >= Date.now() - RELAY_HEARTBEAT_TTL_MS;
+          } catch {
+            // Unreadable presence row: treat the PC as not busy.
+          }
+          if (busy) {
+            queuedAt = Date.now();
+            onStatusNotice?.('PC Relay: Waiting for the PC to finish another question…');
+          } else {
+            failTimeout(
+              `PC Relay timed out: PC did not pick up the job within ${Math.round(PC_RELAY_PICKUP_TIMEOUT_MS / 1000)}s.`
+            );
+          }
         };
         timeoutTimer = window.setInterval(() => {
           const now = Date.now();
-          if (!claimedAt) {
-            if (now - queuedAt >= PC_RELAY_PICKUP_TIMEOUT_MS) {
-              failTimeout(
-                `PC Relay timed out: PC did not pick up the job within ${Math.round(PC_RELAY_PICKUP_TIMEOUT_MS / 1000)}s.`
-              );
+          const pausedMs = now - lastTickAt;
+          lastTickAt = now;
+          // An iPad stops the app's timers in the background. That is not silence from the PC,
+          // so read the job again before judging it: the answer may already be there.
+          if (pausedMs > 5000) {
+            queuedAt = now;
+            if (claimedAt) {
+              claimedAt += pausedMs;
+              lastActivityAt = now;
             }
+            pollJob();
+            return;
+          }
+          if (!claimedAt) {
+            if (now - queuedAt >= PC_RELAY_PICKUP_TIMEOUT_MS && !checkingPc) void checkPickup();
             return;
           }
           if (now - claimedAt >= PC_RELAY_MAX_TOTAL_MS) {
@@ -859,7 +900,7 @@ export async function executePcRelayJob(params: {
             return;
           }
           if (now - Math.max(claimedAt, lastActivityAt) >= effectiveTimeoutSec * 1000) {
-            failTimeout(`PC Relay timed out after ${effectiveTimeoutSec}s without PC activity.`);
+            failTimeout(`The PC stopped responding for ${effectiveTimeoutSec}s.`, 'PC_SILENT');
           }
         }, 1000);
 
@@ -913,10 +954,32 @@ export async function executePcRelayJob(params: {
     }
   };
 
+  const runWithResend = async (): Promise<RelayJobResult> => {
+    try {
+      return await runJob();
+    } catch (err) {
+      const code = err instanceof AiPipelineError ? err.relayErrorCode : null;
+      if (imageSearch || signal?.aborted || !code || !RESEND_CODES.has(code)) throw err;
+      onStatusNotice?.('PC Relay: Gemini did not answer. Sending it again…');
+      return runJob();
+    }
+  };
+
   if (relaySettings.queueMode === 'sequential') {
-    const queued = relaySequentialChain.then(runJob, runJob);
+    if (activeRelayJobCount > 0) onStatusNotice?.('PC Relay: Waiting for your earlier question…');
+    const start = () => {
+      if (signal?.aborted) throw new AiPipelineError('Request cancelled.', 'aborted');
+      return runWithResend();
+    };
+    const queued = relaySequentialChain.then(start, start);
     relaySequentialChain = queued.catch(() => {});
-    return queued;
+    // Stop must work at once, even while an earlier question still holds the queue.
+    return new Promise((resolve, reject) => {
+      const onAbort = () => reject(new AiPipelineError('Request cancelled.', 'aborted'));
+      if (signal?.aborted) onAbort();
+      signal?.addEventListener('abort', onAbort, { once: true });
+      queued.then(resolve, reject).finally(() => signal?.removeEventListener('abort', onAbort));
+    });
   }
-  return runJob();
+  return runWithResend();
 }

@@ -28,6 +28,20 @@ Choose the default search and viewer layouts independently in **Settings → Goo
 
 The extension is not signed in, so it sends the raw pairing token in an `x-relay-token` header with every Supabase request. The database hashes it and allows access only to jobs and images of the account that registered that token. The app registers the token when it is opened signed in, and before each job; each account has one active token. Versions before 1.5.0 stop working once `20261224_relay_access_lockdown.sql` has run.
 
+## Finished, still working, or failed (1.6.0)
+
+`completion.js` decides this from the page about three times a second. There is no fixed answer time:
+
+- **Finished:** Gemini's rating buttons are there, its Stop button is gone and the picture has loaded.
+- **Still working:** a Stop button, spinner, status line or picture placeholder is visible. The relay keeps waiting, up to 10 minutes in total or 6 minutes without any change on the page.
+- **Failed:** Gemini shows an error (`GEMINI_ERROR`), or stops or stays silent without an answer (`NO_RESPONSE`). The app sends the question once more, then uses the fallback chain.
+
+The timeout in the popup is only how long Gemini may show no sign of working. Picture requests get at least 4 minutes.
+
+Gemini wraps cited sentences in `<span class="citation-12">`. `isSourceChip` in `content.js` keeps those sentences and drops only the source buttons.
+
+To update an installed copy: replace the folder, press the reload arrow on `chrome://extensions`, then refresh the Gemini relay tab.
+
 ## Setup (3 Minutes)
 
 1. **Apply the Supabase SQL migrations:**
@@ -58,6 +72,6 @@ The extension is not signed in, so it sends the raw pairing token in an `x-relay
 ## Troubleshooting
 - **Status stays `Offline`:** Confirm Realtime is enabled on `public.bridge_jobs` in Supabase (`Database → Replication`) and that the Pairing Token matches MarginMD exactly (no leading/trailing spaces).
 - **`PC did not pick up the job`:** Confirm the extension is 1.5.0 or later and its Pairing Token matches the one in MarginMD Settings.
-- **`Composer not found` or `Timed out`:** Open **Advanced: Timeout, Model/Thinking Labels & CSS Selectors** in the popup to raise timeout (default `120s`, up to `300s`) or adjust selectors if Google updates Gemini's DOM, then click **Test Scrape Last Reply**.
+- **`Composer not found` or `Timed out`:** Open **Advanced: Timeout, Model/Thinking Labels & CSS Selectors** in the popup to raise the no-sign-of-working limit (default `120s`, up to `300s`) or adjust selectors if Google updates Gemini's DOM, then click **Test Scrape Last Reply**.
 - **Model or Thinking switch didn't apply:** Update the Model / Thinking text labels in **Advanced** to match the exact strings shown in Gemini's UI, or select **`Tab Default`**.
 

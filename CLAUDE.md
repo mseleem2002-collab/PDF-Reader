@@ -38,6 +38,7 @@ Env vars: `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY` (public, built into t
 | `src/lib/aiPipeline.ts` | All API model calls, prompts and automatic failover |
 | `src/lib/pcRelay.ts`, `src/lib/relaySession.ts` | Sends jobs to the PC relay through the Supabase `bridge_jobs` table |
 | `marginmd-relay-extension/` | Chrome extension that runs those jobs in a Gemini tab. See its own README |
+| `marginmd-relay-extension/completion.js` | Decides if Gemini has finished, is still working or has failed. The app must not add its own answer time limit on top: `pcRelay.ts` only watches for a silent PC, resends once on a clear failure, and then the fallback chain runs |
 | `src/components/ThreadImages.tsx`, `ImageWindow.tsx`, `ImageViewer.tsx` | Image search and the picture viewer. Search renders into `#image-search-host` in `App.tsx`, so it takes its own column beside the page and must not cover it unless the reader floats it |
 | `src/lib/db.ts` | IndexedDB storage on the device |
 | `src/lib/cloudSync.ts` | Sync between devices through Supabase |
