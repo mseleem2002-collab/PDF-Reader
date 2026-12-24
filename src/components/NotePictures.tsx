@@ -1,5 +1,5 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { ImageOff, Maximize2, PenLine, Search, Trash2, Undo2, WrapText, X } from 'lucide-react';
+import { BringToFront, ImageOff, Maximize2, PenLine, Search, Trash2, Undo2, WrapText, X } from 'lucide-react';
 import { INK_UNITS, type InkInput, type InkStroke } from '../lib/ink';
 import type { NotePicture, PicturePlace } from '../lib/bookNotes';
 import { blurActiveInput } from '../lib/device';
@@ -34,7 +34,7 @@ const covers = (at: SheetItem['at'], h: number, strokes: readonly InkStroke[]) =
   });
 };
 
-const Picture: React.FC<{ picture: NotePicture }> = ({ picture }) => (
+export const Picture: React.FC<{ picture: NotePicture }> = ({ picture }) => (
   <PreviewImage key={picture.copyUrl ?? picture.imageUrl} image={picture} full />
 );
 
@@ -264,13 +264,16 @@ export const PictureBar: React.FC<{
   onDraw: () => void;
   /** Large, or as a whiteboard */
   onOpen: () => void;
-  onBeside: () => void;
+  /** Left out on a whiteboard, which has no words to flow */
+  onBeside?: () => void;
+  /** Puts it over the other pictures */
+  onFront?: () => void;
   onSearch: () => void;
   onRemove: () => void;
   /** Left out when no picture was changed */
   onUndo?: () => void;
   onClose: () => void;
-}> = ({ item, found, onDraw, onOpen, onBeside, onSearch, onRemove, onUndo, onClose }) => {
+}> = ({ item, found, onDraw, onOpen, onBeside, onFront, onSearch, onRemove, onUndo, onClose }) => {
   const button = 'inline-flex h-10 min-w-9 touch-manipulation items-center justify-center gap-1.5 rounded-lg px-2 text-xs font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)]';
   const isBeside = !item.at.alone;
   const isBoard = isBoardBlock(item.block);
@@ -279,13 +282,14 @@ export const PictureBar: React.FC<{
     <div role="toolbar" aria-label={isBoard ? 'Whiteboard' : 'Picture'} data-picture-bar className="flex shrink-0 flex-wrap items-center border-b border-[var(--border-subtle)] px-1.5 py-0.5">
       {!isBoard && <button type="button" data-picture-draw onClick={onDraw} title="Draw or write on this picture" className={button}><PenLine className="h-4 w-4" />Draw on it</button>}
       <button type="button" data-picture-open onClick={onOpen} title={isBoard ? 'Open the whole board to draw on it' : 'Look at it large'} className={button}><Maximize2 className="h-4 w-4" />{isBoard ? 'Open board' : 'Enlarge'}</button>
-      <button type="button" data-picture-beside aria-pressed={isBeside} onClick={onBeside} title={isBeside ? 'Words flow beside it. Tap to keep them above and below only.' : 'Let words flow beside it'}
-        className={`${button} ${isBeside ? 'bg-[var(--accent-soft)] text-[var(--accent)]' : ''}`}><WrapText className="h-4 w-4" />Text beside</button>
+      {onFront && <button type="button" data-picture-front onClick={onFront} title="Put it over the other pictures" className={button}><BringToFront className="h-4 w-4" />To front</button>}
+      {onBeside && <button type="button" data-picture-beside aria-pressed={isBeside} onClick={onBeside} title={isBeside ? 'Words flow beside it. Tap to keep them above and below only.' : 'Let words flow beside it'}
+        className={`${button} ${isBeside ? 'bg-[var(--accent-soft)] text-[var(--accent)]' : ''}`}><WrapText className="h-4 w-4" />Text beside</button>}
       {found && <button type="button" data-picture-search onClick={onSearch} title={`Open the results of “${found}” again`} className={button}><Search className="h-4 w-4" />More like it</button>}
       <button type="button" data-picture-remove onClick={onRemove} aria-label={`Remove ${name}`} title={`Remove ${name}`} className={button}><Trash2 className="h-4 w-4" /></button>
       <span className="flex-1" />
-      <button type="button" data-picture-undo disabled={!onUndo} onClick={onUndo} aria-label="Undo move" title="Undo the last move or resize" className={`${button} disabled:opacity-35`}><Undo2 className="h-4 w-4" /></button>
-      <button type="button" onClick={onClose} aria-label={`Finish with this ${name}`} title="Back to writing" className={button}><X className="h-4 w-4" /></button>
+      <button type="button" data-picture-undo disabled={!onUndo} onClick={onUndo} aria-label="Undo move" title="Undo the last change" className={`${button} disabled:opacity-35`}><Undo2 className="h-4 w-4" /></button>
+      <button type="button" onClick={onClose} aria-label={`Finish with this ${name}`} title="Done" className={button}><X className="h-4 w-4" /></button>
     </div>
   );
 };

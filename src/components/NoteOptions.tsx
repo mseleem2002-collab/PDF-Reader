@@ -1,5 +1,8 @@
 import React from 'react';
+import { AMBER } from '../lib/bookNotes';
 import type { NoteSettings } from '../types';
+import { SizeSlider } from './InkFormat';
+import { NoteMarkIcon } from './NoteMarkIcon';
 
 function Choice<T extends string | boolean>({ label, hint, id, value, options, onChange }: {
   label: string;
@@ -46,6 +49,22 @@ export const NoteOptions: React.FC<{ notes: NoteSettings; onChange: (notes: Note
       options={[[false, 'One amber badge'], [true, 'Let me choose a type']]} onChange={(badgeKinds) => onChange({ ...notes, badgeKinds })} />
     <Choice id="show" label="Show badges on the page" hint="Hidden notes stay in the Threads list" value={notes.showBadges}
       options={ON_OFF} onChange={(showBadges) => onChange({ ...notes, showBadges })} />
+    <div data-note-badge-size className="flex flex-wrap items-center justify-between gap-2">
+      <div className="min-w-0 flex-1 basis-52">
+        <p className="font-medium text-[var(--text-primary)]">Badge size</p>
+        <p className="text-[11px] text-[var(--text-muted)]">How large a note's badge is on the page. A small one is as easy to tap</p>
+      </div>
+      <SizeSlider key={notes.badgeScale} label="Badge size" hideLabel value={notes.badgeScale * 100} range={[40, 150]}
+        preview={(v) => (
+          <span className="flex items-center gap-2">
+            <span className="grid place-items-center rounded-full text-white" style={{ backgroundColor: AMBER, width: v * 0.24, height: v * 0.24 }}>
+              <NoteMarkIcon className="size-[58%]" />
+            </span>
+            {Math.round(v)}%
+          </span>
+        )}
+        onPick={(v) => onChange({ ...notes, badgeScale: Math.round(v) / 100 })} />
+    </div>
     <Choice id="topic" label="Page and topic notes button" hint="Appears in the corner while you read a page or topic that has notes" value={notes.topicButton}
       options={ON_OFF} onChange={(topicButton) => onChange({ ...notes, topicButton })} />
     <Choice id="picture-ink" label="Drawing on pictures in a note" hint="Inside: your marks belong to the picture and move and grow with it. Across: one drawing over the whole note, which stays where it is"

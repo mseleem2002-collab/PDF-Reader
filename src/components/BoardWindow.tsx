@@ -1,10 +1,10 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { ArrowDownToLine, ArrowLeftToLine, ArrowRightToLine, ArrowUpToLine, LayoutTemplate, MapPin, Maximize2, Minimize2, Minus, PenLine, Plus, Trash2, X, type LucideIcon } from 'lucide-react';
+import { ArrowDownToLine, ArrowLeftToLine, ArrowRightToLine, ArrowUpToLine, Images, LayoutTemplate, MapPin, Maximize2, Minimize2, Minus, PenLine, Plus, Trash2, X, type LucideIcon } from 'lucide-react';
 import { BOARD_COLORS, BOARD_PAPERS, BOARD_SHAPES, addSpace, boardLook, boardSize, paperStyle, rememberBoard, reshapeBoard, shapeOfBoard, typedOn, type BoardArea, type BoardSide } from '../lib/boards';
 import type { BoardInfo, BoardPaper, BookNote } from '../lib/bookNotes';
 import { changeNote, closeBoard, markNoteInk, saveBoardLook, useNoteProblem, useNoteSync } from '../lib/bookNoteStore';
 import { INK_UNITS, type InkBox, type InkStroke } from '../lib/ink';
-import { BOARD_PAGE, boardInkNow, closeInkBoard, openInkBoard, setBoardEdges, useInkTyping, usePageInk } from '../lib/inkStore';
+import { BOARD_PAGE, boardInkNow, closeInkBoard, openInkBoard, setBoardEdges, undoInk, redoInk, useInkState, useInkTyping, usePageInk } from '../lib/inkStore';
 import { TEXT_SCALE } from '../lib/inkText';
 import type { InkTools } from '../lib/inkTools';
 import { AnyColor, Colors } from './InkFormat';
@@ -13,6 +13,14 @@ import { problemText, SYNC_TEXT, useDockWidth } from './noteDock';
 import { PaperButtons } from './PaperButtons';
 import { StillInk } from './StillInk';
 import { MOST_ZOOM, useBoardView } from './useBoardView';
+import { ImageViewerLayout } from '../lib/imageViewerLayout';
+import { searchOf, noteLibrary } from '../lib/noteImages';
+import { boardPictures, type PlacedPicture } from '../lib/boardPictures';
+import type { PreferencesConfig, RelayPresenceStatus } from '../types';
+import { BoardPictures, StillPictures } from './BoardPictures';
+import { PictureBar } from './NotePictures';
+import { ImageTools, type ImageToolsHandle } from './ThreadImages';
+import { useBoardPictures } from './useBoardPictures';
 import type { NoteNotify } from './useNoteImages';
 
 const SPACES: ReadonlyArray<readonly [side: BoardSide, label: string, icon: LucideIcon]> = [
@@ -26,6 +34,7 @@ const MAP = { width: 128, height: 112 };
 // Moving the board must not go through all its ink again
 const Ink = React.memo(InkLayer);
 const MapInk = React.memo(StillInk);
+const MapPictures = React.memo(StillPictures);
 const noHighlight = () => false;
 const noWords = () => [];
 
@@ -37,8 +46,8 @@ const small = (on = false) =>
   }`;
 
 /** The whole board in a corner, with a box around what is on screen. Drag it to go somewhere else. */
-const BoardMap: React.FC<{ size: BoardArea; strokes: readonly InkStroke[]; seen: InkBox; look: ReturnType<typeof boardLook>; onShow: (x: number, y: number) => void }> = ({
-  size, strokes, seen, look, onShow,
+const BoardMap: React.FC<{ size: BoardArea; strokes: readonly InkStroke[]; pictures: readonly PlacedPicture[]; seen: InkBox; look: ReturnType<typeof boardLook>; onShow: (x: number, y: number) => void }> = ({
+  size, strokes, pictures, seen, look, onShow,
 }) => {
   const px = Math.min(MAP.width / size.w, MAP.height / size.h);
   const go = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -61,7 +70,8 @@ const BoardMap: React.FC<{ size: BoardArea; strokes: readonly InkStroke[]; seen:
       style={{ width: size.w * px, height: size.h * px, backgroundColor: look?.color }}
     >
       <div className="absolute size-0" style={{ left: -size.x * px, top: -size.y * px }}>
-        <MapInk strokes={strokes} width={INK_UNITS * px} least={1} inverted={look?.isDark} />
+        <MapPictures pictures={pictures} px={px} />
+        <MapInk strokes={strokes} width={INK_UNITS * px} least={1} inverted={look?.isDark} overPictures={pictures.length > 0} />
       </div>
       <div
         data-board-map-view
@@ -72,8 +82,8 @@ const BoardMap: React.FC<{ size: BoardArea; strokes: readonly InkStroke[]; seen:
   );
 };
 
-const BoardOptions: React.FC<{ board: BoardInfo; size: BoardArea; paperByDefault: boolean; onChange: (change: Partial<BoardInfo>) => void }> = ({
-  board, size, paperByDefault, onChange,
+const BoardOptions: React.FC<{ board: BoardInfo; size: BoardArea; pictures: readonly PlacedPicture[]; paperByDefault: boolean; onChange: (change: Partial<BoardInfo>) => void }> = ({
+  board, size, pictures, paperByDefault, onChange,
 }) => {
   const shape = shapeOfBoard(size);
   const color = boardLook(board)?.color ?? null;
@@ -95,7 +105,7 @@ const BoardOptions: React.FC<{ board: BoardInfo; size: BoardArea; paperByDefault
           <button key={id} type="button" data-board-shape={id} aria-pressed={shape === id} className={small(shape === id)}
             onClick={() => {
               rememberBoard({ shape: id });
-              onChange(reshapeBoard(ratio, boardInkNow()));
+              onChange(reshapeBoard(ratio, boardInkNow(), pictures.map((p) => p.box)));
             }}>
             {label}
           </button>
@@ -162,7 +172,11 @@ export const BoardWindow: React.FC<{
   onShowInBook: (note: BookNote) => void;
   onDelete: (note: BookNote) => void;
   onNotify: NoteNotify;
-}> = ({ note, side, ink, onStartDrawing, tools, isFull, onFull, isDark, paperByDefault, onShowInBook, onDelete, onNotify }) => {
+  /** For the image search */
+  preferences: PreferencesConfig;
+  relayPresence: RelayPresenceStatus;
+  suggestedSearch: string;
+}> = ({ note, side, ink, onStartDrawing, tools, isFull, onFull, isDark, paperByDefault, onShowInBook, onDelete, onNotify, preferences, relayPresence, suggestedSearch }) => {
   const { id } = note;
   const board = note.board!;
   const sync = useNoteSync();
@@ -171,11 +185,15 @@ export const BoardWindow: React.FC<{
   const dock = useDockWidth(panel, side);
   const [showsOptions, setShowsOptions] = useState(false);
   const strokes = usePageInk(BOARD_PAGE);
+  const pictures = boardPictures(note);
   // Above the keyboard there is no room for the map and the zoom buttons beside the words
   const isTyping = useInkTyping() !== null;
-  const size = useMemo(() => boardSize({ x: board.x, y: board.y, w: board.w, h: board.h }, strokes), [board.x, board.y, board.w, board.h, strokes]);
+  const size = useMemo(() => boardSize({ x: board.x, y: board.y, w: board.w, h: board.h }, strokes, pictures.map((p) => p.box)), [board.x, board.y, board.w, board.h, strokes, pictures]);
   const look = useMemo(() => boardLook({ color: board.color }), [board.color]);
   const view = useBoardView(size, ink.input);
+  const images = useBoardPictures(id, size, strokes, pictures, view.seen, onNotify);
+  const imageTools = useRef<ImageToolsHandle>(null);
+  const { canUndo } = useInkState();
   const fine = Math.min(1, FINE_FROM / view.drawnZoom);
   const input = useMemo(
     () => ink.input && { ...ink.input, width: Math.round(ink.input.width * fine * 10) / 10, textSize: ink.input.textSize * TEXT_SCALE * fine },
@@ -238,14 +256,32 @@ export const BoardWindow: React.FC<{
   const icon = 'grid size-10 shrink-0 touch-manipulation place-items-center rounded-lg text-[var(--text-secondary)] hover:bg-[var(--accent-soft)]';
   const zoomButton = 'grid h-9 min-w-9 touch-manipulation place-items-center text-[var(--text-secondary)] hover:text-[var(--text-primary)] disabled:opacity-35';
 
+  const picked = isDrawing ? undefined : pictures.find((p) => p.block.id === images.selected);
+  const search = picked && searchOf(note, picked.block);
+  // The bar lies below when the picture is at the top
+  const isHigh = picked && (picked.box.top - view.seen.top) * view.scale < 64;
+  const openSearch = (grid?: Parameters<ImageToolsHandle['search']>[0]) => {
+    images.begin();
+    imageTools.current?.search(grid);
+  };
+  const openLarge = ({ block }: PlacedPicture) => imageTools.current?.show([block.picture], 0);
+
   return (
+    <ImageViewerLayout value={preferences.imageSearch.viewerLayout}>
     <section
       ref={panel}
       id="board-window"
       role="dialog"
       aria-label="Whiteboard"
       onKeyDown={(e) => {
-        if (e.key !== 'Escape' || isDrawing) return;
+        if (isDrawing) return;
+        if ((e.ctrlKey || e.metaKey) && /^[zy]$/i.test(e.key) && !(e.target instanceof HTMLInputElement)) {
+          e.preventDefault();
+          if (e.shiftKey || e.key.toLowerCase() === 'y') redoInk();
+          else undoInk();
+          return;
+        }
+        if (e.key !== 'Escape') return;
         e.stopPropagation();
         if (isFull) onFull(false);
         else closeBoard();
@@ -271,6 +307,9 @@ export const BoardWindow: React.FC<{
           <PenLine className="h-4 w-4" />
           Draw
         </button>
+        <button type="button" data-board-images aria-label="Pictures" title="Find a picture to put on the board" onClick={() => openSearch()} className={icon}>
+          <Images className="h-[18px] w-[18px]" />
+        </button>
         <button type="button" data-board-setup aria-expanded={showsOptions} aria-label="Shape and background" title="Shape, space and background"
           onClick={() => setShowsOptions((v) => !v)} className={`${icon} ${showsOptions ? 'bg-[var(--bg-surface)] text-[var(--accent)]' : ''}`}>
           <LayoutTemplate className="h-[18px] w-[18px]" />
@@ -285,16 +324,18 @@ export const BoardWindow: React.FC<{
         </button>
       </header>
       {isDrawing && tools}
-      {showsOptions && <BoardOptions board={board} size={size} paperByDefault={paperByDefault} onChange={change} />}
+      {showsOptions && <BoardOptions board={board} size={size} pictures={pictures} paperByDefault={paperByDefault} onChange={change} />}
       <div className="relative isolate min-h-0 flex-1 bg-[var(--bg-subtle)]">
-        <div ref={view.stage} data-board-stage className={`absolute inset-0 touch-none overflow-hidden select-none ${isDrawing ? '' : 'cursor-grab'}`} style={{ WebkitTouchCallout: 'none' }}>
+        <div ref={view.stage} data-board-stage onPointerDownCapture={images.onStageDown} onClick={images.onStageClick} className={`absolute inset-0 touch-none overflow-hidden select-none ${isDrawing ? '' : 'cursor-grab'}`} style={{ WebkitTouchCallout: 'none' }}>
           {view.isReady && (
             <div
               data-board
               className="absolute top-0 left-0 isolate bg-[var(--bg-surface)] shadow-md ring-1 ring-[var(--border-strong)]"
               style={{ width: size.w * view.drawn, height: size.h * view.drawn, transform: view.transform, transformOrigin: '0 0', ...paperStyle(board.paper, look, view.drawn, -size.x * view.drawn, -size.y * view.drawn) }}
             >
+              <BoardPictures pictures={pictures} images={images} size={size} px={view.drawn} isLocked={isDrawing} onOpen={openLarge} />
               <Ink
+                moving={images.moving}
                 pageNumber={BOARD_PAGE}
                 across={size.w}
                 corner={size}
@@ -311,6 +352,24 @@ export const BoardWindow: React.FC<{
             </div>
           )}
         </div>
+        {picked && (
+          <div className={`absolute inset-x-2 z-10 overflow-hidden rounded-lg bg-[var(--bg-surface)] shadow-md ring-1 ring-[var(--border-strong)] ${isHigh ? 'bottom-14' : 'top-2'}`}>
+            <PictureBar
+              item={picked}
+              found={search?.query}
+              onDraw={() => {
+                images.select(null);
+                onStartDrawing();
+              }}
+              onOpen={() => openLarge(picked)}
+              onFront={pictures.length > 1 ? () => images.toFront(picked) : undefined}
+              onSearch={() => openSearch(search)}
+              onRemove={() => images.remove(picked)}
+              onUndo={canUndo ? undoInk : undefined}
+              onClose={() => images.select(null)}
+            />
+          </div>
+        )}
         {!isTyping && (
           // Leaves room for the map on the right
           <div className="pointer-events-none absolute bottom-2 left-2 flex max-w-[calc(100%-9.5rem)] flex-wrap-reverse items-center gap-1.5 *:pointer-events-auto">
@@ -324,7 +383,7 @@ export const BoardWindow: React.FC<{
             <PaperButtons value={board.paper} onPick={pickPaper} className="bg-[var(--bg-surface)] shadow-md ring-1 ring-[var(--border-strong)]" />
           </div>
         )}
-        {view.zoom > 1.05 && !isTyping && <BoardMap size={size} strokes={strokes} seen={view.seen} look={look} onShow={view.show} />}
+        {view.zoom > 1.05 && !isTyping && <BoardMap size={size} strokes={strokes} pictures={pictures} seen={view.seen} look={look} onShow={view.show} />}
       </div>
       <footer className="note-foot flex shrink-0 items-center gap-2 border-t border-[var(--border-subtle)] py-0.5 pr-1 pl-1.5">
         <button type="button" data-board-show title="Show where this belongs in the book"
@@ -347,5 +406,22 @@ export const BoardWindow: React.FC<{
       </footer>
       {dock.edge}
     </section>
+    <ImageTools
+      ref={imageTools}
+      place="whiteboard"
+      id={id}
+      excerpt={suggestedSearch}
+      library={noteLibrary(note)}
+      preferences={preferences}
+      presence={relayPresence}
+      onUpdate={images.onUpdate}
+      onSearchClosed={() => {
+        if (!images.added) return;
+        // Ready to be moved into place
+        ink.setOpen(false);
+        images.select(images.added);
+      }}
+    />
+    </ImageViewerLayout>
   );
 };

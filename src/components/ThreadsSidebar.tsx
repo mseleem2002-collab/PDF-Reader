@@ -23,7 +23,7 @@ import {
 } from '../lib/hierarchy';
 import { AMBER, liveBlocks, noteBody, NOTE_MARKS, noteText, type BookNote } from '../lib/bookNotes';
 import { boardBlocks } from '../lib/boards';
-import { openThreadNote, useBookNotes } from '../lib/bookNoteStore';
+import { openThreadNote, useBoards, useBookNotes } from '../lib/bookNoteStore';
 import { notePictures, noteSearchWords } from '../lib/noteImages';
 import { liveNotes } from '../lib/notes';
 import { formatUserMessagePreview } from '../lib/presets';
@@ -71,10 +71,12 @@ type Kind = 'all' | 'chats' | 'notes' | 'plain' | 'hidden';
 type Holds = 'any' | 'pictures' | 'boards';
 const HOLDS_EMPTY: Record<Holds, string> = { any: 'No notes yet', pictures: 'No notes with pictures', boards: 'No whiteboards' };
 
-function holds(note: BookNote | undefined, what: Holds): boolean {
+/** `boards` are all whiteboards of the book, because a note's board can hold the pictures */
+function holds(note: BookNote | undefined, what: Holds, boards: readonly BookNote[]): boolean {
   if (what === 'any') return true;
   if (!note) return false;
-  return what === 'pictures' ? notePictures(note).length > 0 : Boolean(note.board) || boardBlocks(note).length > 0;
+  const has = (n: BookNote | undefined) => n !== undefined && notePictures(n).length > 0;
+  return what === 'pictures' ? has(note) || boardBlocks(note).some((b) => has(boards.find((n) => n.id === b.board))) : Boolean(note.board) || boardBlocks(note).length > 0;
 }
 
 function isKind(thread: HighlightThread, kind: Kind): boolean {
@@ -438,6 +440,7 @@ export const ThreadsSidebar: React.FC<ThreadsSidebarProps> = ({
   onOpenNote,
 }) => {
   const allNotes = useBookNotes();
+  const boards = useBoards();
   const largeNotes = useMemo(() => new Map(allNotes.map((n) => [n.id, n])), [allNotes]);
   const [pageOnly, setPageOnly] = useState(false);
   const [kind, setKind] = useState<Kind>('all');
@@ -471,9 +474,9 @@ export const ThreadsSidebar: React.FC<ThreadsSidebarProps> = ({
   const effectiveKind = kind === 'hidden' && counts.hidden === 0 ? 'all' : kind;
   const holdCounts = useMemo(() => {
     const all = [...inScope.flatMap((t) => liveNotes(t).map((n) => largeNotes.get(n.id))), ...notesInScope];
-    const count = (what: Holds) => all.filter((n) => holds(n, what)).length;
+    const count = (what: Holds) => all.filter((n) => holds(n, what, boards)).length;
     return { pictures: count('pictures'), boards: count('boards') };
-  }, [inScope, notesInScope, largeNotes]);
+  }, [inScope, notesInScope, largeNotes, boards]);
   const wanted = effectiveKind === 'notes' ? holding : 'any';
 
   const orderedItems = useMemo<Row[]>(() => {
@@ -539,7 +542,7 @@ export const ThreadsSidebar: React.FC<ThreadsSidebarProps> = ({
 
     // Notes that are not on a highlight come first on their page
     const books = effectiveKind === 'all' || effectiveKind === 'notes'
-      ? notesInScope.filter((n) => holds(n, wanted)).filter((n) => !q || has(noteText(n)) || has(n.topic ?? '') || has(noteSearchWords(n))).map((book) => ({ book }))
+      ? notesInScope.filter((n) => holds(n, wanted, boards)).filter((n) => !q || has(noteText(n)) || has(n.topic ?? '') || has(noteSearchWords(n))).map((book) => ({ book }))
       : [];
     const rows: Row[] = [];
     let placed = 0;
@@ -572,12 +575,12 @@ export const ThreadsSidebar: React.FC<ThreadsSidebarProps> = ({
         ? [row]
         : 'thread' in row
         ? liveNotes(row.thread)
-            .filter((note) => holds(largeNotes.get(note.id), wanted))
+            .filter((note) => holds(largeNotes.get(note.id), wanted, boards))
             .filter((note) => !q || noteHas(note) || has(row.thread.selectedText))
             .map((note) => ({ note, thread: row.thread }))
         : []
     );
-  }, [inScope, sidesInScope, notesInScope, threads, sideQuestions, effectiveKind, wanted, query, hierarchyMap, largeNotes]);
+  }, [inScope, sidesInScope, notesInScope, threads, sideQuestions, effectiveKind, wanted, query, hierarchyMap, largeNotes, boards]);
 
   if (!isOpen) return null;
 

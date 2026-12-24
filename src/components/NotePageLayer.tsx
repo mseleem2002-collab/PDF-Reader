@@ -81,10 +81,10 @@ const Badge: React.FC<{ note: BookNote; prefs: NoteBadgePrefs; isOpen: boolean; 
       style={{ left: `${spot.x * 100}%`, top: `${spot.y * 100}%`, WebkitTouchCallout: 'none' }}
     >
       <span
-        className={`grid size-6 place-items-center rounded-full text-white shadow-md ring-2 ${isOpen ? 'ring-[#0f766e]' : 'ring-white'} ${moved ? 'scale-125' : ''}`}
-        style={{ backgroundColor: mark?.color ?? AMBER }}
+        className={`grid place-items-center rounded-full text-white shadow-md ${prefs.badgeScale < 0.75 ? 'ring-1' : 'ring-2'} ${isOpen ? 'ring-[#0f766e]' : 'ring-white'} ${moved ? 'scale-125' : ''}`}
+        style={{ backgroundColor: mark?.color ?? AMBER, width: 24 * prefs.badgeScale, height: 24 * prefs.badgeScale }}
       >
-        <NoteMarkIcon mark={mark?.id} className="h-3.5 w-3.5" />
+        <NoteMarkIcon mark={mark?.id} className="size-[58%]" />
       </span>
     </button>
   );

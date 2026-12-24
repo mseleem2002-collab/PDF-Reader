@@ -13,7 +13,9 @@ export const StillInk: React.FC<{
   least?: number;
   /** Dark ink turned light. Without it, this follows the app's dark mode. */
   inverted?: boolean;
-}> = ({ strokes: all, width, aspect, lifted, least = 0, inverted }) => {
+  /** There are pictures under it, on which blended light ink could not be seen */
+  overPictures?: boolean;
+}> = ({ strokes: all, width, aspect, lifted, least = 0, inverted, overPictures }) => {
   if (all.length === 0) return null;
   const px = width / INK_UNITS;
   const strokes = least ? all.map((s) => (s.tool === 'pen' && s.nib !== 'text' && s.width * px < least ? { ...s, width: least / px } : s)) : all;
@@ -33,7 +35,7 @@ export const StillInk: React.FC<{
   }
   return (
     <>
-      <div className={`absolute inset-0 opacity-[0.42] ${inverted === undefined ? 'mix-blend-multiply dark:mix-blend-screen' : inverted ? 'mix-blend-screen' : 'mix-blend-multiply'}`}>
+      <div className={`absolute inset-0 opacity-[0.42] ${overPictures ? '' : inverted === undefined ? 'mix-blend-multiply dark:mix-blend-screen' : inverted ? 'mix-blend-screen' : 'mix-blend-multiply'}`}>
         <svg {...svg}>
           {strokes.map((s) => s.tool === 'marker' && s.nib !== 'tape' && <path key={s.id} {...strokeLook(s)} />)}
         </svg>

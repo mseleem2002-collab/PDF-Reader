@@ -45,20 +45,31 @@ export type BoardSide = 'left' | 'right' | 'above' | 'below';
 /** A board can grow, but not without end */
 const LARGEST = 60_000;
 
-/** Never smaller than what is drawn, which may have come from another device */
-export function boardSize(board: Size & Pick<BoardInfo, 'x' | 'y'>, strokes: readonly InkStroke[]): BoardArea {
+/** Around the ink and the pictures, which `pictures` gives as boxes. null for an empty board. */
+function contentBox(strokes: readonly InkStroke[], pictures: readonly InkBox[]): InkBox | null {
+  const all = strokes.length > 0 ? [boxAround(strokes), ...pictures] : pictures;
+  if (all.length === 0) return null;
+  return {
+    left: Math.min(...all.map((b) => b.left)), top: Math.min(...all.map((b) => b.top)),
+    right: Math.max(...all.map((b) => b.right)), bottom: Math.max(...all.map((b) => b.bottom)),
+  };
+}
+
+/** Never smaller than what lies on it, which may have come from another device */
+export function boardSize(board: Size & Pick<BoardInfo, 'x' | 'y'>, strokes: readonly InkStroke[], pictures: readonly InkBox[] = []): BoardArea {
   const [x, y] = [board.x ?? 0, board.y ?? 0];
-  if (strokes.length === 0) return { x, y, w: board.w, h: board.h };
-  const ink = boxAround(strokes);
+  const ink = contentBox(strokes, pictures);
+  if (!ink) return { x, y, w: board.w, h: board.h };
   const [left, top] = [Math.min(x, Math.floor(ink.left)), Math.min(y, Math.floor(ink.top))];
   return { x: left, y: top, w: Math.max(x + board.w, Math.ceil(ink.right)) - left, h: Math.max(y + board.h, Math.ceil(ink.bottom)) - top };
 }
 
 /** The smallest board of this shape that holds the whole drawing */
-export function reshapeBoard(ratio: number, strokes: readonly InkStroke[]): BoardArea {
+export function reshapeBoard(ratio: number, strokes: readonly InkStroke[], pictures: readonly InkBox[] = []): BoardArea {
   let [x, y, w] = [0, 0, INK_UNITS];
-  if (strokes.length > 0) {
-    const { left, top, right, bottom } = boxAround(strokes);
+  const content = contentBox(strokes, pictures);
+  if (content) {
+    const { left, top, right, bottom } = content;
     if (left < 0) x = Math.round(left - EDGE);
     if (top < 0) y = Math.round(top - EDGE);
     if (right - x > w || bottom - y > w / ratio) w = Math.max(w, right + EDGE - x, (bottom + EDGE - y) * ratio);
@@ -85,9 +96,9 @@ const LEAST = { w: 2600, h: 1000 };
 const EMPTY_BOX: InkBox = { left: 0, top: 0, right: 4000, bottom: 3000 };
 
 /** What a preview shows: the drawing with an even margin, and nothing of the empty board around it */
-export function drawnBox(strokes: readonly InkStroke[]): InkBox {
-  if (strokes.length === 0) return EMPTY_BOX;
-  const box = boxAround(strokes);
+export function drawnBox(strokes: readonly InkStroke[], pictures: readonly InkBox[] = []): InkBox {
+  const box = contentBox(strokes, pictures);
+  if (!box) return EMPTY_BOX;
   const x = Math.max(MARGIN, (LEAST.w - (box.right - box.left)) / 2);
   const y = Math.max(MARGIN, (LEAST.h - (box.bottom - box.top)) / 2);
   return { left: Math.round(box.left - x), top: Math.round(box.top - y), right: Math.round(box.right + x), bottom: Math.round(box.bottom + y) };

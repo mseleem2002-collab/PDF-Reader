@@ -194,18 +194,20 @@ interface InkLayerProps {
   corner?: Corner;
   /** The part near what is on screen, in ink units. Nothing else is painted, so a board can be zoomed far in. */
   view?: InkBox;
+  /** Strokes that a picture is taking along at this moment, where they are now */
+  moving?: readonly InkStroke[];
 }
 
-export const InkLayer: React.FC<InkLayerProps> = ({ pageNumber, aspect, pageWidth, visible, input, inverted, onTapHighlight, onNotify, getWords, avoid, across = INK_UNITS, corner = NO_CORNER, view }) => {
+export const InkLayer: React.FC<InkLayerProps> = ({ pageNumber, aspect, pageWidth, visible, input, inverted, onTapHighlight, onNotify, getWords, avoid, across = INK_UNITS, corner = NO_CORNER, view, moving }) => {
   const strokes = usePageInk(pageNumber);
   const [erasing, setErasing] = useState<ReadonlySet<string>>(new Set());
   const selection = useInkSelection();
   /** The selected ink as it is being resized or turned. Saved once, when it is let go. */
   const [drafts, setDrafts] = useState<readonly InkStroke[]>([]);
   const shown = useMemo(() => {
-    const byId = new Map(drafts.map((s) => [s.id, s]));
+    const byId = new Map([...(moving ?? []), ...drafts].map((s) => [s.id, s]));
     return byId.size > 0 ? strokes.map((s) => byId.get(s.id) ?? s) : strokes;
-  }, [strokes, drafts]);
+  }, [strokes, drafts, moving]);
   const selected = useMemo(
     () => (selection?.page === pageNumber ? shown.filter((s) => selection.ids.has(s.id)) : []),
     [selection, shown, pageNumber]

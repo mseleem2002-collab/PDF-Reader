@@ -35,10 +35,18 @@ export interface InkState {
 }
 
 /** null means the stroke is not there */
-interface Change {
+export interface InkChange {
   id: string;
   before: InkStroke | null;
   after: InkStroke | null;
+}
+
+/** What one undo takes back */
+interface Step {
+  changes: readonly InkChange[];
+  page: number;
+  /** Does the rest of it, such as moving a picture back */
+  also?: (side: 'before' | 'after') => void;
 }
 
 const NO_STROKES: readonly InkStroke[] = [];
@@ -71,8 +79,10 @@ let boardEdges = PAGE_EDGES;
 let onBoardInk: ((hasInk: boolean) => void) | null = null;
 let known = new Map<string, InkStroke>();
 let pages = new Map<number, readonly InkStroke[]>();
-let undoStack: Change[][] = [];
-let redoStack: Change[][] = [];
+let undoStack: Step[] = [];
+let redoStack: Step[] = [];
+/** The picture of the open whiteboard that lies under a stroke */
+let pictureOf: ((stroke: InkStroke) => string | undefined) | null = null;
 let state: InkState = { canUndo: false, canRedo: false, sync: 'idle' };
 const listeners = new Set<() => void>();
 
@@ -233,6 +243,10 @@ export function setBoardEdges(edges: typeof PAGE_EDGES): void {
   boardEdges = edges;
 }
 
+export function setBoardPictures(find: typeof pictureOf): void {
+  pictureOf = find;
+}
+
 /** The ink of the open note, from its first page */
 export const boardInkNow = (): readonly InkStroke[] => pages.get(BOARD_PAGE) ?? NO_STROKES;
 
@@ -243,7 +257,7 @@ export function closeInkBoard(): void {
   for (const stroke of known.values()) if (isBoard(stroke.page)) known.delete(stroke.id);
   for (const page of [...pages.keys()]) if (isBoard(page)) pages.delete(page);
   // An undo must not change a note that is out of sight
-  const isElsewhere = (changes: Change[]) => !isBoard((changes[0].before ?? changes[0].after)?.page ?? 1);
+  const isElsewhere = (step: Step) => !isBoard(step.page);
   undoStack = undoStack.filter(isElsewhere);
   redoStack = redoStack.filter(isElsewhere);
   if (selection && isBoard(selection.page)) selection = null;
@@ -252,7 +266,7 @@ export function closeInkBoard(): void {
 }
 
 /** Shows and saves one side of a change, as a new version of each stroke. */
-function apply(changes: readonly Change[], side: 'before' | 'after'): void {
+function apply(changes: readonly InkChange[], side: 'before' | 'after'): void {
   const next = changes.flatMap((change) => {
     const target = change[side];
     const base = target ?? change.before ?? change.after;
@@ -266,11 +280,25 @@ function apply(changes: readonly Change[], side: 'before' | 'after'): void {
   store(next);
 }
 
-function commit(changes: Change[]): void {
-  if (changes.length === 0) return;
-  undoStack = [...undoStack.slice(1 - HISTORY_LIMIT), changes];
+function commit(changes: readonly InkChange[], also?: Step['also']): void {
+  if (changes.length === 0 && !also) return;
+  const page = (changes[0]?.before ?? changes[0]?.after)?.page ?? BOARD_PAGE;
+  // A stroke that was drawn or moved may lie on another picture now. One that a picture took along stays with it.
+  const next = page !== BOARD_PAGE || also ? changes : changes.map((c) => (c.after && c.after.points !== c.before?.points ? { ...c, after: placed(c.after) } : c));
+  undoStack = [...undoStack.slice(1 - HISTORY_LIMIT), { changes: next, page, also }];
   redoStack = [];
-  apply(changes, 'after');
+  apply(next, 'after');
+  also?.('after');
+}
+
+function placed(stroke: InkStroke): InkStroke {
+  const on = stroke.page === BOARD_PAGE ? pictureOf?.(stroke) : undefined;
+  return on === stroke.on ? stroke : { ...stroke, on };
+}
+
+/** Changes something else on the open whiteboard, together with the ink that goes with it. One undo for both. */
+export function changeWithInk(changes: readonly InkChange[], also: NonNullable<Step['also']>): void {
+  commit(changes, also);
 }
 
 export function addStroke(stroke: Omit<InkStroke, 'id' | 'pdf' | 'createdAt' | 'updatedAt'>): InkStroke | null {
@@ -282,7 +310,7 @@ export function addStrokes(strokes: ReadonlyArray<Omit<InkStroke, 'id' | 'pdf' |
   const now = Date.now();
   const added = strokes.flatMap((stroke, i): InkStroke[] => {
     const pdf = isBoard(stroke.page) ? openBoard : openPdf;
-    return pdf ? [{ ...stroke, id: crypto.randomUUID(), pdf, createdAt: now + i, updatedAt: now }] : [];
+    return pdf ? [placed({ ...stroke, id: crypto.randomUUID(), pdf, createdAt: now + i, updatedAt: now })] : [];
   });
   commit(added.map((stroke) => ({ id: stroke.id, before: null, after: stroke })));
   return added;
@@ -301,7 +329,7 @@ export function rehomeInk(strokes: readonly InkStroke[], change: (stroke: InkStr
     return [{ ...s, points: [], deleted: true, updatedAt }, { ...change(s), id: `${s.id}-p`, updatedAt }];
   });
   show(next);
-  const isApart = (changes: Change[]) => !changes.some((c) => ids.has(c.id));
+  const isApart = ({ changes }: Step) => !changes.some((c) => ids.has(c.id));
   undoStack = undoStack.filter(isApart);
   redoStack = redoStack.filter(isApart);
   emit();
@@ -352,21 +380,23 @@ export function eraseStrokes(strokes: readonly InkStroke[]): void {
 
 /** Both return the page that changed, so the reader can be taken to it. */
 export function undoInk(): number | null {
-  const changes = undoStack.at(-1);
-  if (!changes) return null;
+  const step = undoStack.at(-1);
+  if (!step) return null;
   undoStack = undoStack.slice(0, -1);
-  redoStack = [...redoStack, changes];
-  apply(changes, 'before');
-  return (changes[0].before ?? changes[0].after)?.page ?? null;
+  redoStack = [...redoStack, step];
+  apply(step.changes, 'before');
+  step.also?.('before');
+  return step.page;
 }
 
 export function redoInk(): number | null {
-  const changes = redoStack.at(-1);
-  if (!changes) return null;
+  const step = redoStack.at(-1);
+  if (!step) return null;
   redoStack = redoStack.slice(0, -1);
-  undoStack = [...undoStack, changes];
-  apply(changes, 'after');
-  return (changes[0].before ?? changes[0].after)?.page ?? null;
+  undoStack = [...undoStack, step];
+  apply(step.changes, 'after');
+  step.also?.('after');
+  return step.page;
 }
 
 export const deleteInkForNote = (noteId: string) => deleteInkForPdf(boardKey(noteId));
@@ -545,7 +575,7 @@ export async function importInk(list: unknown): Promise<number> {
 /** Everything about a stroke that has no column of its own */
 const SYNCED = [
   'tool', 'nib', 'color', 'width', 'points', 'createdAt', 'text', 'textSize', 'textWish', 'textWidth', 'textFixed',
-  'textColor', 'shape', 'angle', 'fill', 'fillOpacity', 'dash',
+  'textColor', 'shape', 'angle', 'fill', 'fillOpacity', 'dash', 'on',
 ] as const;
 
 interface InkRow {

@@ -206,6 +206,8 @@ export function useBoardView(board: Area, drawing: { fingerDraws: boolean } | nu
     stage, near, drawn, seen, show, fitAll, zoomBy,
     isReady: size.width > 0,
     zoom: at.scale / at.fit,
+    /** Pixels for one ink unit */
+    scale: at.scale,
     /** Stays the same while two fingers zoom */
     drawnZoom: drawn / at.fit,
     transform: `translate(${Math.round(at.left)}px, ${Math.round(at.top)}px)${drawn === at.scale ? '' : ` scale(${at.scale / drawn})`}`,

@@ -14,8 +14,10 @@ import {
   type NoteBlock,
 } from './bookNotes';
 import { boardBlocks, drawnBox, typedOn } from './boards';
+import { boardPictures } from './boardPictures';
 import type { InkStroke } from './ink';
 import { change, deviceDb, keepUntilSaved } from './deviceDb';
+import { noteSearchWords } from './noteImages';
 import { deleteInkForNote, finishBoardTyping } from './inkStore';
 import { cleanNoteHtml, textToNoteHtml } from './noteHtml';
 import { getSupabaseClient } from './supabase';
@@ -308,12 +310,14 @@ export function createBoard(page: number, board: BoardInfo): BookNote | null {
 
 /** Gives the note that holds a whiteboard the shape of its drawing, so the preview fits it. */
 export function saveBoardLook(id: string, strokes: readonly InkStroke[]): void {
-  const holder = known.get(known.get(id)?.board?.noteId ?? '');
+  const board = known.get(id);
+  const holder = known.get(board?.board?.noteId ?? '');
   const block = holder && boardBlocks(holder).find((b) => b.board === id);
-  if (!holder || !block) return;
+  if (!board || !holder || !block) return;
   const { typed: _typed, ...rest } = block;
-  const typed = typedOn(strokes);
-  const next = { ...rest, box: drawnBox(strokes), ...(typed ? { typed } : {}) };
+  // Also what its pictures were found with
+  const typed = [...new Set([typedOn(strokes), ...noteSearchWords(board).split('\n')])].filter(Boolean).join('\n').slice(0, 4000);
+  const next = { ...rest, box: drawnBox(strokes, boardPictures(board).map((p) => p.box)), ...(typed ? { typed } : {}) };
   if (JSON.stringify(next.box) !== JSON.stringify(block.box) || typed !== (block.typed ?? '')) putBlocks(holder.id, [next], true);
 }
 

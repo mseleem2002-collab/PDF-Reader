@@ -1047,6 +1047,10 @@ body:has([data-owner="note"][data-image-window="search"][data-floating="false"])
   padding: var(--safe-top) 0 var(--safe-bottom);
   border: 0;
 }
+/* Its own picture search, when that floats */
+body:has(.board-full) [data-image-window][data-floating="true"] {
+  z-index: 46 !important;
+}
 .board-full .image-dock-resize {
   display: none;
 }

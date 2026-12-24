@@ -16,6 +16,8 @@ export interface InkStroke {
   pdf: string;
   page: number;
   tool: InkPen;
+  /** On a whiteboard: the picture it was drawn on, so it goes with it when the picture is moved */
+  on?: string;
   /**
    * A fountain pen stroke is a 'pen' stroke whose thickness follows the pressure. It is not a `tool` of its own,
    * because a device with an older version of the app drops strokes whose tool it does not know.

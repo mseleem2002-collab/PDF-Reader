@@ -865,6 +865,8 @@ export interface NoteSettings {
   /** Colours and icons to choose from, instead of one amber badge */
   badgeKinds: boolean;
   showBadges: boolean;
+  /** How large a note's badge on the page is. 1 is 24 pixels. */
+  badgeScale: number;
   /** The button for notes that belong to the page or its topic */
   topicButton: boolean;
   /** Drawing on a picture in a note: part of the picture, or of the note across it */

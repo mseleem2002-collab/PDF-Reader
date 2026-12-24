@@ -85,7 +85,9 @@ export const SizeSlider: React.FC<{
   preview: (value: number) => React.ReactNode;
   onPick: (value: number) => void;
   compact?: boolean;
-}> = ({ label, value, range: [min, max], preview, onPick, compact }) => {
+  /** It is written beside the slider already */
+  hideLabel?: boolean;
+}> = ({ label, value, range: [min, max], preview, onPick, compact, hideLabel }) => {
   const ref = useRef<HTMLInputElement | null>(null);
   const toStep = (v: number) => Math.round((Math.log(Math.min(max, Math.max(min, v)) / min) / Math.log(max / min)) * 100);
   const [step, setStep] = useState(toStep(value));
@@ -98,11 +100,11 @@ export const SizeSlider: React.FC<{
     return () => el.removeEventListener('change', settled);
   });
   return (
-    <label className="flex min-h-9 shrink-0 items-center gap-3 text-xs text-[var(--text-secondary)]">
-      {label}
+    <label className="flex min-h-9 max-w-full shrink-0 items-center gap-3 text-xs text-[var(--text-secondary)]">
+      {hideLabel ? null : label}
       <input ref={ref} type="range" min={0} max={100} value={step} aria-label={label}
-        onChange={(e) => setStep(Number(e.target.value))} className={`h-9 accent-[#0f766e] ${compact ? 'w-32' : 'w-52'}`} />
-      <span className={`flex h-9 items-center justify-center overflow-hidden ${compact ? 'w-10' : 'w-24'}`}>
+        onChange={(e) => setStep(Number(e.target.value))} className={`h-9 accent-[#0f766e] ${compact ? 'w-32' : 'w-52 min-w-0'}`} />
+      <span className={`flex h-9 items-center justify-center overflow-hidden ${compact ? 'w-10' : 'w-24 shrink-0'}`}>
         {preview(toSize(step))}
       </span>
     </label>

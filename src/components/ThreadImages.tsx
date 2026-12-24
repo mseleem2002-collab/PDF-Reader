@@ -31,7 +31,7 @@ export interface ImageToolsHandle {
 interface ToolsProps extends Props {
   ref: Ref<ImageToolsHandle>;
   /** Where added pictures go, as the reader reads it */
-  place?: 'thread' | 'note';
+  place?: 'thread' | 'note' | 'whiteboard';
   onSearchClosed?: () => void;
   /** What the viewer shows in place of the plain picture, such as one with ink on it */
   large?: (image: Attachment) => ReactNode;
@@ -229,7 +229,7 @@ export function ImageTools({ ref, onSearchClosed, large, ...props }: ToolsProps)
 }
 
 interface BrowserProps extends Props {
-  place?: 'thread' | 'note';
+  place?: 'thread' | 'note' | 'whiteboard';
   initial: { grid?: ImageGrid };
   close: () => void;
   saving: string;
@@ -378,7 +378,7 @@ function ImageBrowser({ id, side = false, place = 'thread', excerpt, library = e
   }, [floating]);
 
   return (
-    <ImageWindow kind="search" owner={place} title="Image search" floating={floating} toggle={toggle}
+    <ImageWindow kind="search" owner={place === 'thread' ? 'thread' : 'note'} title="Image search" floating={floating} toggle={toggle}
       close={menu ? () => setMenu(false) : close}>
         <form className="flex shrink-0 items-center gap-1 pt-2.5 pr-1.5 pb-2 pl-3"
           onSubmit={event => { event.preventDefault(); void search(); }}>

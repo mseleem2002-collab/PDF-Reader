@@ -189,6 +189,13 @@ interface NoteWindowProps {
   relayPresence: RelayPresenceStatus;
 }
 
+/** What a picture search from a whiteboard starts with */
+function aboutBoard(note: BookNote, { passageOf, suggestedTopic }: NoteWindowProps): string {
+  const holder = note.board?.noteId ? noteNow(note.board.noteId) : undefined;
+  const from = holder ?? { ...note, threadId: note.board?.threadId };
+  return note.title || holder?.title || holder?.topic || passageOf(from) || suggestedTopic;
+}
+
 /** A note or a whiteboard, large, in its own column beside the page. On a phone it takes the whole screen. */
 export const NoteWindow: React.FC<NoteWindowProps> = (props) => {
   const note = useOpenNote();
@@ -198,7 +205,8 @@ export const NoteWindow: React.FC<NoteWindowProps> = (props) => {
       {note.board ? (
         <BoardWindow key={note.id} note={note} side={props.side} ink={props.ink} onStartDrawing={props.onStartDrawing} tools={props.tools}
           isFull={props.isFull} onFull={props.onFull} isDark={props.isDark} paperByDefault={props.preferences.notes.boardPaperInPreview}
-          onShowInBook={props.onShowInBook} onDelete={props.onDelete} onNotify={props.onNotify} />
+          onShowInBook={props.onShowInBook} onDelete={props.onDelete} onNotify={props.onNotify}
+          preferences={props.preferences} relayPresence={props.relayPresence} suggestedSearch={aboutBoard(note, props)} />
       ) : <OpenNote key={note.id} note={note} {...props} />}
     </div>
   );
