@@ -884,7 +884,7 @@ export const ChatMessageBubble: React.FC<ChatMessageBubbleProps> = React.memo(
                     Brief
                   </span>
                 )}
-                {msg.fallbackTriggered && (
+                {msg.fallbackTriggered && activeVersionIdx === 0 && (
                   <span
                     data-msg-fallback-badge="true"
                     title={`Answered via fallback (${msg.fallbackReason || 'Primary unavailable'})`}
@@ -896,7 +896,7 @@ export const ChatMessageBubble: React.FC<ChatMessageBubbleProps> = React.memo(
               </div>
 
               <div className="flex shrink-0 items-center gap-1">
-                {msg.fallbackTriggered && msg.originalAgentId && onRetryOriginalAgent && (
+                {msg.fallbackTriggered && activeVersionIdx === 0 && msg.originalAgentId && onRetryOriginalAgent && (
                   <button
                     type="button"
                     disabled={isSending}

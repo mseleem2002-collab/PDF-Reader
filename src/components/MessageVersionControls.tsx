@@ -101,14 +101,14 @@ export const MessageVersionControls: React.FC<MessageVersionControlsProps> = ({
           <>
             <span
               data-version-pill="true"
-              className="inline-flex items-center gap-0.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1 py-0.5 font-medium text-[var(--text-secondary)]"
+              className="inline-flex items-center gap-0.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] font-medium text-[var(--text-secondary)]"
             >
               <button
                 type="button"
                 aria-label="Previous version"
                 disabled={activeIdx <= 0 || isSending}
                 onClick={() => onSwitchVersion?.(msg.id, activeIdx - 1)}
-                className="rounded-full p-0.5 hover:text-[var(--accent)] disabled:opacity-35"
+                className="grid size-9 place-items-center rounded-full hover:text-[var(--accent)] disabled:opacity-35"
               >
                 <ChevronLeft className="h-3 w-3" />
               </button>
@@ -120,7 +120,7 @@ export const MessageVersionControls: React.FC<MessageVersionControlsProps> = ({
                 aria-label="Next version"
                 disabled={activeIdx >= versions.length - 1 || isSending}
                 onClick={() => onSwitchVersion?.(msg.id, activeIdx + 1)}
-                className="rounded-full p-0.5 hover:text-[var(--accent)] disabled:opacity-35"
+                className="grid size-9 place-items-center rounded-full hover:text-[var(--accent)] disabled:opacity-35"
               >
                 <ChevronRight className="h-3 w-3" />
               </button>
@@ -130,7 +130,7 @@ export const MessageVersionControls: React.FC<MessageVersionControlsProps> = ({
                 type="button"
                 disabled={isSending}
                 onClick={() => onKeepOnlyVersion(msg.id)}
-                className="rounded-full border border-[var(--border-subtle)] px-2 py-0.5 font-medium text-[var(--text-secondary)] hover:border-[var(--accent)] hover:text-[var(--accent)] disabled:opacity-45"
+                className="rounded-full border border-[var(--border-subtle)] min-h-9 px-3 text-[11px] font-medium text-[var(--text-secondary)] hover:border-[var(--accent)] hover:text-[var(--accent)] disabled:opacity-45"
               >
                 Keep only this version
               </button>
@@ -145,7 +145,7 @@ export const MessageVersionControls: React.FC<MessageVersionControlsProps> = ({
             disabled={isSending}
             onClick={() => onUpgrade?.(msg, nextRung)}
             title="Re-answer with the next higher rung of your Upgrade Ladder"
-            className="inline-flex items-center gap-1 rounded-full border border-[var(--accent)]/50 bg-[var(--accent-soft)] px-2 py-0.5 font-semibold text-[var(--accent)] disabled:opacity-45"
+            className="inline-flex items-center gap-1 rounded-full border border-[var(--accent)]/50 bg-[var(--accent-soft)] min-h-9 px-3 text-[11px] font-semibold text-[var(--accent)] disabled:opacity-45"
           >
             <ArrowUpCircle className="h-3 w-3" />
             Upgrade → {formatUpgradeRungShortLabel(nextRung)}
@@ -158,7 +158,7 @@ export const MessageVersionControls: React.FC<MessageVersionControlsProps> = ({
             data-rerun-btn={msg.id}
             disabled={isSending}
             onClick={() => setShowRerun((v) => !v)}
-            className="inline-flex items-center gap-1 rounded-full border border-[var(--border-subtle)] px-2 py-0.5 font-medium text-[var(--text-secondary)] hover:border-[var(--accent)] hover:text-[var(--accent)] disabled:opacity-45"
+            className="inline-flex items-center gap-1 rounded-full border border-[var(--border-subtle)] min-h-9 px-3 text-[11px] font-medium text-[var(--text-secondary)] hover:border-[var(--accent)] hover:text-[var(--accent)] disabled:opacity-45"
           >
             <RotateCcw className="h-3 w-3" />
             Re-run with…
@@ -205,7 +205,7 @@ export const MessageVersionControls: React.FC<MessageVersionControlsProps> = ({
             aria-label="Re-run provider and model"
             value={selectedAgent}
             onChange={(e) => setRerunAgent(e.target.value)}
-            className="max-w-[200px] rounded border border-[var(--border-subtle)] bg-transparent px-1 py-0.5"
+            className="max-w-[200px] rounded border border-[var(--border-subtle)] min-h-9 bg-transparent px-1"
           >
             {choices.map((o) => (
               <option key={o.agentId} value={o.agentId}>
@@ -218,7 +218,7 @@ export const MessageVersionControls: React.FC<MessageVersionControlsProps> = ({
               aria-label="Relay model"
               value={relayModel}
               onChange={(e) => setRelayModel(e.target.value as NativeRelayModel)}
-              className="rounded border border-[var(--border-subtle)] bg-transparent px-1 py-0.5"
+              className="rounded border border-[var(--border-subtle)] min-h-9 bg-transparent px-1"
             >
               {RELAY_MODELS.map((m) => (
                 <option key={m.id} value={m.id}>
@@ -231,7 +231,7 @@ export const MessageVersionControls: React.FC<MessageVersionControlsProps> = ({
             aria-label="Re-run thinking level"
             value={rerunLevel}
             onChange={(e) => setRerunThinking(e.target.value as ThinkingLevel)}
-            className="rounded border border-[var(--border-subtle)] bg-transparent px-1 py-0.5"
+            className="rounded border border-[var(--border-subtle)] min-h-9 bg-transparent px-1"
           >
             {rerunLevels.map((t) => (
               <option key={t} value={t}>
@@ -250,7 +250,7 @@ export const MessageVersionControls: React.FC<MessageVersionControlsProps> = ({
                 relayModelChoice: isRelaySel ? relayModel : undefined,
               });
             }}
-            className="rounded-full bg-[var(--accent)] px-2.5 py-0.5 font-semibold text-white disabled:opacity-45"
+            className="rounded-full bg-[var(--accent)] min-h-9 px-4 font-semibold text-white disabled:opacity-45"
           >
             Run
           </button>

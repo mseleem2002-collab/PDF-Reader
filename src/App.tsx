@@ -210,6 +210,7 @@ import {
   buildAutoFooterBadge,
   classifyQuestionTier,
   getActiveMessageVersion,
+  getActiveVersionIndex,
   getMessageVersions,
   materializeMessageActiveVersion,
   modelSupportsXhigh,
@@ -3662,7 +3663,9 @@ export function App() {
         if (versions.length <= 1) return m;
         prunedCount = versions.length - 1;
         const active = getActiveMessageVersion(m);
-        return materializeMessageActiveVersion(m, [active], 0);
+        return materializeMessageActiveVersion(
+          getActiveVersionIndex(m) > 0 ? { ...m, fallbackTriggered: undefined } : m, [active], 0
+        );
       });
       if (prunedCount === 0) return;
       const updated: HighlightThread = { ...target, updatedAt: now, messages: updatedMessages };
@@ -4058,19 +4061,31 @@ export function App() {
       const savedSq = activeSideQuestionsRef.current.find((s) => s.id === sqId);
       // "Send again" after a failure reuses the question that is still waiting for its answer.
       const last = savedSq?.messages.at(-1);
+      // Upgrade and Re-run answer the same question again, as another version of that reply.
+      const targetMessageId = options?.targetMessageId;
+      const targetIdx = targetMessageId
+        ? (savedSq?.messages.findIndex((m) => m.id === targetMessageId) ?? -1)
+        : -1;
+      if (targetMessageId && targetIdx < 0) return;
+      const questionIdx = targetIdx < 0
+        ? -1
+        : (savedSq?.messages.findLastIndex((m, i) => i < targetIdx && m.role === 'user') ?? -1);
       const unanswered =
-        last?.role === 'user' && last.text === trimmed &&
+        !targetMessageId && last?.role === 'user' && last.text === trimmed &&
         (last.presets ?? []).join() === chosenPresets.join()
           ? last
           : undefined;
-      const sq = savedSq && unanswered
-        ? { ...savedSq, messages: savedSq.messages.slice(0, -1) }
-        : savedSq;
+      // `sq` holds only the turns before this question.
+      const sq = savedSq && targetMessageId
+        ? { ...savedSq, messages: savedSq.messages.slice(0, questionIdx < 0 ? targetIdx : questionIdx) }
+        : savedSq && unanswered
+          ? { ...savedSq, messages: savedSq.messages.slice(0, -1) }
+          : savedSq;
       const parentThread = sq
         ? threadsRef.current.find((t) => t.id === sq.parentThreadId)
         : undefined;
       const currentPdf = pdfStateRef.current;
-      if (!sq || !parentThread || !currentPdf) return;
+      if (!savedSq || !sq || !parentThread || !currentPdf) return;
       if (activeControllersRef.current.has(`sq:${sqId}`)) return;
 
       const curSettings = settingsRef.current;
@@ -4091,11 +4106,9 @@ export function App() {
         parentThread,
         sideQuestionTrail(sq, activeSideQuestionsRef.current)
       );
-      const updatedSq: SideQuestionThread = {
-        ...sq,
-        updatedAt: now,
-        messages: [...sq.messages, userMsg],
-      };
+      const updatedSq: SideQuestionThread = targetMessageId
+        ? savedSq
+        : { ...sq, updatedAt: now, messages: [...sq.messages, userMsg] };
 
       setActiveSideQuestions((prev) => prev.map((s) => (s.id === sqId ? updatedSq : s)));
       const controller = new AbortController();
@@ -4119,6 +4132,7 @@ export function App() {
           promptText: trimmed,
           presets: chosenPresets.length > 0 ? chosenPresets : undefined,
           useWebSearch,
+          options,
           streamingText: '',
         },
       }));
@@ -4176,9 +4190,11 @@ export function App() {
             presetThinkingOverride: options?.presetThinkingOverride ?? 'follow',
             smartRouter: curSettings.preferences.smartRouter,
             classification: sqClassification,
+            skipRouter: options?.skipRouter,
+            routingTag: options?.routingTag,
           });
 
-          const replyMessageId = generateId();
+          const replyMessageId = targetMessageId ?? generateId();
           const res = await dispatchAiPipeline({
             settings: curSettings,
             primaryAgentId: sqRoutePlan.effectiveAgentId,
@@ -4222,11 +4238,11 @@ export function App() {
                   briefMode: briefFlag,
                   useWebSearch,
                   threadKey: `side:${parentThread.id}:${sq.id}`,
-                  messages: sq.messages,
+                  messages: targetMessageId ? savedSq.messages : sq.messages,
                   history: sq.messages,
                   question: userMsg,
                   replyMessageId,
-                  isUpgrade: false,
+                  isUpgrade: Boolean(targetMessageId),
                 },
                 requestedModel:
                   relayMeta?.requestedModel !== undefined
@@ -4269,6 +4285,24 @@ export function App() {
                   resolvedThinking: sqThinkingStamp,
                 })
               : undefined;
+          const newVersion: ChatMessageVersion = {
+            id: generateId(),
+            relaySession: res.relaySession,
+            provider: res.providerLabel || (isSqRelay ? 'PC Relay' : 'AI'),
+            providerId: res.providerId,
+            agentId: res.agentId,
+            model: res.model,
+            thinking: sqThinkingStamp,
+            markdown: res.text,
+            tokens: res.tokens,
+            estimatedCostUsd: res.estimatedCostUsd ?? (isSqRelay ? 0 : null),
+            costTier: res.costTier ?? (isSqRelay ? 'relay' : 'free'),
+            failoverTrail: res.failoverTrail?.length ? res.failoverTrail : undefined,
+            groundingSources: res.groundingSources.length > 0 ? res.groundingSources : undefined,
+            routingMode: sqRoutePlan.routingMode,
+            sourceLabel: sqSourceLabel,
+            createdAt: replyTs,
+          };
           const modelMsg: ChatMessage = {
             id: replyMessageId,
             relaySession: res.relaySession,
@@ -4302,7 +4336,13 @@ export function App() {
           const finalSq: SideQuestionThread = {
             ...latestSq,
             updatedAt: replyTs,
-            messages: [...latestSq.messages, modelMsg],
+            messages: targetMessageId
+              ? latestSq.messages.map((m) => {
+                  if (m.id !== targetMessageId) return m;
+                  const versions = [...getMessageVersions(m), newVersion];
+                  return materializeMessageActiveVersion(m, versions, versions.length - 1);
+                })
+              : [...latestSq.messages, modelMsg],
           };
           await dbSaveSideQuestion(finalSq);
           void pushSideQuestionToCloud(finalSq);
@@ -4359,6 +4399,18 @@ export function App() {
       delete next[sqId];
       return next;
     });
+  }, []);
+
+  const handleUpdateSideQuestionReply = useCallback((sqId: string, message: ChatMessage) => {
+    const sq = activeSideQuestionsRef.current.find((s) => s.id === sqId);
+    if (!sq) return;
+    const updated: SideQuestionThread = {
+      ...sq,
+      updatedAt: Date.now(),
+      messages: sq.messages.map((m) => (m.id === message.id ? message : m)),
+    };
+    setActiveSideQuestions((prev) => prev.map((s) => (s.id === sqId ? updated : s)));
+    void dbSaveSideQuestion(updated).then(() => pushSideQuestionToCloud(updated));
   }, []);
 
   const handleDeleteSideQuestionMessage = useCallback(
@@ -5452,6 +5504,7 @@ export function App() {
       onSendSideQuestionMessage={handleSendSideQuestionMessage}
       onCancelSideQuestionRequest={handleCancelSideQuestionRequest}
       onDeleteSideQuestionMessage={handleDeleteSideQuestionMessage}
+      onUpdateSideQuestionReply={handleUpdateSideQuestionReply}
       onDeleteSideQuestion={(sqId) => void handleDeleteSideQuestion(sqId)}
       onCopyOrMoveSideQuestionToMain={(sq, move) => void handleCopyOrMoveSideQuestionToMain(sq, move)}
       onUpdateThreadExcerpt={handleUpdateThreadExcerpt}

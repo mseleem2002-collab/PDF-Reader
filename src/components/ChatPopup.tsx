@@ -321,6 +321,7 @@ interface ChatPopupProps {
   ) => void;
   onCancelSideQuestionRequest: (sqId: string) => void;
   onDeleteSideQuestionMessage: (sqId: string, messageId: string) => void;
+  onUpdateSideQuestionReply: (sqId: string, message: ChatMessage) => void;
   onDeleteSideQuestion: (sqId: string) => void;
   onCopyOrMoveSideQuestionToMain: (sq: SideQuestionThread, move: boolean) => void;
   onUpdateThreadExcerpt?: (
@@ -458,6 +459,7 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
   onSendSideQuestionMessage,
   onCancelSideQuestionRequest,
   onDeleteSideQuestionMessage,
+  onUpdateSideQuestionReply,
   onDeleteSideQuestion,
   onCopyOrMoveSideQuestionToMain,
   onUpdateThreadExcerpt,
@@ -1565,6 +1567,7 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
               onSendMessage={onSendSideQuestionMessage}
               onCancelRequest={onCancelSideQuestionRequest}
               onDeleteMessage={onDeleteSideQuestionMessage}
+              onUpdateReply={onUpdateSideQuestionReply}
               onDeleteSideQuestion={(id) => {
                 setActiveSideQuestionId(null);
                 onDeleteSideQuestion(id);
@@ -3205,6 +3208,7 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
               onSendMessage={onSendSideQuestionMessage}
               onCancelRequest={onCancelSideQuestionRequest}
               onDeleteMessage={onDeleteSideQuestionMessage}
+              onUpdateReply={onUpdateSideQuestionReply}
               onDeleteSideQuestion={(id) => {
                 setActiveSideQuestionId(null);
                 setIsSideSplitMode(false);
@@ -3261,6 +3265,7 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
           onSendMessage={onSendSideQuestionMessage}
           onCancelRequest={onCancelSideQuestionRequest}
           onDeleteMessage={onDeleteSideQuestionMessage}
+              onUpdateReply={onUpdateSideQuestionReply}
           onDeleteSideQuestion={(id) => {
             setActiveSideQuestionId(null);
             onDeleteSideQuestion(id);

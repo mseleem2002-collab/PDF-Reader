@@ -31,17 +31,26 @@ import { buildSideQuestionContext, sideQuestionTrail } from '../lib/sideQuestion
 import { blurActiveInput, detectTouchDevice } from '../lib/device';
 import type { QuestionPreset } from '../lib/presets';
 import { resolveCanonicalPresetId } from '../lib/presets';
+import {
+  getActiveMessageVersion,
+  getActiveVersionIndex,
+  getMessageVersions,
+  materializeMessageActiveVersion,
+  normalizeNativeRelayThinking,
+} from '../lib/smartRouter';
 import type {
   AppSettings,
   ChatMessage,
   HighlightThread,
   RelayPick,
+  NativeRelayModel,
   NativeRelayThinking,
   RelayPresenceStatus,
   SendMessageOptions,
   SideQuestionLayoutPref,
   SideQuestionThread,
   StudyMode,
+  ThinkingLevel,
   ThinkingSelection,
   ThreadContextSnapshot,
   ThreadRequestState,
@@ -90,6 +99,7 @@ interface SideQuestionPanelProps {
   ) => void;
   onCancelRequest: (sqId: string) => void;
   onDeleteMessage: (sqId: string, messageId: string) => void;
+  onUpdateReply: (sqId: string, message: ChatMessage) => void;
   onDeleteSideQuestion: (sqId: string) => void;
   onCopyOrMoveToMain: (sq: SideQuestionThread, move: boolean) => void;
   onSelectMode: (modeId: string) => void;
@@ -133,6 +143,7 @@ export const SideQuestionPanel: React.FC<SideQuestionPanelProps> = ({
   onSendMessage,
   onCancelRequest,
   onDeleteMessage,
+  onUpdateReply,
   onDeleteSideQuestion,
   onCopyOrMoveToMain,
   onSelectMode,
@@ -717,9 +728,63 @@ export const SideQuestionPanel: React.FC<SideQuestionPanelProps> = ({
                   }
                 }
               }
+              // The same question again with another model, kept as a version of this reply.
+              const rerun = (
+                agentId: string,
+                thinking: ThinkingLevel,
+                relayModel: NativeRelayModel | undefined,
+                routingTag: 'upgrade' | 'manual_jump'
+              ) => {
+                const isRelay = agentId === 'relay:gemini_web';
+                onSendMessage(
+                  sideQuestion.id,
+                  prevUser?.text || msg.addressedLabel || 'Please answer again.',
+                  false,
+                  {
+                    presets: prevUser?.presets ?? msg.presetsUsed,
+                    briefMode: msg.briefMode ?? false,
+                    modeId: msg.modeId,
+                    agentId,
+                    thinkingLevel: thinking,
+                    relayModelChoice: isRelay ? relayModel : undefined,
+                    relayThinkingChoice: isRelay ? normalizeNativeRelayThinking(thinking) : undefined,
+                    skipRouter: true,
+                    targetMessageId: msg.id,
+                    routingTag,
+                  }
+                );
+              };
               return (
                 <ChatMessageBubble
                   key={msg.id}
+                  upgradeLadder={prefs.smartRouter?.upgradeLadder}
+                  upgradeLadderEnabled={prefs.smartRouter?.upgradeLadderEnabled}
+                  relayEnabled={prefs.pcRelay?.enabled}
+                  agentOptions={agentOptions}
+                  onSwitchVersion={(_id, index) =>
+                    onUpdateReply(
+                      sideQuestion.id,
+                      materializeMessageActiveVersion(msg, getMessageVersions(msg), index)
+                    )
+                  }
+                  onKeepOnlyVersion={() =>
+                    onUpdateReply(
+                      sideQuestion.id,
+                      materializeMessageActiveVersion(
+                        getActiveVersionIndex(msg) > 0 ? { ...msg, fallbackTriggered: undefined } : msg,
+                        [getActiveMessageVersion(msg)],
+                        0
+                      )
+                    )
+                  }
+                  onUpgrade={(_msg, _question, rung) =>
+                    rung.targetType === 'relay'
+                      ? rerun('relay:gemini_web', rung.thinking, rung.relayModel ?? 'neon', 'upgrade')
+                      : rerun(rung.agentId, rung.thinking, undefined, 'upgrade')
+                  }
+                  onManualJump={(_msg, _question, jump) =>
+                    rerun(jump.agentId, jump.thinkingLevel, jump.relayModelChoice ?? 'gemini_auto', 'manual_jump')
+                  }
                   msg={msg}
                   sideQuestions={childrenByMessage.get(msg.id)}
                   onOpenSideQuestion={(child) => onNavigate(child.id)}
@@ -808,6 +873,7 @@ export const SideQuestionPanel: React.FC<SideQuestionPanelProps> = ({
                   data-side-retry
                   onClick={() =>
                     onSendMessage(sideQuestion.id, requestState.promptText, Boolean(requestState.useWebSearch), {
+                      ...requestState.options,
                       presets: requestState.presets,
                       briefMode: requestState.briefMode,
                       modeId: requestState.modeId,

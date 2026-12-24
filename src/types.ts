@@ -964,6 +964,8 @@ export interface ThreadRequestState {
   quotedPrefix?: string;
   quotedSuffix?: string;
   useWebSearch: boolean;
+  /** Exactly how a side question was sent, so "Send again" repeats the same request */
+  options?: SendMessageOptions;
   /** Assistant message ID being upgraded or manually re-run (same-message version log) */
   targetMessageId?: string;
   /** Agents already attempted during this failed turn (used by 1-tap Try Next in Chain) */
