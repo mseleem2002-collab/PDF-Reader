@@ -104,6 +104,11 @@ Files: `src/lib/passmed.ts` (logic), `src/components/PassmedCompare.tsx` (panel,
 
 ## Parked for later
 
+The owner wants these kept in mind but not started (December 2026). Do them only when asked:
+
+- **More drawing tools:** pencil, ruler, stamps, favourite pens, moving ink to another page (step 2e below).
+- **Tables in notes.** They must also be allowed in `noteHtml.ts`.
+- **PassMedicine extras in normal AI chats** (the idea at the end of PassMedicine Compare above).
 - **Modes do not sync between devices.** `cloudSync.ts` reads and writes a `study_modes` table that does not exist in the live database, and skips it silently. Only Modes the owner created or edited are affected; the built-in ones are in the app. The fix is a new migration creating the table with owner-only row level security. The owner chose to leave it for now (December 2026), so do it only when asked.
 
 ## Annotations plan
