@@ -1,6 +1,6 @@
 import { openDB, type DBSchema, type IDBPDatabase } from 'idb';
 import { useSyncExternalStore } from 'react';
-import { isInkStroke, type InkStroke } from './ink';
+import { boxAround, isInkStroke, shiftStroke, type InkStroke } from './ink';
 import type { ShapeEdit } from './inkShapes';
 import { getSupabaseClient } from './supabase';
 
@@ -160,6 +160,7 @@ export function openInk(pdf: string | null): void {
   pages = new Map();
   undoStack = [];
   redoStack = [];
+  selection = null;
   emit();
   void loadOpenPdf().then(syncInk);
 }
@@ -209,6 +210,11 @@ export function replaceWithShapes(edits: readonly ShapeEdit[]): void {
   );
 }
 
+/** One undo puts them all back as they were. */
+export function changeStrokes(strokes: readonly InkStroke[], change: (stroke: InkStroke) => InkStroke): void {
+  commit(strokes.map((stroke) => ({ id: stroke.id, before: stroke, after: change(stroke) })));
+}
+
 export function eraseStrokes(strokes: readonly InkStroke[]): void {
   commit(strokes.map((stroke) => ({ id: stroke.id, before: stroke, after: null })));
 }
@@ -253,6 +259,52 @@ export async function deleteInkForPdf(pdf: string): Promise<void> {
   void syncInk();
 }
 
+// --- Lasso selection ---
+
+export interface InkSelection {
+  page: number;
+  ids: ReadonlySet<string>;
+}
+
+let selection: InkSelection | null = null;
+
+export const useInkSelection = () => useSyncExternalStore(subscribe, () => selection);
+
+export function selectInk(page: number, strokes: readonly InkStroke[]): void {
+  if (strokes.length === 0 && !selection) return;
+  selection = strokes.length > 0 ? { page, ids: new Set(strokes.map((s) => s.id)) } : null;
+  emit();
+}
+
+export const clearInkSelection = () => selectInk(0, []);
+
+/** Strokes erased since, here or on another device, are left out */
+export const selectedInk = (): InkStroke[] =>
+  selection ? (pages.get(selection.page) ?? NO_STROKES).filter((s) => selection?.ids.has(s.id)) : [];
+
+export function deleteSelectedInk(): void {
+  const strokes = selectedInk();
+  clearInkSelection();
+  eraseStrokes(strokes);
+}
+
+/** The copy sits a little to one side, on the page, and becomes the selection */
+export function duplicateSelectedInk(): void {
+  const strokes = selectedInk();
+  if (!selection || strokes.length === 0) return;
+  const { right, left, top } = boxAround(strokes);
+  const dx = right + 250 <= 10_000 || left < 250 ? 250 : -250;
+  const now = Date.now();
+  const copies = strokes.map((stroke, i) => ({
+    ...shiftStroke(stroke, { dx, dy: 250, scale: 1, left, top }),
+    id: crypto.randomUUID(),
+    createdAt: now + i,
+    updatedAt: now,
+  }));
+  commit(copies.map((copy) => ({ id: copy.id, before: null, after: copy })));
+  selectInk(selection.page, copies);
+}
+
 // --- Backup file ---
 
 export async function exportInk(): Promise<InkStroke[]> {
@@ -276,7 +328,7 @@ interface InkRow {
   id: string;
   pdf_fingerprint: string;
   page_number: number;
-  payload: Pick<InkStroke, 'tool' | 'color' | 'width' | 'points' | 'createdAt'>;
+  payload: Pick<InkStroke, 'tool' | 'nib' | 'color' | 'width' | 'points' | 'createdAt'>;
   deleted: boolean;
   updated_at: number;
   seq: number;
@@ -307,7 +359,7 @@ async function runSync(): Promise<InkSync> {
         id: s.id,
         pdf_fingerprint: s.pdf,
         page_number: s.page,
-        payload: { tool: s.tool, color: s.color, width: s.width, points: s.points, createdAt: s.createdAt },
+        payload: { tool: s.tool, nib: s.nib, color: s.color, width: s.width, points: s.points, createdAt: s.createdAt },
         deleted: Boolean(s.deleted),
         updated_at: s.updatedAt,
       })),

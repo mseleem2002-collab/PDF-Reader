@@ -1,7 +1,28 @@
-import React, { useEffect, useRef, useState } from 'react';
-import { INK_UNITS, LivePath, strokePath, touchesStroke, type InkInput, type InkStroke } from '../lib/ink';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  boxAround,
+  INK_UNITS,
+  isLassoed,
+  LivePath,
+  shiftStroke,
+  strokeLook,
+  touchesStroke,
+  type InkBox,
+  type InkInput,
+  type InkShift,
+  type InkStroke,
+} from '../lib/ink';
 import { recognizeShape, shapesFrom, type Shape } from '../lib/inkShapes';
-import { addStroke, eraseStrokes, replaceWithShapes, usePageInk } from '../lib/inkStore';
+import {
+  addStroke,
+  changeStrokes,
+  clearInkSelection,
+  eraseStrokes,
+  replaceWithShapes,
+  selectInk,
+  useInkSelection,
+  usePageInk,
+} from '../lib/inkStore';
 
 /** Only Safari on touch devices tells a Pencil touch from a finger touch */
 const IS_APPLE_TOUCH = typeof Touch !== 'undefined' && 'touchType' in Touch.prototype;
@@ -16,16 +37,29 @@ const HOLD_PIXELS = 5;
 const HOLD_MS = 550;
 /** Moving on this far after a figure has snapped goes back to the drawing */
 const UNSNAP_PIXELS = 22;
+/** Space between the selected ink and its frame, in pixels */
+const FRAME_GAP = 10;
+/** The resize handle's touch area, in pixels */
+const HANDLE = 36;
+const LASSO_COLOR = '#0f766e';
 
-const StrokePath = React.memo<{ stroke: InkStroke; fading: boolean }>(({ stroke, fading }) => (
-  <path
-    data-ink-stroke={stroke.id}
-    d={strokePath(stroke.points)}
-    stroke={stroke.color}
-    strokeWidth={stroke.width}
-    opacity={fading ? 0.25 : undefined}
-  />
-));
+const StrokePath = React.memo<{ stroke: InkStroke; fading: boolean; shift: InkShift | null }>(
+  ({ stroke, fading, shift }) => {
+    const look = useMemo(() => strokeLook(stroke), [stroke]);
+    return (
+      <path
+        data-ink-stroke={stroke.id}
+        {...look}
+        opacity={fading ? 0.25 : undefined}
+        transform={
+          shift
+            ? `translate(${shift.left + shift.dx} ${shift.top + shift.dy}) scale(${shift.scale}) translate(${-shift.left} ${-shift.top})`
+            : undefined
+        }
+      />
+    );
+  }
+);
 StrokePath.displayName = 'StrokePath';
 
 interface InkLayerProps {
@@ -44,6 +78,13 @@ interface InkLayerProps {
 export const InkLayer: React.FC<InkLayerProps> = ({ pageNumber, aspect, visible, input, inverted, onTapHighlight, onNotify }) => {
   const strokes = usePageInk(pageNumber);
   const [erasing, setErasing] = useState<ReadonlySet<string>>(new Set());
+  const selection = useInkSelection();
+  const selected = useMemo(
+    () => (selection?.page === pageNumber ? strokes.filter((s) => selection.ids.has(s.id)) : []),
+    [selection, strokes, pageNumber]
+  );
+  /** Where the selection is being dragged. The strokes themselves change once, when it is dropped. */
+  const [shift, setShift] = useState<InkShift | null>(null);
   const livePen = useRef<SVGPathElement | null>(null);
   const liveMarker = useRef<SVGPathElement | null>(null);
 
@@ -56,7 +97,9 @@ export const InkLayer: React.FC<InkLayerProps> = ({ pageNumber, aspect, visible,
     'aria-hidden': true,
   } as const;
   const draw = (tool: InkStroke['tool']) =>
-    strokes.map((s) => s.tool === tool && <StrokePath key={s.id} stroke={s} fading={erasing.has(s.id)} />);
+    strokes.map((s) => s.tool === tool && (
+      <StrokePath key={s.id} stroke={s} fading={erasing.has(s.id)} shift={shift && selected.includes(s) ? shift : null} />
+    ));
 
   return (
     <>
@@ -89,6 +132,10 @@ export const InkLayer: React.FC<InkLayerProps> = ({ pageNumber, aspect, visible,
           input={input}
           visible={visible}
           strokes={strokes}
+          selected={selected}
+          aspect={aspect}
+          shift={shift}
+          onShift={setShift}
           live={input.tool === 'marker' ? liveMarker : livePen}
           onErasing={setErasing}
           onTapHighlight={onTapHighlight}
@@ -108,9 +155,10 @@ interface Gesture {
   moved: boolean;
   /** The page's place on screen */
   box: DOMRect;
-  /** 'touch' collects the strokes it passes over, for the eraser and "Make shape".
+  /** 'move' and 'resize' act on the lasso's selection.
+   * 'touch' collects the strokes it passes over, for the eraser and "Make shape".
    * 'tap' is a finger that may be scrolling: it only matters if it lifts without moving */
-  kind: 'draw' | 'touch' | 'tap';
+  kind: 'draw' | 'touch' | 'tap' | 'lasso' | 'move' | 'resize';
   path: LivePath;
   lastX: number;
   lastY: number;
@@ -120,6 +168,11 @@ interface Gesture {
   restX: number;
   restY: number;
   shape: Shape | null;
+  /** The pen reports how hard it is pressed. Fingers, mice and some pens do not. */
+  feelsPressure: boolean;
+  /** Stands in for pressure when there is none: quick lines are thin and slow ones thick */
+  guessed: number;
+  pointAt: number;
 }
 
 const InkSurface: React.FC<{
@@ -127,11 +180,15 @@ const InkSurface: React.FC<{
   input: InkInput;
   visible: boolean;
   strokes: readonly InkStroke[];
+  selected: readonly InkStroke[];
+  aspect: number;
+  shift: InkShift | null;
+  onShift: (shift: InkShift | null) => void;
   live: React.RefObject<SVGPathElement | null>;
   onErasing: (ids: ReadonlySet<string>) => void;
   onTapHighlight: InkLayerProps['onTapHighlight'];
   onNotify: InkLayerProps['onNotify'];
-}> = ({ pageNumber, input, visible, strokes, live, onErasing, onTapHighlight, onNotify }) => {
+}> = ({ pageNumber, input, visible, strokes, selected, aspect, shift, onShift, live, onErasing, onTapHighlight, onNotify }) => {
   const surfaceRef = useRef<HTMLDivElement | null>(null);
   const gestureRef = useRef<Gesture | null>(null);
   const holdTimer = useRef<number | undefined>(undefined);
@@ -160,6 +217,29 @@ const InkSurface: React.FC<{
 
   useEffect(() => () => window.clearTimeout(holdTimer.current), []);
 
+  const box: InkBox | null = input.tool === 'lasso' && visible && selected.length > 0 ? boxAround(selected) : null;
+
+  const paintLive = (points: readonly number[]) => {
+    const el = live.current;
+    if (!el) return;
+    const look = strokeLook(
+      input.tool === 'lasso'
+        ? { color: LASSO_COLOR, width: 14, points }
+        : { color: input.color, width: input.width, points, nib: input.tool === 'fountain' ? 'fountain' : undefined }
+    );
+    el.setAttribute('d', look.d);
+    el.setAttribute('fill', look.fill);
+    el.setAttribute('stroke', look.stroke);
+    el.setAttribute('stroke-width', String(look.strokeWidth));
+    el.setAttribute('stroke-dasharray', input.tool === 'lasso' ? '50 40' : 'none');
+  };
+
+  /** The usual pen and marker only grow at the end, so their path need not be worked out again on every move */
+  const paintNext = (g: Gesture) => {
+    if (input.tool === 'fountain') paintLive(g.path.points);
+    else live.current?.setAttribute('d', g.path.d);
+  };
+
   /** Starts the wait again each time the pen moves on from where it rested */
   const waitForHold = (g: Gesture, x: number, y: number) => {
     window.clearTimeout(holdTimer.current);
@@ -168,7 +248,7 @@ const InkSurface: React.FC<{
     holdTimer.current = window.setTimeout(() => {
       if (gestureRef.current !== g) return;
       g.shape = recognizeShape(g.path.points);
-      if (g.shape) live.current?.setAttribute('d', strokePath(g.shape.points));
+      if (g.shape) paintLive(g.shape.points);
     }, HOLD_MS);
   };
 
@@ -177,17 +257,31 @@ const InkSurface: React.FC<{
     gestureRef.current = null;
     live.current?.setAttribute('d', '');
     onErasing(new Set());
+    onShift(null);
+  };
+
+  const pressureOf = (g: Gesture, e: PointerEvent, moved: number): number => {
+    if (input.tool !== 'fountain') return Math.round((e.pressure || 0.5) * 100);
+    // 0 and exactly 0.5 are what browsers report when they cannot tell
+    if (g.pointerType === 'pen' && e.pressure !== 0 && e.pressure !== 0.5) g.feelsPressure = true;
+    if (g.feelsPressure) return Math.round(e.pressure * 100);
+    const speed = moved / Math.max(1, e.timeStamp - g.pointAt);
+    g.guessed += (Math.max(14, 72 - speed * 34) - g.guessed) * 0.25;
+    return Math.round(g.guessed);
   };
 
   const addPoint = (g: Gesture, e: PointerEvent, force = false) => {
-    if (!force && Math.hypot(e.clientX - g.lastX, e.clientY - g.lastY) < MIN_STEP) return;
+    const moved = Math.hypot(e.clientX - g.lastX, e.clientY - g.lastY);
+    if (!force && moved < MIN_STEP) return;
+    const pressure = pressureOf(g, e, moved);
+    g.pointAt = e.timeStamp;
     g.lastX = e.clientX;
     g.lastY = e.clientY;
     const scale = INK_UNITS / g.box.width;
     g.path.add(
       Math.round((e.clientX - g.box.left) * scale),
       Math.round((e.clientY - g.box.top) * scale),
-      Math.round((e.pressure || 0.5) * 100)
+      pressure
     );
   };
 
@@ -206,6 +300,46 @@ const InkSurface: React.FC<{
     if (g.touched.size > before) onErasing(new Set(g.touched.keys()));
   };
 
+  /** What a press on the selection does. The handle wins where the two overlap. */
+  const grabAt = (page: DOMRect, clientX: number, clientY: number): 'move' | 'resize' | null => {
+    if (!box) return null;
+    const px = page.width / INK_UNITS;
+    const [x, y] = [clientX - page.left, clientY - page.top];
+    const handle = handleAt(box, px, page.width, page.height);
+    if (Math.abs(x - handle.x) <= HANDLE / 2 && Math.abs(y - handle.y) <= HANDLE / 2) return 'resize';
+    const inside =
+      x >= box.left * px - FRAME_GAP && x <= box.right * px + FRAME_GAP &&
+      y >= box.top * px - FRAME_GAP && y <= box.bottom * px + FRAME_GAP;
+    return inside ? 'move' : null;
+  };
+
+  /** Keeps the selection on the page while it is dragged */
+  const shiftFor = (g: Gesture, e: PointerEvent): InkShift | null => {
+    if (!box) return null;
+    const scale = INK_UNITS / g.box.width;
+    const [dx, dy] = [(e.clientX - g.startX) * scale, (e.clientY - g.startY) * scale];
+    const { left, top, right, bottom } = box;
+    const pageBottom = INK_UNITS * aspect;
+    if (g.kind === 'move') {
+      const within = (d: number, low: number, high: number) => Math.min(Math.max(d, Math.min(low, 0)), Math.max(high, 0));
+      return { dx: within(dx, -left, INK_UNITS - right), dy: within(dy, -top, pageBottom - bottom), scale: 1, left, top };
+    }
+    const [w, h] = [right - left, bottom - top];
+    // Follows the pen along the frame's diagonal
+    const wanted = 1 + (dx * w + dy * h) / (w * w + h * h);
+    const most = Math.max(1, Math.min((INK_UNITS - left) / w, (pageBottom - top) / h));
+    const least = Math.min(1, 120 / Math.max(w, h));
+    return { dx: 0, dy: 0, scale: Math.min(Math.max(wanted, least), most), left, top };
+  };
+
+  const selectTapped = (g: Gesture, e: React.PointerEvent) => {
+    const scale = INK_UNITS / g.box.width;
+    const [x, y] = [(e.clientX - g.box.left) * scale, (e.clientY - g.box.top) * scale];
+    // The one drawn last is on top
+    const hit = strokes.findLast((s) => touchesStroke(s, x, y, ERASER_REACH * 1.5 * scale));
+    selectInk(pageNumber, hit ? [hit] : []);
+  };
+
   const handleDown = (e: React.PointerEvent<HTMLDivElement>) => {
     e.stopPropagation();
     if (e.pointerType === 'mouse' && e.button !== 0) return;
@@ -219,7 +353,18 @@ const InkSurface: React.FC<{
     // Some pens report their own eraser button or tip
     const penEraser = e.pointerType === 'pen' && (e.buttons & 32) !== 0;
     const erases = input.tool === 'eraser' || penEraser;
-    const kind = e.pointerType === 'touch' && !fingerDraws ? 'tap' : erases || input.tool === 'shape' ? 'touch' : 'draw';
+    const page = e.currentTarget.getBoundingClientRect();
+    const grabbed = erases ? null : grabAt(page, e.clientX, e.clientY);
+    const kind =
+      // A finger may move the selection even when fingers otherwise scroll
+      grabbed ??
+      (e.pointerType === 'touch' && !fingerDraws
+        ? 'tap'
+        : erases || input.tool === 'shape'
+          ? 'touch'
+          : input.tool === 'lasso'
+            ? 'lasso'
+            : 'draw');
     const g: Gesture = {
       pointerId: e.pointerId,
       pointerType: e.pointerType,
@@ -227,7 +372,7 @@ const InkSurface: React.FC<{
       startY: e.clientY,
       startedAt: e.timeStamp,
       moved: false,
-      box: e.currentTarget.getBoundingClientRect(),
+      box: page,
       kind,
       path: new LivePath(),
       lastX: e.clientX,
@@ -237,6 +382,9 @@ const InkSurface: React.FC<{
       restX: e.clientX,
       restY: e.clientY,
       shape: null,
+      feelsPressure: false,
+      guessed: 30,
+      pointAt: e.timeStamp,
     };
     gestureRef.current = g;
     if (kind === 'tap') return;
@@ -250,11 +398,11 @@ const InkSurface: React.FC<{
       if (visible) touchAlong(g, e.nativeEvent);
       return;
     }
-    live.current?.setAttribute('stroke', input.color);
-    live.current?.setAttribute('stroke-width', String(input.width));
+    if (kind === 'move' || kind === 'resize') return;
+    if (kind === 'lasso') clearInkSelection();
     addPoint(g, e.nativeEvent, true);
     // A click may be meant for a highlight, so the mouse's dot waits until it moves or lifts
-    if (e.pointerType !== 'mouse') live.current?.setAttribute('d', g.path.d);
+    paintLive(e.pointerType === 'mouse' || kind === 'lasso' ? [] : g.path.points);
   };
 
   const handleMove = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -263,18 +411,23 @@ const InkSurface: React.FC<{
     if (!g || g.pointerId !== e.pointerId) return;
     if (Math.hypot(e.clientX - g.startX, e.clientY - g.startY) > (g.pointerType === 'touch' ? 8 : 3)) g.moved = true;
     if (g.kind === 'tap') return;
+    if (g.kind === 'move' || g.kind === 'resize') {
+      if (g.moved) onShift(shiftFor(g, e.nativeEvent));
+      return;
+    }
     // The Pencil reports more positions than the screen draws. Using them all keeps quick curves round.
     const all = e.nativeEvent.getCoalescedEvents?.() ?? [];
     for (const point of all.length > 0 ? all : [e.nativeEvent]) {
-      if (g.kind === 'draw') addPoint(g, point);
+      if (g.kind !== 'touch') addPoint(g, point);
       else if (visible) touchAlong(g, point);
     }
+    if (g.kind === 'lasso' && g.moved) paintNext(g);
     if (g.kind !== 'draw') return;
     const fromRest = Math.hypot(e.clientX - g.restX, e.clientY - g.restY);
     if (g.shape && fromRest <= UNSNAP_PIXELS) return;
     g.shape = null;
     if (input.holdForShape && fromRest > HOLD_PIXELS) waitForHold(g, e.clientX, e.clientY);
-    live.current?.setAttribute('d', g.path.d);
+    paintNext(g);
   };
 
   const finish = (g: Gesture) => {
@@ -284,9 +437,20 @@ const InkSurface: React.FC<{
       const edits = shapesFrom(touched);
       replaceWithShapes(edits);
       if (edits.length === 0) onNotify?.('That is not close enough to a shape. Try a line, arrow, circle, box, diamond or triangle.');
-    } else if (g.kind === 'draw' && (input.tool === 'pen' || input.tool === 'marker')) {
-      const { tool, color, width } = input;
-      const drawn = addStroke({ page: pageNumber, tool, color, width, points: g.path.points });
+    } else if (g.kind === 'lasso' && visible) {
+      const caught = strokes.filter((s) => isLassoed(s, g.path.points));
+      selectInk(pageNumber, caught);
+      if (caught.length === 0) onNotify?.('There is no ink inside that loop. The lasso picks up drawings, not the book or highlights.');
+    } else if (g.kind === 'draw') {
+      const { color, width } = input;
+      const drawn = addStroke({
+        page: pageNumber,
+        tool: input.tool === 'marker' ? 'marker' : 'pen',
+        ...(input.tool === 'fountain' ? { nib: 'fountain' as const } : {}),
+        color,
+        width,
+        points: g.path.points,
+      });
       // Two steps, so one undo gives back the drawing and a second removes it
       if (drawn && g.shape) replaceWithShapes([{ from: [drawn], shape: g.shape }]);
     }
@@ -303,6 +467,17 @@ const InkSurface: React.FC<{
       clear();
       return;
     }
+    if (g.kind === 'move' || g.kind === 'resize') {
+      const last = g.moved ? shiftFor(g, e.nativeEvent) : null;
+      if (last) changeStrokes(selected, (s) => shiftStroke(s, last));
+      clear();
+      return;
+    }
+    if (input.tool === 'lasso' && visible && !g.moved && (g.kind === 'lasso' || tapped)) {
+      selectTapped(g, e);
+      clear();
+      return;
+    }
     if (g.kind === 'draw' && g.moved) addPoint(g, e.nativeEvent);
     finish(g);
   };
@@ -312,7 +487,7 @@ const InkSurface: React.FC<{
     const g = gestureRef.current;
     if (!g || g.pointerId !== e.pointerId) return;
     // A finger was taken over by a scroll or pinch. A pen was interrupted, so keep what was written.
-    if (g.pointerType === 'touch' || !g.moved) clear();
+    if (g.pointerType === 'touch' || !g.moved || g.kind !== 'draw') clear();
     else finish(g);
   };
 
@@ -338,6 +513,51 @@ const InkSurface: React.FC<{
         input.tool === 'eraser' ? 'cursor-cell' : input.tool === 'shape' ? 'cursor-pointer' : 'cursor-crosshair'
       }`}
       style={{ touchAction: idleTouchAction, WebkitTouchCallout: 'none', WebkitUserSelect: 'none' }}
-    />
+    >
+      {box && <SelectionFrame box={box} aspect={aspect} shift={shift} />}
+    </div>
+  );
+};
+
+/** Just outside the frame's lower right corner, or as near as the page allows. In pixels on the page. */
+const handleAt = (box: InkBox, px: number, pageWidth: number, pageHeight: number) => ({
+  x: Math.min(box.right * px + FRAME_GAP + 6, pageWidth - HANDLE / 2),
+  y: Math.min(box.bottom * px + FRAME_GAP + 6, pageHeight - HANDLE / 2),
+});
+
+/** Shows what is selected. The surface under it handles the presses; this only stops fingers scrolling from here. */
+const SelectionFrame: React.FC<{ box: InkBox; aspect: number; shift: InkShift | null }> = ({ box, aspect, shift }) => {
+  const { dx, dy, scale } = shift ?? { dx: 0, dy: 0, scale: 1 };
+  const [w, h] = [(box.right - box.left) * scale, (box.bottom - box.top) * scale];
+  const across = (v: number) => `${(v / INK_UNITS) * 100}%`;
+  const down = (v: number) => `${(v / (INK_UNITS * aspect)) * 100}%`;
+  const [left, top] = [box.left + dx, box.top + dy];
+  return (
+    <>
+      <div
+        data-ink-selection
+        className="absolute cursor-move rounded-md border-2 border-dashed border-[#0f766e] bg-[#0f766e]/5"
+        style={{
+          left: `calc(${across(left)} - ${FRAME_GAP}px)`,
+          top: `calc(${down(top)} - ${FRAME_GAP}px)`,
+          width: `calc(${across(w)} + ${FRAME_GAP * 2}px)`,
+          height: `calc(${down(h)} + ${FRAME_GAP * 2}px)`,
+          touchAction: 'none',
+        }}
+      />
+      <div
+        data-ink-resize
+        className="absolute flex cursor-nwse-resize items-center justify-center"
+        style={{
+          left: `calc(min(${across(left + w)} + ${FRAME_GAP + 6}px, 100% - ${HANDLE / 2}px) - ${HANDLE / 2}px)`,
+          top: `calc(min(${down(top + h)} + ${FRAME_GAP + 6}px, 100% - ${HANDLE / 2}px) - ${HANDLE / 2}px)`,
+          width: HANDLE,
+          height: HANDLE,
+          touchAction: 'none',
+        }}
+      >
+        <span className="h-4 w-4 rounded-full border-2 border-white bg-[#0f766e] shadow" />
+      </div>
+    </>
   );
 };

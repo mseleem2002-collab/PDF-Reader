@@ -1,5 +1,7 @@
 export type InkPen = 'pen' | 'marker';
-export type InkTool = InkPen | 'eraser' | 'shape';
+/** The pens the reader can pick. Each keeps its own colour and thickness. */
+export type PenTool = InkPen | 'fountain';
+export type InkTool = PenTool | 'eraser' | 'shape' | 'lasso';
 
 /**
  * One stroke of ink on a PDF page. Lengths are in units of 1/10,000 of the page width, both across and down,
@@ -10,9 +12,14 @@ export interface InkStroke {
   pdf: string;
   page: number;
   tool: InkPen;
+  /**
+   * A fountain pen stroke is a 'pen' stroke whose thickness follows the pressure. It is not a `tool` of its own,
+   * because a device with an older version of the app drops strokes whose tool it does not know.
+   */
+  nib?: 'fountain';
   color: string;
   width: number;
-  /** x, y, pressure (0 to 100), repeated. Pressure is kept for pens that will use it. */
+  /** x, y, pressure (0 to 100), repeated */
   points: number[];
   createdAt: number;
   updatedAt: number;
@@ -47,6 +54,128 @@ export function strokePath(points: readonly number[]): string {
   let d = start(points[0], points[1]);
   for (let i = 3; i + 3 < points.length; i += 3) d += curve(points[i], points[i + 1], points[i + 3], points[i + 4]);
   return d + end(points[points.length - 3], points[points.length - 2]);
+}
+
+/** How thick a fountain stroke is at this pressure, as a share of its width. Handwriting is mostly 10 to 50. */
+const nibShare = (pressure: number) => 0.25 + 0.75 * (pressure / 50) ** 0.8;
+
+interface NibPoint {
+  x: number;
+  y: number;
+  /** Half the thickness here */
+  r: number;
+}
+
+/** The same curve as `strokePath`, as points close enough together to look round, with the thickness at each */
+function nibPoints(points: readonly number[], width: number): NibPoint[] {
+  const n = points.length / 3;
+  const half = Array.from({ length: n }, (_, i) => {
+    // Averaged with its neighbours, so the edge does not ripple
+    let sum = 0;
+    let weight = 0;
+    for (let k = Math.max(0, i - 2); k <= Math.min(n - 1, i + 2); k++) {
+      const w = 3 - Math.abs(k - i);
+      sum += points[k * 3 + 2] * w;
+      weight += w;
+    }
+    return (nibShare(sum / weight) * width) / 2;
+  });
+  const out: NibPoint[] = [];
+  const push = (x: number, y: number, r: number) => {
+    const last = out[out.length - 1];
+    if (!last || Math.hypot(x - last.x, y - last.y) >= 2) out.push({ x, y, r });
+  };
+  const at = (i: number): NibPoint => ({ x: points[i * 3], y: points[i * 3 + 1], r: half[i] });
+  let from = at(0);
+  push(from.x, from.y, from.r);
+  for (let i = 1; i < n; i++) {
+    const c = at(i);
+    const next = i + 1 < n ? at(i + 1) : c;
+    const to = i + 1 < n ? { x: (c.x + next.x) / 2, y: (c.y + next.y) / 2, r: (c.r + next.r) / 2 } : c;
+    const turn = Math.abs(
+      Math.atan2(
+        (c.x - from.x) * (to.y - c.y) - (c.y - from.y) * (to.x - c.x),
+        (c.x - from.x) * (to.x - c.x) + (c.y - from.y) * (to.y - c.y)
+      )
+    );
+    const steps = Math.max(1, Math.ceil(turn / 0.16));
+    for (let k = 1; k <= steps; k++) {
+      const t = k / steps;
+      const [a, b, d] = [(1 - t) ** 2, 2 * t * (1 - t), t * t];
+      push(a * from.x + b * c.x + d * to.x, a * from.y + b * c.y + d * to.y, a * from.r + b * c.r + d * to.r);
+    }
+    from = to;
+  }
+  return out;
+}
+
+/**
+ * The outline of a fountain stroke, to be filled. It is made of runs that turn gently, each closed with round ends.
+ * A run stops wherever its inner edge would fold over, so every part winds the same way and loops leave no holes.
+ */
+export function nibPath(points: readonly number[], width: number): string {
+  if (points.length < 3) return '';
+  const pts = nibPoints(points, width);
+  const xy = (x: number, y: number) => `${x.toFixed(1)} ${y.toFixed(1)}`;
+  const disc = ({ x, y, r }: NibPoint) => {
+    const [size, across] = [r.toFixed(1), (r * 2).toFixed(1)];
+    return `M${xy(x - r, y)}a${size} ${size} 0 1 1 ${across} 0a${size} ${size} 0 1 1 -${across} 0Z`;
+  };
+  const direction = (a: NibPoint, b: NibPoint) => {
+    const length = Math.hypot(b.x - a.x, b.y - a.y) || 1;
+    return [(b.x - a.x) / length, (b.y - a.y) / length] as const;
+  };
+
+  let d = disc(pts[0]);
+  let left: string[] = [];
+  let right: string[] = [];
+  let edge: readonly [lx: number, ly: number, rx: number, ry: number] = [0, 0, 0, 0];
+  const addEdge = (p: NibPoint, [dx, dy]: readonly [number, number]) => {
+    edge = [p.x + dy * p.r, p.y - dx * p.r, p.x - dy * p.r, p.y + dx * p.r];
+    left.push(xy(edge[0], edge[1]));
+    right.push(xy(edge[2], edge[3]));
+  };
+  const close = (p: NibPoint) => {
+    if (left.length > 1) d += `M${left.join('L')}L${right.reverse().join('L')}Z`;
+    d += disc(p);
+    left = [];
+    right = [];
+  };
+
+  for (let i = 0; i + 1 < pts.length; i++) {
+    const [p, q] = [pts[i], pts[i + 1]];
+    const along = direction(p, q);
+    if (left.length === 0) addEdge(p, along);
+    const after = i + 2 < pts.length ? direction(q, pts[i + 2]) : along;
+    const [mx, my] = [along[0] + after[0], along[1] + after[1]];
+    const size = Math.hypot(mx, my);
+    const joint = size > 0 ? ([mx / size, my / size] as const) : along;
+    const folds = ([dx, dy]: readonly [number, number]) => {
+      const l = (q.x + dy * q.r - edge[0]) * along[0] + (q.y - dx * q.r - edge[1]) * along[1];
+      const r = (q.x - dy * q.r - edge[2]) * along[0] + (q.y + dx * q.r - edge[3]) * along[1];
+      return Math.min(l, r) <= 0;
+    };
+    if (size > 1.7 && !folds(joint)) {
+      addEdge(q, joint);
+      if (i + 2 === pts.length) close(q);
+      continue;
+    }
+    // Too sharp to bend round. End this run squarely, and let the disc fill the corner.
+    if (folds(along)) {
+      close(p);
+      addEdge(p, along);
+    }
+    addEdge(q, along);
+    close(q);
+  }
+  return d;
+}
+
+/** The path of any stroke, with the attributes that paint it */
+export function strokeLook(stroke: Pick<InkStroke, 'nib' | 'color' | 'width'> & { points: readonly number[] }) {
+  return stroke.nib === 'fountain'
+    ? { d: nibPath(stroke.points, stroke.width), fill: stroke.color, stroke: 'none', strokeWidth: 0 }
+    : { d: strokePath(stroke.points), fill: 'none', stroke: stroke.color, strokeWidth: stroke.width };
 }
 
 /** Builds the same path as `strokePath` while the pen moves, without redoing the whole line each time. */
@@ -98,6 +227,75 @@ export function touchesStroke(stroke: InkStroke, x: number, y: number, radius: n
     if (Math.hypot(x - p[i] - along * dx, y - p[i + 1] - along * dy) <= reach) return true;
   }
   return false;
+}
+
+export interface InkBox {
+  left: number;
+  top: number;
+  right: number;
+  bottom: number;
+}
+
+/** The box around some strokes, thickness included */
+export function boxAround(strokes: readonly InkStroke[]): InkBox {
+  const box = { left: Infinity, top: Infinity, right: -Infinity, bottom: -Infinity };
+  for (const s of strokes) {
+    const [left, top, right, bottom] = boundsOf(s);
+    box.left = Math.min(box.left, left - s.width / 2);
+    box.top = Math.min(box.top, top - s.width / 2);
+    box.right = Math.max(box.right, right + s.width / 2);
+    box.bottom = Math.max(box.bottom, bottom + s.width / 2);
+  }
+  return box;
+}
+
+/** Moves by dx, dy and resizes by `scale`, away from the corner at `left`, `top` */
+export interface InkShift {
+  dx: number;
+  dy: number;
+  scale: number;
+  left: number;
+  top: number;
+}
+
+export function shiftStroke(stroke: InkStroke, { dx, dy, scale, left, top }: InkShift): InkStroke {
+  return {
+    ...stroke,
+    width: Math.round(stroke.width * scale * 10) / 10,
+    points: stroke.points.map((v, i) =>
+      i % 3 === 0 ? Math.round(left + (v - left) * scale + dx) : i % 3 === 1 ? Math.round(top + (v - top) * scale + dy) : v
+    ),
+  };
+}
+
+/** Whether a point is inside a loop (x, y, pressure repeated). The loop may cross itself. */
+function isInside(loop: readonly number[], x: number, y: number): boolean {
+  let winding = 0;
+  for (let i = 0; i < loop.length; i += 3) {
+    const j = (i + 3) % loop.length;
+    const [x0, y0, x1, y1] = [loop[i], loop[i + 1], loop[j], loop[j + 1]];
+    if (y0 <= y === y1 <= y) continue;
+    if (x0 + ((y - y0) / (y1 - y0)) * (x1 - x0) > x) winding += y1 > y0 ? 1 : -1;
+  }
+  return winding !== 0;
+}
+
+/** Whether more than half of the stroke's length is inside the loop */
+export function isLassoed(stroke: InkStroke, loop: readonly number[]): boolean {
+  const p = stroke.points;
+  let inside = 0;
+  let total = 0;
+  for (let i = 0; i + 3 < p.length; i += 3) {
+    const [dx, dy] = [p[i + 3] - p[i], p[i + 4] - p[i + 1]];
+    const length = Math.hypot(dx, dy);
+    const steps = Math.ceil(length / 60);
+    for (let k = 0; k < steps; k++) {
+      const t = (k + 0.5) / steps;
+      if (isInside(loop, p[i] + dx * t, p[i + 1] + dy * t)) inside += length / steps;
+    }
+    total += length;
+  }
+  return total === 0 ? p.length > 0 && isInside(loop, p[0], p[1]) : inside > total / 2;
 }
 
 export function isInkStroke(value: unknown): value is InkStroke {

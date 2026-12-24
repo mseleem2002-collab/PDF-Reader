@@ -1,5 +1,6 @@
-import { useMemo, useState } from 'react';
-import type { InkInput, InkPen, InkTool } from './ink';
+import { useEffect, useMemo, useState } from 'react';
+import type { InkInput, InkTool, PenTool } from './ink';
+import { clearInkSelection } from './inkStore';
 
 interface PenChoice {
   color: string;
@@ -10,7 +11,10 @@ interface InkPrefs {
   /** Draw only (highlights locked), or both together */
   mode: 'draw' | 'both';
   pen: PenChoice;
+  fountain: PenChoice;
   marker: PenChoice;
+  /** Colours the reader mixed, newest first */
+  myColors: string[];
   holdForShape: boolean;
   /** null until the reader chooses: see `fingerDrawsByDefault` */
   fingerDraws: boolean | null;
@@ -18,14 +22,17 @@ interface InkPrefs {
 
 const PREFS_KEY = 'marginmd_ink_tools_v1';
 
-export const COLORS: Record<InkPen, ReadonlyArray<readonly [name: string, hex: string]>> = {
-  pen: [
-    ['Black', '#1b1f24'],
-    ['Blue', '#1d4ed8'],
-    ['Red', '#dc2626'],
-    ['Green', '#15803d'],
-    ['Purple', '#7e22ce'],
-  ],
+const INKS = [
+  ['Black', '#1b1f24'],
+  ['Blue', '#1d4ed8'],
+  ['Red', '#dc2626'],
+  ['Green', '#15803d'],
+  ['Purple', '#7e22ce'],
+] as const;
+
+export const COLORS: Record<PenTool, ReadonlyArray<readonly [name: string, hex: string]>> = {
+  pen: INKS,
+  fountain: INKS,
   marker: [
     ['Yellow', '#facc15'],
     ['Green', '#4ade80'],
@@ -34,12 +41,51 @@ export const COLORS: Record<InkPen, ReadonlyArray<readonly [name: string, hex: s
     ['Orange', '#fb923c'],
   ],
 };
+const MORE_INKS = [
+  ['Grey', '#6b7280'],
+  ['Brown', '#92400e'],
+  ['Maroon', '#881337'],
+  ['Orange', '#ea580c'],
+  ['Gold', '#ca8a04'],
+  ['Olive', '#4d7c0f'],
+  ['Teal', '#0f766e'],
+  ['Sky blue', '#0284c7'],
+  ['Navy', '#1e3a8a'],
+  ['Violet', '#6d28d9'],
+  ['Magenta', '#c026d3'],
+  ['Pink', '#db2777'],
+] as const;
+
+export const MORE_COLORS: Record<PenTool, ReadonlyArray<readonly [name: string, hex: string]>> = {
+  pen: MORE_INKS,
+  fountain: MORE_INKS,
+  marker: [
+    ['Lemon', '#fde047'],
+    ['Lime', '#a3e635'],
+    ['Mint', '#6ee7b7'],
+    ['Turquoise', '#2dd4bf'],
+    ['Periwinkle', '#818cf8'],
+    ['Lavender', '#c084fc'],
+    ['Rose', '#fb7185'],
+    ['Red', '#f87171'],
+    ['Peach', '#fdba74'],
+    ['Sand', '#d6b98c'],
+    ['Grey', '#9ca3af'],
+  ],
+};
+
 /** In units of 1/10,000 of the page width */
-export const WIDTHS: Record<InkPen, ReadonlyArray<readonly [name: string, width: number]>> = {
+export const WIDTHS: Record<PenTool, ReadonlyArray<readonly [name: string, width: number]>> = {
   pen: [
     ['Thin', 14],
     ['Medium', 25],
     ['Thick', 46],
+  ],
+  // At middling pressure. It runs from about half to one and a half times this.
+  fountain: [
+    ['Thin', 22],
+    ['Medium', 38],
+    ['Thick', 66],
   ],
   marker: [
     ['Thin', 110],
@@ -51,7 +97,9 @@ export const WIDTHS: Record<InkPen, ReadonlyArray<readonly [name: string, width:
 const DEFAULTS: InkPrefs = {
   mode: 'draw',
   pen: { color: COLORS.pen[1][1], width: WIDTHS.pen[1][1] },
+  fountain: { color: COLORS.fountain[0][1], width: WIDTHS.fountain[1][1] },
   marker: { color: COLORS.marker[0][1], width: WIDTHS.marker[1][1] },
+  myColors: [],
   holdForShape: true,
   fingerDraws: null,
 };
@@ -75,9 +123,15 @@ export function useInkTools(fingerDrawsByDefault: boolean) {
 
   const input = useMemo<InkInput | null>(() => {
     if (!open || !tool) return null;
-    const { color, width } = prefs[tool === 'marker' ? 'marker' : 'pen'];
+    const { color, width } = prefs[tool === 'marker' || tool === 'fountain' ? tool : 'pen'];
     return { tool, color, width, fingerDraws, holdForShape: prefs.holdForShape, locked, onStart: () => setShowInk(true) };
   }, [open, tool, prefs, fingerDraws, locked]);
+
+  // A selection only means something while the lasso is in hand
+  const lassoing = open && tool === 'lasso';
+  useEffect(() => {
+    if (!lassoing) clearInkSelection();
+  }, [lassoing]);
 
   const change = (patch: Partial<InkPrefs>) => {
     const next = { ...prefs, ...patch };

@@ -140,7 +140,16 @@ import {
   playSoftCompletionChime,
 } from './lib/externalBridge';
 import { computePdfFingerprint } from './lib/fingerprint';
-import { deleteInkForPdf, openInk, redoInk, syncInk, undoInk } from './lib/inkStore';
+import {
+  clearInkSelection,
+  deleteInkForPdf,
+  deleteSelectedInk,
+  openInk,
+  redoInk,
+  selectedInk,
+  syncInk,
+  undoInk,
+} from './lib/inkStore';
 import { liveNotes, putNote } from './lib/notes';
 import {
   computeHierarchyForAllPages,
@@ -580,7 +589,14 @@ export function App() {
       const el = document.activeElement as HTMLElement | null;
       if (el && (/^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName) || el.isContentEditable)) return;
       const key = e.key.toLowerCase();
-      if (key === 'escape') setIsDrawing(false);
+      const hasSelection = selectedInk().length > 0;
+      if (key === 'escape') {
+        if (hasSelection) clearInkSelection();
+        else setIsDrawing(false);
+      } else if (hasSelection && (key === 'delete' || key === 'backspace')) {
+        e.preventDefault();
+        deleteSelectedInk();
+      }
       else if ((e.ctrlKey || e.metaKey) && (key === 'z' || key === 'y')) {
         e.preventDefault();
         stepInk(key === 'y' || e.shiftKey ? redoInk : undoInk);
