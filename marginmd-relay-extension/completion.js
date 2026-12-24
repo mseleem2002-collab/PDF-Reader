@@ -18,8 +18,10 @@ const QUIET_IMAGE_MS = 4 * 60_000;
 const EXPECTED_IMAGE_MS = 20_000;
 /** Gemini finished, but its picture is still loading. */
 const LOADING_IMAGE_MS = 60_000;
+/** Gemini finished and a picture is there, but something else still looks unloaded. */
+const EXTRA_IMAGE_MS = 5_000;
 /** A spinner elsewhere on the page must not hold back a finished answer. */
-const STRAY_SPINNER_MS = 45_000;
+const STRAY_SPINNER_MS = 15_000;
 const ERROR_SETTLE_MS = 3_000;
 const VISUAL_SETTLE_MS = 1_200;
 
@@ -76,7 +78,7 @@ export function createCompletionTracker({ startedAt, quietMs, expectsImage = fal
       if (stableMs < STALL_MS) return WAIT;
       // A leftover loading box must not discard a written answer.
       return hasContent && poll.textLength > 0 && !poll.stopVisible && !poll.isTransientStatus
-        ? { action: 'collect' }
+        ? { action: 'collect', why: 'stalled' }
         : fail('NO_RESPONSE', `Gemini stopped making progress for ${seconds(STALL_MS)}.`);
     }
 
@@ -99,7 +101,8 @@ export function createCompletionTracker({ startedAt, quietMs, expectsImage = fal
 
     if (imageMissing) {
       if (!imageWaitSince) imageWaitSince = now;
-      if (now - imageWaitSince < (poll.hasPendingImages ? LOADING_IMAGE_MS : EXPECTED_IMAGE_MS)) return WAIT;
+      if (now - imageWaitSince < (poll.hasReadyImages ? EXTRA_IMAGE_MS
+        : poll.hasPendingImages ? LOADING_IMAGE_MS : EXPECTED_IMAGE_MS)) return WAIT;
     } else {
       imageWaitSince = 0;
     }
@@ -107,10 +110,11 @@ export function createCompletionTracker({ startedAt, quietMs, expectsImage = fal
     if (hasVisual && stableMs < VISUAL_SETTLE_MS) return WAIT;
     if (finished) {
       if (!finishedAt) finishedAt = now;
-      return now - finishedAt >= 400 ? { action: 'collect' } : WAIT;
+      return now - finishedAt >= 400 ? { action: 'collect', why: 'finished' } : WAIT;
     }
-    // Without Gemini's rating buttons the end is only a guess, so watch the text for longer.
-    return stableMs >= (poll.hasActionButtons ? 2_500 : 6_000) ? { action: 'collect' } : WAIT;
+    // Without Gemini's button row the end is only a guess, so watch the text for longer.
+    return stableMs >= (poll.hasActionButtons ? 2_500 : 6_000)
+      ? { action: 'collect', why: straySpinner ? 'spinner' : 'unchanged' } : WAIT;
   }
 
   return { step };

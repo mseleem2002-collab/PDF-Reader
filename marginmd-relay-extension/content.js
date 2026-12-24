@@ -187,6 +187,9 @@
     '[class*="skeleton"]',
   ].join(', ');
 
+  const IMAGE_LOADER_SELECTOR =
+    '[class*="shimmer"], [class*="skeleton"], [class*="image-loader"], [class*="image-placeholder"]';
+
   const MIN_GENERATED_IMAGE_WIDTH = 120;
 
   function splitSelectorList(selectorList) {
@@ -2127,14 +2130,18 @@
     return false;
   }
 
-  /** Gemini adds its rating and redo buttons only once a turn has completely finished. */
+  // A Temporary Chat has no rating buttons, only redo, copy and "more" under the answer.
+  const FINISHED_LABEL = /^(?:good response|bad response|redo|regenerate|retry|try again|copy(?: response)?|(?:show )?more(?: options)?)\b/i;
+  // Copy buttons inside the answer (code, tables, pictures) can appear while it is being written.
+  const INSIDE_ANSWER = 'user-query, message-content, .markdown, .model-response-text, code-block, table-block, generated-image, single-image';
+
+  /** Gemini adds its button row only once a turn has completely finished. */
   function isTurnFinished(wrapper) {
     const root = resolveTurnRoot(wrapper);
     const parent = root.parentElement;
     const scope = parent && parent.querySelectorAll('model-response').length === 1 ? parent : root;
-    return Array.from(scope.querySelectorAll(
-      'button[aria-label*="Good response"], button[aria-label*="Bad response"], button[aria-label*="Redo"]'
-    )).some(isElementVisible);
+    return Array.from(scope.querySelectorAll('button')).some((button) =>
+      !button.closest(INSIDE_ANSWER) && FINISHED_LABEL.test(controlLabel(button)) && isElementVisible(button));
   }
 
   function isTransientStatusText(text) {
@@ -2487,6 +2494,8 @@
     let hasLoadedImages = false;
     let hasReadyImages = false;
     let hasImagePlaceholder = false;
+    let hasEmptyPlaceholder = false;
+    let hasVisibleLoader = false;
     let diagramCount = 0;
 
     function visit(el) {
@@ -2539,7 +2548,8 @@
         for (const child of composedChildren(el)) visit(child);
         if (before !== visuals.size + diagramCount) return;
         if (el.matches(IMAGE_PLACEHOLDER_SELECTOR) || isResponseElementImagePlaceholder(el)) {
-          hasPendingImages = true;
+          hasEmptyPlaceholder = true;
+          hasVisibleLoader ||= el.matches(IMAGE_LOADER_SELECTOR) && isElementVisible(el);
         }
         if (!el.matches(VISUAL_CARD_SELECTOR) || !isMeaningfulVisualCard(el)) return;
         kind = 'card';
@@ -2551,7 +2561,8 @@
       visuals.set(el, { el, kind, sources, src: sources?.[0] || '', alt });
     }
     visit(turnRoot);
-    if (hasImagePlaceholder && !hasReadyImages) {
+    // Beside a finished picture, an empty box is usually its toolbar, not a second picture.
+    if (hasVisibleLoader || ((hasEmptyPlaceholder || hasImagePlaceholder) && !hasReadyImages)) {
       hasPendingImages = true;
     }
     return {

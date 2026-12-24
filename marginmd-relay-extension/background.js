@@ -56,7 +56,7 @@ const DEFAULT_THINKING_LABELS = {
 };
 
 const EXTENSION_VERSION =
-  (chrome.runtime && chrome.runtime.getManifest && chrome.runtime.getManifest().version) || '1.6.0';
+  (chrome.runtime && chrome.runtime.getManifest && chrome.runtime.getManifest().version) || '1.6.1';
 const PRESENCE_MARKER = '__marginmd_presence__';
 const IMAGE_MAX_WIDTH = 1400;
 const IMAGE_QUALITY = 0.82;
@@ -1478,6 +1478,7 @@ async function waitForGeminiCompletion({
   });
   let pollTicks = 0;
   let emptyCollects = 0;
+  const startedAt = Date.now();
 
   while (true) {
     await sleep(350);
@@ -1501,6 +1502,7 @@ async function waitForGeminiCompletion({
     if (verdict.action === 'fail') return failed(verdict.errorCode, verdict.errorDetail);
     if (verdict.action !== 'collect') continue;
 
+    const seenAt = Date.now();
     const finalPoll = await readPage({
       includeMarkdown: true, includeImages: true, imageWaitBudgetMs: 3000,
     }).catch(() => null);
@@ -1514,6 +1516,7 @@ async function waitForGeminiCompletion({
         markdown: finalPoll.markdown || '',
         images: Array.isArray(finalPoll.images) ? finalPoll.images : [],
         imageDiagnostics: finalPoll.imageDiagnostics || null,
+        timing: `answer ${Math.round((seenAt - startedAt) / 1000)}s (${verdict.why}), read ${Math.round((Date.now() - seenAt) / 1000)}s`,
         ...authoritative,
       };
     }
@@ -1722,6 +1725,7 @@ async function handleBridgeJob(job) {
       completedJobIds.add(job.id);
 
       // Upload captured images to Supabase `relay-images` (with compressed data-URI fallback)
+      const uploadStartedAt = Date.now();
       const finalMarkdown = await processAndEmbedResponseImages({
         markdown: result.markdown || '',
         images: result.images || [],
@@ -1729,6 +1733,7 @@ async function handleBridgeJob(job) {
         imageDiagnostics: result.imageDiagnostics || null,
       });
 
+      const uploadedAt = Date.now();
       // Authoritative send-time model & thinking (never overwritten by post-completion snapshots)
       const reportedModel = sendTimeModel;
       const reportedThinking = sendTimeThinking;
@@ -1768,7 +1773,9 @@ async function handleBridgeJob(job) {
         status: 'completed',
         requestedModel,
         resolvedModel: reportedThinking ? `${reportedModel} · ${reportedThinking}` : reportedModel,
-        diag: submitRes.switchDiag || '',
+        // Shown in the popup, so a slow delivery can be traced to its step.
+        diag: [`${result.timing}, upload ${Math.round((uploadedAt - uploadStartedAt) / 1000)}s`, submitRes.switchDiag]
+          .filter(Boolean).join(' · '),
       });
     } else {
       const errCode = (result && result.errorCode) || 'TIMEOUT';

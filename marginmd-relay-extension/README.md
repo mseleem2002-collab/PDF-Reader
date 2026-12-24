@@ -32,7 +32,7 @@ The extension is not signed in, so it sends the raw pairing token in an `x-relay
 
 `completion.js` decides this from the page about three times a second. There is no fixed answer time:
 
-- **Finished:** Gemini's rating buttons are there, its Stop button is gone and the picture has loaded.
+- **Finished:** Gemini's button row (redo, copy, rating) is under the answer, its Stop button is gone and the picture has loaded.
 - **Still working:** a Stop button, spinner, status line or picture placeholder is visible. The relay keeps waiting, up to 10 minutes in total or 6 minutes without any change on the page.
 - **Failed:** Gemini shows an error (`GEMINI_ERROR`), or stops or stays silent without an answer (`NO_RESPONSE`). The app sends the question once more, then uses the fallback chain.
 
