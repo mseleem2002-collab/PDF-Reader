@@ -871,6 +871,10 @@ export interface NoteSettings {
   pictureInk: 'inside' | 'across';
   /** Pictures in a note may lie on each other, instead of pushing each other out of the way */
   pictureOverlap: boolean;
+  /** A new whiteboard has the dots, lines or squares used last, or none */
+  boardPaper: 'last' | 'blank';
+  /** Previews of whiteboards show their dots, lines or squares. Each board can differ. */
+  boardPaperInPreview: boolean;
 }
 
 export interface PassmedBookConfig {

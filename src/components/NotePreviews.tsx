@@ -1,9 +1,11 @@
 import React, { useContext, useLayoutEffect, useRef, useState } from 'react';
 import { INK_UNITS, boxAround, type InkStroke } from '../lib/ink';
+import { boardBlocks, isBoardBlock } from '../lib/boards';
 import type { BookNote } from '../lib/bookNotes';
 import { BOARD_PAGE, picturePage } from '../lib/inkStore';
 import { heightOf, layOut, notePictures, sheetOf, type PictureBlock, type SheetItem } from '../lib/noteImages';
 import { PictureOverlap, type NoteLook } from '../lib/noteLook';
+import { BoardPreview } from './BoardPreview';
 import { InkedPicture, PictureTile } from './NotePictures';
 import { StillInk } from './StillInk';
 
@@ -37,7 +39,9 @@ const StillSheet: React.FC<{ note: BookNote; strokes: readonly InkStroke[]; widt
       {items.map(({ block, at }) => (
         <div key={block.id} className="absolute overflow-hidden rounded-lg border border-[var(--border-subtle)]"
           style={{ left: at.x * width, top: at.y * width, width: at.w * width, height: heightOf(block, at) * width }}>
-          <InkedPicture picture={block.picture} strokes={inkOf(block, strokes)} width={at.w * width} />
+          {isBoardBlock(block)
+            ? <BoardPreview id={block.board} width={at.w * width} height={heightOf(block, at) * width} />
+            : <InkedPicture picture={block.picture} strokes={inkOf(block, strokes)} width={at.w * width} />}
         </div>
       ))}
       <StillInk strokes={over} width={width} />
@@ -95,18 +99,25 @@ const DrawingTile: React.FC<{ note: BookNote; strokes: readonly InkStroke[]; all
   );
 };
 
-/** One row of small pictures, with the drawing as the first of them */
+/** One row of small pictures, with the drawing first and then whiteboards */
 export const NoteTiles: React.FC<{ note: BookNote; look: NoteLook }> = ({ note, look: { strokes, isCovered } }) => {
   const pictures = notePictures(note);
-  if (!strokes || (strokes.length === 0 && pictures.length === 0)) return null;
+  const boards = boardBlocks(note);
+  if (!strokes || (strokes.length === 0 && pictures.length === 0 && boards.length === 0)) return null;
   if (isCovered) return <SmallSheet note={note} strokes={strokes} maxHeight={200} />;
   const over = strokes.filter((s) => s.page === BOARD_PAGE);
-  const room = TILES - (over.length > 0 ? 1 : 0);
+  const whole = boards.slice(0, 2);
+  const room = TILES - (over.length > 0 ? 1 : 0) - whole.length;
   const shown = pictures.slice(0, room);
-  const more = pictures.length - shown.length;
+  const more = pictures.length - shown.length + boards.length - whole.length;
   return (
     <span data-note-tiles className="flex items-center gap-1.5 overflow-hidden">
       {over.length > 0 && <DrawingTile note={note} strokes={over} all={strokes} />}
+      {whole.map((block) => (
+        <span key={block.id} data-board-tile className="block shrink-0 overflow-hidden rounded-lg border border-[var(--border-subtle)]">
+          <BoardPreview id={block.board} width={TILE_WIDTH} height={TILE_HEIGHT} />
+        </span>
+      ))}
       {shown.map((block) => <PictureTile key={block.id} block={block} strokes={inkOf(block, strokes)} />)}
       {more > 0 && <span className="shrink-0 text-xs font-medium text-[var(--text-secondary)]">+{more}</span>}
     </span>

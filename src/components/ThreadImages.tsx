@@ -77,8 +77,8 @@ function alertMessage(message: string) {
   return message && <p role="alert" className="mx-3 mt-2 rounded-lg bg-red-500/10 p-2 text-xs text-red-600 dark:text-red-300">{message}</p>;
 }
 
-/** The pictures of a thread, in a row above its messages */
-export function ThreadImages(props: Props) {
+/** The pictures of a thread, in a row above its messages. `children` come after the first button. */
+export function ThreadImages({ children, ...props }: Props & { children?: ReactNode }) {
   const { grids, attachments } = props.library ?? empty;
   const tools = useRef<ImageToolsHandle>(null);
   return (
@@ -86,6 +86,7 @@ export function ThreadImages(props: Props) {
       <button className={chip} type="button" title="Search Google Images" aria-label="Search Google Images" onClick={() => tools.current?.search()}>
         <Images size={13} className="text-[var(--accent)]" /> Images
       </button>
+      {children}
       {attachments.map(image => (
         <button type="button" key={image.imageUrl} title={image.title} aria-label={`Open ${image.title || 'picture'}`} onClick={() => tools.current?.show([image], 0)}
           className="h-11 w-14 shrink-0 touch-manipulation overflow-hidden rounded-lg border border-[var(--border-subtle)] bg-white hover:border-[var(--accent)]">

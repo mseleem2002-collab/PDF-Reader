@@ -506,7 +506,7 @@ export function getDefaultPreferences(
     boxNativeTextExtraction: true,
     ocr: getDefaultOcrSettings(),
     passmed: { enabled: false, books: {} },
-    notes: { badgeTap: 'open', badgeKinds: false, showBadges: true, topicButton: true, pictureInk: 'inside', pictureOverlap: false },
+    notes: { badgeTap: 'open', badgeKinds: false, showBadges: true, topicButton: true, pictureInk: 'inside', pictureOverlap: false, boardPaper: 'last', boardPaperInPreview: false },
     updatedAt: 0,
   };
 }
@@ -1250,6 +1250,8 @@ export function mergePreferencesWithDefaults(
       topicButton: raw.notes?.topicButton !== false,
       pictureInk: raw.notes?.pictureInk === 'across' ? 'across' : 'inside',
       pictureOverlap: raw.notes?.pictureOverlap === true,
+      boardPaper: raw.notes?.boardPaper === 'blank' ? 'blank' : 'last',
+      boardPaperInPreview: raw.notes?.boardPaperInPreview === true,
     },
     updatedAt: typeof raw.updatedAt === 'number' ? raw.updatedAt : def.updatedAt,
   };

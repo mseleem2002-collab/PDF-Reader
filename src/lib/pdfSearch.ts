@@ -1,4 +1,4 @@
-import { noteBody, type BookNote } from './bookNotes';
+import { liveBlocks, noteBody, type BookNote } from './bookNotes';
 import { liveNotes } from './notes';
 import type { ChatMessage, HighlightThread, SideQuestionThread } from '../types';
 import { getEffectiveSideQuestionExcerpt } from './pdfTextOrganizer';
@@ -52,7 +52,7 @@ export function searchBookNotes(notes: readonly BookNote[], query: string): Note
   const wanted = query.trim().toLowerCase();
   if (!wanted) return [];
   return notes.flatMap((note) => {
-    const text = [note.title, noteBody(note), note.place === 'topic' ? note.topic : ''].filter(Boolean).join(' · ').replace(/\s+/g, ' ');
+    const text = [note.title, noteBody(note), ...liveBlocks(note).map((b) => b.typed ?? ''), note.place === 'topic' ? note.topic : ''].filter(Boolean).join(' · ').replace(/\s+/g, ' ');
     const at = text.toLowerCase().indexOf(wanted);
     if (at === -1) return [];
     return [{ id: `note-${note.id}`, kind: 'note' as const, note, pageNumber: note.page, ...buildSnippetAround(text, at, wanted.length, 48) }];

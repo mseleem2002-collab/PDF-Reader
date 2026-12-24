@@ -100,13 +100,14 @@ StrokePath.displayName = 'StrokePath';
 /** A strip of tape. While reading it is a button; while an ink tool is in use, the drawing surface handles taps. */
 const Tape: React.FC<{
   stroke: InkStroke;
+  across: number;
   aspect: number;
   lifted: boolean;
   fading: boolean;
   shift: InkShift | null;
   inverted: boolean;
   tappable: boolean;
-}> = ({ stroke, aspect, lifted, fading, shift, inverted, tappable }) => {
+}> = ({ stroke, across, aspect, lifted, fading, shift, inverted, tappable }) => {
   const press = useRef<{ id: number; x: number; y: number } | null>(null);
   const { left, top, right, bottom } = boxAround([shift ? shiftStroke(stroke, shift) : stroke]);
   const label = lifted ? 'Cover this again' : 'Lift the tape';
@@ -141,10 +142,10 @@ const Tape: React.FC<{
         lifted ? 'border border-dashed' : 'shadow-sm ring-1 ring-black/10'
       }`}
       style={{
-        left: `${(left / INK_UNITS) * 100}%`,
-        top: `${(top / (INK_UNITS * aspect)) * 100}%`,
-        width: `${((right - left) / INK_UNITS) * 100}%`,
-        height: `${((bottom - top) / (INK_UNITS * aspect)) * 100}%`,
+        left: `${(left / across) * 100}%`,
+        top: `${(top / (across * aspect)) * 100}%`,
+        width: `${((right - left) / across) * 100}%`,
+        height: `${((bottom - top) / (across * aspect)) * 100}%`,
         backgroundColor: lifted ? 'transparent' : stroke.color,
         borderColor: '#0f766e',
         opacity: fading ? 0.35 : undefined,
@@ -172,9 +173,13 @@ interface InkLayerProps {
   getWords: () => WordGeometry[];
   /** Where pen and marker lines may not go, in ink units: the pictures of a note */
   avoid?: readonly InkBox[];
+  /** How wide the page is, in ink units. Only whiteboards differ. `pageWidth` is then still the width of 10,000 units. */
+  across?: number;
+  /** The part near what is on screen, in ink units. Nothing else is painted, so a board can be zoomed far in. */
+  view?: InkBox;
 }
 
-export const InkLayer: React.FC<InkLayerProps> = ({ pageNumber, aspect, pageWidth, visible, input, inverted, onTapHighlight, onNotify, getWords, avoid }) => {
+export const InkLayer: React.FC<InkLayerProps> = ({ pageNumber, aspect, pageWidth, visible, input, inverted, onTapHighlight, onNotify, getWords, avoid, across = INK_UNITS, view }) => {
   const strokes = usePageInk(pageNumber);
   const [erasing, setErasing] = useState<ReadonlySet<string>>(new Set());
   const selection = useInkSelection();
@@ -198,28 +203,42 @@ export const InkLayer: React.FC<InkLayerProps> = ({ pageNumber, aspect, pageWidt
   const liveMarker = useRef<SVGPathElement | null>(null);
 
   const svg = {
-    viewBox: `0 0 ${INK_UNITS} ${INK_UNITS * aspect}`,
+    viewBox: view ? `${view.left} ${view.top} ${view.right - view.left} ${view.bottom - view.top}` : `0 0 ${across} ${across * aspect}`,
     preserveAspectRatio: 'none',
     fill: 'none',
     strokeLinecap: 'round',
     strokeLinejoin: 'round',
     'aria-hidden': true,
   } as const;
+  const px = pageWidth / INK_UNITS;
+  const place: React.CSSProperties | undefined = view && {
+    left: view.left * px, top: view.top * px, width: (view.right - view.left) * px, height: (view.bottom - view.top) * px,
+  };
+  const svgClass = view ? 'absolute' : 'absolute inset-0 h-full w-full';
+  /** What is near enough to be seen */
+  const near = useMemo(() => {
+    if (!view) return shown;
+    return shown.filter((s) => {
+      if (selection?.ids.has(s.id)) return true;
+      const box = boxAround([s]);
+      return box.right >= view.left && box.left <= view.right && box.bottom >= view.top && box.top <= view.bottom;
+    });
+  }, [shown, view, selection]);
   const draw = (list: readonly InkStroke[]) =>
     list.map((s) => (
       <StrokePath key={s.id} stroke={s} pieces={cuts.get(s.id)} fading={erasing.has(s.id)} shift={shift && selected.includes(s) ? shift : null} />
     ));
-  const markers = shown.filter((s) => s.tool === 'marker' && s.nib !== 'tape');
+  const markers = near.filter((s) => s.tool === 'marker' && s.nib !== 'tape');
   /** Pen ink in the order it was made. Each run ends with a stroke that holds words, so later shapes can cover them. */
   const runs = useMemo(() => {
     const all: InkStroke[][] = [[]];
-    for (const s of shown) {
+    for (const s of near) {
       if (s.tool !== 'pen') continue;
       all[all.length - 1].push(s);
       if (s.text) all.push([]);
     }
     return all;
-  }, [shown]);
+  }, [near]);
 
   return (
     <>
@@ -231,22 +250,22 @@ export const InkLayer: React.FC<InkLayerProps> = ({ pageNumber, aspect, pageWidt
         {/* Marker strokes are blended together, so the text under them stays readable */}
         <svg
           {...svg}
-          className="absolute inset-0 h-full w-full"
-          style={{ opacity: MARKER_OPACITY, mixBlendMode: inverted ? 'screen' : 'multiply' }}
+          className={svgClass}
+          style={{ ...place, opacity: MARKER_OPACITY, mixBlendMode: inverted ? 'screen' : 'multiply' }}
         >
           {draw(markers)}
           <path ref={liveMarker} />
         </svg>
         {/* Light ink on a note needs an edge to be seen over a white picture */}
         <div
-          className="absolute inset-0"
+          className={view ? 'absolute top-0 left-0 size-0' : 'absolute inset-0'}
           style={{ filter: inverted ? `invert(1) hue-rotate(180deg)${pageNumber <= BOARD_PAGE ? ' drop-shadow(0 0 1px #000)' : ''}` : undefined }}
         >
           {runs.map((run, i) => {
             const last = run[run.length - 1];
             return (
               <React.Fragment key={i}>
-                <svg {...svg} className="absolute inset-0 h-full w-full">
+                <svg {...svg} className={svgClass} style={place}>
                   {draw(run)}
                   {i === runs.length - 1 && <path ref={livePen} />}
                 </svg>
@@ -271,6 +290,7 @@ export const InkLayer: React.FC<InkLayerProps> = ({ pageNumber, aspect, pageWidt
           <Tape
             key={s.id}
             stroke={s}
+            across={across}
             aspect={aspect}
             lifted={lifted.has(s.id)}
             fading={erasing.has(s.id)}
@@ -290,6 +310,8 @@ export const InkLayer: React.FC<InkLayerProps> = ({ pageNumber, aspect, pageWidt
           visible={visible}
           strokes={strokes}
           selected={selected}
+          across={across}
+          view={view}
           aspect={aspect}
           pageWidth={pageWidth}
           shift={shift}
@@ -357,6 +379,8 @@ const InkSurface: React.FC<{
   visible: boolean;
   strokes: readonly InkStroke[];
   selected: readonly InkStroke[];
+  across: number;
+  view: InkBox | undefined;
   aspect: number;
   pageWidth: number;
   shift: InkShift | null;
@@ -370,7 +394,7 @@ const InkSurface: React.FC<{
   getWords: InkLayerProps['getWords'];
   avoid: InkLayerProps['avoid'];
   isTyping: boolean;
-}> = ({ pageNumber, input, visible, strokes, selected, aspect, pageWidth, shift, onShift, onDrafts, live, onErasing, onCuts, onTapHighlight, onNotify, getWords, avoid, isTyping }) => {
+}> = ({ pageNumber, input, visible, strokes, selected, across, view, aspect, pageWidth, shift, onShift, onDrafts, live, onErasing, onCuts, onTapHighlight, onNotify, getWords, avoid, isTyping }) => {
   const ringRef = useRef<HTMLDivElement | null>(null);
   const surfaceRef = useRef<HTMLDivElement | null>(null);
   const gestureRef = useRef<Gesture | null>(null);
@@ -438,14 +462,14 @@ const InkSurface: React.FC<{
   };
 
   const tapeFor = (g: Gesture, e: PointerEvent) => {
-    const scale = INK_UNITS / g.box.width;
-    const x = (clientX: number) => Math.min(INK_UNITS, Math.max(0, (clientX - g.box.left) * scale));
-    const y = (clientY: number) => Math.min(INK_UNITS * aspect, Math.max(0, (clientY - g.box.top) * scale));
+    const scale = across / g.box.width;
+    const x = (clientX: number) => Math.min(across, Math.max(0, (clientX - g.box.left) * scale));
+    const y = (clientY: number) => Math.min(across * aspect, Math.max(0, (clientY - g.box.top) * scale));
     return tapeBetween(x(g.startX), y(g.startY), x(e.clientX), y(e.clientY), g.words);
   };
 
   const pointFor = (g: Gesture, clientX: number, clientY: number) => {
-    const scale = INK_UNITS / g.box.width;
+    const scale = across / g.box.width;
     return [(clientX - g.box.left) * scale, (clientY - g.box.top) * scale] as const;
   };
 
@@ -465,8 +489,8 @@ const InkSurface: React.FC<{
     if (typeAt(x, y)) return;
     clearInkSelection();
     // Near the right edge the box starts further left, so there is room to type
-    const left = Math.max(0, Math.min(x, INK_UNITS - 1500));
-    const textWidth = Math.min(LINE_LENGTH, INK_UNITS - left - input.textSize);
+    const left = Math.max(0, Math.min(x, across - 1500));
+    const textWidth = Math.min(LINE_LENGTH, across - left - input.textSize);
     typeInNewBox(pageNumber, left, Math.max(0, y - input.textSize), { color: input.color, textSize: input.textSize, textWidth });
   };
 
@@ -505,6 +529,7 @@ const InkSurface: React.FC<{
   const clear = () => {
     window.clearTimeout(holdTimer.current);
     gestureRef.current = null;
+    delete surfaceRef.current?.dataset.inkBusy;
     live.current?.setAttribute('d', '');
     onErasing(new Set());
     onCuts(NO_CUTS);
@@ -530,7 +555,7 @@ const InkSurface: React.FC<{
     g.pointAt = e.timeStamp;
     g.lastX = e.clientX;
     g.lastY = e.clientY;
-    const scale = INK_UNITS / g.box.width;
+    const scale = across / g.box.width;
     g.path.add(
       Math.round((e.clientX - g.box.left) * scale),
       Math.round((e.clientY - g.box.top) * scale),
@@ -539,7 +564,7 @@ const InkSurface: React.FC<{
   };
 
   const touchAlong = (g: Gesture, e: PointerEvent) => {
-    const scale = INK_UNITS / g.box.width;
+    const scale = across / g.box.width;
     // Checked in small steps, so a quick swipe does not jump over a line
     const reach = g.erases ? input.eraserReach : TOUCH_REACH;
     const steps = Math.max(1, Math.ceil(Math.hypot(e.clientX - g.lastX, e.clientY - g.lastY) / reach));
@@ -560,7 +585,7 @@ const InkSurface: React.FC<{
 
   /** The partial eraser. Tape, and shapes with a fill or text, only come off whole. */
   const cutAlong = (g: Gesture, e: PointerEvent) => {
-    const scale = INK_UNITS / g.box.width;
+    const scale = across / g.box.width;
     const x = (clientX: number) => (clientX - g.box.left) * scale;
     const y = (clientY: number) => (clientY - g.box.top) * scale;
     const eraser = [x(g.lastX), y(g.lastY), x(e.clientX), y(e.clientY)] as const;
@@ -583,11 +608,11 @@ const InkSurface: React.FC<{
   /** What a press on the selection does. The handles win where they overlap it, except well inside a small shape. */
   const grabAt = (page: DOMRect, clientX: number, clientY: number): 'move' | HandleId | null => {
     if (!hasFrame) return null;
-    const px = page.width / INK_UNITS;
+    const px = page.width / across;
     const [x, y] = [clientX - page.left, clientY - page.top];
     const frame = frameOf(selected);
     const away = (h: Handle) => Math.hypot(x - h.x, y - h.y);
-    const nearest = handlesFor(selected, frame, page.width, page.height).reduce((a, b) => (away(b) < away(a) ? b : a));
+    const nearest = handlesFor(selected, frame, px, page.width, page.height).reduce((a, b) => (away(b) < away(a) ? b : a));
     const [dx, dy] = turn(x - frame.x * px, y - frame.y * px, -frame.angle);
     const within = (gap: number) => Math.abs(dx) <= (frame.w / 2) * px + gap && Math.abs(dy) <= (frame.h / 2) * px + gap;
     if (away(nearest) <= (within(0) ? 12 : HANDLE / 2)) return nearest.id;
@@ -596,12 +621,12 @@ const InkSurface: React.FC<{
 
   /** Keeps the ink on the page while it is dragged */
   const shiftFor = (g: Gesture, e: PointerEvent): InkShift => {
-    const scale = INK_UNITS / g.box.width;
+    const scale = across / g.box.width;
     const { left, top, right, bottom } = boxAround(g.originals);
     const within = (d: number, low: number, high: number) => Math.min(Math.max(d, Math.min(low, 0)), Math.max(high, 0));
     return {
-      dx: within((e.clientX - g.startX) * scale, -left, INK_UNITS - right),
-      dy: within((e.clientY - g.startY) * scale, -top, INK_UNITS * aspect - bottom),
+      dx: within((e.clientX - g.startX) * scale, -left, across - right),
+      dy: within((e.clientY - g.startY) * scale, -top, across * aspect - bottom),
     };
   };
 
@@ -632,7 +657,7 @@ const InkSurface: React.FC<{
   };
 
   const strokeNear = (page: DOMRect, clientX: number, clientY: number) => {
-    const scale = INK_UNITS / page.width;
+    const scale = across / page.width;
     const [x, y] = [(clientX - page.left) * scale, (clientY - page.top) * scale];
     // The one drawn last is on top. The inside of an empty shape only counts when nothing else is there.
     return (
@@ -645,7 +670,7 @@ const InkSurface: React.FC<{
     if (!selects || !visible) return null;
     const hit = strokeNear(page, clientX, clientY);
     if (!hit || !(hit.nib === 'text' || isShape(hit))) return null;
-    const scale = INK_UNITS / page.width;
+    const scale = across / page.width;
     return isSolidAt(hit, (clientX - page.left) * scale, (clientY - page.top) * scale, TOUCH_REACH * scale) ? hit : null;
   };
 
@@ -657,7 +682,7 @@ const InkSurface: React.FC<{
   /** Lifts or covers the tape at this point, and says whether there was any */
   const tapTape = (g: Gesture, e: React.PointerEvent): boolean => {
     if (!visible) return false;
-    const scale = INK_UNITS / g.box.width;
+    const scale = across / g.box.width;
     const [x, y] = [(e.clientX - g.box.left) * scale, (e.clientY - g.box.top) * scale];
     const tape = strokes.findLast((s) => s.nib === 'tape' && touchesStroke(s, x, y, 0));
     if (tape) toggleTape(tape.id);
@@ -727,10 +752,10 @@ const InkSurface: React.FC<{
       words:
         kind === 'tape'
           ? getWords().map(({ normRect: r }) => ({
-              left: r.x * INK_UNITS,
-              top: r.y * INK_UNITS * aspect,
-              right: (r.x + r.width) * INK_UNITS,
-              bottom: (r.y + r.height) * INK_UNITS * aspect,
+              left: r.x * across,
+              top: r.y * across * aspect,
+              right: (r.x + r.width) * across,
+              bottom: (r.y + r.height) * across * aspect,
             }))
           : [],
       restX: e.clientX,
@@ -742,6 +767,8 @@ const InkSurface: React.FC<{
     };
     gestureRef.current = g;
     if (kind === 'tap') return;
+    // Tells a whiteboard that this press is not meant to move it
+    e.currentTarget.dataset.inkBusy = '';
     input.onStart();
     try {
       e.currentTarget.setPointerCapture(e.pointerId);
@@ -879,16 +906,18 @@ const InkSurface: React.FC<{
     }
     if (g.kind === 'insert') {
       const [x, y] = pointFor(g, e.clientX, e.clientY);
-      const [w, h] = READY_SIZE;
+      // Zoomed in, a tap places something that fits on screen
+      const fit = view ? Math.min(1, (view.right - view.left) / 4 / READY_SIZE[0]) : 1;
+      const [w, h] = [READY_SIZE[0] * fit, READY_SIZE[1] * fit];
       const isDrag = Math.hypot(e.clientX - g.startX, e.clientY - g.startY) >= MIN_TAPE;
       const hit = isDrag ? undefined : strokeNear(g.box, e.clientX, e.clientY);
-      const bottom = INK_UNITS * aspect;
+      const bottom = across * aspect;
       if (isDrag) placeShape(shapeFor(g, e.nativeEvent));
       else if (hit) selectInk(pageNumber, [hit]);
       // The first tap outside only lets go of the selection
       else if (hasFrame) clearInkSelection();
       else {
-        const left = Math.max(0, Math.min(x - w / 2, INK_UNITS - w));
+        const left = Math.max(0, Math.min(x - w / 2, across - w));
         const top = Math.max(0, Math.min(y - h / 2, bottom - h));
         const kind = input.shape === 'convert' ? 'box' : input.shape;
         const isFlat = kind === 'line' || kind === 'arrow' || kind === 'double-arrow';
@@ -963,7 +992,7 @@ const InkSurface: React.FC<{
       }`}
       style={{ touchAction: idleTouchAction, WebkitTouchCallout: 'none', WebkitUserSelect: 'none' }}
     >
-      {hasFrame && <SelectionFrame selected={selected} aspect={aspect} pageWidth={pageWidth} shift={shift} />}
+      {hasFrame && <SelectionFrame selected={selected} across={across} aspect={aspect} pageWidth={pageWidth} shift={shift} />}
       <div
         ref={ringRef}
         className="pointer-events-none absolute top-0 left-0 hidden rounded-full border border-neutral-700 bg-white/40 ring-1 ring-white"
@@ -989,8 +1018,7 @@ const SHORT_SIDE = 64;
 const STEM = 30;
 
 /** What the selection can be pulled by, in pixels on the page. A line or arrow has only its two ends. */
-function handlesFor(selected: readonly InkStroke[], frame: Frame, pageWidth: number, pageHeight: number): Handle[] {
-  const px = pageWidth / INK_UNITS;
+function handlesFor(selected: readonly InkStroke[], frame: Frame, px: number, pageWidth: number, pageHeight: number): Handle[] {
   const [only] = selected;
   const ends = selected.length === 1 ? lineEnds(only) : null;
   if (ends) {
@@ -1022,14 +1050,15 @@ function handlesFor(selected: readonly InkStroke[], frame: Frame, pageWidth: num
 /** Shows what is selected. The surface under it handles the presses; this only stops fingers scrolling from here. */
 const SelectionFrame: React.FC<{
   selected: readonly InkStroke[];
+  across: number;
   aspect: number;
   pageWidth: number;
   shift: InkShift | null;
-}> = ({ selected, aspect, pageWidth, shift }) => {
+}> = ({ selected, across, aspect, pageWidth, shift }) => {
   const px = pageWidth / INK_UNITS;
   const moved = shift ? selected.map((s) => shiftStroke(s, shift)) : selected;
   const frame = frameOf(moved);
-  const handles = handlesFor(moved, frame, pageWidth, pageWidth * aspect);
+  const handles = handlesFor(moved, frame, px, across * px, across * px * aspect);
   const cursors = ['cursor-ew-resize', 'cursor-nwse-resize', 'cursor-ns-resize', 'cursor-nesw-resize'];
   const cursorFor = (id: HandleId) => {
     const side = SIDES.find(([name]) => name === id);

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { BookNote, PicturePlace } from '../lib/bookNotes';
 import { noteNow, putBlocks, writeSheet } from '../lib/bookNoteStore';
-import { anchorFor, layOut, sheetOf, type Anchor, type PictureBlock, type SheetElements, type SheetItem } from '../lib/noteImages';
+import { anchorFor, layOut, sheetOf, type Anchor, type SheetBlock, type SheetElements, type SheetItem } from '../lib/noteImages';
 
 const same = (a: readonly SheetItem[], b: readonly SheetItem[]) =>
   a.length === b.length && a.every((item, i) => item.block === b[i].block && JSON.stringify(item.at) === JSON.stringify(b[i].at));
@@ -119,7 +119,7 @@ export function useNoteSheet(note: BookNote, overlap: boolean, onConvert: (items
   }, [id, relayout]);
 
   /** Shows a picture somewhere else, with the words flowing around it, without saving */
-  const hold = useCallback((block: PictureBlock, at: PicturePlace) => {
+  const hold = useCallback((block: SheetBlock, at: PicturePlace) => {
     live.current = { block, at };
     relayout(false);
   }, [relayout]);

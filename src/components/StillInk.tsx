@@ -9,9 +9,12 @@ export const StillInk: React.FC<{
   /** Height divided by width, for ink that fills a picture */
   aspect?: number;
   lifted?: ReadonlySet<string>;
-}> = ({ strokes, width, aspect, lifted }) => {
-  if (strokes.length === 0) return null;
+  /** Pen lines are never thinner than this, in pixels, so a drawing made very small can still be seen */
+  least?: number;
+}> = ({ strokes: all, width, aspect, lifted, least = 0 }) => {
+  if (all.length === 0) return null;
   const px = width / INK_UNITS;
+  const strokes = least ? all.map((s) => (s.tool === 'pen' && s.nib !== 'text' && s.width * px < least ? { ...s, width: least / px } : s)) : all;
   const height = aspect ? aspect * INK_UNITS : Math.max(1, boxAround(strokes).bottom);
   const svg = {
     viewBox: `0 0 ${INK_UNITS} ${height}`, width, height: height * px, fill: 'none', strokeLinecap: 'round', strokeLinejoin: 'round',

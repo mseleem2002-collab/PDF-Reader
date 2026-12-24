@@ -1,46 +1,25 @@
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { Images, MapPin, PenLine, Trash2, Type, X } from 'lucide-react';
+import { flushSync } from 'react-dom';
+import { Images, MapPin, PenLine, SquarePen, Trash2, Type, X } from 'lucide-react';
 import { isBlank, NOTE_MARKS, AMBER, type BookNote } from '../lib/bookNotes';
-import { changeNote, closeNote, finishTyping, markNoteInk, noteNow, placeNote, putBlocks, useNoteProblem, useNoteSync, useOpenNote, type NoteSync } from '../lib/bookNoteStore';
+import { boxShape, isBoardBlock, newBoardInfo } from '../lib/boards';
+import { changeNote, closeNote, createBoard, finishTyping, markNoteInk, noteNow, openNote, placeNote, putBlocks, useNoteProblem, useNoteSync, useOpenNote } from '../lib/bookNoteStore';
 import { INK_UNITS, boxAround } from '../lib/ink';
 import { BOARD_PAGE, closeInkBoard, openInkBoard, picturePage, rehomeInk, usePageInk } from '../lib/inkStore';
 import type { InkTools } from '../lib/inkTools';
 import { cleanNoteHtml } from '../lib/noteHtml';
-import { heightOf, noteLibrary, notePictures, searchOf, sheetOf, type PictureBlock, type SheetItem } from '../lib/noteImages';
-import type { SaveProblem } from '../lib/deviceDb';
+import { freePlace, heightOf, newBoardBlock, noteLibrary, notePictures, removed, searchOf, sheetBlocks, sheetOf, type SheetBlock, type SheetItem } from '../lib/noteImages';
 import { ImageViewerLayout } from '../lib/imageViewerLayout';
 import type { PreferencesConfig, RelayPresenceStatus } from '../types';
+import { BoardWindow } from './BoardWindow';
 import { NoteFormatBar } from './NoteFormatBar';
 import { NoteMarkIcon } from './NoteMarkIcon';
 import { NotePaper } from './NotePaper';
 import { LargePicture, NotePictures, PictureBar } from './NotePictures';
+import { problemText, SYNC_TEXT, useDockWidth } from './noteDock';
 import { ImageTools, type ImageToolsHandle } from './ThreadImages';
 import { useNoteImages, type NoteNotify } from './useNoteImages';
 import { useNoteSheet } from './useNoteSheet';
-
-const problemText = ({ reason, hasCopy }: SaveProblem) =>
-  !hasCopy ? `Not saved (${reason}). Trying again. Copy your note before closing the app.`
-  : reason === 'QuotaExceededError' ? 'This device is full. A spare copy of your note is kept. Free some space in Settings, Storage.'
-  : `The device could not save yet (${reason}). A spare copy is kept, and the app keeps trying.`;
-
-const WIDTH_KEY = 'marginmd.noteDock.width';
-
-const SYNC_TEXT: Record<NoteSync, string> = {
-  idle: 'Saves as you write',
-  synced: 'Saved, and synced to your other devices',
-  signed_out: 'Saved on this device. Sign in to sync it.',
-  no_table: 'Saved on this device only, until the notes SQL has been run in Supabase',
-  offline: 'Saved on this device. It will sync when you are online.',
-  not_saved: 'This device could not read all your saved notes. Trying again…',
-};
-
-function savedWidth(): number | undefined {
-  try {
-    return Number(localStorage.getItem(WIDTH_KEY)) || undefined;
-  } catch {
-    return undefined;
-  }
-}
 
 /** The writing. The browser owns its content while it is being written in. */
 const SheetWords: React.FC<{ html: string; field: React.RefObject<HTMLDivElement | null>; onInput: () => void; hasPictures: boolean; autoFocus: boolean; isLocked: boolean }> = ({
@@ -199,6 +178,9 @@ interface NoteWindowProps {
   onStartDrawing: () => void;
   /** The drawing tools, when the note fills the screen and hides the usual ones */
   tools: React.ReactNode;
+  /** A whiteboard is over the whole screen */
+  isFull: boolean;
+  onFull: (full: boolean) => void;
   isDark: boolean;
   onNotify: NoteNotify;
   /** For the image search */
@@ -206,13 +188,17 @@ interface NoteWindowProps {
   relayPresence: RelayPresenceStatus;
 }
 
-/** A note, large, in its own column beside the page. On a phone it takes the whole screen. */
+/** A note or a whiteboard, large, in its own column beside the page. On a phone it takes the whole screen. */
 export const NoteWindow: React.FC<NoteWindowProps> = (props) => {
   const note = useOpenNote();
   if (!note) return null;
   return (
     <div data-side={props.side} className="contents">
-      <OpenNote key={note.id} note={note} {...props} />
+      {note.board ? (
+        <BoardWindow key={note.id} note={note} side={props.side} ink={props.ink} onStartDrawing={props.onStartDrawing} tools={props.tools}
+          isFull={props.isFull} onFull={props.onFull} isDark={props.isDark} paperByDefault={props.preferences.notes.boardPaperInPreview}
+          onShowInBook={props.onShowInBook} onDelete={props.onDelete} onNotify={props.onNotify} />
+      ) : <OpenNote key={note.id} note={note} {...props} />}
     </div>
   );
 };
@@ -223,7 +209,7 @@ const OpenNote: React.FC<NoteWindowProps & { note: BookNote }> = ({
   const sync = useNoteSync();
   const problem = useNoteProblem();
   const panel = useRef<HTMLElement | null>(null);
-  const [width, setWidth] = useState(savedWidth);
+  const dock = useDockWidth(panel, side);
   const content = sheetOf(note);
   const boardInk = usePageInk(BOARD_PAGE);
   const [selected, setSelected] = useState<string | null>(null);
@@ -234,7 +220,7 @@ const OpenNote: React.FC<NoteWindowProps & { note: BookNote }> = ({
    */
   const adoptInk = ({ block, at }: SheetItem) => {
     const isOld = !block.at;
-    if (across) return;
+    if (across || isBoardBlock(block)) return;
     const near = INK_UNITS * 0.004;
     const [left, top, right, bottom] = [at.x, at.y, at.x + at.w, at.y + heightOf(block, at)].map((v) => v * INK_UNITS);
     const inside = boardInk.filter((s) => {
@@ -265,8 +251,8 @@ const OpenNote: React.FC<NoteWindowProps & { note: BookNote }> = ({
     if (!last) return;
     setPast(past.slice(0, -1));
     const before = new Map(last.all.map(({ block, at }) => [block.id, at]));
-    putBlocks(note.id, notePictures(note).flatMap((b) => (before.has(b.id) ? [{ ...b, at: before.get(b.id) }] : [])));
-    if (notePictures(note).some((b) => b.id === last.id)) setSelected(last.id);
+    putBlocks(note.id, sheetBlocks(note).flatMap((b) => (before.has(b.id) ? [{ ...b, at: before.get(b.id) }] : [])));
+    if (sheetBlocks(note).some((b) => b.id === last.id)) setSelected(last.id);
   };
   // Once the words have changed, only the picture itself goes back: the others have moved on with their words
   const onWords = () => {
@@ -276,6 +262,7 @@ const OpenNote: React.FC<NoteWindowProps & { note: BookNote }> = ({
   const imageTools = useRef<ImageToolsHandle>(null);
   const passage = passageOf(note);
   // A new note starts in the text, ready to write. An older one opens to be read, without the keyboard.
+  const pictures = notePictures(note);
   const [isNew] = useState(() => !note.title && !note.threadId && !content.html && content.pictures.length === 0);
 
   const [wantsInk, setWantsInk] = useState(false);
@@ -328,13 +315,38 @@ const OpenNote: React.FC<NoteWindowProps & { note: BookNote }> = ({
   const avoid = across ? undefined : sheet.items.map(({ block, at }) => ({
     left: at.x * INK_UNITS, right: (at.x + at.w) * INK_UNITS, top: at.y * INK_UNITS, bottom: (at.y + heightOf(block, at)) * INK_UNITS,
   }));
-  const openLarge = (id: string) => {
-    images.begin(sheet.items.find((item) => item.block.id === id)?.at.y);
-    imageTools.current?.show(content.pictures.map((b) => b.picture), content.pictures.findIndex((b) => b.id === id));
+  const openLarge = (block: SheetBlock) => {
+    if (isBoardBlock(block)) {
+      if (noteNow(block.board)?.board) openNote(block.board);
+      else onNotify('This whiteboard has not arrived from your other device yet.');
+      return;
+    }
+    images.begin(sheet.items.find((item) => item.block.id === block.id)?.at.y);
+    imageTools.current?.show(pictures.map((b) => b.picture), pictures.findIndex((b) => b.id === block.id));
   };
-  const removePicture = (block: PictureBlock) => {
+  const removePicture = (block: SheetBlock) => {
     setSelected(null);
-    images.remove(block);
+    if (!isBoardBlock(block)) {
+      images.remove(block);
+      return;
+    }
+    const board = noteNow(block.board);
+    if (board && !board.deleted) onDelete(board);
+    else putBlocks(note.id, [removed(block)]);
+  };
+  /** A new whiteboard, beside the line with the cursor */
+  const addBoard = () => {
+    // The drawing tools close with the note's drawing, before the board opens them for itself
+    if (isDrawing) flushSync(() => draw(false));
+    sheet.commit();
+    const y = images.heightNow();
+    const now = noteNow(note.id);
+    const width = (now && sheetOf(now).width) ?? panel.current?.querySelector('[data-note-page]')?.clientWidth;
+    if (!now || !width) return;
+    const board = createBoard(note.page, { ...newBoardInfo(preferences.notes.boardPaper), noteId: note.id });
+    if (!board) return;
+    putBlocks(note.id, [newBoardBlock(now, board.id, freePlace(now, boxShape(undefined), y, width), width)]);
+    openNote(board.id);
   };
 
   return (
@@ -355,7 +367,7 @@ const OpenNote: React.FC<NoteWindowProps & { note: BookNote }> = ({
         else closeNote();
       }}
       className="image-dock note-dock flex min-h-0 flex-col overflow-hidden bg-[var(--bg-surface)] text-sm text-[var(--text-primary)]"
-      style={width ? ({ '--image-dock-width': `${width}px` } as React.CSSProperties) : undefined}
+      style={dock.style}
     >
       <header className="@container flex shrink-0 items-center gap-1 border-b border-amber-500/40 bg-amber-500/10 py-1 pr-1 pl-3">
         <input
@@ -392,7 +404,12 @@ const OpenNote: React.FC<NoteWindowProps & { note: BookNote }> = ({
           }}
           className="inline-flex h-10 min-w-10 shrink-0 touch-manipulation items-center justify-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 text-xs font-semibold text-[var(--text-primary)]">
           <Images className="h-4 w-4" />
-          <span className="hidden @min-[400px]:inline">Pictures</span>
+          <span className="hidden @min-[520px]:inline">Pictures</span>
+        </button>
+        <button type="button" data-note-board aria-label="Whiteboard" title="Add a whiteboard to this note" onClick={addBoard}
+          className="inline-flex h-10 min-w-10 shrink-0 touch-manipulation items-center justify-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 text-xs font-semibold text-[var(--text-primary)]">
+          <SquarePen className="h-4 w-4" />
+          <span className="hidden @min-[520px]:inline">Whiteboard</span>
         </button>
         <button type="button" data-note-close aria-label="Close note" title="Close. Your note is saved." onClick={closeNote}
           className="grid size-11 shrink-0 touch-manipulation place-items-center rounded-lg hover:bg-amber-500/20">
@@ -415,20 +432,20 @@ const OpenNote: React.FC<NoteWindowProps & { note: BookNote }> = ({
       ) : picked ? (
         <PictureBar
           item={picked}
-          found={searchOf(note, picked.block)?.query}
+          found={isBoardBlock(picked.block) ? undefined : searchOf(note, picked.block)?.query}
           onDraw={() => draw(true)}
-          onOpen={() => openLarge(picked.block.id)}
+          onOpen={() => openLarge(picked.block)}
           onUndo={past.length > 0 ? putBack : undefined}
           onBeside={() => {
             sheet.commit();
             remember(picked);
             const now = noteNow(note.id);
-            const block = now && notePictures(now).find((b) => b.id === picked.block.id);
+            const block = now && sheetBlocks(now).find((b) => b.id === picked.block.id);
             if (block?.at) putBlocks(note.id, [{ ...block, at: { ...block.at, alone: !block.at.alone || undefined } }]);
           }}
           onSearch={() => {
             images.begin(picked.at.y);
-            imageTools.current?.search(searchOf(note, picked.block));
+            if (!isBoardBlock(picked.block)) imageTools.current?.search(searchOf(note, picked.block));
           }}
           onRemove={() => removePicture(picked.block)}
           onClose={() => setSelected(null)}
@@ -450,7 +467,7 @@ const OpenNote: React.FC<NoteWindowProps & { note: BookNote }> = ({
               sheet.commit();
               remember(item);
             }}
-            onOpen={(block) => openLarge(block.id)}
+            onOpen={openLarge}
             onRemove={removePicture}
           />
         )}>
@@ -472,32 +489,7 @@ const OpenNote: React.FC<NoteWindowProps & { note: BookNote }> = ({
           Delete
         </button>
       </footer>
-      <div
-        className="image-dock-resize"
-        title="Drag to resize"
-        aria-hidden="true"
-        onPointerDown={(e) => {
-          e.preventDefault();
-          e.currentTarget.setPointerCapture(e.pointerId);
-        }}
-        onPointerMove={(e) => {
-          if (!e.currentTarget.hasPointerCapture(e.pointerId)) return;
-          const box = panel.current!.getBoundingClientRect();
-          setWidth(Math.round(side === 'left' ? e.clientX - box.left : box.right - e.clientX));
-        }}
-        onPointerUp={() => {
-          // What was really shown, so dragging past a limit leaves no dead zone
-          const shown = Math.round(panel.current!.getBoundingClientRect().width);
-          setWidth(shown);
-          try {
-            localStorage.setItem(WIDTH_KEY, String(shown));
-          } catch {
-            // Lasts until the app closes
-          }
-        }}
-      >
-        <span className="h-10 w-1 rounded-full bg-[var(--border-strong)]" />
-      </div>
+      {dock.edge}
     </section>
     <ImageTools
       ref={imageTools}
@@ -514,7 +506,7 @@ const OpenNote: React.FC<NoteWindowProps & { note: BookNote }> = ({
         panel.current?.querySelector(`[data-note-picture="${images.added}"]`)?.scrollIntoView({ block: 'nearest' });
       }}
       large={(image) => {
-        const block = content.pictures.find((b) => b.picture.imageUrl === image.imageUrl);
+        const block = pictures.find((b) => b.picture.imageUrl === image.imageUrl);
         return block && <LargePicture block={block} />;
       }}
     />

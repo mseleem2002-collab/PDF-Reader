@@ -109,6 +109,8 @@ import { ChatComposer, type ChatComposerHandle } from './ChatComposer';
 import { ChatMessageBubble, type QuoteJumpPayload } from './ChatMessageBubble';
 import type { ManualJumpChoice } from './MessageVersionControls';
 import type { AnchorBox } from './PdfPage';
+import { useBoards } from '../lib/bookNoteStore';
+import { ThreadBoards } from './ThreadBoards';
 import { ThreadImages } from './ThreadImages';
 import { NewNote, NoteCard, ThreadViewBar, type ThreadView } from './ThreadNotes';
 import type { UpdateImages } from '../lib/imageSearch';
@@ -523,7 +525,9 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
     onSetAiContextOnPage(!isContextOpen);
   };
   const notes = useMemo(() => liveNotes(thread), [thread]);
+  const boards = useBoards();
   const canBePlain =
+    !boards.some((b) => b.board?.threadId === thread.id) &&
     thread.type === 'text' &&
     !thread.extraAreas?.length &&
     !thread.imageLibrary?.grids.length &&
@@ -2110,7 +2114,9 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
               </div>
 
               <ThreadImages key={thread.id} id={thread.id} excerpt={effectiveExcerpt || thread.contextSnapshot?.topic || ''}
-                library={thread.imageLibrary} preferences={prefs} presence={relayPresence} onUpdate={onUpdateImages} />
+                library={thread.imageLibrary} preferences={prefs} presence={relayPresence} onUpdate={onUpdateImages}>
+                <ThreadBoards threadId={thread.id} page={thread.pageNumber} start={prefs.notes.boardPaper} />
+              </ThreadImages>
 
               {/* Compact Appended Areas Chips (always visible when extraAreas exist, with 1-tap remove ×) */}
               {Array.isArray(thread.extraAreas) && thread.extraAreas.length > 0 && (

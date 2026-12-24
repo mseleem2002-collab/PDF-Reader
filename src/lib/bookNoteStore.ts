@@ -9,9 +9,12 @@ import {
   mergeBookNotes,
   noteText,
   noteVersion,
+  type BoardInfo,
   type BookNote,
   type NoteBlock,
 } from './bookNotes';
+import { boardBlocks, drawnBox, typedOn } from './boards';
+import type { InkStroke } from './ink';
 import { change, deviceDb, keepUntilSaved } from './deviceDb';
 import { deleteInkForNote, finishBoardTyping } from './inkStore';
 import { cleanNoteHtml, textToNoteHtml } from './noteHtml';
@@ -57,6 +60,7 @@ let known = new Map<string, BookNote>();
 /** Made from a highlight's note just to show it. Saved only once the reader changes something. */
 let unsaved = new Set<string>();
 let list: readonly BookNote[] = [];
+let boards: readonly BookNote[] = [];
 let sync: NoteSync = 'idle';
 /** The saved notes could not be read, so some may be missing on screen */
 let loadFailed = false;
@@ -70,9 +74,11 @@ function emit(): void {
 }
 
 function refresh(): void {
-  list = [...known.values()]
+  const all = [...known.values()]
     .filter((note) => !note.deleted && !unsaved.has(note.id))
     .sort((a, b) => a.page - b.page || (a.spot?.y ?? 0) - (b.spot?.y ?? 0) || a.createdAt - b.createdAt);
+  list = all.filter((note) => !note.board);
+  boards = all.filter((note) => note.board);
   emit();
 }
 
@@ -85,6 +91,10 @@ const subscribe = (listener: () => void) => {
 
 /** Every note of the open book, by page */
 export const useBookNotes = () => useSyncExternalStore(subscribe, () => list);
+/** Every whiteboard of the open book, by page */
+export const useBoards = () => useSyncExternalStore(subscribe, () => boards);
+/** Whether a chat has a whiteboard, so its highlight counts as used */
+export const hasBoard = (threadId: string) => boards.some((b) => b.board?.threadId === threadId);
 export const useBookNote = (id: string | null) =>
   useSyncExternalStore(subscribe, () => {
     const note = id ? known.get(id) : undefined;
@@ -223,7 +233,7 @@ function write(next: BookNote, typing = false): void {
   finishTyping();
 }
 
-type NoteHead = Pick<BookNote, 'title' | 'place' | 'spot' | 'topic' | 'topicFrom' | 'mark' | 'page'>;
+type NoteHead = Pick<BookNote, 'board' | 'title' | 'place' | 'spot' | 'topic' | 'topicFrom' | 'mark' | 'page'>;
 
 export function changeNote(id: string, change: Partial<NoteHead>, typing = false): void {
   const note = known.get(id);
@@ -258,7 +268,7 @@ export function putBlocks(id: string, blocks: readonly NoteBlock[], typing = fal
 }
 
 /** Marks the note as drawn on, or not any more. Each change counts, so a note deleted elsewhere comes back with its ink. */
-export function markNoteInk(id: string, hasInk: boolean, width: number): void {
+export function markNoteInk(id: string, hasInk: boolean, width: number, typed?: string): void {
   const note = known.get(id);
   if (!note) return;
   const at = nextTime(note.updatedAt);
@@ -266,7 +276,7 @@ export function markNoteInk(id: string, hasInk: boolean, width: number): void {
   if (!mine && !hasInk) return;
   const block: NoteBlock = {
     id: INK_BLOCK, kind: 'ink', order: 1e9, updatedAt: at,
-    ...(hasInk ? { width: (!mine?.deleted && mine?.width) || width } : { deleted: true }),
+    ...(hasInk ? { width: (!mine?.deleted && mine?.width) || width, ...(typed ? { typed } : {}) } : { deleted: true }),
   };
   write({ ...note, updatedAt: at, blocks: [...note.blocks.filter((b) => b.id !== INK_BLOCK), block] }, true);
 }
@@ -286,6 +296,30 @@ export function createNote(head: Pick<BookNote, 'page' | 'place' | 'spot' | 'top
   openNote(note.id);
 }
 
+export function createBoard(page: number, board: BoardInfo): BookNote | null {
+  if (!openPdf) return null;
+  const now = Date.now();
+  const note: BookNote = {
+    id: crypto.randomUUID(), pdf: openPdf, page, place: 'page', title: '', board, blocks: [], createdAt: now, headAt: now, updatedAt: now,
+  };
+  write(note);
+  return note;
+}
+
+/** Gives the note that holds a whiteboard the shape of its drawing, so the preview fits it. */
+export function saveBoardLook(id: string, strokes: readonly InkStroke[]): void {
+  const holder = known.get(known.get(id)?.board?.noteId ?? '');
+  const block = holder && boardBlocks(holder).find((b) => b.board === id);
+  if (!holder || !block) return;
+  const { typed: _typed, ...rest } = block;
+  const typed = typedOn(strokes);
+  const next = { ...rest, box: drawnBox(strokes), ...(typed ? { typed } : {}) };
+  if (JSON.stringify(next.box) !== JSON.stringify(block.box) || typed !== (block.typed ?? '')) putBlocks(holder.id, [next], true);
+}
+
+/** What went with a deleted note or whiteboard, for the undo */
+const wentWith = new Map<string, { boards: BookNote[]; block?: NoteBlock }>();
+
 export function deleteBookNote(id: string): BookNote | null {
   if (typingId === id) finishTyping();
   const note = known.get(id);
@@ -296,8 +330,13 @@ export function deleteBookNote(id: string): BookNote | null {
     refresh();
     return null;
   }
+  const holder = note.board?.noteId ? known.get(note.board.noteId) : undefined;
+  const block = holder && boardBlocks(holder).find((b) => b.board === id);
+  if (holder && block) putBlocks(holder.id, [{ id: block.id, kind: block.kind, order: block.order, updatedAt: 0, deleted: true }]);
+  // Its whiteboards go with it
+  wentWith.set(id, { boards: boardBlocks(note).flatMap((b) => deleteBookNote(b.board) ?? []), block });
   const at = nextTime(note.updatedAt);
-  if (openId === id) openId = null;
+  if (openId === id) openId = block && holder && !holder.deleted ? holder.id : null;
   if (preview?.id === id) preview = null;
   write({
     ...note, title: '', headAt: at, updatedAt: at, deleted: true,
@@ -311,6 +350,10 @@ export function restoreBookNote(note: BookNote): void {
   if (note.pdf !== openPdf) return;
   const at = nextTime(known.get(note.id)?.updatedAt ?? note.updatedAt);
   write({ ...note, headAt: at, updatedAt: at, blocks: note.blocks.map((b) => ({ ...b, updatedAt: at })) });
+  const { boards: gone = [], block } = wentWith.get(note.id) ?? {};
+  wentWith.delete(note.id);
+  gone.forEach(restoreBookNote);
+  if (block && note.board?.noteId) putBlocks(note.board.noteId, [block]);
 }
 
 // --- The note window ---
@@ -349,6 +392,15 @@ export function closeNote(): void {
   if (!openId) return;
   settle();
   openId = null;
+  refresh();
+}
+
+/** Goes back to the note that holds the whiteboard. One from a chat simply closes, and the chat is there again. */
+export function closeBoard(): void {
+  const holder = openId ? known.get(openId)?.board?.noteId : undefined;
+  if (!openId) return;
+  settle();
+  openId = holder && known.get(holder) && !known.get(holder)?.deleted ? holder : null;
   refresh();
 }
 
@@ -474,9 +526,12 @@ async function sendRefused(note: BookNote, userId: string): Promise<void> {
   const row = { pdf_fingerprint: payload.pdf, payload, deleted: Boolean(payload.deleted), updated_at: payload.updatedAt };
   const { data: done } = await (theirs
     ? table.update(row).eq('user_id', userId).eq('id', note.id).eq('seq', theirs.seq).select('seq')
-    : table.upsert({ ...row, user_id: userId, id: note.id, kind: 'note' }, { onConflict: 'user_id,id', ignoreDuplicates: true }).select('seq'));
+    : table.upsert({ ...row, user_id: userId, id: note.id, kind: kindOf(note) }, { onConflict: 'user_id,id', ignoreDuplicates: true }).select('seq'));
   if (done?.length) sent.set(note.id, noteVersion(note));
 }
+
+/** Older versions of the app fetch only notes, and would show a whiteboard as an empty one */
+const kindOf = (note: BookNote) => (note.board ? 'whiteboard' : 'note');
 
 async function runSync(): Promise<NoteSync> {
   const supabase = getSupabaseClient();
@@ -488,17 +543,20 @@ async function runSync(): Promise<NoteSync> {
   for (const note of keeper.waiting()) await sendRefused(note, userId);
 
   // Fetch first, so what is sent already holds the other device's writing
-  const cursor = (await withDb((db) => db.get('cursors', userId))) ?? 0;
-  let from = Math.max(0, cursor - REFETCH);
-  for (;;) {
-    const { data, error } = await supabase
-      .from('book_notes').select('id,payload,seq').eq('user_id', userId).eq('kind', 'note').gt('seq', from).order('seq').limit(BATCH);
-    if (error) return failed(error);
-    const rows = data as NoteRow[];
-    if (rows.length === 0) break;
-    await receive(rows);
-    from = rows[rows.length - 1].seq;
-    if (from > cursor) await withDb((db) => db.put('cursors', from, userId));
+  // Each kind has its own cursor, because a device that did not know whiteboards yet has passed some of them by
+  for (const [kind, key] of [['whiteboard', `${userId}:boards`], ['note', userId]]) {
+    const cursor = (await withDb((db) => db.get('cursors', key))) ?? 0;
+    let from = Math.max(0, cursor - REFETCH);
+    for (;;) {
+      const { data, error } = await supabase
+        .from('book_notes').select('id,payload,seq').eq('user_id', userId).eq('kind', kind).gt('seq', from).order('seq').limit(BATCH);
+      if (error) return failed(error);
+      const rows = data as NoteRow[];
+      if (rows.length === 0) break;
+      await receive(rows);
+      from = rows[rows.length - 1].seq;
+      if (from > cursor) await withDb((db) => db.put('cursors', from, key));
+    }
   }
 
   const waiting = await withDb((db) => db.getAllFromIndex('notes', 'by-dirty', 1));
@@ -512,7 +570,7 @@ async function runSync(): Promise<NoteSync> {
       const table = supabase.from('book_notes');
       const { data, error } = await (mine.seq === undefined
         ? table
-            .upsert({ ...row, user_id: userId, id, kind: 'note' }, { onConflict: 'user_id,id', ignoreDuplicates: true })
+            .upsert({ ...row, user_id: userId, id, kind: kindOf(mine) }, { onConflict: 'user_id,id', ignoreDuplicates: true })
             .select('seq')
         : table.update(row).eq('user_id', userId).eq('id', id).eq('seq', mine.seq).select('seq'));
       if (error) return failed(error);

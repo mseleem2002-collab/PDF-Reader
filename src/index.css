@@ -1037,8 +1037,27 @@ body:has([data-owner="note"][data-image-window="search"][data-floating="false"])
     max-width: 38%;
   }
 }
+.note-dock.board-full {
+  position: fixed;
+  inset: var(--visible-top, 0px) 0 auto;
+  z-index: 45;
+  width: 100%;
+  max-width: none;
+  height: var(--visible-height, 100dvh);
+  padding: var(--safe-top) 0 var(--safe-bottom);
+  border: 0;
+}
+.board-full .image-dock-resize {
+  display: none;
+}
+@media (width < 700px) {
+  /* It fills a phone already */
+  .board-full-button {
+    display: none;
+  }
+}
 @media (width >= 700px) {
-  [data-keyboard-open] .note-dock {
+  [data-keyboard-open] .note-dock:not(.board-full) {
     height: calc(var(--visible-top) + var(--visible-height) - var(--note-top, 0px));
   }
 }

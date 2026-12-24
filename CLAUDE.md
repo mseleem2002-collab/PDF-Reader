@@ -49,6 +49,7 @@ Env vars: `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY` (public, built into t
 | `src/lib/glyphWidths.ts` | Real letter positions, learnt from the drawn page, so highlight edges sit on the words. Reads a private PDF.js field, so check it after upgrading `pdfjs-dist` |
 | `src/lib/bookNotes.ts`, `bookNoteStore.ts`, `noteHtml.ts` | Big notes: shape and merging, saving and sync, and the only HTML a note may hold |
 | `src/components/NoteWindow.tsx`, `NoteFormatBar.tsx`, `NotePaper.tsx`, `NotePageLayer.tsx`, `NoteButtons.tsx` | The note window beside the page, its formatting bar, the sheet that can be drawn on, badges on the page, and the placing banner, preview and page/topic button |
+| `src/lib/boards.ts`, `src/components/BoardWindow.tsx`, `useBoardView.ts`, `BoardPreview.tsx`, `ThreadBoards.tsx` | Whiteboards: shapes and trimming, the window with its options and zoom map, moving and zooming, previews, and the row in a chat. `noteDock.tsx` is the column that notes and boards share |
 | `src/components/ChatPopup.tsx`, `ChatMessageBubble.tsx` | Thread window and Markdown answers |
 | `api/` | Vercel functions: AI proxy and image search, both for signed-in users only (`api/_auth.ts`) |
 
@@ -166,7 +167,15 @@ One step at a time. The owner tests each on the iPad (A2051, the 2nd generation 
    - Drawing on a note (**built**, December 2026) uses the same bar and `InkLayer`. Its strokes are in `ink_strokes` under `board:<note id>`, page `BOARD_PAGE` (0), or below zero on a picture. The note itself only holds a block of kind `ink`, whose `width` is the sheet's width at the first stroke: the words keep that width and are scaled, so ink stays on them.
    - Any HTML that enters a note must go through `cleanNoteHtml`. Notes are never sent to the AI.
    - Opening a chat below 1600px closes the note, because the chat waits hidden behind it.
-5. **Whiteboards** (agreed; **next to build**, once the owner confirms on the iPad that moving pictures and saving work without a red banner), using the same pens, inside notes and from a Whiteboard button in the image bar. Sync each drawing as its own item, because `imageLibrary` syncs as one bundle where the newest copy wins. No more SQL is needed: a whiteboard's own row fits in `book_notes` (`kind`), and its strokes can go in `ink_strokes` with `board:<id>` in place of the PDF.
+5. **Whiteboards: built** (December 2026), inside notes and from a Whiteboard button beside Images in a chat. **Next small step: pictures on whiteboards.**
+   - A whiteboard is a `BookNote` with `board` (`BoardInfo`), saved in `book_notes` with `kind` `whiteboard` and its own sync cursor, so an older version of the app never sees it. Its strokes are in `ink_strokes` under `board:<id>`, page 0. No new SQL. `useBookNotes()` leaves boards out; use `useBoards()`.
+   - In a note it is a block of kind `board`, placed and moved like a picture. `box` (what was drawn) gives the preview its shape and `typed` holds its typed words for search; `saveBoardLook` keeps both up to date.
+   - Changing the shape or adding space only changes `w` and `h`, never a stroke, and `boardSize` keeps every board at least as large as its ink. So nothing is ever cut or stretched.
+   - Previews are trimmed to the drawing. The background shows in them only if `preferences.notes.boardPaperInPreview` or the board's own switch says so. New boards start with the background used last, or blank (`preferences.notes.boardPaper`).
+   - `useBoardView` does its own pinch and pan, up to 8 times. It must not move the board while `[data-ink-busy]` is present or a pen is down. `InkLayer` gets `view` and paints only the part near the screen, because Safari struggles with very large SVGs.
+   - Deleting a note deletes its boards, and Undo brings them back. Deleting a chat keeps its boards, listed under their page. An empty board is removed when it is closed.
+   - Threads: a board has its own card (`looseBoards`), except one in a note, which shows on the note's card. The Notes tab filters by pictures or whiteboards.
+   - Boards are never sent to the AI; that is step 6.
 6. **AI enhancement.** The AI looks at the sketch and decides by itself whether it is a flowchart or pathway (rebuild as a diagram) or a picture such as anatomy (redraw as an image), with a way to override it. Always keep the original beside the AI version, marked as AI-made. Image models are not supported yet and may cost money, so ask before using a paid one.
 
 ## Working with the owner

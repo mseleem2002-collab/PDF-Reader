@@ -64,7 +64,8 @@ import { PlainHighlights } from './components/plainHighlightContext';
 import { ThreadsSidebar } from './components/ThreadsSidebar';
 import { InkToolbar } from './components/InkToolbar';
 import { NoteWindow } from './components/NoteWindow';
-import { PictureOverlap } from './lib/noteLook';
+import { looseBoards } from './lib/boards';
+import { PaperInPreview, PictureOverlap } from './lib/noteLook';
 import { NotePreview, NotesHere, PlacingBanner } from './components/NoteButtons';
 import type { NoteBadgePrefs } from './components/NotePageLayer';
 import { isBlank, isNoteHere, noteText, type BookNote } from './lib/bookNotes';
@@ -79,8 +80,11 @@ import {
   restoreBookNote,
   setNoteMirror,
   syncBookNotes,
+  hasBoard,
+  useBoards,
   useBookNotes,
   useIsNoteOpen,
+  useOpenNote,
   usePlacingNote,
 } from './lib/bookNoteStore';
 import type { InkTool } from './lib/ink';
@@ -329,7 +333,7 @@ const ZOOM_STEP = 0.15;
 const TOOL_LABELS = { text: 'Text', swipe: 'Swipe', textbox: 'Text Box', box: 'Box' } as const;
 /** The eraser works only on highlights with nothing attached yet: no chat and no pictures. */
 const isUnusedHighlight = (t: HighlightThread) =>
-  t.messages.length === 0 && liveNotes(t).length === 0 && !t.lessonAnchor && !t.replyAnchor && !t.imageLibrary?.grids.length && !t.imageLibrary?.attachments.length;
+  t.messages.length === 0 && liveNotes(t).length === 0 && !hasBoard(t.id) && !t.lessonAnchor && !t.replyAnchor && !t.imageLibrary?.grids.length && !t.imageLibrary?.attachments.length;
 /** The small note on a highlight that a big one belongs to, when both still exist */
 function smallNoteOf(threads: readonly HighlightThread[], note: BookNote) {
   const thread = note.threadId ? threads.find((t) => t.id === note.threadId) : undefined;
@@ -2511,20 +2515,27 @@ export function App() {
     const onHighlights = new Set(threads.flatMap((t) => liveNotes(t).map((n) => n.id)));
     return bookNotes.filter((n) => !onHighlights.has(n.id));
   }, [bookNotes, threads]);
+  // A whiteboard in a note is listed with its note
+  const boards = useBoards();
+  const listedNotes = useMemo(
+    () => [...standaloneNotes, ...looseBoards(boards, bookNotes)].sort((a, b) => a.page - b.page),
+    [standaloneNotes, boards, bookNotes]
+  );
   const pageTopic = pinnedTopic || (detectedTopic && detectedTopic.source !== 'fallback' ? detectedTopic.topic : '');
   const pageTopics = useMemo(
     () => [pageTopic, detectedTopic?.source === 'fallback' ? '' : (detectedTopic?.topic ?? '')].filter(Boolean),
     [pageTopic, detectedTopic]
   );
   const notesOnPage = useMemo(
-    () => new Set(standaloneNotes.filter((n) => (n.place === 'spot' ? n.page === currentPage : isNoteHere(n, currentPage, pageTopics))).map((n) => n.id)),
-    [standaloneNotes, currentPage, pageTopics]
+    () => new Set(listedNotes.filter((n) => (n.place === 'spot' ? n.page === currentPage : isNoteHere(n, currentPage, pageTopics))).map((n) => n.id)),
+    [listedNotes, currentPage, pageTopics]
   );
-  const savedCount = threads.length + listedSideQuestions.length + standaloneNotes.length;
+  const savedCount = threads.length + listedSideQuestions.length + listedNotes.length;
 
   const showNoteInBook = useCallback(
     (note: BookNote) => {
-      const thread = note.threadId ? threadsRef.current.find((t) => t.id === note.threadId) : undefined;
+      const threadId = note.threadId ?? note.board?.threadId;
+      const thread = threadId ? threadsRef.current.find((t) => t.id === threadId) : undefined;
       // On a phone the note fills the screen
       if (window.innerWidth < 700) closeNote();
       if (thread) revealHighlight(thread);
@@ -2561,9 +2572,9 @@ export function App() {
     if (!isSearchOpen || !trimmedSearchQuery || searchScope === 'pdf') return [];
     return [
       ...searchAnnotationsInstant(threads, trimmedSearchQuery, listedSideQuestions),
-      ...searchBookNotes(standaloneNotes, trimmedSearchQuery),
+      ...searchBookNotes(listedNotes, trimmedSearchQuery),
     ].sort((a, b) => a.pageNumber - b.pageNumber);
-  }, [isSearchOpen, trimmedSearchQuery, searchScope, threads, listedSideQuestions, standaloneNotes]);
+  }, [isSearchOpen, trimmedSearchQuery, searchScope, threads, listedSideQuestions, listedNotes]);
 
   useEffect(() => {
     if (!wantsPdfSearch || !pdfState) return;
@@ -2934,7 +2945,8 @@ export function App() {
       isErasing
         ? new Set(threads.filter((t) => isUnusedHighlight(t) && !pendingThreadIds.has(t.id)).map((t) => t.id))
         : null,
-    [isErasing, threads, pendingThreadIds]
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- `isUnusedHighlight` also asks for whiteboards
+    [isErasing, threads, pendingThreadIds, boards]
   );
 
   const handleEraseWords = useCallback(
@@ -3123,7 +3135,7 @@ export function App() {
       }
       const gone = deleteBookNote(note.id);
       if (!gone || isBlank(gone)) return;
-      showToast('Note deleted', {
+      showToast(gone.board ? 'Whiteboard deleted' : 'Note deleted', {
         actionLabel: 'Undo',
         durationMs: 6000,
         position: 'bottom',
@@ -3170,7 +3182,10 @@ export function App() {
   const placingNote = usePlacingNote();
   // The width at which `.image-dock` in index.css covers the screen
   const isPhoneWidth = useIsPhoneWidth();
-  const isNoteFullScreen = useIsNoteOpen() && isPhoneWidth;
+  const isBoardOpen = Boolean(useOpenNote()?.board);
+  const [isBoardFull, setIsBoardFull] = useState(false);
+  if (isBoardFull && !isBoardOpen) setIsBoardFull(false);
+  const isNoteFullScreen = useIsNoteOpen() && (isPhoneWidth || isBoardFull);
   // A badge that is about to be placed must be seen
   if (placingNote && !noteSettings.showBadges) setNoteSettings({ showBadges: true });
   const startNote = () => {
@@ -6083,6 +6098,7 @@ export function App() {
 
   return (
     <PictureOverlap value={noteSettings.pictureOverlap}>
+    <PaperInPreview value={noteSettings.boardPaperInPreview}>
     <PlainHighlights value={plainContext}>
     <div className="flex h-full flex-col overflow-hidden bg-[var(--bg-canvas)] text-[var(--text-primary)]">
       {/* Hidden Global PDF File Input */}
@@ -6459,7 +6475,7 @@ export function App() {
             onDeleteThread={(id) => void handleDeleteThread(id)}
             onDeletePlain={handleDeletePlain}
             onToggleHideThread={handleToggleHideThread}
-            bookNotes={standaloneNotes}
+            bookNotes={listedNotes}
             notesOnPage={notesOnPage}
             onOpenNote={openNoteFromList}
           />
@@ -6739,6 +6755,8 @@ export function App() {
             setIsDrawing(true);
           }}
           tools={isNoteFullScreen ? inkToolbar : null}
+          isFull={isBoardFull}
+          onFull={setIsBoardFull}
           isDark={settings.theme === 'dark'}
           onNotify={showToast}
           preferences={settings.preferences}
@@ -6970,6 +6988,7 @@ export function App() {
       />
     </div>
     </PlainHighlights>
+    </PaperInPreview>
     </PictureOverlap>
   );
 }

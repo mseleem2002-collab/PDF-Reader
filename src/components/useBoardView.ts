@@ -1,0 +1,208 @@
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import type { InkBox } from '../lib/ink';
+import { blurActiveInput } from '../lib/device';
+import { useInkTyping } from '../lib/inkStore';
+
+/** Around the whole board when it is not zoomed, in pixels */
+const PAD = 10;
+export const MOST_ZOOM = 8;
+/** A finger that moves less than this is tapping */
+const SLACK = 8;
+/** A palm often lands just before or after the Pencil */
+const PALM_MS = 450;
+
+interface Camera {
+  /** Pixels for one ink unit. null fits the whole board, also when the window changes. */
+  scale: number | null;
+  /** What lies in the middle of the window, in ink units */
+  x: number;
+  y: number;
+  /** While two fingers zoom, the ink keeps this scale and is only stretched */
+  drawn?: number;
+}
+
+const START: Camera = { scale: null, x: 0, y: 0 };
+
+function place(cam: Camera, width: number, height: number, w: number, h: number) {
+  const fit = Math.max(1e-5, Math.min((width - 2 * PAD) / w, (height - 2 * PAD) / h));
+  const scale = Math.min(fit * MOST_ZOOM, Math.max(fit, cam.scale ?? fit));
+  const along = (room: number, length: number, middle: number) =>
+    length + 2 * PAD <= room ? (room - length) / 2 : Math.min(PAD, Math.max(room - PAD - length, room / 2 - middle * scale));
+  return { fit, scale, left: along(width, w * scale, cam.x), top: along(height, h * scale, cam.y) };
+}
+
+/** Moves and zooms a whiteboard: fingers, mouse wheel, trackpad and the buttons. The Pencil only draws. */
+export function useBoardView(board: { w: number; h: number }, drawing: { fingerDraws: boolean } | null) {
+  const { w, h } = board;
+  const stage = useRef<HTMLDivElement | null>(null);
+  const [size, setSize] = useState({ width: 0, height: 0 });
+  const [cam, setCam] = useState(START);
+  const at = place(cam, size.width, size.height, w, h);
+
+  /** Several moves can come before the screen is drawn again, so the newest place is kept here too */
+  const latest = useRef({ cam, size, w, h });
+  useLayoutEffect(() => {
+    latest.current = { cam, size, w, h };
+  });
+  const isTyping = useInkTyping() !== null;
+  const mode = useRef({ drawing, isTyping });
+  useEffect(() => {
+    mode.current = { drawing, isTyping };
+  });
+
+  /** Zooms by `by` around a point of the window, which also moves by dx, dy */
+  const move = useCallback((by: number, px: number, py: number, dx: number, dy: number, isPinching = false) => {
+    const { cam: from, size: { width, height }, w: bw, h: bh } = latest.current;
+    const old = place(from, width, height, bw, bh);
+    const scale = Math.min(old.fit * MOST_ZOOM, Math.max(old.fit, old.scale * by));
+    const left = px - ((px - old.left) * scale) / old.scale + dx;
+    const top = py - ((py - old.top) * scale) / old.scale + dy;
+    let drawn = isPinching ? (from.drawn ?? old.scale) : undefined;
+    if (drawn && (scale / drawn > 1.8 || scale / drawn < 0.55)) drawn = scale;
+    const wanted: Camera = { scale: scale <= old.fit * 1.001 ? null : scale, x: (width / 2 - left) / scale, y: (height / 2 - top) / scale, drawn };
+    // Kept inside the board, so pushing against an edge does not have to be undone first
+    const now = place(wanted, width, height, bw, bh);
+    const next = { ...wanted, x: (width / 2 - now.left) / now.scale, y: (height / 2 - now.top) / now.scale };
+    latest.current.cam = next;
+    setCam(next);
+  }, []);
+  const show = useCallback((x: number, y: number) => {
+    const next = { ...latest.current.cam, x, y };
+    latest.current.cam = next;
+    setCam(next);
+  }, []);
+  const fitAll = useCallback(() => {
+    latest.current.cam = START;
+    setCam(START);
+  }, []);
+  const zoomBy = (by: number) => move(by, size.width / 2, size.height / 2, 0, 0);
+
+  useLayoutEffect(() => {
+    const el = stage.current!;
+    const measure = () => {
+      const next = { width: el.clientWidth, height: el.clientHeight };
+      const { size: before, cam: from, w: bw, h: bh } = latest.current;
+      if (next.width === before.width && next.height === before.height) return;
+      // The keyboard makes the window lower. What is being typed must keep its size, and stay in view.
+      if (mode.current.isTyping && from.scale === null) setCam({ ...from, scale: place(from, before.width, before.height, bw, bh).scale });
+      setSize(next);
+      if (mode.current.isTyping) window.requestAnimationFrame(() => el.querySelector('[data-ink-typing]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' }));
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
+
+  useEffect(() => {
+    const el = stage.current!;
+    const down = new Map<number, { x: number; y: number }>();
+    let moved = false;
+    let pens = 0;
+    let penAt = -Infinity;
+    let isPinching = false;
+    const box = () => el.getBoundingClientRect();
+    const middle = ([a, b]: { x: number; y: number }[]) => ({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, apart: Math.hypot(a.x - b.x, a.y - b.y) || 1 });
+
+    const onDown = (e: PointerEvent) => {
+      if (e.target instanceof HTMLTextAreaElement) return;
+      if (!el.contains(document.activeElement)) blurActiveInput();
+      const { drawing: input } = mode.current;
+      if (e.pointerType === 'pen') {
+        pens = 1;
+        penAt = e.timeStamp;
+        down.clear();
+      }
+      if (e.pointerType === 'touch' ? pens > 0 || e.timeStamp - penAt < PALM_MS : input !== null || e.button !== 0) return;
+      if (down.size === 0) moved = false;
+      if (down.size < 2) down.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    };
+    const onMove = (e: PointerEvent) => {
+      if (e.pointerType === 'pen') penAt = e.timeStamp;
+      const from = down.get(e.pointerId);
+      if (!from) return;
+      const to = { x: e.clientX, y: e.clientY };
+      if (down.size === 1) {
+        // One finger may be drawing, or moving what the lasso picked up
+        if (el.querySelector('[data-ink-busy]') || (e.pointerType === 'touch' && mode.current.drawing?.fingerDraws)) return;
+        if (!moved && Math.hypot(to.x - from.x, to.y - from.y) < SLACK) return;
+        moved = true;
+        down.set(e.pointerId, to);
+        move(1, 0, 0, to.x - from.x, to.y - from.y);
+        return;
+      }
+      const before = middle([...down.values()]);
+      down.set(e.pointerId, to);
+      const after = middle([...down.values()]);
+      moved = isPinching = true;
+      const { left, top } = box();
+      move(after.apart / before.apart, before.x - left, before.y - top, after.x - before.x, after.y - before.y, true);
+    };
+    const onUp = (e: PointerEvent) => {
+      if (e.pointerType === 'pen') {
+        pens = 0;
+        penAt = e.timeStamp;
+      }
+      if (!down.delete(e.pointerId) || !isPinching) return;
+      isPinching = false;
+      move(1, 0, 0, 0, 0);
+    };
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      const { left, top } = box();
+      const unit = e.deltaMode === 1 ? 16 : 1;
+      if (e.ctrlKey || e.metaKey) move(Math.exp(-e.deltaY * unit * 0.008), e.clientX - left, e.clientY - top, 0, 0);
+      else if (e.shiftKey && !e.deltaX) move(1, 0, 0, -e.deltaY * unit, 0);
+      else move(1, 0, 0, -e.deltaX * unit, -e.deltaY * unit);
+    };
+    // Safari would scroll or zoom the whole app
+    const hold = (e: Event) => {
+      if (e.cancelable && !(e.target instanceof HTMLTextAreaElement)) e.preventDefault();
+    };
+    // The browser scrolls a field that is typed in into view. The board takes that over as a move of its own.
+    const onScroll = () => {
+      const { scrollLeft, scrollTop } = el;
+      if (!scrollLeft && !scrollTop) return;
+      el.scrollLeft = el.scrollTop = 0;
+      move(1, 0, 0, -scrollLeft, -scrollTop);
+    };
+    el.addEventListener('pointerdown', onDown, true);
+    window.addEventListener('pointermove', onMove, true);
+    window.addEventListener('pointerup', onUp, true);
+    window.addEventListener('pointercancel', onUp, true);
+    el.addEventListener('wheel', onWheel, { passive: false });
+    el.addEventListener('touchmove', hold, { passive: false });
+    el.addEventListener('gesturestart', hold);
+    el.addEventListener('scroll', onScroll);
+    return () => {
+      el.removeEventListener('pointerdown', onDown, true);
+      window.removeEventListener('pointermove', onMove, true);
+      window.removeEventListener('pointerup', onUp, true);
+      window.removeEventListener('pointercancel', onUp, true);
+      el.removeEventListener('wheel', onWheel);
+      el.removeEventListener('touchmove', hold);
+      el.removeEventListener('gesturestart', hold);
+      el.removeEventListener('scroll', onScroll);
+    };
+  }, [move]);
+
+  const drawn = cam.drawn ?? at.scale;
+  const seen: InkBox = {
+    left: -at.left / at.scale, top: -at.top / at.scale,
+    right: (size.width - at.left) / at.scale, bottom: (size.height - at.top) / at.scale,
+  };
+  // Half a window more on every side, in steps, so a small move paints nothing new
+  const [stepX, stepY] = [Math.max(1, size.width / drawn / 2), Math.max(1, size.height / drawn / 2)];
+  const left = Math.max(0, Math.round((Math.floor(seen.left / stepX) - 1) * stepX));
+  const top = Math.max(0, Math.round((Math.floor(seen.top / stepY) - 1) * stepY));
+  const right = Math.min(w, Math.round((Math.ceil(seen.right / stepX) + 1) * stepX));
+  const bottom = Math.min(h, Math.round((Math.ceil(seen.bottom / stepY) + 1) * stepY));
+  const near = useMemo<InkBox>(() => ({ left, top, right: Math.max(right, left + 1), bottom: Math.max(bottom, top + 1) }), [left, top, right, bottom]);
+
+  return {
+    stage, near, drawn, seen, show, fitAll, zoomBy,
+    isReady: size.width > 0,
+    zoom: at.scale / at.fit,
+    transform: `translate(${Math.round(at.left)}px, ${Math.round(at.top)}px)${drawn === at.scale ? '' : ` scale(${at.scale / drawn})`}`,
+  };
+}

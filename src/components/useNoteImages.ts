@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState, type RefObject } from 'react'
 import type { BookNote } from '../lib/bookNotes';
 import { noteNow, putBlocks } from '../lib/bookNoteStore';
 import { BOARD_PAGE, usePageInk } from '../lib/inkStore';
-import type { UpdateImages } from '../lib/imageSearch';
+import { shape, type UpdateImages } from '../lib/imageSearch';
 import { changedSearches, freePlace, newPicture, noteLibrary, notePictures, PAD_Y, removed, sheetOf, withoutPictures, type PictureBlock } from '../lib/noteImages';
 import type { NoteSheet } from './useNoteSheet';
 
@@ -72,7 +72,7 @@ export function useNoteImages(note: BookNote, panel: RefObject<HTMLElement | nul
       if (!width) throw new Error('Open the note to add pictures to it.');
       const isFirst = height.current === null;
       height.current ??= heightNow();
-      const made = newPicture(now, image, from, freePlace(now, image, height.current, width), width);
+      const made = newPicture(now, image, from, freePlace(now, shape(image), height.current, width), width);
       putBlocks(id, made.blocks);
       setAdded(made.id);
       if (isFirst && hasInk.current && sheetOf(now).html) {
@@ -99,5 +99,5 @@ export function useNoteImages(note: BookNote, panel: RefObject<HTMLElement | nul
     putBlocks(id, before.map(removed));
     onNotify('Picture removed', { actionLabel: 'Undo', durationMs: 6000, position: 'bottom', onAction: () => putBlocks(id, before) });
   };
-  return { onUpdate, begin, remove, added };
+  return { onUpdate, begin, remove, added, heightNow };
 }

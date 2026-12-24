@@ -3,9 +3,11 @@ import { ImageOff, Maximize2, PenLine, Search, Trash2, Undo2, WrapText, X } from
 import { INK_UNITS, type InkInput, type InkStroke } from '../lib/ink';
 import type { NotePicture, PicturePlace } from '../lib/bookNotes';
 import { blurActiveInput } from '../lib/device';
+import { isBoardBlock } from '../lib/boards';
 import { shape } from '../lib/imageSearch';
 import { picturePage, useLiftedTape, usePageInk } from '../lib/inkStore';
-import { heightOf, PAD_X, PAD_Y, type PictureBlock, type SheetItem } from '../lib/noteImages';
+import { heightOf, PAD_X, PAD_Y, shapeOf, type PictureBlock, type SheetBlock, type SheetItem } from '../lib/noteImages';
+import { BoardPreview } from './BoardPreview';
 import { InkLayer } from './InkLayer';
 import { TEXT_SCALE } from '../lib/inkText';
 import { StillInk } from './StillInk';
@@ -55,8 +57,8 @@ interface PicturesProps {
   onSelect: (id: string | null) => void;
   /** Called before a picture moves */
   onGrab: (item: SheetItem) => void;
-  onOpen: (block: PictureBlock) => void;
-  onRemove: (block: PictureBlock) => void;
+  onOpen: (block: SheetBlock) => void;
+  onRemove: (block: SheetBlock) => void;
   onNotify: (message: string) => void;
 }
 
@@ -92,7 +94,7 @@ const SheetPicture: React.FC<PicturesProps & { item: SheetItem }> = ({
   const place = (from: PicturePlace, how: 'move' | Corner, dx: number, dy: number): PicturePlace => {
     const pad = PAD_X / natural;
     const least = PAD_Y / 2 / natural;
-    const ratio = shape(block.picture);
+    const ratio = shapeOf(block);
     if (how === 'move') {
       let x = Math.min(1 - pad - from.w, Math.max(pad, from.x + dx));
       for (const edge of [pad, 1 - pad - from.w, (1 - from.w) / 2]) if (Math.abs(x - edge) * width < STICK) x = edge;
@@ -165,6 +167,7 @@ const SheetPicture: React.FC<PicturesProps & { item: SheetItem }> = ({
     drag.current = null;
     if (d.moved) sheet.drop();
   };
+  const isBoard = isBoardBlock(block);
   const nudge = (dx: number, dy: number) => {
     onGrab(item);
     sheet.hold(block, place(at, 'move', dx, dy));
@@ -180,7 +183,7 @@ const SheetPicture: React.FC<PicturesProps & { item: SheetItem }> = ({
         role="button"
         tabIndex={isLocked ? -1 : 0}
         aria-pressed={isSelected}
-        aria-label={`${block.picture.title || 'Picture'}. Tap to select, then drag to move.`}
+        aria-label={`${isBoardBlock(block) ? 'Whiteboard' : block.picture.title || 'Picture'}. Tap to select, then drag to move.`}
         onPointerDown={(e) => grab(e, 'move')}
         {...handlers}
         onClick={(e) => {
@@ -201,12 +204,25 @@ const SheetPicture: React.FC<PicturesProps & { item: SheetItem }> = ({
           e.preventDefault();
           e.stopPropagation();
         }}
-        className={`absolute overflow-hidden rounded-lg border border-[var(--border-subtle)] bg-white outline-none select-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] [&_img]:pointer-events-none ${isSelected ? 'cursor-move touch-none' : 'cursor-pointer'}`}
+        className={`absolute overflow-hidden rounded-lg border border-[var(--border-subtle)] ${isBoard ? 'bg-[var(--bg-surface)]' : 'bg-white'} outline-none select-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] [&_img]:pointer-events-none ${isSelected ? 'cursor-move touch-none' : 'cursor-pointer'}`}
         style={{ ...box, zIndex: across || isOverdrawn ? 10 : 17, WebkitTouchCallout: 'none' }}
       >
-        <Picture picture={block.picture} />
+        {isBoardBlock(block) ? <BoardPreview id={block.board} width={at.w * width} height={h * width} /> : <Picture picture={block.picture} />}
       </div>
-      <div data-picture-ink={block.id} className={`absolute overflow-hidden rounded-lg ${pictureInput && !isForNote ? '' : 'pointer-events-none'}`} style={{ ...box, zIndex: 26 }}>
+      {isBoard && !isLocked && (
+        <button type="button" data-board-open aria-label="Open whiteboard" title="Open this whiteboard"
+          onClick={(e) => {
+            e.stopPropagation();
+            onOpen(block);
+          }}
+          className="absolute grid size-10 touch-manipulation place-items-center"
+          style={{ left: (at.x + at.w) * width - 42, top: at.y * width + 2, zIndex: 28 }}>
+          <span className="grid size-7 place-items-center rounded-md border border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--accent)] shadow-sm">
+            <Maximize2 className="h-3.5 w-3.5" />
+          </span>
+        </button>
+      )}
+      {!isBoard && <div data-picture-ink={block.id} className={`absolute overflow-hidden rounded-lg ${pictureInput && !isForNote ? '' : 'pointer-events-none'}`} style={{ ...box, zIndex: 26 }}>
         <InkLayer
           pageNumber={picturePage(block.id)}
           aspect={h / at.w}
@@ -218,7 +234,7 @@ const SheetPicture: React.FC<PicturesProps & { item: SheetItem }> = ({
           onNotify={onNotify}
           getWords={noWords}
         />
-      </div>
+      </div>}
       {isSelected && (
         <div data-picture-frame className="pointer-events-none absolute rounded-lg ring-2 ring-[var(--accent)]" style={{ ...box, zIndex: 29 }}>
           {CORNERS.map((corner) => (
@@ -246,6 +262,7 @@ export const PictureBar: React.FC<{
   /** The words it was found with */
   found?: string;
   onDraw: () => void;
+  /** Large, or as a whiteboard */
   onOpen: () => void;
   onBeside: () => void;
   onSearch: () => void;
@@ -256,17 +273,19 @@ export const PictureBar: React.FC<{
 }> = ({ item, found, onDraw, onOpen, onBeside, onSearch, onRemove, onUndo, onClose }) => {
   const button = 'inline-flex h-10 min-w-9 touch-manipulation items-center justify-center gap-1.5 rounded-lg px-2 text-xs font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)]';
   const isBeside = !item.at.alone;
+  const isBoard = isBoardBlock(item.block);
+  const name = isBoard ? 'whiteboard' : 'picture';
   return (
-    <div role="toolbar" aria-label="Picture" data-picture-bar className="flex shrink-0 flex-wrap items-center border-b border-[var(--border-subtle)] px-1.5 py-0.5">
-      <button type="button" data-picture-draw onClick={onDraw} title="Draw or write on this picture" className={button}><PenLine className="h-4 w-4" />Draw on it</button>
-      <button type="button" data-picture-open onClick={onOpen} title="Look at it large" className={button}><Maximize2 className="h-4 w-4" />Enlarge</button>
+    <div role="toolbar" aria-label={isBoard ? 'Whiteboard' : 'Picture'} data-picture-bar className="flex shrink-0 flex-wrap items-center border-b border-[var(--border-subtle)] px-1.5 py-0.5">
+      {!isBoard && <button type="button" data-picture-draw onClick={onDraw} title="Draw or write on this picture" className={button}><PenLine className="h-4 w-4" />Draw on it</button>}
+      <button type="button" data-picture-open onClick={onOpen} title={isBoard ? 'Open the whole board to draw on it' : 'Look at it large'} className={button}><Maximize2 className="h-4 w-4" />{isBoard ? 'Open board' : 'Enlarge'}</button>
       <button type="button" data-picture-beside aria-pressed={isBeside} onClick={onBeside} title={isBeside ? 'Words flow beside it. Tap to keep them above and below only.' : 'Let words flow beside it'}
         className={`${button} ${isBeside ? 'bg-[var(--accent-soft)] text-[var(--accent)]' : ''}`}><WrapText className="h-4 w-4" />Text beside</button>
       {found && <button type="button" data-picture-search onClick={onSearch} title={`Open the results of “${found}” again`} className={button}><Search className="h-4 w-4" />More like it</button>}
-      <button type="button" data-picture-remove onClick={onRemove} aria-label="Remove picture" title="Remove picture" className={button}><Trash2 className="h-4 w-4" /></button>
+      <button type="button" data-picture-remove onClick={onRemove} aria-label={`Remove ${name}`} title={`Remove ${name}`} className={button}><Trash2 className="h-4 w-4" /></button>
       <span className="flex-1" />
       <button type="button" data-picture-undo disabled={!onUndo} onClick={onUndo} aria-label="Undo move" title="Undo the last move or resize" className={`${button} disabled:opacity-35`}><Undo2 className="h-4 w-4" /></button>
-      <button type="button" onClick={onClose} aria-label="Finish with this picture" title="Back to writing" className={button}><X className="h-4 w-4" /></button>
+      <button type="button" onClick={onClose} aria-label={`Finish with this ${name}`} title="Back to writing" className={button}><X className="h-4 w-4" /></button>
     </div>
   );
 };

@@ -1,4 +1,5 @@
 import type { ImageGrid, SearchImage } from '../types';
+import type { InkBox } from './ink';
 import { noteHtmlToText } from './noteHtml';
 
 /**
@@ -20,6 +21,8 @@ export interface BookNote {
   topicFrom?: string;
   mark?: NoteMark;
   threadId?: string;
+  /** Set when this is a whiteboard: then its only block is its ink */
+  board?: BoardInfo;
   blocks: NoteBlock[];
   createdAt: number;
   /** When anything other than a block last changed */
@@ -27,6 +30,20 @@ export interface BookNote {
   updatedAt: number;
   /** A deleted note stays as an empty marker, so other devices delete it too */
   deleted?: boolean;
+}
+
+export type BoardPaper = 'plain' | 'dots' | 'lines' | 'squares';
+
+export interface BoardInfo {
+  /** In ink units. A new board is 10,000 wide. */
+  w: number;
+  h: number;
+  paper: BoardPaper;
+  /** Whether previews show the dots, lines or squares. Without it, the reader's setting decides. */
+  paperInPreview?: boolean;
+  /** The note that holds it, or the highlight whose chat it was made in */
+  noteId?: string;
+  threadId?: string;
 }
 
 export interface NoteBlock {
@@ -41,6 +58,11 @@ export interface NoteBlock {
   search?: ImageGrid;
   /** `picture` blocks, one for each picture, so two devices can add and resize without losing each other's change */
   picture?: NotePicture;
+  /** `board` blocks: the id of the whiteboard, and the part of it that was drawn on, which gives the preview its shape */
+  board?: string;
+  box?: InkBox;
+  /** The words typed on a drawing or a whiteboard, for searching */
+  typed?: string;
   /** The `search` block a picture was found with */
   group?: string;
   /** Where a picture lies and how wide it is, as parts of the sheet's width. Its height follows from its shape. */
@@ -102,7 +124,7 @@ export const noteBody = (note: BookNote): string => liveBlocks(note).map(blockTe
 
 /** The plain copy kept on the highlight */
 export const noteText = (note: BookNote): string =>
-  [note.title.trim(), noteBody(note)].filter(Boolean).join('\n') || (inkBlock(note) ? 'Drawing' : note.blocks.some((b) => b.kind === 'picture' && !b.deleted) ? 'Pictures' : '');
+  [note.title.trim(), noteBody(note)].filter(Boolean).join('\n') || (note.board ? 'Whiteboard' : inkBlock(note) ? 'Drawing' : note.blocks.some((b) => b.kind === 'board' && !b.deleted) ? 'Whiteboard' : note.blocks.some((b) => b.kind === 'picture' && !b.deleted) ? 'Pictures' : '');
 
 export const isBlank = (note: BookNote): boolean =>
   !note.title.trim() && liveBlocks(note).every((b) => b.kind === 'text' && !blockText(b));
@@ -146,6 +168,7 @@ export function isBookNote(value: unknown): value is BookNote {
       isNumber(note.headAt) &&
       isNumber(note.updatedAt) &&
       (note.place === 'page' || note.place === 'topic' || (note.place === 'spot' && isNumber(note.spot?.x) && isNumber(note.spot?.y))) &&
+      (note.board === undefined || (note.board !== null && isNumber(note.board.w) && isNumber(note.board.h) && note.board.w > 0 && note.board.h > 0)) &&
       Array.isArray(note.blocks) &&
       note.blocks.every(
         (b) => b && typeof b.id === 'string' && typeof b.kind === 'string' && isNumber(b.order) && isNumber(b.updatedAt) &&

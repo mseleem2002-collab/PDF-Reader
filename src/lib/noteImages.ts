@@ -1,8 +1,11 @@
 import type { ImageGrid, ImageLibrary } from '../types';
 import { blockText, inkBlock, liveBlocks, type BookNote, type NoteBlock, type NotePicture, type PicturePlace } from './bookNotes';
+import { boxShape, isBoardBlock, type BoardBlock } from './boards';
 import { gridKey, shape } from './imageSearch';
 
 export type PictureBlock = NoteBlock & { picture: NotePicture };
+/** What can lie on the sheet among the words */
+export type SheetBlock = PictureBlock | BoardBlock;
 type SearchBlock = NoteBlock & { search: ImageGrid };
 
 // Notes also come from backups and other versions of the app, so nothing is taken for granted
@@ -32,7 +35,8 @@ interface PictureRows {
 
 export interface Sheet {
   html: string;
-  pictures: PictureBlock[];
+  /** Pictures and whiteboards */
+  pictures: SheetBlock[];
   rows: PictureRows[];
   /** Made in a newer version of the app */
   unknown: NoteBlock[];
@@ -48,7 +52,7 @@ export function sheetOf(note: BookNote): Sheet {
   const known = sheets.get(note);
   if (known) return known;
   const live = liveBlocks(note);
-  const pictures = live.filter(isPicture);
+  const pictures = sheetBlocks(note);
   const texts = live.filter((b) => b.kind === 'text');
   const rows = new Map<string, PictureRows>();
   let html = texts[0]?.html ?? '';
@@ -86,18 +90,21 @@ export function sheetOf(note: BookNote): Sheet {
     html,
     pictures,
     rows: [...rows.values()],
-    unknown: live.filter((b) => b.kind !== 'text' && b.kind !== 'ink' && !isPicture(b) && !isSearch(b)),
+    unknown: live.filter((b) => b.kind !== 'text' && b.kind !== 'ink' && !isPicture(b) && !isSearch(b) && !isBoardBlock(b)),
     width: inkBlock(note)?.width ?? pictures.find((b) => b.sheet)?.sheet,
   };
   sheets.set(note, sheet);
   return sheet;
 }
 
+/** Everything that lies on the sheet, by order */
+export const sheetBlocks = (note: BookNote): SheetBlock[] => liveBlocks(note).filter((b) => isPicture(b) || isBoardBlock(b));
+
 export const notePictures = (note: BookNote): PictureBlock[] => liveBlocks(note).filter(isPicture);
 
-/** The words of the note's image searches, so the notes list can be searched by them */
+/** The words of the note's image searches and those typed on drawings, so the notes list can be searched by them */
 export const noteSearchWords = (note: BookNote): string =>
-  liveBlocks(note).flatMap((b) => (isSearch(b) ? [b.search.query] : [])).join('\n');
+  liveBlocks(note).flatMap((b) => (isSearch(b) ? [b.search.query] : b.typed ? [b.typed] : [])).join('\n');
 
 export const searchOf = (note: BookNote, picture: PictureBlock): ImageGrid | undefined =>
   liveBlocks(note).filter(isSearch).find((b) => b.id === picture.group)?.search;
@@ -120,15 +127,18 @@ export function changedSearches(note: BookNote, grids: readonly ImageGrid[]): No
 
 // --- Where pictures lie ---
 
-export const heightOf = (block: PictureBlock, at: PicturePlace) => at.w / shape(block.picture);
+/** Width divided by height */
+export const shapeOf = (block: SheetBlock) => ('picture' in block && block.picture ? shape(block.picture) : boxShape(block.box));
+
+export const heightOf = (block: SheetBlock, at: PicturePlace) => at.w / shapeOf(block);
 
 /** The first free place at this height, on the right first, then on the left, and otherwise below what is in the way */
-export function freePlace(note: BookNote, image: NotePicture, y: number, width: number): PicturePlace {
+export function freePlace(note: BookNote, ratio: number, y: number, width: number): PicturePlace {
   const pad = PAD_X / width;
   const gap = GAP / width;
   const w = (1 - 2 * pad - gap) / 2;
-  const h = w / shape(image);
-  const taken = notePictures(note).flatMap((b) => (b.at ? [{ ...b.at, h: heightOf(b, b.at) }] : []));
+  const h = w / ratio;
+  const taken = sheetBlocks(note).flatMap((b) => (b.at ? [{ ...b.at, h: heightOf(b, b.at) }] : []));
   for (let top = y; ; ) {
     const inTheWay = (x: number) => taken.filter((r) => x < r.x + r.w && x + w > r.x && top < r.y + r.h + gap / 2 && top + h + gap / 2 > r.y);
     for (const x of [1 - pad - w, pad]) if (inTheWay(x).length === 0) return { x, y: top, w };
@@ -156,6 +166,12 @@ export function newPicture(note: BookNote, image: NotePicture, grid: ImageGrid |
   };
 }
 
+/** The block that shows a whiteboard in its note */
+export const newBoardBlock = (note: BookNote, board: string, at: PicturePlace, sheet: number): BoardBlock => ({
+  id: crypto.randomUUID(), kind: 'board', board, at, sheet, updatedAt: 0,
+  order: Math.max(0, ...liveBlocks(note).filter((b) => b.kind !== 'ink').map((b) => b.order)) + 1,
+});
+
 /** What goes with these pictures: them, and a search left without any */
 export function withoutPictures(note: BookNote, gone: readonly PictureBlock[]): NoteBlock[] {
   const ids = new Set(gone.map((b) => b.id));
@@ -170,7 +186,7 @@ export const removed = ({ id, kind, order }: NoteBlock): NoteBlock => ({ id, kin
 // --- Words around pictures ---
 
 export interface SheetItem {
-  block: PictureBlock;
+  block: SheetBlock;
   at: PicturePlace;
   /** Another picture is where it would be, so it lies below that one */
   pushed?: boolean;

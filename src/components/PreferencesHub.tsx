@@ -215,7 +215,7 @@ const SECTIONS: SectionMeta[] = [
   {
     id: 'pdf_layout',
     label: 'PDF, Highlights & Layout',
-    keywords: 'palette hex color opacity nested accent model preview semantic label sharpness retina hidpi ultra balanced ai context shading reading filter warm dimmed dark split sidebar left right zoom toolbar badges gutter connector notes note topic preview mnemonic swipe apple pencil lock text box snap column containment spaces auto open ipad touch word paint tap range double tap block text stabilization box native extraction ocr',
+    keywords: 'palette hex color opacity nested accent model preview semantic label sharpness retina hidpi ultra balanced ai context shading reading filter warm dimmed dark split sidebar left right zoom toolbar badges gutter connector notes note whiteboard board topic preview mnemonic swipe apple pencil lock text box snap column containment spaces auto open ipad touch word paint tap range double tap block text stabilization box native extraction ocr',
     icon: <BookOpen className="h-3.5 w-3.5" />,
   },
   {

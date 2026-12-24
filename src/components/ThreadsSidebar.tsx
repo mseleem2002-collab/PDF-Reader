@@ -12,6 +12,7 @@ import {
   MessageSquare,
   Quote,
   Search,
+  SquarePen,
   Trash2,
   X,
 } from 'lucide-react';
@@ -21,14 +22,16 @@ import {
   type SidebarHierarchyItem,
 } from '../lib/hierarchy';
 import { AMBER, liveBlocks, noteBody, NOTE_MARKS, noteText, type BookNote } from '../lib/bookNotes';
+import { boardBlocks } from '../lib/boards';
 import { openThreadNote, useBookNotes } from '../lib/bookNoteStore';
-import { noteSearchWords } from '../lib/noteImages';
+import { notePictures, noteSearchWords } from '../lib/noteImages';
 import { liveNotes } from '../lib/notes';
 import { formatUserMessagePreview } from '../lib/presets';
 import { cleanPdfExcerptPreview } from '../lib/textCleanup';
 import { formatMoment } from '../lib/time';
 import { stripMarkdownForSearch } from '../lib/pdfSearch';
 import { getEffectiveSideQuestionExcerpt } from '../lib/pdfTextOrganizer';
+import { BoardPreview } from './BoardPreview';
 import { NoteMarkIcon } from './NoteMarkIcon';
 import { NoteTiles } from './NotePreviews';
 import { NoteWords } from './NoteWords';
@@ -55,7 +58,7 @@ interface ThreadsSidebarProps {
   /** Plain highlights go at once, with an undo */
   onDeletePlain: (threadId: string) => void;
   onToggleHideThread: (threadId: string) => void;
-  /** Notes that are not on a highlight: on a spot, a page or a topic */
+  /** Notes that are not on a highlight: on a spot, a page or a topic. Also the whiteboards that are not in a note. */
   bookNotes: readonly BookNote[];
   /** Those that belong to the current page or its topic */
   notesOnPage: ReadonlySet<string>;
@@ -63,6 +66,16 @@ interface ThreadsSidebarProps {
 }
 
 type Kind = 'all' | 'chats' | 'notes' | 'plain' | 'hidden';
+
+/** Within Notes: what a note must hold */
+type Holds = 'any' | 'pictures' | 'boards';
+const HOLDS_EMPTY: Record<Holds, string> = { any: 'No notes yet', pictures: 'No notes with pictures', boards: 'No whiteboards' };
+
+function holds(note: BookNote | undefined, what: Holds): boolean {
+  if (what === 'any') return true;
+  if (!note) return false;
+  return what === 'pictures' ? notePictures(note).length > 0 : Boolean(note.board) || boardBlocks(note).length > 0;
+}
 
 function isKind(thread: HighlightThread, kind: Kind): boolean {
   if (kind === 'chats') return !thread.plain;
@@ -256,7 +269,7 @@ const NoteRow: React.FC<{
   const quote = thread && (cleanPdfExcerptPreview(thread.selectedText) || (thread.type === 'box' ? 'Picture' : 'Highlight'));
   const changedAt = Math.max(note?.updatedAt ?? 0, large?.updatedAt ?? 0);
   const createdAt = large?.createdAt ?? note?.createdAt;
-  const more = large ? liveBlocks(large).filter((b) => !['text', 'ink', 'search', 'picture'].includes(b.kind)).length : 0;
+  const more = large ? liveBlocks(large).filter((b) => !['text', 'ink', 'search', 'picture', 'board'].includes(b.kind)).length : 0;
   const hasMore = Boolean(large?.blocks.some((b) => !b.deleted && b.kind !== 'text'));
 
   return (
@@ -309,6 +322,33 @@ const NoteRow: React.FC<{
     </div>
   );
 };
+
+const BOARD_WIDTH = 252;
+
+/** A whiteboard from a chat, or one whose note is gone */
+const BoardRow: React.FC<{ board: BookNote; thread?: HighlightThread; onSelect: () => void }> = ({ board, thread, onSelect }) => (
+  <button type="button" data-sidebar-board-id={board.id} onClick={onSelect}
+    className="block w-full overflow-hidden rounded-xl border border-[var(--accent)]/45 bg-[var(--accent-soft)] px-3 pt-2.5 pb-2 text-left hover:border-[var(--accent)]">
+    <span className="mb-1.5 flex items-center gap-1.5 text-[11px] text-[var(--text-secondary)]">
+      <span className="grid size-5 shrink-0 place-items-center rounded-full bg-[#0f766e] text-white"><SquarePen className="h-3 w-3" /></span>
+      <span className="shrink-0 font-semibold text-[var(--text-primary)]">p. {board.page}</span>
+      <span className="min-w-0 truncate">{thread ? 'Whiteboard from a chat' : 'Whiteboard'}</span>
+    </span>
+    {board.title && <span className="mb-1 block text-sm font-semibold break-words text-[var(--text-primary)]">{board.title}</span>}
+    <span className="block overflow-hidden rounded-lg border border-[var(--border-subtle)]">
+      <BoardPreview id={board.id} width={BOARD_WIDTH} height={130} />
+    </span>
+    {thread && (
+      <span className="mt-2 line-clamp-2 border-l-2 border-[var(--accent)]/50 pl-2 text-[11.5px] leading-snug break-words text-[var(--text-secondary)]">
+        {cleanPdfExcerptPreview(thread.selectedText) || (thread.type === 'box' ? 'Picture' : 'Highlight')}
+      </span>
+    )}
+    <span className="mt-2 block text-[11px] text-[var(--text-secondary)]">
+      {formatMoment(board.createdAt)}
+      {board.updatedAt > board.createdAt + 60_000 ? ` · edited ${formatMoment(board.updatedAt)}` : ''}
+    </span>
+  </button>
+);
 
 const SideRow: React.FC<{
   question: SideQuestionThread;
@@ -401,6 +441,7 @@ export const ThreadsSidebar: React.FC<ThreadsSidebarProps> = ({
   const largeNotes = useMemo(() => new Map(allNotes.map((n) => [n.id, n])), [allNotes]);
   const [pageOnly, setPageOnly] = useState(false);
   const [kind, setKind] = useState<Kind>('all');
+  const [holding, setHolding] = useState<Holds>('any');
   const [query, setQuery] = useState('');
 
   const inScope = useMemo(
@@ -428,6 +469,12 @@ export const ThreadsSidebar: React.FC<ThreadsSidebarProps> = ({
     return { all: inScope.length + sidesInScope.length + notesInScope.length, chats: count('chats') + sidesInScope.length, notes: inScope.reduce((sum, t) => sum + liveNotes(t).length, notesInScope.length), plain: count('plain'), hidden: count('hidden') };
   }, [inScope, sidesInScope, notesInScope]);
   const effectiveKind = kind === 'hidden' && counts.hidden === 0 ? 'all' : kind;
+  const holdCounts = useMemo(() => {
+    const all = [...inScope.flatMap((t) => liveNotes(t).map((n) => largeNotes.get(n.id))), ...notesInScope];
+    const count = (what: Holds) => all.filter((n) => holds(n, what)).length;
+    return { pictures: count('pictures'), boards: count('boards') };
+  }, [inScope, notesInScope, largeNotes]);
+  const wanted = effectiveKind === 'notes' ? holding : 'any';
 
   const orderedItems = useMemo<Row[]>(() => {
     const q = query.trim().toLowerCase();
@@ -492,7 +539,7 @@ export const ThreadsSidebar: React.FC<ThreadsSidebarProps> = ({
 
     // Notes that are not on a highlight come first on their page
     const books = effectiveKind === 'all' || effectiveKind === 'notes'
-      ? notesInScope.filter((n) => !q || has(noteText(n)) || has(n.topic ?? '') || has(noteSearchWords(n))).map((book) => ({ book }))
+      ? notesInScope.filter((n) => holds(n, wanted)).filter((n) => !q || has(noteText(n)) || has(n.topic ?? '') || has(noteSearchWords(n))).map((book) => ({ book }))
       : [];
     const rows: Row[] = [];
     let placed = 0;
@@ -525,11 +572,12 @@ export const ThreadsSidebar: React.FC<ThreadsSidebarProps> = ({
         ? [row]
         : 'thread' in row
         ? liveNotes(row.thread)
+            .filter((note) => holds(largeNotes.get(note.id), wanted))
             .filter((note) => !q || noteHas(note) || has(row.thread.selectedText))
             .map((note) => ({ note, thread: row.thread }))
         : []
     );
-  }, [inScope, sidesInScope, notesInScope, threads, sideQuestions, effectiveKind, query, hierarchyMap, largeNotes]);
+  }, [inScope, sidesInScope, notesInScope, threads, sideQuestions, effectiveKind, wanted, query, hierarchyMap, largeNotes]);
 
   if (!isOpen) return null;
 
@@ -587,6 +635,18 @@ export const ThreadsSidebar: React.FC<ThreadsSidebarProps> = ({
             value={effectiveKind}
             onChange={setKind}
           />
+          {effectiveKind === 'notes' && (
+            <Switch
+              label="Notes with"
+              options={[
+                { id: 'any', label: 'All notes', count: counts.notes },
+                { id: 'pictures', label: 'With pictures', count: holdCounts.pictures },
+                { id: 'boards', label: 'With whiteboards', count: holdCounts.boards },
+              ]}
+              value={holding}
+              onChange={setHolding}
+            />
+          )}
 
           <div className="relative">
             <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-[var(--text-muted)]" />
@@ -605,7 +665,7 @@ export const ThreadsSidebar: React.FC<ThreadsSidebarProps> = ({
           {orderedItems.length === 0 ? (
             <div className="rounded-lg border border-dashed border-[var(--border-subtle)] px-4 py-8 text-center">
               <p className="text-xs font-medium text-[var(--text-secondary)]">
-                {`${query.trim() ? 'Nothing found' : EMPTY[effectiveKind]}${pageOnly ? ` on page ${currentPage}` : ''}`}
+                {`${query.trim() ? 'Nothing found' : wanted === 'any' ? EMPTY[effectiveKind] : HOLDS_EMPTY[wanted]}${pageOnly ? ` on page ${currentPage}` : ''}`}
               </p>
               <p className="mt-1 text-[11px] leading-relaxed text-[var(--text-muted)]">
                 Select words, then tap Ask AI for a chat, or Highlight to only mark them.
@@ -615,6 +675,10 @@ export const ThreadsSidebar: React.FC<ThreadsSidebarProps> = ({
             orderedItems.map((row) => {
               if (row.book) {
                 const { book } = row;
+                if (book.board) {
+                  const { threadId } = book.board;
+                  return <BoardRow key={book.id} board={book} thread={threads.find((t) => t.id === threadId)} onSelect={() => onOpenNote(book)} />;
+                }
                 return <NoteRow key={book.id} large={book} onSelect={() => onOpenNote(book)} />;
               }
               if (row.note) {
