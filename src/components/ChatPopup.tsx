@@ -264,6 +264,7 @@ interface ChatPopupProps {
     threadId: string;
     /** Left out to only open the side question */
     messageId?: string;
+    isNote?: boolean;
     sideQuestionId?: string;
     mark?: { id: string; exact: string; prefix?: string; suffix?: string };
     query?: string;
@@ -1106,7 +1107,7 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
   // Jump to a specific message when navigated from Unified Search (Annotations / Both)
   useEffect(() => {
     if (!focusMessageRequest || focusMessageRequest.threadId !== thread.id) return;
-    const { messageId, sideQuestionId, mark, query } = focusMessageRequest;
+    const { messageId, isNote, sideQuestionId, mark, query } = focusMessageRequest;
     let tries = 0;
     const go = () => {
       if (sideQuestionId) {
@@ -1127,8 +1128,11 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
         }
         return;
       }
-      if (!messageId) return;
       setActiveSideQuestionId(null);
+      if (!messageId) {
+        setView((v) => (v === 'notes' ? 'all' : v));
+        return;
+      }
       jumpToMessage(
         messageId,
         true,
@@ -1138,6 +1142,8 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
             ? { text: query.trim() }
             : undefined
       );
+      // The note on its own, without the conversation around it
+      if (isNote) setView('notes');
     };
     let timer = window.setTimeout(go, 60);
     return () => window.clearTimeout(timer);

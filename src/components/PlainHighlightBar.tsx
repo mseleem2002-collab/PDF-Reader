@@ -15,6 +15,8 @@ const actionClass =
 
 interface PlainHighlightBarProps {
   thread: HighlightThread;
+  /** The note to show first, when the reader tapped one in the list */
+  focusNoteId?: string;
   /** Where the highlight is on the screen now, or null while it is still being scrolled to */
   locate: () => AnchorBox | null;
   onClose: () => void;
@@ -31,6 +33,7 @@ interface PlainHighlightBarProps {
 /** Opens when a plain highlight is tapped. It stays beside the words and never covers them. */
 export const PlainHighlightBar: React.FC<PlainHighlightBarProps> = ({
   thread,
+  focusNoteId,
   locate,
   onClose,
   onColor,
@@ -110,6 +113,10 @@ export const PlainHighlightBar: React.FC<PlainHighlightBarProps> = ({
     };
   }, []);
 
+  useLayoutEffect(() => {
+    if (focusNoteId) root.current?.querySelector(`[data-note="${CSS.escape(focusNoteId)}"]`)?.scrollIntoView({ block: 'nearest' });
+  }, [focusNoteId]);
+
   return (
     <div
       ref={root}
@@ -124,7 +131,7 @@ export const PlainHighlightBar: React.FC<PlainHighlightBarProps> = ({
             <NoteCard
               key={note.id}
               note={note}
-              highlighted={false}
+              highlighted={note.id === focusNoteId}
               onSave={(text) => onSaveNote({ ...note, text, updatedAt: Date.now() })}
               onDelete={() => onDeleteNote(note)}
             />

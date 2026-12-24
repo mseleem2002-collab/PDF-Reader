@@ -415,6 +415,8 @@ export function App() {
       setActiveContextPreview(null);
       setContextRequest(0);
       setContextFailed(false);
+      // An old jump must not run again when its thread is next opened
+      setFocusMessageRequest(null);
     }
     setThreadId(id);
   }, []);
@@ -459,7 +461,9 @@ export function App() {
   const [activeSearchResultId, setActiveSearchResultId] = useState<string | null>(null);
   const [focusMessageRequest, setFocusMessageRequest] = useState<{
     threadId: string;
+    /** A message, or one of the reader's notes */
     messageId?: string;
+    isNote?: boolean;
     sideQuestionId?: string;
     mark?: { id: string; exact: string; prefix?: string; suffix?: string };
     query?: string;
@@ -582,7 +586,7 @@ export function App() {
   const [highlighter, setHighlighter] = useState<HighlighterChoice>(readHighlighter);
   const highlighterRef = useRef(highlighter);
   /** The plain highlight whose small bar is open, and any AI highlight under it */
-  const [plainBar, setPlainBar] = useState<{ id: string; under?: string } | null>(null);
+  const [plainBar, setPlainBar] = useState<{ id: string; under?: string; noteId?: string } | null>(null);
   const threadsRef = useRef<HighlightThread[]>(threads);
   const activeThreadIdRef = useRef<string | null>(activeThreadId);
   const [isErasing, setIsErasing] = useState(false);
@@ -2396,7 +2400,7 @@ export function App() {
 
   /** Goes to a plain highlight, on the page or inside the chat that holds it, and opens its bar. */
   const showPlain = useCallback(
-    (thread: HighlightThread) => {
+    (thread: HighlightThread, noteId?: string) => {
       const inside = thread.replyAnchor;
       const parent = inside && threadsRef.current.find((t) => t.id === inside.threadId);
       if (inside && parent && !parent.plain) {
@@ -2415,23 +2419,25 @@ export function App() {
       } else {
         revealHighlight(thread);
       }
-      setPlainBar({ id: thread.id });
+      setPlainBar({ id: thread.id, noteId });
     },
     [revealHighlight, setActiveThreadId]
   );
 
+  /** Opens a thread at one of its messages or notes, or at the highlight itself when neither is given. */
   const handleSelectThreadFromSidebar = useCallback(
-    (thread: HighlightThread) => {
+    (thread: HighlightThread, target?: { messageId?: string; isNote?: boolean; sideQuestionId?: string }) => {
       if (window.innerWidth < 768) {
         setIsSidebarOpen(false);
       }
       if (thread.plain) {
-        showPlain(thread);
+        showPlain(thread, target?.isNote ? target.messageId : undefined);
         return;
       }
       clearUnread(thread.id);
       revealHighlight(thread);
       setActiveThreadId(thread.id);
+      setFocusMessageRequest({ threadId: thread.id, ...target, nonce: Date.now() });
       setOverlappingThreadIds([]);
       window.setTimeout(() => {
         const anchor = viewerRef.current?.getAnchorForThread(thread) ?? null;
@@ -2466,11 +2472,9 @@ export function App() {
   const savedCount = threads.length + listedSideQuestions.length;
 
   const handleSelectSideQuestion = useCallback(
-    (sq: SideQuestionThread) => {
+    (sq: SideQuestionThread, messageId?: string) => {
       const parent = threadsRef.current.find((t) => t.id === sq.parentThreadId);
-      if (!parent) return;
-      handleSelectThreadFromSidebar(parent);
-      setFocusMessageRequest({ threadId: parent.id, sideQuestionId: sq.id, nonce: Date.now() });
+      if (parent) handleSelectThreadFromSidebar(parent, { sideQuestionId: sq.id, messageId });
     },
     [handleSelectThreadFromSidebar]
   );
@@ -2595,7 +2599,7 @@ export function App() {
 
       const target = threadsRef.current.find((t) => t.id === result.threadId) ?? result.thread;
       if (target.plain) {
-        showPlain(target);
+        showPlain(target, result.source === 'note' ? result.messageId : undefined);
         return;
       }
       clearUnread(target.id);
@@ -2610,6 +2614,7 @@ export function App() {
         setFocusMessageRequest({
           threadId: target.id,
           messageId: result.messageId,
+          isNote: result.source === 'note',
           sideQuestionId: result.sideQuestionId,
           query: searchQuery.trim(),
           nonce: Date.now(),
@@ -6605,6 +6610,7 @@ export function App() {
         <PlainHighlightBar
           key={plainThread.id}
           thread={plainThread}
+          focusNoteId={plainBar?.noteId}
           locate={() => locateHighlight(plainThread.id) ?? viewerRef.current?.getAnchorForThread(plainThread) ?? null}
           onClose={() => setPlainBar(null)}
           onColor={(color) => handleColorPlain(plainThread.id, color)}

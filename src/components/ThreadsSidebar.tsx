@@ -8,6 +8,7 @@ import {
   EyeOff,
   Image as ImageIcon,
   Loader2,
+  NotebookPen,
   MessageSquare,
   Quote,
   Search,
@@ -25,7 +26,7 @@ import { cleanPdfExcerptPreview } from '../lib/textCleanup';
 import { formatMoment } from '../lib/time';
 import { stripMarkdownForSearch } from '../lib/pdfSearch';
 import { getEffectiveSideQuestionExcerpt } from '../lib/pdfTextOrganizer';
-import type { ChatMessage, HighlightThread, SideQuestionThread, ThreadRequestState } from '../types';
+import type { ChatMessage, HighlightThread, SideQuestionThread, ThreadNote, ThreadRequestState } from '../types';
 
 interface ThreadsSidebarProps {
   isOpen: boolean;
@@ -33,7 +34,7 @@ interface ThreadsSidebarProps {
   /** Side chats opened from words inside an answer. Each one's thread is in `threads`. */
   sideQuestions: SideQuestionThread[];
   sideRequestStates: Record<string, ThreadRequestState>;
-  onSelectSideQuestion: (question: SideQuestionThread) => void;
+  onSelectSideQuestion: (question: SideQuestionThread, messageId?: string) => void;
   onDeleteSideQuestion: (id: string) => void;
   hierarchyMap: Map<string, HighlightHierarchyNode>;
   requestStates: Record<string, ThreadRequestState>;
@@ -41,7 +42,8 @@ interface ThreadsSidebarProps {
   currentPage: number;
   activeThreadId: string | null;
   onClose: () => void;
-  onSelectThread: (thread: HighlightThread) => void;
+  /** With a target, opens the thread at that message or note */
+  onSelectThread: (thread: HighlightThread, target?: { messageId: string; isNote?: boolean }) => void;
   onDeleteThread: (threadId: string) => void;
   /** Plain highlights go at once, with an undo */
   onDeletePlain: (threadId: string) => void;
@@ -186,29 +188,57 @@ const DeleteButton: React.FC<{ onDelete: () => void }> = ({ onDelete }) => {
   );
 };
 
-const LastMessage: React.FC<{ message?: ChatMessage }> = ({ message }) =>
+const lineClass = 'block min-h-9 w-full px-2.5 py-1.5 text-left hover:bg-[var(--bg-subtle)]';
+
+/** Goes to that message, not only to its chat. */
+const LastMessage: React.FC<{ message?: ChatMessage; onSelect: (messageId: string) => void }> = ({ message, onSelect }) =>
   message ? (
-    <p className="mt-1 line-clamp-1 text-[11px] text-[var(--text-secondary)]">
-      <span className="font-medium">{message.role === 'user' ? 'You: ' : 'Gemini: '}</span>
-      {message.role === 'user'
-        ? formatUserMessagePreview(message)
-        : message.text.replace(/[#*_`>]+/g, '').replace(/\s+/g, ' ').trim()}
-    </p>
+    <button type="button" data-sidebar-last-message onClick={() => onSelect(message.id)} className={lineClass}>
+      <span className="line-clamp-1 text-[11px] text-[var(--text-secondary)]">
+        <span className="font-medium">{message.role === 'user' ? 'You: ' : 'Gemini: '}</span>
+        {message.role === 'user'
+          ? formatUserMessagePreview(message)
+          : message.text.replace(/[#*_`>]+/g, '').replace(/\s+/g, ' ').trim()}
+      </span>
+    </button>
   ) : null;
+
+/** One note in the Notes list: mostly the note itself, with a line below saying where it is. */
+const NoteRow: React.FC<{ note: ThreadNote; thread: HighlightThread; onSelect: () => void }> = ({ note, thread, onSelect }) => (
+  <button
+    type="button"
+    data-sidebar-note-id={note.id}
+    onClick={onSelect}
+    className="block w-full rounded-xl border border-amber-500/40 bg-amber-500/10 px-3 pt-2.5 pb-2 text-left hover:border-amber-500"
+  >
+    <span className="line-clamp-[10] text-sm leading-relaxed break-words whitespace-pre-wrap text-[var(--text-primary)]">
+      {note.text}
+    </span>
+    <span className="mt-1.5 flex items-center gap-1.5 text-[10px] text-[var(--text-secondary)]">
+      <NotebookPen className="h-3 w-3 shrink-0 text-amber-700 dark:text-amber-300" />
+      <span className="shrink-0">
+        p. {thread.pageNumber} · {formatRelativeDate(note.updatedAt)}
+      </span>
+      <span className="min-w-0 truncate opacity-80">
+        {cleanPdfExcerptPreview(thread.selectedText) || (thread.type === 'box' ? 'Picture' : 'Highlight')}
+      </span>
+    </span>
+  </button>
+);
 
 const SideRow: React.FC<{
   question: SideQuestionThread;
   indent: number;
   status?: ThreadRequestState['status'];
-  onSelect: () => void;
+  onSelect: (messageId?: string) => void;
   onDelete: () => void;
 }> = ({ question, indent, status, onSelect, onDelete }) => (
   <div
     data-sidebar-side-id={question.id}
     style={{ marginLeft: indent }}
-    className="rounded-xl border border-l-[3px] border-[var(--border-subtle)] border-l-[var(--accent)] bg-[var(--bg-elevated)] hover:border-[var(--border-strong)] hover:border-l-[var(--accent)]"
+    className="overflow-hidden rounded-xl border border-l-[3px] border-[var(--border-subtle)] border-l-[var(--accent)] bg-[var(--bg-elevated)] hover:border-[var(--border-strong)] hover:border-l-[var(--accent)]"
   >
-    <button type="button" onClick={onSelect} className="block w-full p-2.5 text-left">
+    <button type="button" onClick={() => onSelect()} className="block w-full p-2.5 pb-1.5 text-left">
       <span className="mb-1.5 flex items-center justify-between gap-1.5 text-[10px] text-[var(--text-muted)]">
         <span className="inline-flex items-center gap-1 whitespace-nowrap font-medium text-[var(--accent)]">
           <CornerDownRight className="h-3 w-3 shrink-0" />
@@ -236,8 +266,8 @@ const SideRow: React.FC<{
       <p className="line-clamp-2 text-xs leading-snug font-medium text-[var(--text-primary)]">
         “{cleanPdfExcerptPreview(getEffectiveSideQuestionExcerpt(question)) || 'Side question'}”
       </p>
-      <LastMessage message={question.messages.at(-1)} />
     </button>
+    <LastMessage message={question.messages.at(-1)} onSelect={onSelect} />
     <div className="flex justify-end border-t border-[var(--border-subtle)]/60 px-2.5">
       <DeleteButton onDelete={onDelete} />
     </div>
@@ -245,8 +275,9 @@ const SideRow: React.FC<{
 );
 
 type Row =
-  | (SidebarHierarchyItem & { question?: undefined })
-  | { question: SideQuestionThread; visualDepth: number };
+  | (SidebarHierarchyItem & { question?: undefined; note?: undefined })
+  | { question: SideQuestionThread; note?: undefined; visualDepth: number }
+  | { note: ThreadNote; thread: HighlightThread; question?: undefined };
 
 function formatRelativeDate(ts: number): string {
   const diffSec = Math.floor((Date.now() - ts) / 1000);
@@ -300,7 +331,7 @@ export const ThreadsSidebar: React.FC<ThreadsSidebarProps> = ({
   );
   const counts = useMemo(() => {
     const count = (id: Kind) => inScope.filter((t) => isKind(t, id)).length;
-    return { all: inScope.length + sidesInScope.length, chats: count('chats') + sidesInScope.length, notes: count('notes'), plain: count('plain'), hidden: count('hidden') };
+    return { all: inScope.length + sidesInScope.length, chats: count('chats') + sidesInScope.length, notes: inScope.reduce((sum, t) => sum + liveNotes(t).length, 0), plain: count('plain'), hidden: count('hidden') };
   }, [inScope, sidesInScope]);
   const effectiveKind = kind === 'hidden' && counts.hidden === 0 ? 'all' : kind;
 
@@ -380,7 +411,14 @@ export const ThreadsSidebar: React.FC<ThreadsSidebarProps> = ({
       };
       addUnder(item.thread.id, listed ? item.visualDepth + 1 : item.visualDepth);
     }
-    return rows;
+    if (effectiveKind !== 'notes') return rows;
+    return rows.flatMap((row) =>
+      'thread' in row
+        ? liveNotes(row.thread)
+            .filter((note) => !q || has(note.text) || has(row.thread.selectedText))
+            .map((note) => ({ note, thread: row.thread }))
+        : []
+    );
   }, [inScope, sidesInScope, threads, sideQuestions, effectiveKind, query, hierarchyMap]);
 
   if (!isOpen) return null;
@@ -465,6 +503,17 @@ export const ThreadsSidebar: React.FC<ThreadsSidebarProps> = ({
             </div>
           ) : (
             orderedItems.map((row) => {
+              if (row.note) {
+                const { note, thread } = row;
+                return (
+                  <NoteRow
+                    key={note.id}
+                    note={note}
+                    thread={thread}
+                    onSelect={() => onSelectThread(thread, { messageId: note.id, isNote: true })}
+                  />
+                );
+              }
               if (row.question) {
                 const { question } = row;
                 return (
@@ -473,7 +522,7 @@ export const ThreadsSidebar: React.FC<ThreadsSidebarProps> = ({
                     question={question}
                     indent={Math.min(row.visualDepth, 4) * 14}
                     status={sideRequestStates[question.id]?.status}
-                    onSelect={() => onSelectSideQuestion(question)}
+                    onSelect={(messageId) => onSelectSideQuestion(question, messageId)}
                     onDelete={() => onDeleteSideQuestion(question.id)}
                   />
                 );
@@ -518,7 +567,7 @@ export const ThreadsSidebar: React.FC<ThreadsSidebarProps> = ({
                   )}
 
                   <div
-                    className={`group rounded-xl border transition-colors ${
+                    className={`group overflow-hidden rounded-xl border transition-colors ${
                       isActive
                         ? 'border-[var(--accent)] bg-[var(--accent-soft)]'
                         : 'border-[var(--border-subtle)] bg-[var(--bg-elevated)] hover:border-[var(--border-strong)]'
@@ -534,7 +583,7 @@ export const ThreadsSidebar: React.FC<ThreadsSidebarProps> = ({
                     <button
                       type="button"
                       onClick={() => onSelectThread(thread)}
-                      className="block w-full p-2.5 text-left"
+                      className="block w-full p-2.5 pb-1.5 text-left"
                     >
                       <div className="mb-1.5 flex items-center justify-between gap-1.5">
                         <div className="flex min-w-0 flex-wrap items-center gap-1">
@@ -620,16 +669,25 @@ export const ThreadsSidebar: React.FC<ThreadsSidebarProps> = ({
                       <p data-sidebar-created className="mt-1 text-[10px] text-[var(--text-muted)]">
                         Highlighted {formatMoment(thread.createdAt)}
                       </p>
+                    </button>
 
-                      {lastNote && (
-                        <p className="mt-1 line-clamp-2 text-[11px] text-[var(--text-secondary)]">
+                    {lastNote && (
+                      <button
+                        type="button"
+                        data-sidebar-last-note
+                        onClick={() => onSelectThread(thread, { messageId: lastNote.id, isNote: true })}
+                        className={lineClass}
+                      >
+                        <span className="line-clamp-3 text-xs break-words text-[var(--text-primary)]">
                           <span className="font-medium text-amber-800 dark:text-amber-300">My note: </span>
                           {lastNote.text}
-                        </p>
-                      )}
-
-                      <LastMessage message={thread.messages.at(-1)} />
-                    </button>
+                        </span>
+                      </button>
+                    )}
+                    <LastMessage
+                      message={thread.messages.at(-1)}
+                      onSelect={(messageId) => onSelectThread(thread, { messageId })}
+                    />
 
                     {/* Footer Hide/Show & Delete Actions */}
                     <div className="flex items-center justify-between border-t border-[var(--border-subtle)]/60 px-2.5">
