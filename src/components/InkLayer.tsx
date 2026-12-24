@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { INK_UNITS, LivePath, strokePath, touchesStroke, type InkInput, type InkStroke } from '../lib/ink';
-import { addStroke, eraseStrokes, usePageInk } from '../lib/inkStore';
+import { recognizeShape, shapesFrom, type Shape } from '../lib/inkShapes';
+import { addStroke, eraseStrokes, replaceWithShapes, usePageInk } from '../lib/inkStore';
 
 /** Only Safari on touch devices tells a Pencil touch from a finger touch */
 const IS_APPLE_TOUCH = typeof Touch !== 'undefined' && 'touchType' in Touch.prototype;
@@ -10,6 +11,11 @@ const MARKER_OPACITY = 0.42;
 const ERASER_REACH = 9;
 /** Points closer than this on screen add nothing the eye can see */
 const MIN_STEP = 1.2;
+/** Keeping the pen this still, for this long, asks for a shape */
+const HOLD_PIXELS = 5;
+const HOLD_MS = 550;
+/** Moving on this far after a figure has snapped goes back to the drawing */
+const UNSNAP_PIXELS = 22;
 
 const StrokePath = React.memo<{ stroke: InkStroke; fading: boolean }>(({ stroke, fading }) => (
   <path
@@ -32,9 +38,10 @@ interface InkLayerProps {
   inverted: boolean;
   /** Opens the highlight at this point on screen, and says whether there was one */
   onTapHighlight: (clientX: number, clientY: number) => boolean;
+  onNotify?: (message: string) => void;
 }
 
-export const InkLayer: React.FC<InkLayerProps> = ({ pageNumber, aspect, visible, input, inverted, onTapHighlight }) => {
+export const InkLayer: React.FC<InkLayerProps> = ({ pageNumber, aspect, visible, input, inverted, onTapHighlight, onNotify }) => {
   const strokes = usePageInk(pageNumber);
   const [erasing, setErasing] = useState<ReadonlySet<string>>(new Set());
   const livePen = useRef<SVGPathElement | null>(null);
@@ -85,6 +92,7 @@ export const InkLayer: React.FC<InkLayerProps> = ({ pageNumber, aspect, visible,
           live={input.tool === 'marker' ? liveMarker : livePen}
           onErasing={setErasing}
           onTapHighlight={onTapHighlight}
+          onNotify={onNotify}
         />
       )}
     </>
@@ -100,12 +108,18 @@ interface Gesture {
   moved: boolean;
   /** The page's place on screen */
   box: DOMRect;
-  /** 'tap' is a finger that may be scrolling: it only matters if it lifts without moving */
-  kind: 'draw' | 'erase' | 'tap';
+  /** 'touch' collects the strokes it passes over, for the eraser and "Make shape".
+   * 'tap' is a finger that may be scrolling: it only matters if it lifts without moving */
+  kind: 'draw' | 'touch' | 'tap';
   path: LivePath;
   lastX: number;
   lastY: number;
-  erased: Map<string, InkStroke>;
+  touched: Map<string, InkStroke>;
+  erases: boolean;
+  /** Where the pen last came to rest, and the shape its drawing became there */
+  restX: number;
+  restY: number;
+  shape: Shape | null;
 }
 
 const InkSurface: React.FC<{
@@ -116,9 +130,11 @@ const InkSurface: React.FC<{
   live: React.RefObject<SVGPathElement | null>;
   onErasing: (ids: ReadonlySet<string>) => void;
   onTapHighlight: InkLayerProps['onTapHighlight'];
-}> = ({ pageNumber, input, visible, strokes, live, onErasing, onTapHighlight }) => {
+  onNotify: InkLayerProps['onNotify'];
+}> = ({ pageNumber, input, visible, strokes, live, onErasing, onTapHighlight, onNotify }) => {
   const surfaceRef = useRef<HTMLDivElement | null>(null);
   const gestureRef = useRef<Gesture | null>(null);
+  const holdTimer = useRef<number | undefined>(undefined);
   const { fingerDraws } = input;
   const idleTouchAction = fingerDraws ? 'pinch-zoom' : 'pan-x pan-y pinch-zoom';
 
@@ -142,7 +158,22 @@ const InkSurface: React.FC<{
     };
   }, [fingerDraws]);
 
+  useEffect(() => () => window.clearTimeout(holdTimer.current), []);
+
+  /** Starts the wait again each time the pen moves on from where it rested */
+  const waitForHold = (g: Gesture, x: number, y: number) => {
+    window.clearTimeout(holdTimer.current);
+    g.restX = x;
+    g.restY = y;
+    holdTimer.current = window.setTimeout(() => {
+      if (gestureRef.current !== g) return;
+      g.shape = recognizeShape(g.path.points);
+      if (g.shape) live.current?.setAttribute('d', strokePath(g.shape.points));
+    }, HOLD_MS);
+  };
+
   const clear = () => {
+    window.clearTimeout(holdTimer.current);
     gestureRef.current = null;
     live.current?.setAttribute('d', '');
     onErasing(new Set());
@@ -160,19 +191,19 @@ const InkSurface: React.FC<{
     );
   };
 
-  const eraseAlong = (g: Gesture, e: PointerEvent) => {
+  const touchAlong = (g: Gesture, e: PointerEvent) => {
     const scale = INK_UNITS / g.box.width;
     // Checked in small steps, so a quick swipe does not jump over a line
     const steps = Math.max(1, Math.ceil(Math.hypot(e.clientX - g.lastX, e.clientY - g.lastY) / ERASER_REACH));
-    const before = g.erased.size;
+    const before = g.touched.size;
     for (let i = 1; i <= steps; i++) {
       const x = (g.lastX + ((e.clientX - g.lastX) * i) / steps - g.box.left) * scale;
       const y = (g.lastY + ((e.clientY - g.lastY) * i) / steps - g.box.top) * scale;
-      for (const s of strokes) if (!g.erased.has(s.id) && touchesStroke(s, x, y, ERASER_REACH * scale)) g.erased.set(s.id, s);
+      for (const s of strokes) if (!g.touched.has(s.id) && touchesStroke(s, x, y, ERASER_REACH * scale)) g.touched.set(s.id, s);
     }
     g.lastX = e.clientX;
     g.lastY = e.clientY;
-    if (g.erased.size > before) onErasing(new Set(g.erased.keys()));
+    if (g.touched.size > before) onErasing(new Set(g.touched.keys()));
   };
 
   const handleDown = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -187,7 +218,8 @@ const InkSurface: React.FC<{
     }
     // Some pens report their own eraser button or tip
     const penEraser = e.pointerType === 'pen' && (e.buttons & 32) !== 0;
-    const kind = e.pointerType === 'touch' && !fingerDraws ? 'tap' : input.tool === 'eraser' || penEraser ? 'erase' : 'draw';
+    const erases = input.tool === 'eraser' || penEraser;
+    const kind = e.pointerType === 'touch' && !fingerDraws ? 'tap' : erases || input.tool === 'shape' ? 'touch' : 'draw';
     const g: Gesture = {
       pointerId: e.pointerId,
       pointerType: e.pointerType,
@@ -200,7 +232,11 @@ const InkSurface: React.FC<{
       path: new LivePath(),
       lastX: e.clientX,
       lastY: e.clientY,
-      erased: new Map(),
+      touched: new Map(),
+      erases,
+      restX: e.clientX,
+      restY: e.clientY,
+      shape: null,
     };
     gestureRef.current = g;
     if (kind === 'tap') return;
@@ -210,8 +246,8 @@ const InkSurface: React.FC<{
     } catch {
       // Drawing inside the page still works without capture
     }
-    if (kind === 'erase') {
-      if (visible) eraseAlong(g, e.nativeEvent);
+    if (kind === 'touch') {
+      if (visible) touchAlong(g, e.nativeEvent);
       return;
     }
     live.current?.setAttribute('stroke', input.color);
@@ -231,15 +267,28 @@ const InkSurface: React.FC<{
     const all = e.nativeEvent.getCoalescedEvents?.() ?? [];
     for (const point of all.length > 0 ? all : [e.nativeEvent]) {
       if (g.kind === 'draw') addPoint(g, point);
-      else if (visible) eraseAlong(g, point);
+      else if (visible) touchAlong(g, point);
     }
-    if (g.kind === 'draw') live.current?.setAttribute('d', g.path.d);
+    if (g.kind !== 'draw') return;
+    const fromRest = Math.hypot(e.clientX - g.restX, e.clientY - g.restY);
+    if (g.shape && fromRest <= UNSNAP_PIXELS) return;
+    g.shape = null;
+    if (input.holdForShape && fromRest > HOLD_PIXELS) waitForHold(g, e.clientX, e.clientY);
+    live.current?.setAttribute('d', g.path.d);
   };
 
   const finish = (g: Gesture) => {
-    if (g.kind === 'erase') eraseStrokes([...g.erased.values()]);
-    else if (g.kind === 'draw' && input.tool !== 'eraser') {
-      addStroke({ page: pageNumber, tool: input.tool, color: input.color, width: input.width, points: g.path.points });
+    const touched = [...g.touched.values()];
+    if (g.kind === 'touch' && g.erases) eraseStrokes(touched);
+    else if (g.kind === 'touch' && touched.length > 0) {
+      const edits = shapesFrom(touched);
+      replaceWithShapes(edits);
+      if (edits.length === 0) onNotify?.('That is not close enough to a shape. Try a line, arrow, circle, box, diamond or triangle.');
+    } else if (g.kind === 'draw' && (input.tool === 'pen' || input.tool === 'marker')) {
+      const { tool, color, width } = input;
+      const drawn = addStroke({ page: pageNumber, tool, color, width, points: g.path.points });
+      // Two steps, so one undo gives back the drawing and a second removes it
+      if (drawn && g.shape) replaceWithShapes([{ from: [drawn], shape: g.shape }]);
     }
     clear();
   };
@@ -286,7 +335,7 @@ const InkSurface: React.FC<{
       onClick={(e) => e.stopPropagation()}
       onContextMenu={(e) => e.preventDefault()}
       className={`swipe-capture-overlay absolute inset-0 z-[25] select-none ${
-        input.tool === 'eraser' ? 'cursor-cell' : 'cursor-crosshair'
+        input.tool === 'eraser' ? 'cursor-cell' : input.tool === 'shape' ? 'cursor-pointer' : 'cursor-crosshair'
       }`}
       style={{ touchAction: idleTouchAction, WebkitTouchCallout: 'none', WebkitUserSelect: 'none' }}
     />

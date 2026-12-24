@@ -1,6 +1,7 @@
 import { openDB, type DBSchema, type IDBPDatabase } from 'idb';
 import { useSyncExternalStore } from 'react';
 import { isInkStroke, type InkStroke } from './ink';
+import type { ShapeEdit } from './inkShapes';
 import { getSupabaseClient } from './supabase';
 
 /**
@@ -187,11 +188,25 @@ function commit(changes: Change[]): void {
   apply(changes, 'after');
 }
 
-export function addStroke(stroke: Omit<InkStroke, 'id' | 'pdf' | 'createdAt' | 'updatedAt'>): void {
-  if (!openPdf) return;
+export function addStroke(stroke: Omit<InkStroke, 'id' | 'pdf' | 'createdAt' | 'updatedAt'>): InkStroke | null {
+  if (!openPdf) return null;
   const now = Date.now();
   const added: InkStroke = { ...stroke, id: crypto.randomUUID(), pdf: openPdf, createdAt: now, updatedAt: now };
   commit([{ id: added.id, before: null, after: added }]);
+  return added;
+}
+
+/** One undo brings the hand-drawn strokes back. */
+export function replaceWithShapes(edits: readonly ShapeEdit[]): void {
+  commit(
+    edits.flatMap(({ from, shape }) =>
+      from.map((stroke, i) => ({
+        id: stroke.id,
+        before: stroke,
+        after: i === 0 ? { ...stroke, points: shape.points } : null,
+      }))
+    )
+  );
 }
 
 export function eraseStrokes(strokes: readonly InkStroke[]): void {

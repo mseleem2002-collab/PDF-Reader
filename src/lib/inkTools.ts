@@ -11,6 +11,7 @@ interface InkPrefs {
   mode: 'draw' | 'both';
   pen: PenChoice;
   marker: PenChoice;
+  holdForShape: boolean;
   /** null until the reader chooses: see `fingerDrawsByDefault` */
   fingerDraws: boolean | null;
 }
@@ -51,6 +52,7 @@ const DEFAULTS: InkPrefs = {
   mode: 'draw',
   pen: { color: COLORS.pen[1][1], width: WIDTHS.pen[1][1] },
   marker: { color: COLORS.marker[0][1], width: WIDTHS.marker[1][1] },
+  holdForShape: true,
   fingerDraws: null,
 };
 
@@ -73,8 +75,8 @@ export function useInkTools(fingerDrawsByDefault: boolean) {
 
   const input = useMemo<InkInput | null>(() => {
     if (!open || !tool) return null;
-    const { color, width } = prefs[tool === 'eraser' ? 'pen' : tool];
-    return { tool, color, width, fingerDraws, locked, onStart: () => setShowInk(true) };
+    const { color, width } = prefs[tool === 'marker' ? 'marker' : 'pen'];
+    return { tool, color, width, fingerDraws, holdForShape: prefs.holdForShape, locked, onStart: () => setShowInk(true) };
   }, [open, tool, prefs, fingerDraws, locked]);
 
   const change = (patch: Partial<InkPrefs>) => {

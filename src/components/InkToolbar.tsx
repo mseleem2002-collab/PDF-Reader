@@ -1,5 +1,5 @@
 import React from 'react';
-import { Check, Eraser, Eye, EyeOff, Hand, Highlighter, PenLine, Pointer, Redo2, Undo2 } from 'lucide-react';
+import { Check, Eraser, Eye, EyeOff, Hand, Highlighter, PenLine, Pointer, Redo2, Shapes, Undo2 } from 'lucide-react';
 import { useInkState, type InkSync } from '../lib/inkStore';
 import type { InkTool } from '../lib/ink';
 import { COLORS, WIDTHS, type InkTools } from '../lib/inkTools';
@@ -14,6 +14,7 @@ const SYNC_NOTES: Partial<Record<InkSync, readonly [label: string, help: string]
 const TOOLS: ReadonlyArray<readonly [id: InkTool, label: string, icon: typeof PenLine]> = [
   ['pen', 'Pen', PenLine],
   ['marker', 'Marker', Highlighter],
+  ['shape', 'Make shape', Shapes],
   ['eraser', 'Erase ink', Eraser],
 ];
 
@@ -104,7 +105,25 @@ export const InkToolbar: React.FC<{
               </button>
             ))}
           </div>
+          <button type="button" aria-pressed={prefs.holdForShape}
+            title={
+              prefs.holdForShape
+                ? 'On: draw a figure and keep the pen still at the end to make it a real shape'
+                : 'Off: figures stay exactly as you draw them'
+            }
+            onClick={() => change({ holdForShape: !prefs.holdForShape })}
+            className={`${button} bg-[var(--bg-subtle)] ${
+              prefs.holdForShape ? 'text-[var(--accent)]' : quiet
+            }`}>
+            Hold for shape: {prefs.holdForShape ? 'on' : 'off'}
+          </button>
         </>
+      )}
+
+      {tool === 'shape' && (
+        <span className="shrink-0 text-xs whitespace-nowrap text-[var(--text-secondary)]">
+          Tap a figure you drew, or draw through all its lines
+        </span>
       )}
 
       <div className={group}>
@@ -143,7 +162,7 @@ export const InkToolbar: React.FC<{
       )}
 
       <button type="button" id="ink-done-btn" onClick={() => ink.setOpen(false)}
-        className={`${button} mr-auto bg-[#0f766e] px-3 text-white hover:bg-[#0d645d]`}>
+        className={`${button} sticky right-0 mr-auto bg-[#0f766e] px-3 text-white hover:bg-[#0d645d]`}>
         <Check className="h-3.5 w-3.5" />
         Done
       </button>

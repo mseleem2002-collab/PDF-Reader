@@ -1,5 +1,5 @@
 export type InkPen = 'pen' | 'marker';
-export type InkTool = InkPen | 'eraser';
+export type InkTool = InkPen | 'eraser' | 'shape';
 
 /**
  * One stroke of ink on a PDF page. Lengths are in units of 1/10,000 of the page width, both across and down,
@@ -26,6 +26,8 @@ export interface InkInput {
   color: string;
   width: number;
   fingerDraws: boolean;
+  /** Keeping the pen still at the end of a stroke turns it into a real shape */
+  holdForShape: boolean;
   /** Draw only: highlights cannot be opened or changed. Otherwise a finger tap or a click opens one. */
   locked: boolean;
   /** Called when a stroke begins, so hidden ink is shown again */

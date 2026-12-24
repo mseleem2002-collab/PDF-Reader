@@ -2841,6 +2841,7 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
           input={inkInput}
           inverted={pdfReadingFilter === 'smart_dark'}
           onTapHighlight={openExistingHighlightAtClientPoint}
+          onNotify={onNotify}
         />
 
         {/* Subtle page number watermark */}
