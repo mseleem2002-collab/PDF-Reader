@@ -361,6 +361,14 @@ interface HighlightOverlaysLayerProps {
   onBadgeClick: (e: React.MouseEvent, thread: HighlightThread) => void;
 }
 
+/** The part of a line a plain highlight takes when it shares its words with an AI one: from the feet of the letters down */
+const STRIP = { top: 0.76, height: 0.24 };
+
+/** Real overlap on one line, not lines or words that only touch */
+const shareWords = (a: NormalizedRect, b: NormalizedRect) =>
+  Math.min(a.x + a.width, b.x + b.width) - Math.max(a.x, b.x) > 0.004 &&
+  Math.min(a.y + a.height, b.y + b.height) - Math.max(a.y, b.y) > Math.min(a.height, b.height) * 0.5;
+
 interface PreparedSvgHighlight {
   thread: HighlightThread;
   depth: number;
@@ -441,14 +449,21 @@ const HighlightOverlaysLayer: React.FC<HighlightOverlaysLayerProps> = React.memo
     const preparedTextHighlights = useMemo<PreparedSvgHighlight[]>(() => {
       if (sortedForRender.length === 0) return [];
 
+      const aiLines = sortedForRender.flatMap((t) => (t.plain ? [] : mergeSameLineRects(getThreadTextRectsOnPage(t, pageNumber))));
       const textItems = sortedForRender
         .map((thread) => {
           const rawTextRects = getThreadTextRectsOnPage(thread, pageNumber);
           if (rawTextRects.length === 0) return null;
           const depth = resolveThreadDepth(thread);
-          const style = styleOf(thread, depth, highlightPalette);
-          const band = lookBand(thread.plain ? badgePrefs.plainLook : badgePrefs.aiLook);
-          const mergedRects = mergeSameLineRects(rawTextRects).map((r) => ({
+          const lines = mergeSameLineRects(rawTextRects);
+          // On the same words as an AI highlight, a plain one is a bold strip under them, so both colours can be seen
+          const isStrip = Boolean(thread.plain) && lines.some((r) => aiLines.some((ai) => shareWords(r, ai)));
+          const baseStyle = styleOf(thread, depth, highlightPalette);
+          const style = isStrip
+            ? { ...baseStyle, color: { ...baseStyle.color, groupOpacity: 0.85, activeGroupOpacity: 1 } }
+            : baseStyle;
+          const band = isStrip ? STRIP : lookBand(thread.plain ? badgePrefs.plainLook : badgePrefs.aiLook);
+          const mergedRects = lines.map((r) => ({
             ...r,
             y: r.y + r.height * band.top,
             height: r.height * band.height,
@@ -661,26 +676,6 @@ const HighlightOverlaysLayer: React.FC<HighlightOverlaysLayerProps> = React.memo
                         strokeWidth={Math.max(1.25, strokeW * 0.85)}
                         opacity={0.78}
                       />
-                    );
-                  })}
-                </g>
-              );
-            })}
-
-            {/* Where a plain highlight lies over an AI one: an edge, in case their colours are alike, and a dotted line
-                for the AI one, which could otherwise be covered completely */}
-            {preparedTextHighlights.map(({ thread, style, mergedRects }) => {
-              const others = preparedTextHighlights.filter((o) => Boolean(o.thread.plain) !== Boolean(thread.plain));
-              const met = mergedRects.filter((r) => others.some((o) => o.mergedRects.some((q) => rectsIntersect(r, q))));
-              if (met.length === 0) return null;
-              return (
-                <g key={`meets-${thread.id}`} data-highlight-meets={thread.plain ? 'plain' : 'ai'} stroke={style.color.accent} fill="none">
-                  {met.map((r, i) => {
-                    const [x, y, w, h] = [r.x * displayWidth, r.y * displayHeight, r.width * displayWidth, r.height * displayHeight];
-                    return thread.plain ? (
-                      <rect key={i} x={x} y={y} width={w} height={h} rx={2} strokeWidth={1.25} opacity={0.85} />
-                    ) : (
-                      <line key={i} x1={x + 1} x2={x + w - 1} y1={y + h + 1.5} y2={y + h + 1.5} strokeWidth={2} strokeLinecap="round" strokeDasharray="0.1 4" />
                     );
                   })}
                 </g>

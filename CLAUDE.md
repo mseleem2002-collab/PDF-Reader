@@ -128,6 +128,7 @@ One step at a time. The owner tests each on the iPad (A2051, the 2nd generation 
      - **Ready-made shapes: built** (December 2026). `READY_SHAPES` and `readyShape`; "From my drawing" is the old "Make shape".
      - **Moving, resizing, turning: built** (December 2026). `src/lib/inkFrame.ts` does all of it, for one stroke in its own tilted frame or a group in a level one: `frameOf`, `resizeInk`, `rotateInk`, `flipInk`, `reshape`. Eight handles and a rotation handle; a line or arrow has only its two ends. Points of a turned shape are saved already turned, with `angle` beside them, so older versions and the eraser need nothing new. A text box's points stay level.
      - **Word-like formatting: built** (December 2026). `src/lib/inkFormat.ts`, `InkFormat.tsx`. Fill with strength, outline colour, thickness and dashes, text colour, Change shape, layers, flip. Layer order is `createdAt`. A shape must never lose fill, outline and words together, because it could not be found again. A shape with words cannot become a line or bracket.
+     - Solid pen and marker lines are drawn as filled outlines (`nibPath`), not with an SVG `stroke`, because Safari leaves half-round holes in thick strokes. Chrome does not, so this cannot be seen in tests here.
      - New stroke fields must be added to `SYNCED` in `inkStore.ts`, or they do not reach the other device.
      - Not built yet: pencil (tilt), ruler, stamps, favourite pens, moving ink to another page. The bar is full at iPad width, so put new options in the "More" row.
    - Safari gives web apps pressure, tilt and hover. Squeeze, double tap and barrel roll did not appear to be available in December 2026; check again.
@@ -136,7 +137,7 @@ One step at a time. The owner tests each on the iPad (A2051, the 2nd generation 
    - One inside an answer or note has `replyAnchor`, empty `rects` and its parent's page. It is found again by its words. "Ask AI" there opens a side question; words in the owner's own notes have no "Ask AI". Deleting the chat deletes its marks, unless they have notes.
    - Files: `src/lib/plainHighlights.ts`, `PlainHighlightBar.tsx` (the small bar), `plainHighlightContext.ts`, `HighlightLooks.tsx`.
    - `preferences.highlightLooks` sets each kind to `band` (lower half of the words) or `block`. A plain one has a margin badge only when it has a note.
-   - Plain highlights are drawn over every AI one. Where the two meet, the plain one has an edge and the AI one a dotted line. A tap opens the smaller of the two.
+   - Plain highlights are drawn over every AI one. On the same words as an AI one, a plain highlight becomes a bold strip at the feet of the letters (`STRIP` in `PdfPage.tsx`). Never put a line through or round the letters: the owner found that ugly. A tap opens the smaller of the two.
    - The AI / Plain switch in the toolbar and the last colour are kept per device. The toolbar must stay on one line from 1194px up, so measure it after adding anything.
    - `ThreadsSidebar.tsx`: This page / Whole book, and All / AI chats / Notes / Highlights.
    - A tap in the sidebar goes to exactly what was tapped: the highlight, the note (alone, in the thread's Notes view) or the message, through `focusMessageRequest`. The Notes tab has one card per note, mostly the note's own words.

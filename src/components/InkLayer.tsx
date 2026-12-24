@@ -397,7 +397,7 @@ const InkSurface: React.FC<{
     if (!el) return;
     const look = strokeLook(
       input.tool === 'lasso'
-        ? { color: LASSO_COLOR, width: 14, points }
+        ? { color: LASSO_COLOR, width: 14, points, dash: 'dash' }
         : input.tool === 'text'
         ? { color: LASSO_COLOR, width: 14, points }
         : { ...input.look, color: input.color, width: input.width, points, nib: input.tool === 'fountain' ? 'fountain' : undefined }
@@ -473,10 +473,10 @@ const InkSurface: React.FC<{
     if (g && e) ring.style.transform = `translate(${e.clientX - g.box.left}px, ${e.clientY - g.box.top}px) translate(-50%, -50%)`;
   };
 
-  /** The usual pen and marker only grow at the end, so their path need not be worked out again on every move */
+  /** The lasso's line only grows at the end, so its path need not be worked out again on every move */
   const paintNext = (g: Gesture) => {
-    if (input.tool === 'fountain') paintLive(g.path.points);
-    else live.current?.setAttribute('d', g.path.d);
+    if (g.kind === 'lasso') live.current?.setAttribute('d', g.path.d);
+    else paintLive(g.path.points);
   };
 
   /** Starts the wait again each time the pen moves on from where it rested */

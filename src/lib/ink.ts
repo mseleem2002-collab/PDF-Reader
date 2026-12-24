@@ -135,9 +135,10 @@ interface NibPoint {
 }
 
 /** The same curve as `strokePath`, as points close enough together to look round, with the thickness at each */
-function nibPoints(points: readonly number[], width: number): NibPoint[] {
+function nibPoints(points: readonly number[], width: number, isEven: boolean): NibPoint[] {
   const n = points.length / 3;
   const half = Array.from({ length: n }, (_, i) => {
+    if (isEven) return width / 2;
     // Averaged with its neighbours, so the edge does not ripple
     let sum = 0;
     let weight = 0;
@@ -178,12 +179,12 @@ function nibPoints(points: readonly number[], width: number): NibPoint[] {
 }
 
 /**
- * The outline of a fountain stroke, to be filled. It is made of runs that turn gently, each closed with round ends.
+ * The outline of a stroke, to be filled: `isEven` for the pen and marker, otherwise as thick as the pressure. It is made of runs that turn gently, each closed with round ends.
  * A run stops wherever its inner edge would fold over, so every part winds the same way and loops leave no holes.
  */
-export function nibPath(points: readonly number[], width: number): string {
+export function nibPath(points: readonly number[], width: number, isEven = false): string {
   if (points.length < 3) return '';
-  const pts = nibPoints(points, width);
+  const pts = nibPoints(points, width, isEven);
   const xy = (x: number, y: number) => `${x.toFixed(1)} ${y.toFixed(1)}`;
   const disc = ({ x, y, r }: NibPoint) => {
     const [size, across] = [r.toFixed(1), (r * 2).toFixed(1)];
@@ -251,8 +252,10 @@ export function strokeLook(
     const d = inside ? `M${textCorners(points, stroke.angle).map(([x, y]) => `${x} ${y}`).join('L')}Z` : '';
     return { d, ...inside, stroke: 'none', strokeWidth: 0 };
   }
-  return stroke.nib === 'fountain'
-    ? { d: nibPath(stroke.points, stroke.width), fill: stroke.color, stroke: 'none', strokeWidth: 0 }
+  // Safari leaves half-round holes in a thick `stroke` where the points of a curve are close together, so a plain
+  // line is filled as an outline of its own. Dashes and filled shapes still need a real stroke.
+  return stroke.nib === 'fountain' || (!dash && !(inside && isClosed(points)))
+    ? { d: nibPath(points, width, stroke.nib !== 'fountain'), fill: stroke.color, stroke: 'none', strokeWidth: 0 }
     : {
         d: strokePath(points),
         fill: 'none',
