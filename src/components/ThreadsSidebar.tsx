@@ -9,7 +9,6 @@ import {
   Image as ImageIcon,
   Loader2,
   Maximize2,
-  PenLine,
   MessageSquare,
   Quote,
   Search,
@@ -21,8 +20,9 @@ import {
   type HighlightHierarchyNode,
   type SidebarHierarchyItem,
 } from '../lib/hierarchy';
-import { AMBER, inkBlock, liveBlocks, noteBody, NOTE_MARKS, noteText, type BookNote } from '../lib/bookNotes';
+import { AMBER, liveBlocks, noteBody, NOTE_MARKS, noteText, type BookNote } from '../lib/bookNotes';
 import { openThreadNote, useBookNotes } from '../lib/bookNoteStore';
+import { noteSearchWords } from '../lib/noteImages';
 import { liveNotes } from '../lib/notes';
 import { formatUserMessagePreview } from '../lib/presets';
 import { cleanPdfExcerptPreview } from '../lib/textCleanup';
@@ -30,6 +30,8 @@ import { formatMoment } from '../lib/time';
 import { stripMarkdownForSearch } from '../lib/pdfSearch';
 import { getEffectiveSideQuestionExcerpt } from '../lib/pdfTextOrganizer';
 import { NoteMarkIcon } from './NoteMarkIcon';
+import { NoteTiles } from './NotePreviews';
+import { useNoteLook } from '../lib/noteLook';
 import type { ChatMessage, HighlightThread, SideQuestionThread, ThreadNote, ThreadRequestState } from '../types';
 
 interface ThreadsSidebarProps {
@@ -238,7 +240,9 @@ const NoteRow: React.FC<{
   const [isWhole, setIsWhole] = useState(false);
   const [isCut, setIsCut] = useState(false);
   const words = useRef<HTMLSpanElement | null>(null);
-  const body = large ? noteBody(large) : (note?.text ?? '');
+  const look = useNoteLook(large);
+  // Words under tape must not be given away by the card: then it shows the sheet itself, tape and all
+  const body = large ? (look.isCovered ? '' : noteBody(large)) : (note?.text ?? '');
   useLayoutEffect(() => {
     const el = words.current;
     if (el && !isWhole) setIsCut(el.scrollHeight > el.clientHeight + 2);
@@ -251,8 +255,8 @@ const NoteRow: React.FC<{
   const quote = thread && (cleanPdfExcerptPreview(thread.selectedText) || (thread.type === 'box' ? 'Picture' : 'Highlight'));
   const changedAt = Math.max(note?.updatedAt ?? 0, large?.updatedAt ?? 0);
   const createdAt = large?.createdAt ?? note?.createdAt;
-  const more = large ? liveBlocks(large).filter((b) => b.kind !== 'text' && b.kind !== 'ink').length : 0;
-  const isDrawnOn = Boolean(large && inkBlock(large));
+  const more = large ? liveBlocks(large).filter((b) => !['text', 'ink', 'search', 'picture'].includes(b.kind)).length : 0;
+  const hasMore = Boolean(large?.blocks.some((b) => !b.deleted && b.kind !== 'text'));
 
   return (
     <div data-sidebar-note-id={note?.id ?? large?.id} className="overflow-hidden rounded-xl border border-amber-500/40 bg-amber-500/10 hover:border-amber-500">
@@ -269,14 +273,9 @@ const NoteRow: React.FC<{
           ref={words}
           className={`text-sm leading-relaxed break-words whitespace-pre-wrap text-[var(--text-primary)] ${isWhole ? 'block' : 'line-clamp-[12]'}`}
         >
-          {body || (large?.title || isDrawnOn ? '' : <span className="text-[var(--text-muted)]">Nothing written yet</span>)}
+          {body || (large?.title || hasMore ? '' : <span className="text-[var(--text-muted)]">Nothing written yet</span>)}
         </span>
-        {isDrawnOn && (
-          <span className="mt-1 flex items-center gap-1 text-[11px] text-[var(--text-secondary)]">
-            <PenLine className="h-3 w-3" />
-            Has a drawing
-          </span>
-        )}
+        {large && hasMore && <span className="mt-1.5 block"><NoteTiles note={large} look={look} /></span>}
         {more > 0 && <span className="mt-1 block text-[11px] text-[var(--text-secondary)]">+ {more} more in this note</span>}
         {quote && (
           <span className="mt-2 line-clamp-2 border-l-2 border-amber-600/50 pl-2 text-[11.5px] leading-snug break-words text-[var(--text-secondary)]">
@@ -432,11 +431,15 @@ export const ThreadsSidebar: React.FC<ThreadsSidebarProps> = ({
   const orderedItems = useMemo<Row[]>(() => {
     const q = query.trim().toLowerCase();
     const has = (text: string) => text.toLowerCase().includes(q);
+    const noteHas = (note: ThreadNote) => {
+      const large = largeNotes.get(note.id);
+      return has(note.text) || Boolean(large && has(noteSearchWords(large)));
+    };
     const inMessages = (messages: ChatMessage[]) =>
       messages.some((m) => has(m.text) || has(stripMarkdownForSearch(m.text)));
     const visible = inScope
       .filter((t) => isKind(t, effectiveKind))
-      .filter((t) => !q || has(t.selectedText) || liveNotes(t).some((n) => has(n.text)) || inMessages(t.messages));
+      .filter((t) => !q || has(t.selectedText) || liveNotes(t).some(noteHas) || inMessages(t.messages));
     const sides =
       effectiveKind === 'all' || effectiveKind === 'chats'
         ? sidesInScope.filter((sq) => !q || has(getEffectiveSideQuestionExcerpt(sq)) || inMessages(sq.messages))
@@ -488,7 +491,7 @@ export const ThreadsSidebar: React.FC<ThreadsSidebarProps> = ({
 
     // Notes that are not on a highlight come first on their page
     const books = effectiveKind === 'all' || effectiveKind === 'notes'
-      ? notesInScope.filter((n) => !q || has(noteText(n)) || has(n.topic ?? '')).map((book) => ({ book }))
+      ? notesInScope.filter((n) => !q || has(noteText(n)) || has(n.topic ?? '') || has(noteSearchWords(n))).map((book) => ({ book }))
       : [];
     const rows: Row[] = [];
     let placed = 0;
@@ -521,11 +524,11 @@ export const ThreadsSidebar: React.FC<ThreadsSidebarProps> = ({
         ? [row]
         : 'thread' in row
         ? liveNotes(row.thread)
-            .filter((note) => !q || has(note.text) || has(row.thread.selectedText))
+            .filter((note) => !q || noteHas(note) || has(row.thread.selectedText))
             .map((note) => ({ note, thread: row.thread }))
         : []
     );
-  }, [inScope, sidesInScope, notesInScope, threads, sideQuestions, effectiveKind, query, hierarchyMap]);
+  }, [inScope, sidesInScope, notesInScope, threads, sideQuestions, effectiveKind, query, hierarchyMap, largeNotes]);
 
   if (!isOpen) return null;
 

@@ -6739,6 +6739,8 @@ export function App() {
           tools={isNoteFullScreen ? inkToolbar : null}
           isDark={settings.theme === 'dark'}
           onNotify={showToast}
+          preferences={settings.preferences}
+          relayPresence={relayPresence}
         />
       </main>
 

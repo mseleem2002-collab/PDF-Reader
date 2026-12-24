@@ -1,5 +1,5 @@
 import { openDB, type DBSchema, type IDBPDatabase } from 'idb';
-import { useSyncExternalStore } from 'react';
+import { useEffect, useSyncExternalStore } from 'react';
 import { flushSync } from 'react-dom';
 import { boxAround, isInkStroke, shiftStroke, type InkStroke } from './ink';
 import type { ShapeEdit } from './inkShapes';
@@ -125,7 +125,30 @@ function saveNewer(strokes: readonly InkStroke[], dirty: boolean): Promise<InkSt
     }
     await tx.done;
     return saved;
+  }).then((saved) => {
+    for (const board of new Set(saved.map((s) => s.pdf))) if (previews.has(board)) void loadPreview(board);
+    return saved;
   });
+}
+
+// --- Previews of the drawings on notes ---
+
+/** By board. Separate from `known`, which holds only what is open. */
+const previews = new Map<string, readonly InkStroke[]>();
+
+async function loadPreview(board: string): Promise<void> {
+  const saved = await withDb((db) => db.getAllFromIndex('strokes', 'by-pdf', board)).catch(() => []);
+  previews.set(board, saved.filter((s) => !s.deleted).sort((a, b) => a.createdAt - b.createdAt || (a.id < b.id ? -1 : 1)));
+  emit();
+}
+
+/** The saved drawing of a note that need not be open. `undefined` until it has been read; null asks for nothing. */
+export function useNoteDrawing(noteId: string | null): readonly InkStroke[] | undefined {
+  const board = noteId && boardKey(noteId);
+  useEffect(() => {
+    if (board && !previews.has(board)) void loadPreview(board);
+  }, [board]);
+  return useSyncExternalStore(subscribe, () => (board ? previews.get(board) : NO_STROKES));
 }
 
 // --- What is on screen ---

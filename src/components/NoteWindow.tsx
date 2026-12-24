@@ -1,13 +1,19 @@
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { MapPin, PenLine, Trash2, Type, X } from 'lucide-react';
+import { Images, MapPin, PenLine, Trash2, Type, X } from 'lucide-react';
 import { inkBlock, isBlank, liveBlocks, NOTE_MARKS, AMBER, type BookNote, type NoteBlock } from '../lib/bookNotes';
-import { changeNote, closeNote, markNoteInk, placeNote, useNoteSync, useOpenNote, writeBlock, type NoteSync } from '../lib/bookNoteStore';
+import { changeNote, closeNote, finishTyping, markNoteInk, placeNote, putBlocks, useNoteSync, useOpenNote, writeBlock, type NoteSync } from '../lib/bookNoteStore';
 import { closeInkBoard, openInkBoard } from '../lib/inkStore';
 import type { InkTools } from '../lib/inkTools';
 import { cleanNoteHtml } from '../lib/noteHtml';
+import { noteLibrary, noteParts, textRoom } from '../lib/noteImages';
+import { ImageViewerLayout } from '../lib/imageViewerLayout';
+import type { PreferencesConfig, RelayPresenceStatus } from '../types';
 import { NoteFormatBar } from './NoteFormatBar';
 import { NoteMarkIcon } from './NoteMarkIcon';
 import { NotePaper } from './NotePaper';
+import { NotePictures } from './NotePictures';
+import { ImageTools, type ImageToolsHandle } from './ThreadImages';
+import { useNoteImages, type NoteNotify } from './useNoteImages';
 
 const WIDTH_KEY = 'marginmd.noteDock.width';
 
@@ -29,7 +35,7 @@ function savedWidth(): number | undefined {
 }
 
 /** One piece of writing. The browser owns its content while it is being written in. */
-const TextBlock: React.FC<{ noteId: string; block: NoteBlock; autoFocus: boolean; isLocked: boolean }> = ({ noteId, block, autoFocus, isLocked }) => {
+const TextBlock: React.FC<{ noteId: string; block: NoteBlock; autoFocus: boolean; isLocked: boolean; room: string }> = ({ noteId, block, autoFocus, isLocked, room }) => {
   const root = useRef<HTMLDivElement | null>(null);
   const shown = useRef<string | null>(null);
 
@@ -68,7 +74,7 @@ const TextBlock: React.FC<{ noteId: string; block: NoteBlock; autoFocus: boolean
       aria-label="Note text"
       contentEditable={!isLocked}
       suppressContentEditableWarning
-      data-placeholder="Write here. The AI does not see it."
+      data-placeholder={room === 'min-h-24' ? 'Write here. The AI does not see it.' : 'Write here'}
       onInput={(e) => {
         const made = (e.nativeEvent as InputEvent).inputType === 'insertParagraph';
         // The line after a heading is normal text. Browsers disagree on this.
@@ -97,7 +103,7 @@ const TextBlock: React.FC<{ noteId: string; block: NoteBlock; autoFocus: boolean
         else if (text) document.execCommand('insertText', false, text);
       }}
       onDrop={(e) => e.preventDefault()}
-      className="note-rich min-h-24 w-full outline-none"
+      className={`note-rich ${room} w-full outline-none`}
     />
   );
 };
@@ -187,7 +193,10 @@ interface NoteWindowProps {
   /** The drawing tools, when the note fills the screen and hides the usual ones */
   tools: React.ReactNode;
   isDark: boolean;
-  onNotify: (message: string) => void;
+  onNotify: NoteNotify;
+  /** For the image search */
+  preferences: PreferencesConfig;
+  relayPresence: RelayPresenceStatus;
 }
 
 /** A note, large, in its own column beside the page. On a phone it takes the whole screen. */
@@ -202,12 +211,16 @@ export const NoteWindow: React.FC<NoteWindowProps> = (props) => {
 };
 
 const OpenNote: React.FC<NoteWindowProps & { note: BookNote }> = ({
-  note, side, marksOn, suggestedTopic, passageOf, onShowInBook, onDelete, ink, onStartDrawing, tools, isDark, onNotify,
+  note, side, marksOn, suggestedTopic, passageOf, onShowInBook, onDelete, ink, onStartDrawing, tools, isDark, onNotify, preferences, relayPresence,
 }) => {
   const sync = useNoteSync();
   const panel = useRef<HTMLElement | null>(null);
   const [width, setWidth] = useState(savedWidth);
   const blocks = liveBlocks(note);
+  const parts = noteParts(note);
+  const images = useNoteImages(note, panel, onNotify);
+  const imageTools = useRef<ImageToolsHandle>(null);
+  const passage = passageOf(note);
   // A new note starts in the text, ready to write. An older one opens to be read, without the keyboard.
   const [isNew] = useState(() => !note.title && !note.threadId && blocks.every((b) => !b.html));
 
@@ -254,6 +267,7 @@ const OpenNote: React.FC<NoteWindowProps & { note: BookNote }> = ({
   }, [measure]);
 
   return (
+    <ImageViewerLayout value={preferences.imageSearch.viewerLayout}>
     <section
       ref={panel}
       id="note-window"
@@ -268,7 +282,7 @@ const OpenNote: React.FC<NoteWindowProps & { note: BookNote }> = ({
       className="image-dock note-dock flex min-h-0 flex-col overflow-hidden bg-[var(--bg-surface)] text-sm text-[var(--text-primary)]"
       style={width ? ({ '--image-dock-width': `${width}px` } as React.CSSProperties) : undefined}
     >
-      <header className="flex shrink-0 items-center gap-1 border-b border-amber-500/40 bg-amber-500/10 py-1 pr-1 pl-3">
+      <header className="@container flex shrink-0 items-center gap-1 border-b border-amber-500/40 bg-amber-500/10 py-1 pr-1 pl-3">
         <input
           aria-label="Title"
           data-note-title
@@ -292,13 +306,25 @@ const OpenNote: React.FC<NoteWindowProps & { note: BookNote }> = ({
           <PenLine className="h-4 w-4" />
           Draw
         </button>
+        <button type="button" data-note-pictures aria-label="Pictures" title="Search for pictures to put in this note"
+          onClick={() => {
+            if (isDrawing) draw(false);
+            // The search starts with the title, which may have been typed just now
+            finishTyping();
+            images.begin();
+            imageTools.current?.search();
+          }}
+          className="inline-flex h-10 min-w-10 shrink-0 touch-manipulation items-center justify-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 text-xs font-semibold text-[var(--text-primary)]">
+          <Images className="h-4 w-4" />
+          <span className="hidden @min-[400px]:inline">Pictures</span>
+        </button>
         <button type="button" data-note-close aria-label="Close note" title="Close. Your note is saved." onClick={closeNote}
           className="grid size-11 shrink-0 touch-manipulation place-items-center rounded-lg hover:bg-amber-500/20">
           <X className="h-5 w-5" />
         </button>
       </header>
       {isDrawing && tools}
-      <Place note={note} marksOn={marksOn} suggestedTopic={suggestedTopic} passage={passageOf(note)} onShowInBook={() => onShowInBook(note)} />
+      <Place note={note} marksOn={marksOn} suggestedTopic={suggestedTopic} passage={passage} onShowInBook={() => onShowInBook(note)} />
       {isDrawing ? (
         <div className="flex shrink-0 items-center gap-2 border-b border-[var(--border-subtle)] bg-[var(--accent-soft)] py-0.5 pr-1 pl-3 text-xs text-[var(--text-primary)]">
           <span className="min-w-0 flex-1">Draw anywhere on this note, over the words too.</span>
@@ -312,14 +338,28 @@ const OpenNote: React.FC<NoteWindowProps & { note: BookNote }> = ({
         <NoteFormatBar />
       )}
       <NotePaper input={isDrawing ? ink.input : null} inkWidth={inkBlock(note)?.width} inverted={isDark} widthRef={paperWidth} onNotify={onNotify}>
-        {blocks.map((block, i) =>
-          block.kind === 'text' ? (
-            <TextBlock key={block.id} noteId={note.id} block={block} autoFocus={isNew && i === 0} isLocked={isDrawing} />
-          ) : block.kind !== 'ink' ? (
-            <p key={block.id} className="rounded-lg bg-[var(--bg-subtle)] p-3 text-xs text-[var(--text-secondary)]">
+        {parts.map((part, i) =>
+          part.kind === 'images' ? (
+            <NotePictures key={part.id} part={part} edit={{
+              onSearch: () => {
+                images.begin(part.id, part.search?.search);
+                imageTools.current?.search(part.search?.search);
+              },
+              onOpen: (index) => {
+                images.begin(part.id, part.search?.search);
+                imageTools.current?.show(part.pictures.map((b) => b.picture), index, part.search?.search);
+              },
+              onResize: (sizes) => putBlocks(note.id, part.pictures.map((b) => ({ ...b, size: sizes[b.id] ?? b.size }))),
+              onFit: () => putBlocks(note.id, part.pictures.map(({ size: _size, ...b }) => b)),
+              onRemove: () => images.remove(part.pictures),
+            }} />
+          ) : part.kind === 'text' ? (
+            <TextBlock key={part.id} noteId={note.id} block={part.block} autoFocus={isNew && i === 0} isLocked={isDrawing} room={textRoom(parts, i)} />
+          ) : (
+            <p key={part.id} className="rounded-lg bg-[var(--bg-subtle)] p-3 text-xs text-[var(--text-secondary)]">
               This part was made in a newer version of the app. Reload the app to see it.
             </p>
-          ) : null
+          )
         )}
       </NotePaper>
       <footer className="note-foot flex shrink-0 items-center justify-between gap-2 border-t border-[var(--border-subtle)] py-0.5 pr-1 pl-3">
@@ -359,5 +399,20 @@ const OpenNote: React.FC<NoteWindowProps & { note: BookNote }> = ({
         <span className="h-10 w-1 rounded-full bg-[var(--border-strong)]" />
       </div>
     </section>
+    <ImageTools
+      ref={imageTools}
+      place="note"
+      id={note.id}
+      excerpt={note.title || note.topic || passage || suggestedTopic}
+      library={noteLibrary(note)}
+      preferences={preferences}
+      presence={relayPresence}
+      onUpdate={images.onUpdate}
+      onSearchClosed={() => {
+        const group = images.lastGroup();
+        if (group) panel.current?.querySelector(`[data-note-images="${group}"]`)?.scrollIntoView({ block: 'nearest' });
+      }}
+    />
+    </ImageViewerLayout>
   );
 };

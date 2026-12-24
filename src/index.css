@@ -917,7 +917,7 @@ body:has(.image-dock) :is([data-chat-scrim], [data-chat-layout="drawer"], [data-
   color: var(--text-primary);
   overflow-wrap: anywhere;
 }
-#note-preview .note-rich {
+#note-preview .note-rich:not(.note-sheet *) {
   font-size: 14px;
 }
 .note-rich :is(h3, h4) {
@@ -1012,9 +1012,18 @@ body:has(.image-dock) :is([data-chat-scrim], [data-chat-layout="drawer"], [data-
   content: attr(data-placeholder);
   pointer-events: none;
 }
+/* A note's own search takes the note's column while pictures are chosen. Hidden this way, the note keeps its place. */
+body:has([data-owner="note"][data-image-window="search"][data-floating="false"]) .note-dock {
+  position: absolute;
+  inset-block: 0;
+  visibility: hidden;
+}
+body:has([data-owner="note"][data-image-window="search"][data-floating="false"]) [data-image-window="search"][data-owner="thread"][data-floating="false"] {
+  display: none;
+}
 @media (width < 1600px) {
   /* Two columns beside the page would leave it no room. The search is back when the note closes. */
-  body:has(.note-dock) [data-image-window="search"][data-floating="false"] {
+  body:has(.note-dock) [data-image-window="search"][data-owner="thread"][data-floating="false"] {
     display: none;
   }
 }

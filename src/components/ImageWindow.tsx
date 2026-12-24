@@ -61,6 +61,8 @@ function raise(panel: HTMLElement) {
 
 interface Props {
   kind: Kind;
+  /** Whose search it is. A note's own search takes the note's column. */
+  owner?: 'thread' | 'note';
   title: string;
   floating: boolean;
   toggle: () => void;
@@ -71,7 +73,7 @@ interface Props {
 // Search takes its own column beside the page (the whole screen on a phone) or floats, and keeps
 // the same DOM when switching so its scroll position survives.
 // Only a fullscreen viewer enters the browser's modal top layer.
-export function ImageWindow({ kind, title, floating, toggle, close, children }: Props) {
+export function ImageWindow({ kind, owner, title, floating, toggle, close, children }: Props) {
   const [rect, setRect] = useState(() => initialRect(kind));
   const [dockWidth, setDockWidth] = useState(savedDockWidth);
   const preferred = useRef(rect);
@@ -196,7 +198,7 @@ export function ImageWindow({ kind, title, floating, toggle, close, children }: 
     </dialog>, document.body);
 
   return createPortal(
-    <section ref={panel} role="dialog" aria-label={title} data-image-window={kind} data-floating={floating}
+    <section ref={panel} role="dialog" aria-label={title} data-image-window={kind} data-owner={owner} data-floating={floating}
       className={floating ? `${frame} fixed z-[41]` : 'image-dock flex min-h-0 flex-col overflow-hidden bg-[var(--bg-surface)] text-sm text-[var(--text-primary)]'}
       style={floating ? { left: rect.x, top: rect.y, width: rect.width, height: rect.height }
         : dockWidth ? { '--image-dock-width': `${dockWidth}px` } as CSSProperties : undefined}

@@ -24,6 +24,7 @@ import { readyShape, recognizeShape, shapesFrom, type Shape } from '../lib/inkSh
 import { frameOf, isShape, lineEnds, resizeInk, rotateInk, snapTurn, withEnds, type Frame, type Side } from '../lib/inkFrame';
 import type { WordGeometry } from '../lib/pdfWordGeometry';
 import {
+  BOARD_PAGE,
   addStroke,
   changeStrokes,
   clearInkSelection,
@@ -232,7 +233,11 @@ export const InkLayer: React.FC<InkLayerProps> = ({ pageNumber, aspect, pageWidt
           {draw(markers)}
           <path ref={liveMarker} />
         </svg>
-        <div className="absolute inset-0" style={{ filter: inverted ? 'invert(1) hue-rotate(180deg)' : undefined }}>
+        {/* Light ink on a note needs an edge to be seen over a white picture */}
+        <div
+          className="absolute inset-0"
+          style={{ filter: inverted ? `invert(1) hue-rotate(180deg)${pageNumber === BOARD_PAGE ? ' drop-shadow(0 0 1px #000)' : ''}` : undefined }}
+        >
           {runs.map((run, i) => {
             const last = run[run.length - 1];
             return (

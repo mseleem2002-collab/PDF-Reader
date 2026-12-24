@@ -1,3 +1,4 @@
+import type { ImageGrid, SearchImage } from '../types';
 import { noteHtmlToText } from './noteHtml';
 
 /**
@@ -36,10 +37,23 @@ export interface NoteBlock {
   html?: string;
   /** For `INK_BLOCK`: how wide the note was when it was first drawn on. The words keep that width, so ink stays on them. */
   width?: number;
+  /** `search` blocks: the words and the links of their results, so they open again without a new search */
+  search?: ImageGrid;
+  /** `picture` blocks, one for each picture, so two devices can add and resize without losing each other's change */
+  picture?: NotePicture;
+  /** The `search` block a picture was found with. Its pictures are shown together, even once that block is gone. */
+  group?: string;
+  /** How much of the row a picture takes, from 0 to 1. Without it the app chooses. */
+  size?: number;
+  /** Empty space above a picture's group, in the note's own pixels, so it does not land under a drawing */
+  gap?: number;
   order: number;
   updatedAt: number;
   deleted?: boolean;
 }
+
+/** The copy in the reader's own storage is `copyUrl` */
+export type NotePicture = SearchImage & { copyUrl?: string };
 
 /** Says that a note has been drawn on. The strokes themselves are in the ink store. The same id on every device. */
 export const INK_BLOCK = 'ink';
@@ -75,7 +89,7 @@ export const noteBody = (note: BookNote): string => liveBlocks(note).map(blockTe
 
 /** The plain copy kept on the highlight */
 export const noteText = (note: BookNote): string =>
-  [note.title.trim(), noteBody(note)].filter(Boolean).join('\n') || (inkBlock(note) ? 'Drawing' : '');
+  [note.title.trim(), noteBody(note)].filter(Boolean).join('\n') || (inkBlock(note) ? 'Drawing' : note.blocks.some((b) => b.kind === 'picture' && !b.deleted) ? 'Pictures' : '');
 
 export const isBlank = (note: BookNote): boolean =>
   !note.title.trim() && liveBlocks(note).every((b) => b.kind === 'text' && !blockText(b));

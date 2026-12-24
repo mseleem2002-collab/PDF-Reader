@@ -5,6 +5,8 @@ import { readNoteDraft, writeNoteDraft } from '../lib/notes';
 import { marksIn } from '../lib/plainHighlights';
 import { formatMoment } from '../lib/time';
 import { noteText } from '../lib/bookNotes';
+import { useNoteLook } from '../lib/noteLook';
+import { NoteTiles } from './NotePreviews';
 import { openThreadNote, useBookNote } from '../lib/bookNoteStore';
 import type { HighlightThread, ThreadNote } from '../types';
 import { usePlainHighlights } from './plainHighlightContext';
@@ -131,6 +133,7 @@ export const NoteCard: React.FC<{
   // Once a note has been opened large and changed, the large one holds the writing
   const large = useBookNote(saved.id);
   const note = large ? { ...saved, text: noteText(large), updatedAt: Math.max(saved.updatedAt, large.updatedAt) } : saved;
+  const look = useNoteLook(large);
   const openLarge = () => openThreadNote(thread, saved);
   const [draft, setDraft] = useState<string | null>(null);
   const save = () => {
@@ -159,6 +162,7 @@ export const NoteCard: React.FC<{
       {draft === null ? (
         <>
           <NoteText key={note.updatedAt} note={note} />
+          {large && <div className="mt-1.5"><NoteTiles note={large} look={look} /></div>}
           <div className="-ml-2 flex flex-wrap items-center">
             {onUseInChat && (
               <button type="button" onClick={onUseInChat} title="Copy this note into the question box" className={actionClass}>

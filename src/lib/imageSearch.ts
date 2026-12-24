@@ -4,7 +4,9 @@ import { executePcRelayJob } from './pcRelay';
 import { getSignInHeader } from './supabase';
 
 export type UpdateImages = (
-  id: string, side: boolean, edit: (current: ImageLibrary) => ImageLibrary
+  id: string, side: boolean, edit: (current: ImageLibrary) => ImageLibrary,
+  /** The search an added picture was found with */
+  from?: ImageGrid
 ) => Promise<void>;
 
 export const providerName = { serper: 'Serper', pc_relay: 'PC Relay' };
@@ -24,6 +26,11 @@ export function rememberGrid(recent: ImageGrid[], grid: ImageGrid) {
 }
 
 export const proxyUrl = (url: string) => '/api/image-resolve?url=' + encodeURIComponent(url);
+
+// Some sites report no size. Extreme shapes are limited so that every picture stays tappable.
+export function shape({ width, height }: SearchImage) {
+  return width > 0 && height > 0 ? Math.min(3.2, Math.max(0.65, width / height)) : 4 / 3;
+}
 
 // Recent searches are local and disposable. Pinning stores the same URL-only grid in the thread.
 async function cache() {

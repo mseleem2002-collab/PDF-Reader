@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type ReactNode, type Ref } from 'react';
 import { ImageWindow } from './ImageWindow';
 import { ImageViewer } from './ImageViewer';
 import { Check, Download, Ellipsis, ExternalLink, Images, Loader2, Pin, Plus, Search, X } from 'lucide-react';
@@ -8,7 +8,7 @@ import { blurActiveInput } from '../lib/device';
 import { useFloatingChoice } from '../lib/imageViewerLayout';
 import {
   cacheGrid, compressSearchImage, effectiveCount, forgetGrids, gridKey, providerName, proxyUrl, recentGrids, rememberGrid,
-  searchImages, secureUrl, type UpdateImages,
+  searchImages, secureUrl, shape, type UpdateImages,
 } from '../lib/imageSearch';
 
 type Attachment = ImageLibrary['attachments'][number];
@@ -20,6 +20,19 @@ interface Props {
   preferences: PreferencesConfig;
   presence: RelayPresenceStatus;
   onUpdate: UpdateImages;
+}
+
+/** What opens the windows of `ImageTools` */
+export interface ImageToolsHandle {
+  search: (grid?: ImageGrid) => void;
+  show: (images: Attachment[], index: number, from?: ImageGrid) => void;
+}
+
+interface ToolsProps extends Props {
+  ref: Ref<ImageToolsHandle>;
+  /** Where added pictures go, as the reader reads it */
+  place?: 'thread' | 'note';
+  onSearchClosed?: () => void;
 }
 
 const empty: ImageLibrary = { attachments: [], grids: [] };
@@ -34,11 +47,6 @@ function gridName(grid: ImageGrid, all: Iterable<ImageGrid>) {
   return twins ? `${grid.query} · ${providerName[grid.provider]}` : grid.query;
 }
 
-// Some sites report no size. Extreme shapes are limited so that every picture stays tappable.
-function shape({ width, height }: SearchImage) {
-  return width > 0 && height > 0 ? Math.min(3.2, Math.max(0.65, width / height)) : 4 / 3;
-}
-
 /** Shows the small preview at once, then the sharp original over it if its website allows that. */
 function GridPicture({ image }: { image: SearchImage }) {
   const [sharp, setSharp] = useState<'loading' | 'ready' | 'failed'>('loading');
@@ -51,14 +59,14 @@ function GridPicture({ image }: { image: SearchImage }) {
   </>;
 }
 
-function PreviewImage({ image, full }: { image: Attachment; full?: boolean }) {
+export function PreviewImage({ image, full, fallback }: { image: Attachment; full?: boolean; fallback?: ReactNode }) {
   const [index, setIndex] = useState(0);
   const { copyUrl, imageUrl, thumbnailUrl } = image;
   const sources = [...new Set([
     copyUrl, full ? imageUrl : thumbnailUrl, imageUrl,
     secureUrl(imageUrl) ? proxyUrl(imageUrl) : undefined, thumbnailUrl,
   ].filter((url): url is string => Boolean(url?.startsWith('/api/image-resolve?')) || secureUrl(url)))];
-  if (!sources[index]) return <span className="p-2 text-xs text-[var(--text-muted)]">Image unavailable · Try the source</span>;
+  if (!sources[index]) return fallback ?? <span className="p-2 text-xs text-[var(--text-muted)]">Image unavailable · Try the source</span>;
   return <img src={sources[index]} alt={image.title} loading={full ? 'eager' : 'lazy'}
     referrerPolicy="no-referrer" className="h-full w-full object-contain" onError={() => setIndex(i => i + 1)} />;
 }
@@ -67,21 +75,53 @@ function alertMessage(message: string) {
   return message && <p role="alert" className="mx-3 mt-2 rounded-lg bg-red-500/10 p-2 text-xs text-red-600 dark:text-red-300">{message}</p>;
 }
 
+/** The pictures of a thread, in a row above its messages */
 export function ThreadImages(props: Props) {
-  const { id, side = false, onUpdate } = props;
   const { grids, attachments } = props.library ?? empty;
+  const tools = useRef<ImageToolsHandle>(null);
+  return (
+    <div className="flex min-w-0 shrink-0 items-center gap-1.5 overflow-x-auto border-b border-[var(--border-subtle)] px-3 py-1 text-[11px] text-[var(--text-secondary)]">
+      <button className={chip} type="button" title="Search Google Images" aria-label="Search Google Images" onClick={() => tools.current?.search()}>
+        <Images size={13} className="text-[var(--accent)]" /> Images
+      </button>
+      {attachments.map(image => (
+        <button type="button" key={image.imageUrl} title={image.title} aria-label={`Open ${image.title || 'picture'}`} onClick={() => tools.current?.show([image], 0)}
+          className="h-11 w-14 shrink-0 touch-manipulation overflow-hidden rounded-lg border border-[var(--border-subtle)] bg-white hover:border-[var(--accent)]">
+          <PreviewImage key={image.copyUrl ?? image.imageUrl} image={image} />
+        </button>
+      ))}
+      {grids.map(grid => (
+        <button key={gridKey(grid)} type="button" className={chip} onClick={() => tools.current?.search(grid)} title={grid.query}>
+          <Pin size={11} /><span className="max-w-48 truncate">{gridName(grid, grids)}</span>
+        </button>
+      ))}
+      <ImageTools {...props} ref={tools} />
+    </div>
+  );
+}
+
+/** The image search and the picture viewer, for a thread or a note */
+export function ImageTools({ ref, onSearchClosed, ...props }: ToolsProps) {
+  const { id, side = false, place = 'thread', onUpdate } = props;
+  const { attachments } = props.library ?? empty;
   const [open, setOpen] = useState<{ grid?: ImageGrid }>();
-  const [preview, setPreview] = useState<{ images: Attachment[]; index: number; session: number }>();
+  const [preview, setPreview] = useState<{ images: Attachment[]; index: number; session: number; from?: ImageGrid }>();
   const [saving, setSaving] = useState('');
   const [copying, setCopying] = useState<string[]>([]);
   const [saveError, setSaveError] = useState('');
   const image = preview?.images[preview.index];
   const activeImage = image && (attachments.find(a => a.imageUrl === image.imageUrl) ?? image);
 
-  function show(images: Attachment[], index: number) {
+  function show(images: Attachment[], index: number, from?: ImageGrid) {
     setSaveError('');
-    setPreview(prev => ({ images, index, session: (prev?.session ?? 0) + 1 }));
+    setPreview(prev => ({ images, index, from, session: (prev?.session ?? 0) + 1 }));
   }
+
+  useImperativeHandle(ref, () => ({
+    // A search that is already open stays as it is, unless a saved one was asked for
+    search: grid => setOpen(current => grid ? { grid } : current ?? {}),
+    show,
+  }), []);
 
   async function save(key: string, task: () => Promise<void>) {
     if (saving) return;
@@ -98,20 +138,20 @@ export function ThreadImages(props: Props) {
 
   // Edits run one at a time, so adding two pictures quickly cannot lose the first.
   const queue = useRef(Promise.resolve());
-  function edit(change: (list: Attachment[]) => Attachment[]) {
+  function edit(change: (list: Attachment[]) => Attachment[], from?: ImageGrid) {
     const task = queue.current.then(() =>
-      onUpdate(id, side, current => ({ ...current, attachments: change(current.attachments) })));
+      onUpdate(id, side, current => ({ ...current, attachments: change(current.attachments) }), from));
     queue.current = task.catch(() => {});
     return task;
   }
 
   // The link is kept straight away. The copy follows, because it can take a while or be refused.
-  async function add(image: Attachment) {
+  async function add(image: Attachment, from?: ImageGrid) {
     const { imageUrl } = image;
     setSaveError('');
     setCopying(list => [...list, imageUrl]);
     try {
-      await edit(list => [image, ...list.filter(a => a.imageUrl !== imageUrl)]);
+      await edit(list => [image, ...list.filter(a => a.imageUrl !== imageUrl)], from);
       if (image.copyUrl) return;
       try {
         const copyUrl = await uploadSearchImage(await compressSearchImage(imageUrl));
@@ -148,16 +188,16 @@ export function ThreadImages(props: Props) {
           {attached ? <>
             <span role="status" className="inline-flex min-h-11 items-center gap-1.5 rounded-xl bg-[var(--accent-soft)] px-3 font-semibold text-[var(--accent)]">
               {busy ? <Loader2 className="animate-spin" size={16} /> : <Check size={16} />}
-              {busy ? 'Saving a copy…' : attached.copyUrl ? 'In this thread' : 'In this thread (link)'}
+              {busy ? 'Saving a copy…' : `In this ${place}${attached.copyUrl ? '' : ' (link)'}`}
             </span>
             {!busy && !attached.copyUrl && <button type="button" className={`${chip} min-h-11 px-3`} onClick={() => void add(attached)}>
               <Download size={14} /> Save a copy
             </button>}
             {!busy && <button type="button" className={`${chip} min-h-11 px-3`} onClick={() => remove(attached)}>Remove</button>}
           </> : (
-            <button type="button" disabled={busy} onClick={() => void add(image)}
+            <button type="button" disabled={busy} onClick={() => void add(image, preview?.from)}
               className="inline-flex min-h-11 touch-manipulation items-center gap-1.5 rounded-xl bg-[#0f766e] px-4 font-semibold text-white hover:bg-[#115e59] disabled:opacity-60">
-              <Plus size={16} /> Add to thread
+              <Plus size={16} /> Add to {place}
             </button>
           )}
         </div>
@@ -166,23 +206,9 @@ export function ThreadImages(props: Props) {
   }
 
   return (
-    <div className="flex min-w-0 shrink-0 items-center gap-1.5 overflow-x-auto border-b border-[var(--border-subtle)] px-3 py-1 text-[11px] text-[var(--text-secondary)]">
-      <button className={chip} type="button" title="Search Google Images" aria-label="Search Google Images" onClick={() => setOpen(current => current ?? {})}>
-        <Images size={13} className="text-[var(--accent)]" /> Images
-      </button>
-      {attachments.map(image => (
-        <button type="button" key={image.imageUrl} title={image.title} aria-label={`Open ${image.title || 'picture'}`} onClick={() => show([image], 0)}
-          className="h-11 w-14 shrink-0 touch-manipulation overflow-hidden rounded-lg border border-[var(--border-subtle)] bg-white hover:border-[var(--accent)]">
-          <PreviewImage key={image.copyUrl ?? image.imageUrl} image={image} />
-        </button>
-      ))}
-      {grids.map(grid => (
-        <button key={gridKey(grid)} type="button" className={chip} onClick={() => setOpen({ grid })} title={grid.query}>
-          <Pin size={11} /><span className="max-w-48 truncate">{gridName(grid, grids)}</span>
-        </button>
-      ))}
+    <>
       {open && <ImageBrowser {...props} key={open.grid ? gridKey(open.grid) : 'search'}
-        initial={open} close={() => { setOpen(undefined); setSaveError(''); }}
+        initial={open} close={() => { setOpen(undefined); setSaveError(''); onSearchClosed?.(); }}
         saving={saving} save={save} saveError={saveError} show={show} />}
       {preview && activeImage && (
         <ImageViewer key={preview.session} title={activeImage.title || 'Image preview'}
@@ -195,20 +221,21 @@ export function ThreadImages(props: Props) {
           <PreviewImage key={activeImage.copyUrl ?? activeImage.imageUrl} full image={activeImage} />
         </ImageViewer>
       )}
-    </div>
+    </>
   );
 }
 
 interface BrowserProps extends Props {
+  place?: 'thread' | 'note';
   initial: { grid?: ImageGrid };
   close: () => void;
   saving: string;
   save: (key: string, task: () => Promise<void>) => Promise<void>;
   saveError: string;
-  show: (images: Attachment[], index: number) => void;
+  show: ImageToolsHandle['show'];
 }
 
-function ImageBrowser({ id, side = false, excerpt, library = empty, preferences, presence, onUpdate,
+function ImageBrowser({ id, side = false, place = 'thread', excerpt, library = empty, preferences, presence, onUpdate,
   initial, close, saving, save, saveError, show }: BrowserProps) {
   const controller = useRef<AbortController | null>(null);
   const cacheKey = (side ? 'side:' : 'main:') + id;
@@ -308,7 +335,7 @@ function ImageBrowser({ id, side = false, excerpt, library = empty, preferences,
   function deleteSearch(target: ImageGrid) {
     const key = gridKey(target);
     const isPinned = saved.has(key);
-    if (isPinned && !window.confirm(`Delete the search "${target.query}"? It is kept in this thread, so it goes from all your devices.`)) return;
+    if (isPinned && !window.confirm(`Delete the search "${target.query}"? It is kept in this ${place}, so it goes from all your devices.`)) return;
     setError('');
     void save('delete', async () => {
       await forgetGrids(cacheKey, target);
@@ -322,7 +349,7 @@ function ImageBrowser({ id, side = false, excerpt, library = empty, preferences,
 
   function clearRecent() {
     setMenu(false);
-    if (!window.confirm('Delete the recent image searches of this thread? Searches kept in the thread and added pictures stay.')) return;
+    if (!window.confirm(`Delete the recent image searches of this ${place}? Searches kept in the ${place} and added pictures stay.`)) return;
     setError('');
     void save('delete', async () => {
       await forgetGrids(cacheKey);
@@ -348,7 +375,7 @@ function ImageBrowser({ id, side = false, excerpt, library = empty, preferences,
   }, [floating]);
 
   return (
-    <ImageWindow kind="search" title="Image search" floating={floating} toggle={toggle}
+    <ImageWindow kind="search" owner={place} title="Image search" floating={floating} toggle={toggle}
       close={menu ? () => setMenu(false) : close}>
         <form className="flex shrink-0 items-center gap-1 pt-2.5 pr-1.5 pb-2 pl-3"
           onSubmit={event => { event.preventDefault(); void search(); }}>
@@ -396,7 +423,7 @@ function ImageBrowser({ id, side = false, excerpt, library = empty, preferences,
                   </small>
                 </span>
               </button>
-              {grid && <button type="button" className={menuItem} disabled={!!saving} aria-pressed={!!pinned}
+              {grid && place === 'thread' && <button type="button" className={menuItem} disabled={!!saving} aria-pressed={!!pinned}
                 onClick={() => { setMenu(false); togglePin(grid); }}>
                 Keep this search in the thread
                 {pinned && <Check size={17} className="shrink-0 text-[var(--accent)]" />}
@@ -442,7 +469,7 @@ function ImageBrowser({ id, side = false, excerpt, library = empty, preferences,
               {grid.images.map((image, index) => {
                 const ratio = shape(image);
                 return (
-                  <button type="button" key={image.imageUrl} onClick={() => show(grid.images, index)} aria-label={`Open ${image.title}`}
+                  <button type="button" key={image.imageUrl} onClick={() => show(grid.images, index, grid)} aria-label={`Open ${image.title}`}
                     style={{ flex: `${ratio} 1 ${ratio * 150}px`, maxWidth: ratio * 290 }}
                     className="min-w-0 cursor-zoom-in touch-manipulation rounded-lg text-left">
                     <span style={{ aspectRatio: ratio }}

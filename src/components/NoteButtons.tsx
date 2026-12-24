@@ -1,6 +1,10 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Maximize2, NotebookPen, Trash2, X } from 'lucide-react';
-import { blockText, isNoteHere, liveBlocks, noteText, type BookNote } from '../lib/bookNotes';
+import { blockText, isNoteHere, noteText, type BookNote } from '../lib/bookNotes';
+import { noteParts } from '../lib/noteImages';
+import { NotePictures } from './NotePictures';
+import { SmallSheet } from './NotePreviews';
+import { useNoteLook } from '../lib/noteLook';
 import { openNote, placeNote, previewNote, useBookNote, useNotePreview, usePlacingNote } from '../lib/bookNoteStore';
 
 const EDGE = 8;
@@ -89,16 +93,24 @@ export const NotesHere: React.FC<{ notes: readonly BookNote[]; page: number; top
 export const NotePreview: React.FC<{ onDelete: (note: BookNote) => void }> = ({ onDelete }) => {
   const at = useNotePreview();
   const note = useBookNote(at?.id ?? null);
+  const look = useNoteLook(note);
   const root = useRef<HTMLDivElement | null>(null);
 
   useLayoutEffect(() => {
     const el = root.current;
     if (!el || !at) return;
-    const { offsetWidth: width, offsetHeight: height } = el;
-    const below = at.bottom + EDGE;
-    const top = below + height < window.innerHeight ? below : Math.max(EDGE, at.top - height - EDGE);
-    el.style.top = `${top}px`;
-    el.style.left = `${Math.max(EDGE, Math.min(window.innerWidth - width - EDGE, at.left - 24))}px`;
+    const place = () => {
+      const { offsetWidth: width, offsetHeight: height } = el;
+      const below = at.bottom + EDGE;
+      const top = below + height < window.innerHeight ? below : Math.max(EDGE, at.top - height - EDGE);
+      el.style.top = `${top}px`;
+      el.style.left = `${Math.max(EDGE, Math.min(window.innerWidth - width - EDGE, at.left - 24))}px`;
+    };
+    place();
+    // A drawing is read from the device first, and then makes it taller
+    const observer = new ResizeObserver(place);
+    observer.observe(el);
+    return () => observer.disconnect();
   }, [at, note]);
 
   useEffect(() => {
@@ -122,11 +134,10 @@ export const NotePreview: React.FC<{ onDelete: (note: BookNote) => void }> = ({ 
     <div ref={root} id="note-preview" role="dialog" aria-label="Note" className="fixed z-[60] w-80 max-w-[calc(100vw-16px)] overflow-hidden rounded-xl border border-amber-600/50 bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-xl">
       <div className="max-h-[36vh] space-y-2 overflow-y-auto px-3.5 py-3">
         {note.title && <p className="text-sm font-semibold break-words">{note.title}</p>}
-        {liveBlocks(note).map((block) =>
+        {look.strokes && look.strokes.length > 0 ? <SmallSheet note={note} strokes={look.strokes} /> : look.strokes && noteParts(note).map((part) =>
           // Only ever the few tags `cleanNoteHtml` allows: the store cleans every note it saves or receives
-          block.kind === 'ink' ? (
-            <p key={block.id} className="text-xs text-[var(--text-secondary)]">Has a drawing. Open it large to see it.</p>
-          ) : blockText(block) ? <div key={block.id} className="note-rich" dangerouslySetInnerHTML={{ __html: block.html ?? '' }} /> : null
+          part.kind === 'images' ? <NotePictures key={part.id} part={part} />
+            : blockText(part.block) ? <div key={part.id} className="note-rich" dangerouslySetInnerHTML={{ __html: part.block.html ?? '' }} /> : null
         )}
       </div>
       <div className="flex justify-between border-t border-[var(--border-subtle)] p-1">

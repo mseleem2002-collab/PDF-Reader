@@ -200,7 +200,7 @@ let typingId: string | null = null;
 let typingTimer: number | undefined;
 
 /** Saves what has been typed so far. Lists are refreshed only now, so typing stays light. */
-function finishTyping(): void {
+export function finishTyping(): void {
   window.clearTimeout(typingTimer);
   const note = typingId && known.get(typingId);
   typingId = null;
@@ -245,6 +245,18 @@ export function writeBlock(id: string, blockId: string, html: string): void {
     { ...note, updatedAt: at, blocks: note.blocks.map((b) => (b.id === blockId ? { ...b, html, updatedAt: at } : b)) },
     true
   );
+}
+
+/** The note as it is this moment, for work that ends later */
+export const noteNow = (id: string): BookNote | undefined => known.get(id);
+
+/** Adds these blocks, or puts them in place of the ones with the same ids */
+export function putBlocks(id: string, blocks: readonly NoteBlock[]): void {
+  const note = known.get(id);
+  if (!note || note.deleted || blocks.length === 0) return;
+  const at = nextTime(note.updatedAt);
+  const ids = new Set(blocks.map((b) => b.id));
+  write({ ...note, updatedAt: at, blocks: [...note.blocks.filter((b) => !ids.has(b.id)), ...blocks.map((b) => ({ ...b, updatedAt: at }))] });
 }
 
 /** Marks the note as drawn on, or not any more. Each change counts, so a note deleted elsewhere comes back with its ink. */
