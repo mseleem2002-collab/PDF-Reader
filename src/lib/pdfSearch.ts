@@ -1,5 +1,6 @@
 import { liveNotes } from './notes';
-import type { HighlightThread } from '../types';
+import type { ChatMessage, HighlightThread, SideQuestionThread } from '../types';
+import { getEffectiveSideQuestionExcerpt } from './pdfTextOrganizer';
 import type { PDFDocumentProxy } from './pdf';
 import { cleanPdfExcerptPreview } from './textCleanup';
 
@@ -24,6 +25,8 @@ export interface AnnotationSearchMatch {
   threadId: string;
   pageNumber: number;
   messageId?: string;
+  /** Set when the match is in a side chat, opened from words inside an answer */
+  sideQuestionId?: string;
   source: AnnotationMatchSource;
   snippet: string;
   matchOffsetInSnippet: number;
@@ -255,23 +258,25 @@ export async function runProgressivePdfSearch(params: {
   }
 }
 
-function stripMarkdownForSearch(raw: string): string {
+export function stripMarkdownForSearch(raw: string): string {
   return raw
     .replace(/```[\s\S]*?```/g, (block) => block.replace(/```[a-zA-Z0-9_+#.-]*\n?/g, ' '))
     .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
     .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
-    .replace(/[#*_`>~]+/g, ' ')
+    .replace(/\|(?:\s*:?-{2,}:?\s*\|)+/g, ' ')
+    .replace(/[#*_`>~|]+/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
 }
 
 /**
  * Instantly searches all threads/annotations for the current PDF:
- * highlight excerpt text, thread topic/title, and all user + AI messages.
+ * highlight excerpt text, thread topic/title, all user + AI messages, notes, and the side chats inside answers.
  */
 export function searchAnnotationsInstant(
   threads: readonly HighlightThread[],
-  query: string
+  query: string,
+  sideQuestions: readonly SideQuestionThread[] = []
 ): AnnotationSearchMatch[] {
   const trimmed = query.trim();
   if (!trimmed || threads.length === 0) return [];
@@ -281,6 +286,32 @@ export function searchAnnotationsInstant(
   const sortedThreads = [...threads].sort((a, b) =>
     a.pageNumber !== b.pageNumber ? a.pageNumber - b.pageNumber : a.createdAt - b.createdAt
   );
+
+  const sidesByThread = new Map<string, SideQuestionThread[]>();
+  for (const sq of sideQuestions) {
+    const list = sidesByThread.get(sq.parentThreadId);
+    if (list) list.push(sq);
+    else sidesByThread.set(sq.parentThreadId, [sq]);
+  }
+
+  const addMessages = (thread: HighlightThread, messages: readonly ChatMessage[], sideQuestionId?: string) => {
+    for (const msg of messages) {
+      const plain = stripMarkdownForSearch(msg.text || '');
+      const msgIdx = plain.toLowerCase().indexOf(lowerQuery);
+      if (msgIdx === -1) continue;
+      results.push({
+        id: `ann-${sideQuestionId ?? thread.id}-msg-${msg.id}`,
+        kind: 'annotation',
+        threadId: thread.id,
+        pageNumber: thread.pageNumber,
+        messageId: msg.id,
+        ...(sideQuestionId ? { sideQuestionId } : {}),
+        source: msg.role === 'user' ? 'user' : 'model',
+        ...buildSnippetAround(plain, msgIdx, lowerQuery.length, 48),
+        thread,
+      });
+    }
+  };
 
   for (const thread of sortedThreads) {
     // 1. Thread topic / title
@@ -320,24 +351,7 @@ export function searchAnnotationsInstant(
     }
 
     // 3. All user + AI messages in the thread
-    for (const msg of thread.messages) {
-      const plain = stripMarkdownForSearch(msg.text || '');
-      if (!plain) continue;
-      const msgIdx = plain.toLowerCase().indexOf(lowerQuery);
-      if (msgIdx !== -1) {
-        const snip = buildSnippetAround(plain, msgIdx, lowerQuery.length, 48);
-        results.push({
-          id: `ann-${thread.id}-msg-${msg.id}`,
-          kind: 'annotation',
-          threadId: thread.id,
-          pageNumber: thread.pageNumber,
-          messageId: msg.id,
-          source: msg.role === 'user' ? 'user' : 'model',
-          ...snip,
-          thread,
-        });
-      }
-    }
+    addMessages(thread, thread.messages);
 
     // 4. The reader's own notes
     for (const note of liveNotes(thread)) {
@@ -354,6 +368,25 @@ export function searchAnnotationsInstant(
         ...buildSnippetAround(text, noteIdx, lowerQuery.length, 48),
         thread,
       });
+    }
+
+    // 5. Side chats inside its answers
+    for (const sq of sidesByThread.get(thread.id) ?? []) {
+      const quote = cleanPdfExcerptPreview(getEffectiveSideQuestionExcerpt(sq));
+      const quoteIdx = quote.toLowerCase().indexOf(lowerQuery);
+      if (quoteIdx !== -1) {
+        results.push({
+          id: `ann-${sq.id}-excerpt`,
+          kind: 'annotation',
+          threadId: thread.id,
+          pageNumber: thread.pageNumber,
+          sideQuestionId: sq.id,
+          source: 'excerpt',
+          ...buildSnippetAround(quote, quoteIdx, lowerQuery.length, 48),
+          thread,
+        });
+      }
+      addMessages(thread, sq.messages, sq.id);
     }
   }
 

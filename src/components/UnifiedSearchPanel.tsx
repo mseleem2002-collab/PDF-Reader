@@ -156,7 +156,7 @@ export const UnifiedSearchPanel: React.FC<UnifiedSearchPanelProps> = ({
                 <FileText className="h-2.5 w-2.5 shrink-0" />
               )}
               <span>
-                p.{result.pageNumber} · {isAnn ? 'Thread' : 'PDF'}
+                p.{result.pageNumber} · {isAnn ? (result.sideQuestionId ? 'Side chat' : 'Thread') : 'PDF'}
               </span>
             </span>
             {isAnn && (

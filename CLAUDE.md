@@ -136,6 +136,7 @@ One step at a time. The owner tests each on the iPad (A2051, the 2nd generation 
    - `preferences.highlightLooks` sets each kind to `band` (lower half of the words) or `block`. A plain one has a margin badge only when it has a note.
    - The AI / Plain switch in the toolbar and the last colour are kept per device. The toolbar must stay on one line from 1194px up, so measure it after adding anything.
    - `ThreadsSidebar.tsx`: This page / Whole book, and All / AI chats / Notes / Highlights.
+   - Side chats (`SideQuestionThread`, opened from words in an answer) are stored apart from `threads`. `bookSideQuestions` in `App.tsx` holds all of them for the open book, refreshed by `subscribeSideQuestions`, so the sidebar and search list them. One whose thread was deleted stays in storage and is not listed.
    - Not included: highlighting the reader's own question bubbles.
 4. **Bigger notes** (agreed, next). A note opens in a large window beside the page and holds text, image searches and whiteboards, any number of each. A note can also belong to a page or, preferably, a topic, without a highlight. Suggest the topic from the page's heading and let the owner change it.
 5. **Whiteboards** (agreed), using the same pens, inside notes and from a Whiteboard button in the image bar. Sync each drawing as its own item, because `imageLibrary` syncs as one bundle where the newest copy wins. Steps 4 and 5 should need one SQL paste in total.

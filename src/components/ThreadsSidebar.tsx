@@ -3,6 +3,7 @@ import { threadHasBoxCropImage } from '../lib/storageManager';
 import { useThreadCropUrl } from '../lib/useThreadCropUrl';
 import {
   AlertTriangle,
+  CornerDownRight,
   Eye,
   EyeOff,
   Image as ImageIcon,
@@ -16,16 +17,24 @@ import {
 import {
   buildSidebarHierarchyList,
   type HighlightHierarchyNode,
+  type SidebarHierarchyItem,
 } from '../lib/hierarchy';
 import { liveNotes } from '../lib/notes';
 import { formatUserMessagePreview } from '../lib/presets';
 import { cleanPdfExcerptPreview } from '../lib/textCleanup';
 import { formatMoment } from '../lib/time';
-import type { HighlightThread, ThreadRequestState } from '../types';
+import { stripMarkdownForSearch } from '../lib/pdfSearch';
+import { getEffectiveSideQuestionExcerpt } from '../lib/pdfTextOrganizer';
+import type { ChatMessage, HighlightThread, SideQuestionThread, ThreadRequestState } from '../types';
 
 interface ThreadsSidebarProps {
   isOpen: boolean;
   threads: HighlightThread[];
+  /** Side chats opened from words inside an answer. Each one's thread is in `threads`. */
+  sideQuestions: SideQuestionThread[];
+  sideRequestStates: Record<string, ThreadRequestState>;
+  onSelectSideQuestion: (question: SideQuestionThread) => void;
+  onDeleteSideQuestion: (id: string) => void;
   hierarchyMap: Map<string, HighlightHierarchyNode>;
   requestStates: Record<string, ThreadRequestState>;
   unreadThreadIds: ReadonlySet<string>;
@@ -150,6 +159,95 @@ const PlainRow: React.FC<{
   );
 };
 
+const DeleteButton: React.FC<{ onDelete: () => void }> = ({ onDelete }) => {
+  const [isConfirming, setIsConfirming] = useState(false);
+  if (!isConfirming) {
+    return (
+      <button
+        type="button"
+        onClick={() => setIsConfirming(true)}
+        className="inline-flex min-h-9 items-center gap-1 rounded px-1.5 text-[10px] text-[var(--text-muted)] opacity-80 transition-colors hover:bg-red-500/10 hover:text-red-600 hover:opacity-100 dark:hover:text-red-400"
+      >
+        <Trash2 className="h-2.5 w-2.5" />
+        Delete
+      </button>
+    );
+  }
+  return (
+    <div className="flex items-center gap-2 text-[11px]">
+      <span className="text-red-600 dark:text-red-400">Delete?</span>
+      <button type="button" onClick={() => setIsConfirming(false)} className="min-h-9 px-1 text-[var(--text-secondary)] hover:underline">
+        Cancel
+      </button>
+      <button type="button" onClick={onDelete} className="min-h-9 px-1 font-semibold text-red-600 hover:underline dark:text-red-400">
+        Confirm
+      </button>
+    </div>
+  );
+};
+
+const LastMessage: React.FC<{ message?: ChatMessage }> = ({ message }) =>
+  message ? (
+    <p className="mt-1 line-clamp-1 text-[11px] text-[var(--text-secondary)]">
+      <span className="font-medium">{message.role === 'user' ? 'You: ' : 'Gemini: '}</span>
+      {message.role === 'user'
+        ? formatUserMessagePreview(message)
+        : message.text.replace(/[#*_`>]+/g, '').replace(/\s+/g, ' ').trim()}
+    </p>
+  ) : null;
+
+const SideRow: React.FC<{
+  question: SideQuestionThread;
+  indent: number;
+  status?: ThreadRequestState['status'];
+  onSelect: () => void;
+  onDelete: () => void;
+}> = ({ question, indent, status, onSelect, onDelete }) => (
+  <div
+    data-sidebar-side-id={question.id}
+    style={{ marginLeft: indent }}
+    className="rounded-xl border border-l-[3px] border-[var(--border-subtle)] border-l-[var(--accent)] bg-[var(--bg-elevated)] hover:border-[var(--border-strong)] hover:border-l-[var(--accent)]"
+  >
+    <button type="button" onClick={onSelect} className="block w-full p-2.5 text-left">
+      <span className="mb-1.5 flex items-center justify-between gap-1.5 text-[10px] text-[var(--text-muted)]">
+        <span className="inline-flex items-center gap-1 whitespace-nowrap font-medium text-[var(--accent)]">
+          <CornerDownRight className="h-3 w-3 shrink-0" />
+          In an answer · p. {question.pageNumber}
+        </span>
+        <span className="inline-flex shrink-0 items-center gap-1">
+          {status === 'pending' ? (
+            <>
+              <Loader2 className="h-2.5 w-2.5 animate-spin" />
+              Thinking
+            </>
+          ) : status === 'error' ? (
+            <>
+              <AlertTriangle className="h-2.5 w-2.5" />
+              Retry
+            </>
+          ) : (
+            <>
+              <MessageSquare className="h-2.5 w-2.5" />
+              {question.messages.length} · {formatRelativeDate(question.updatedAt)}
+            </>
+          )}
+        </span>
+      </span>
+      <p className="line-clamp-2 text-xs leading-snug font-medium text-[var(--text-primary)]">
+        “{cleanPdfExcerptPreview(getEffectiveSideQuestionExcerpt(question)) || 'Side question'}”
+      </p>
+      <LastMessage message={question.messages.at(-1)} />
+    </button>
+    <div className="flex justify-end border-t border-[var(--border-subtle)]/60 px-2.5">
+      <DeleteButton onDelete={onDelete} />
+    </div>
+  </div>
+);
+
+type Row =
+  | (SidebarHierarchyItem & { question?: undefined })
+  | { question: SideQuestionThread; visualDepth: number };
+
 function formatRelativeDate(ts: number): string {
   const diffSec = Math.floor((Date.now() - ts) / 1000);
   if (diffSec < 60) return 'just now';
@@ -165,6 +263,10 @@ function formatRelativeDate(ts: number): string {
 export const ThreadsSidebar: React.FC<ThreadsSidebarProps> = ({
   isOpen,
   threads,
+  sideQuestions,
+  sideRequestStates,
+  onSelectSideQuestion,
+  onDeleteSideQuestion,
   hierarchyMap,
   requestStates,
   unreadThreadIds,
@@ -179,7 +281,6 @@ export const ThreadsSidebar: React.FC<ThreadsSidebarProps> = ({
   const [pageOnly, setPageOnly] = useState(false);
   const [kind, setKind] = useState<Kind>('all');
   const [query, setQuery] = useState('');
-  const [confirmId, setConfirmId] = useState<string | null>(null);
 
   const inScope = useMemo(
     () => (pageOnly ? threads.filter((t) => t.pageNumber === currentPage) : threads),
@@ -189,31 +290,98 @@ export const ThreadsSidebar: React.FC<ThreadsSidebarProps> = ({
     () => threads.filter((t) => t.pageNumber === currentPage).length,
     [threads, currentPage]
   );
+  const sidesInScope = useMemo(
+    () => (pageOnly ? sideQuestions.filter((sq) => sq.pageNumber === currentPage) : sideQuestions),
+    [sideQuestions, pageOnly, currentPage]
+  );
+  const sidePageCount = useMemo(
+    () => sideQuestions.filter((sq) => sq.pageNumber === currentPage).length,
+    [sideQuestions, currentPage]
+  );
   const counts = useMemo(() => {
     const count = (id: Kind) => inScope.filter((t) => isKind(t, id)).length;
-    return { all: inScope.length, chats: count('chats'), notes: count('notes'), plain: count('plain'), hidden: count('hidden') };
-  }, [inScope]);
+    return { all: inScope.length + sidesInScope.length, chats: count('chats') + sidesInScope.length, notes: count('notes'), plain: count('plain'), hidden: count('hidden') };
+  }, [inScope, sidesInScope]);
   const effectiveKind = kind === 'hidden' && counts.hidden === 0 ? 'all' : kind;
 
-  const orderedItems = useMemo(() => {
+  const orderedItems = useMemo<Row[]>(() => {
     const q = query.trim().toLowerCase();
+    const has = (text: string) => text.toLowerCase().includes(q);
+    const inMessages = (messages: ChatMessage[]) =>
+      messages.some((m) => has(m.text) || has(stripMarkdownForSearch(m.text)));
     const visible = inScope
       .filter((t) => isKind(t, effectiveKind))
-      .filter((t) => {
-        if (!q) return true;
-        if (t.selectedText.toLowerCase().includes(q)) return true;
-        if (liveNotes(t).some((n) => n.text.toLowerCase().includes(q))) return true;
-        return t.messages.some((m) => m.text.toLowerCase().includes(q));
-      });
-    // Highlights made inside an answer or a note are listed under the thread that holds it
-    const ids = new Set(visible.map((t) => t.id));
-    const isInside = (t: HighlightThread) => t.replyAnchor && ids.has(t.replyAnchor.threadId);
-    const inside = visible.filter(isInside);
-    return buildSidebarHierarchyList(visible.filter((t) => !isInside(t)), hierarchyMap).flatMap((item) => [
-      item,
-      ...inside.filter((t) => t.replyAnchor?.threadId === item.thread.id).map((thread) => ({ ...item, thread, visualDepth: item.visualDepth + 1 })),
-    ]);
-  }, [inScope, effectiveKind, query, hierarchyMap]);
+      .filter((t) => !q || has(t.selectedText) || liveNotes(t).some((n) => has(n.text)) || inMessages(t.messages));
+    const sides =
+      effectiveKind === 'all' || effectiveKind === 'chats'
+        ? sidesInScope.filter((sq) => !q || has(getEffectiveSideQuestionExcerpt(sq)) || inMessages(sq.messages))
+        : [];
+    const shownThreads = new Set(visible.map((t) => t.id));
+    const shownSides = new Set(sides.map((sq) => sq.id));
+
+    // What was made inside an answer or a note is listed under the chat that holds it. A chat that the filter
+    // leaves out still keeps the place, but is not shown itself.
+    const threadsById = new Map(threads.map((t) => [t.id, t]));
+    const sidesById = new Map(sideQuestions.map((sq) => [sq.id, sq]));
+    const holders = new Map<string, HighlightThread>();
+    const under = new Map<string, { sides: SideQuestionThread[]; marks: HighlightThread[] }>();
+    const heldBy = (id: string) => {
+      if (!under.has(id)) under.set(id, { sides: [], marks: [] });
+      return under.get(id)!;
+    };
+    /** Makes sure every chat between this one and the page highlight is reached. */
+    const holdSide = (id: string | undefined, threadId: string) => {
+      const seen = new Set<string>();
+      let side = id ? sidesById.get(id) : undefined;
+      while (side && !seen.has(side.id)) {
+        seen.add(side.id);
+        const above = side.parentSideQuestionId ? sidesById.get(side.parentSideQuestionId) : undefined;
+        const holder = heldBy(above?.id ?? threadId);
+        if (!holder.sides.includes(side)) holder.sides.push(side);
+        side = above;
+      }
+    };
+    const roots: HighlightThread[] = [];
+    for (const t of visible) {
+      const parent = t.replyAnchor && threadsById.get(t.replyAnchor.threadId);
+      if (!parent || parent.id === t.id) {
+        roots.push(t);
+        continue;
+      }
+      if (!shownThreads.has(parent.id)) holders.set(parent.id, parent);
+      const sideId = t.replyAnchor?.sideQuestionId;
+      const inSide = sideId && sidesById.has(sideId);
+      if (inSide) holdSide(sideId, parent.id);
+      heldBy(inSide ? sideId : parent.id).marks.push(t);
+    }
+    for (const sq of sides) {
+      const parent = threadsById.get(sq.parentThreadId);
+      if (!parent) continue;
+      if (!shownThreads.has(parent.id)) holders.set(parent.id, parent);
+      holdSide(sq.id, parent.id);
+    }
+
+    const rows: Row[] = [];
+    for (const item of buildSidebarHierarchyList([...roots, ...holders.values()], hierarchyMap)) {
+      const listed = shownThreads.has(item.thread.id);
+      if (listed) rows.push(item);
+      const visited = new Set<string>();
+      const addUnder = (id: string, visualDepth: number) => {
+        if (visited.has(id)) return;
+        visited.add(id);
+        const held = under.get(id);
+        if (!held) return;
+        for (const thread of held.marks) rows.push({ ...item, thread, visualDepth });
+        for (const question of [...held.sides].sort((a, b) => a.createdAt - b.createdAt)) {
+          const shown = shownSides.has(question.id);
+          if (shown) rows.push({ question, visualDepth });
+          addUnder(question.id, shown ? visualDepth + 1 : visualDepth);
+        }
+      };
+      addUnder(item.thread.id, listed ? item.visualDepth + 1 : item.visualDepth);
+    }
+    return rows;
+  }, [inScope, sidesInScope, threads, sideQuestions, effectiveKind, query, hierarchyMap]);
 
   if (!isOpen) return null;
 
@@ -236,7 +404,7 @@ export const ThreadsSidebar: React.FC<ThreadsSidebarProps> = ({
           <div>
             <h2 className="text-sm font-semibold text-[var(--text-primary)]">Threads and highlights</h2>
             <p className="text-[11px] text-[var(--text-muted)]">
-              {threads.length} saved in this PDF
+              {threads.length + sideQuestions.length} saved in this PDF
             </p>
           </div>
           <button
@@ -253,8 +421,8 @@ export const ThreadsSidebar: React.FC<ThreadsSidebarProps> = ({
           <Switch
             label="Where"
             options={[
-              { id: 'page', label: `This page (${pageCount})` },
-              { id: 'book', label: `Whole book (${threads.length})` },
+              { id: 'page', label: `This page (${pageCount + sidePageCount})` },
+              { id: 'book', label: `Whole book (${threads.length + sideQuestions.length})` },
             ]}
             value={pageOnly ? 'page' : 'book'}
             onChange={(id) => setPageOnly(id === 'page')}
@@ -296,7 +464,21 @@ export const ThreadsSidebar: React.FC<ThreadsSidebarProps> = ({
               </p>
             </div>
           ) : (
-            orderedItems.map(({ thread, depth, color, visualDepth }) => {
+            orderedItems.map((row) => {
+              if (row.question) {
+                const { question } = row;
+                return (
+                  <SideRow
+                    key={question.id}
+                    question={question}
+                    indent={Math.min(row.visualDepth, 4) * 14}
+                    status={sideRequestStates[question.id]?.status}
+                    onSelect={() => onSelectSideQuestion(question)}
+                    onDelete={() => onDeleteSideQuestion(question.id)}
+                  />
+                );
+              }
+              const { thread, depth, color, visualDepth } = row;
               if (thread.plain) {
                 return (
                   <PlainRow
@@ -310,9 +492,7 @@ export const ThreadsSidebar: React.FC<ThreadsSidebarProps> = ({
                 );
               }
               const isActive = thread.id === activeThreadId;
-              const lastMsg = thread.messages[thread.messages.length - 1];
               const lastNote = liveNotes(thread).at(-1);
-              const isConfirming = confirmId === thread.id;
               const reqState = requestStates[thread.id];
               const isPending = reqState?.status === 'pending';
               const isErrored = reqState?.status === 'error';
@@ -448,20 +628,11 @@ export const ThreadsSidebar: React.FC<ThreadsSidebarProps> = ({
                         </p>
                       )}
 
-                      {lastMsg && (
-                        <p className="mt-1 line-clamp-1 text-[11px] text-[var(--text-secondary)]">
-                          <span className="font-medium">
-                            {lastMsg.role === 'user' ? 'You: ' : 'Gemini: '}
-                          </span>
-                          {lastMsg.role === 'user'
-                            ? formatUserMessagePreview(lastMsg)
-                            : lastMsg.text.replace(/[#*_`>]+/g, '').replace(/\s+/g, ' ').trim()}
-                        </p>
-                      )}
+                      <LastMessage message={thread.messages.at(-1)} />
                     </button>
 
                     {/* Footer Hide/Show & Delete Actions */}
-                    <div className="flex items-center justify-between border-t border-[var(--border-subtle)]/60 px-2.5 py-1">
+                    <div className="flex items-center justify-between border-t border-[var(--border-subtle)]/60 px-2.5">
                       <button
                         type="button"
                         data-sidebar-toggle-hide={thread.id}
@@ -490,37 +661,7 @@ export const ThreadsSidebar: React.FC<ThreadsSidebarProps> = ({
                         )}
                       </button>
 
-                      {isConfirming ? (
-                        <div className="flex items-center gap-2 text-[11px]">
-                          <span className="text-red-600 dark:text-red-400">Delete?</span>
-                          <button
-                            type="button"
-                            onClick={() => setConfirmId(null)}
-                            className="text-[var(--text-secondary)] hover:underline"
-                          >
-                            Cancel
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setConfirmId(null);
-                              onDeleteThread(thread.id);
-                            }}
-                            className="font-semibold text-red-600 hover:underline dark:text-red-400"
-                          >
-                            Confirm
-                          </button>
-                        </div>
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={() => setConfirmId(thread.id)}
-                          className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] text-[var(--text-muted)] opacity-80 transition-colors hover:bg-red-500/10 hover:text-red-600 hover:opacity-100 dark:hover:text-red-400"
-                        >
-                          <Trash2 className="h-2.5 w-2.5" />
-                          Delete
-                        </button>
-                      )}
+                      <DeleteButton onDelete={() => onDeleteThread(thread.id)} />
                     </div>
                   </div>
                 </div>

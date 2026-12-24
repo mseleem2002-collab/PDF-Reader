@@ -118,6 +118,7 @@ import {
   getAllStoredPresets,
   getLastOpenedPdfFingerprint,
   getSideQuestion as dbGetSideQuestion,
+  getSideQuestionsForPdf,
   getSideQuestionsForThread,
   getStoredPdf,
   getThread as dbGetThread,
@@ -131,6 +132,7 @@ import {
   saveStudyMode,
   saveThread as dbSaveThread,
   setLastOpenedPdfFingerprint,
+  subscribeSideQuestions,
   subscribeStorageSync,
   updatePdfReadingState,
 } from './lib/db';
@@ -481,6 +483,8 @@ export function App() {
 
   // Side-questions linked to active thread (strictly isolated from main threads list)
   const [activeSideQuestions, setActiveSideQuestions] = useState<SideQuestionThread[]>([]);
+  // Every side question in the open book, for the threads list and search
+  const [bookSideQuestions, setBookSideQuestions] = useState<SideQuestionThread[]>([]);
   const [sqRequestStates, setSqRequestStates] = useState<Record<string, ThreadRequestState>>({});
 
   // Temporary per-highlight PDF context-range overrides (never mutates global default in Settings)
@@ -833,6 +837,32 @@ export function App() {
       cancelled = true;
     };
   }, []);
+
+  const openFingerprint = pdfState?.fingerprint;
+  useEffect(() => {
+    setBookSideQuestions([]);
+    if (!openFingerprint) return;
+    let cancelled = false;
+    let timer: number | undefined;
+    const load = () => {
+      void getSideQuestionsForPdf(openFingerprint)
+        .then((list) => {
+          if (!cancelled) setBookSideQuestions(list);
+        })
+        .catch((err) => console.warn('Could not read the side questions of this book', err));
+    };
+    load();
+    // A sync saves many at once, so wait for it to settle
+    const stop = subscribeSideQuestions(() => {
+      window.clearTimeout(timer);
+      timer = window.setTimeout(load, 120);
+    });
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+      stop();
+    };
+  }, [openFingerprint]);
 
   // Load side-questions for active thread whenever activeThreadId changes
   useEffect(() => {
@@ -2428,6 +2458,23 @@ export function App() {
     [setActiveThreadId, clearUnread, revealHighlight]
   );
 
+  // Side questions stay in storage after their thread is deleted, so list only those that can be opened
+  const listedSideQuestions = useMemo(() => {
+    const ids = new Set(threads.map((t) => t.id));
+    return bookSideQuestions.filter((sq) => ids.has(sq.parentThreadId));
+  }, [threads, bookSideQuestions]);
+  const savedCount = threads.length + listedSideQuestions.length;
+
+  const handleSelectSideQuestion = useCallback(
+    (sq: SideQuestionThread) => {
+      const parent = threadsRef.current.find((t) => t.id === sq.parentThreadId);
+      if (!parent) return;
+      handleSelectThreadFromSidebar(parent);
+      setFocusMessageRequest({ threadId: parent.id, sideQuestionId: sq.id, nonce: Date.now() });
+    },
+    [handleSelectThreadFromSidebar]
+  );
+
   // --- Unified Search (PDF / Annotations / Both) ---
   const trimmedSearchQuery = searchQuery.trim();
   const wantsPdfSearch =
@@ -2435,8 +2482,8 @@ export function App() {
 
   const annotationSearchMatches = useMemo(() => {
     if (!isSearchOpen || !trimmedSearchQuery || searchScope === 'pdf') return [];
-    return searchAnnotationsInstant(threads, trimmedSearchQuery);
-  }, [isSearchOpen, trimmedSearchQuery, searchScope, threads]);
+    return searchAnnotationsInstant(threads, trimmedSearchQuery, listedSideQuestions);
+  }, [isSearchOpen, trimmedSearchQuery, searchScope, threads, listedSideQuestions]);
 
   useEffect(() => {
     if (!wantsPdfSearch || !pdfState) return;
@@ -2559,10 +2606,11 @@ export function App() {
         const anchor = viewerRef.current?.getAnchorForThread(target) ?? null;
         setPopupAnchor(anchor);
       }, 260);
-      if (result.messageId) {
+      if (result.messageId || result.sideQuestionId) {
         setFocusMessageRequest({
           threadId: target.id,
           messageId: result.messageId,
+          sideQuestionId: result.sideQuestionId,
           query: searchQuery.trim(),
           nonce: Date.now(),
         });
@@ -5907,7 +5955,7 @@ export function App() {
                 <button
                   type="button"
                   id="toggle-sidebar-btn"
-                  title={`Threads (${threads.length})`}
+                  title={`Threads (${savedCount})`}
                   onClick={() => setIsSidebarOpen((v) => !v)}
                   className={`relative inline-flex shrink-0 items-center gap-1.5 rounded-lg px-2 py-1.5 text-xs font-medium whitespace-nowrap transition-colors sm:px-2.5 ${
                     isSidebarOpen
@@ -5918,7 +5966,7 @@ export function App() {
                   <MessageSquareText className="h-3.5 w-3.5 shrink-0" />
                   <span className="hidden xl:inline">Threads</span>
                   <span className="rounded-full bg-[var(--bg-subtle)] px-1.5 py-0.5 font-mono-code text-[10px] font-semibold text-[var(--text-primary)]">
-                    {threads.length > 999 ? '999+' : threads.length}
+                    {savedCount > 999 ? '999+' : savedCount}
                   </span>
                   {unreadThreadIds.size > 0 && (
                     <span
@@ -6208,6 +6256,10 @@ export function App() {
             activeThreadId={activeThreadId}
             onClose={() => setIsSidebarOpen(false)}
             onSelectThread={handleSelectThreadFromSidebar}
+            sideQuestions={listedSideQuestions}
+            sideRequestStates={sqRequestStates}
+            onSelectSideQuestion={handleSelectSideQuestion}
+            onDeleteSideQuestion={(id) => void handleDeleteSideQuestion(id)}
             onDeleteThread={(id) => void handleDeleteThread(id)}
             onDeletePlain={handleDeletePlain}
             onToggleHideThread={handleToggleHideThread}

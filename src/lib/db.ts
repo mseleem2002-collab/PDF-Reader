@@ -124,11 +124,26 @@ function getSyncChannel(): BroadcastChannel | null {
   return syncChannel;
 }
 
+const sideQuestionListeners = new Set<() => void>();
+
+/** Runs after any side question is saved, merged or deleted, in this tab or another. */
+export function subscribeSideQuestions(listener: () => void): () => void {
+  sideQuestionListeners.add(listener);
+  const stop = subscribeStorageSync((evt) => {
+    if (evt.domain === 'side_questions') listener();
+  });
+  return () => {
+    sideQuestionListeners.delete(listener);
+    stop();
+  };
+}
+
 function broadcastStorageChange(
   domain: StorageSyncDomain,
   action: 'upsert' | 'delete' | 'bulk',
   extra?: { key?: string; pdfFingerprint?: string }
 ): void {
+  if (domain === 'side_questions') sideQuestionListeners.forEach((listener) => listener());
   const ch = getSyncChannel();
   if (!ch) return;
   const evt: StorageSyncEvent = {
@@ -1178,6 +1193,14 @@ export async function getSideQuestionsForThread(
   } catch {
     return [];
   }
+}
+
+export async function getSideQuestionsForPdf(pdfFingerprint: string): Promise<SideQuestionThread[]> {
+  if (!pdfFingerprint) return [];
+  const list = await withDbRetry('getAllFromIndex', 'side_questions', (db) =>
+    db.getAllFromIndex('side_questions', 'by-pdf', pdfFingerprint)
+  );
+  return list.filter((sq) => !sq.deletedAt).sort((a, b) => a.createdAt - b.createdAt);
 }
 
 export async function getSideQuestion(id: string): Promise<SideQuestionThread | undefined> {

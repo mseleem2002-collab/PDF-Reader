@@ -1117,11 +1117,12 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
         if (!messageId) return;
         // The panel appears once its messages have been read from storage
         const bubble = document.querySelector<HTMLElement>(
-          `[data-side-question-panel="${CSS.escape(sideQuestionId)}"] [data-assistant-bubble="${CSS.escape(messageId)}"]`
+          `[data-side-question-panel="${CSS.escape(sideQuestionId)}"] [data-message-id="${CSS.escape(messageId)}"]`
         );
+        const words = mark?.exact ?? query?.trim() ?? '';
         if (!bubble) {
           if (tries++ < 20) timer = window.setTimeout(go, 100);
-        } else if (!mark || !flashQuotedSpanInMessage(bubble, mark.exact, { ...mark, sideHighlightId: mark.id })) {
+        } else if (words.length < 2 || !flashQuotedSpanInMessage(bubble, words, { ...mark, sideHighlightId: mark?.id })) {
           bubble.scrollIntoView({ block: 'center' });
         }
         return;
