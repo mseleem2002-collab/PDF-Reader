@@ -7,7 +7,7 @@ const same = (a: readonly SheetItem[], b: readonly SheetItem[]) =>
   a.length === b.length && a.every((item, i) => item.block === b[i].block && JSON.stringify(item.at) === JSON.stringify(b[i].at));
 
 /** Keeps the pictures of the open note in place while its words change, and the words around the pictures. */
-export function useNoteSheet(note: BookNote, onConvert: (items: readonly SheetItem[]) => void) {
+export function useNoteSheet(note: BookNote, overlap: boolean, onConvert: (items: readonly SheetItem[]) => void) {
   const { id } = note;
   const page = useRef<HTMLDivElement | null>(null);
   const bands = useRef<HTMLDivElement | null>(null);
@@ -56,21 +56,23 @@ export function useNoteSheet(note: BookNote, onConvert: (items: readonly SheetIt
     });
     if (live.current) anchors.current.delete(live.current.block.id);
     if (loose.length > 0) {
-      layOut(els, start);
+      layOut(els, start, overlap);
       keep(loose.filter(({ block }) => block.id !== live.current?.block.id));
     }
-    const placed = layOut(els, start, rows, anchors.current);
+    const placed = layOut(els, start, overlap, rows, anchors.current);
     const fresh = placed.slice(start.length);
     for (const { block, at } of fresh) found.current.set(block.id, at);
     keep(fresh);
     if (save && !live.current) {
       const moved = placed.filter(({ block, at }) => block.at?.y !== at.y);
       for (const { block, at } of moved) seen.current.set(block.id, at.y);
+      // From now on that is its own place
+      keep(placed.filter((item) => item.pushed));
       putBlocks(id, moved.map(({ block: { size: _size, gap: _gap, ...block }, at }) => ({ ...block, at, sheet: block.sheet ?? sheet.width ?? width })), true);
     }
     shown.current = placed;
     setItems((before) => (same(before, placed) ? before : placed));
-  }, [id]);
+  }, [id, overlap]);
 
   useLayoutEffect(() => relayout(false), [note, relayout]);
 

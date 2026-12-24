@@ -64,6 +64,7 @@ import { PlainHighlights } from './components/plainHighlightContext';
 import { ThreadsSidebar } from './components/ThreadsSidebar';
 import { InkToolbar } from './components/InkToolbar';
 import { NoteWindow } from './components/NoteWindow';
+import { PictureOverlap } from './lib/noteLook';
 import { NotePreview, NotesHere, PlacingBanner } from './components/NoteButtons';
 import type { NoteBadgePrefs } from './components/NotePageLayer';
 import { isBlank, isNoteHere, noteText, type BookNote } from './lib/bookNotes';
@@ -6081,6 +6082,7 @@ export function App() {
   const chatUnderPlain = plainBar?.under ? threads.find((t) => t.id === plainBar.under) : undefined;
 
   return (
+    <PictureOverlap value={noteSettings.pictureOverlap}>
     <PlainHighlights value={plainContext}>
     <div className="flex h-full flex-col overflow-hidden bg-[var(--bg-canvas)] text-[var(--text-primary)]">
       {/* Hidden Global PDF File Input */}
@@ -6968,6 +6970,7 @@ export function App() {
       />
     </div>
     </PlainHighlights>
+    </PictureOverlap>
   );
 }
 

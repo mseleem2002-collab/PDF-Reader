@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Images, MapPin, PenLine, Trash2, Type, X } from 'lucide-react';
-import { isBlank, NOTE_MARKS, AMBER, type BookNote, type PicturePlace } from '../lib/bookNotes';
+import { isBlank, NOTE_MARKS, AMBER, type BookNote } from '../lib/bookNotes';
 import { changeNote, closeNote, finishTyping, markNoteInk, noteNow, placeNote, putBlocks, useNoteProblem, useNoteSync, useOpenNote, type NoteSync } from '../lib/bookNoteStore';
 import { INK_UNITS, boxAround } from '../lib/ink';
 import { BOARD_PAGE, closeInkBoard, openInkBoard, picturePage, rehomeInk, usePageInk } from '../lib/inkStore';
@@ -253,20 +253,25 @@ const OpenNote: React.FC<NoteWindowProps & { note: BookNote }> = ({
       ...(s.textWidth ? { textWidth: sized(s.textWidth) } : {}),
     }));
   };
-  const sheet = useNoteSheet(note, (items) => items.forEach(adoptInk));
+  const sheet = useNoteSheet(note, preferences.notes.pictureOverlap, (items) => items.forEach(adoptInk));
   const images = useNoteImages(note, panel, sheet, onNotify);
   const picked = sheet.items.find((item) => item.block.id === selected);
   /** How pictures lay before each change, for the undo button */
-  const [past, setPast] = useState<readonly { id: string; at: PicturePlace }[]>([]);
-  const remember = ({ block, at }: SheetItem) => setPast((all) => [...all.slice(-49), { id: block.id, at }]);
+  const [past, setPast] = useState<readonly { id: string; all: readonly SheetItem[] }[]>([]);
+  // The others too, because the change may push them
+  const remember = ({ block }: SheetItem) => setPast((all) => [...all.slice(-49), { id: block.id, all: sheet.items }]);
   const putBack = () => {
     const last = past.at(-1);
     if (!last) return;
     setPast(past.slice(0, -1));
-    const block = notePictures(note).find((b) => b.id === last.id);
-    if (!block) return;
-    putBlocks(note.id, [{ ...block, at: last.at }]);
-    setSelected(block.id);
+    const before = new Map(last.all.map(({ block, at }) => [block.id, at]));
+    putBlocks(note.id, notePictures(note).flatMap((b) => (before.has(b.id) ? [{ ...b, at: before.get(b.id) }] : [])));
+    if (notePictures(note).some((b) => b.id === last.id)) setSelected(last.id);
+  };
+  // Once the words have changed, only the picture itself goes back: the others have moved on with their words
+  const onWords = () => {
+    if (past.some((p) => p.all.length > 1)) setPast(past.map((p) => ({ ...p, all: p.all.filter((item) => item.block.id === p.id) })));
+    sheet.onInput();
   };
   const imageTools = useRef<ImageToolsHandle>(null);
   const passage = passageOf(note);
@@ -450,7 +455,7 @@ const OpenNote: React.FC<NoteWindowProps & { note: BookNote }> = ({
           />
         )}>
         <div ref={sheet.bands} className="contents" />
-        <SheetWords html={content.html} field={sheet.words} onInput={sheet.onInput} hasPictures={content.pictures.length > 0} autoFocus={isNew} isLocked={isDrawing} />
+        <SheetWords html={content.html} field={sheet.words} onInput={onWords} hasPictures={content.pictures.length > 0} autoFocus={isNew} isLocked={isDrawing} />
         {content.unknown.map((block) => (
           <p key={block.id} className="mt-3 rounded-lg bg-[var(--bg-subtle)] p-3 text-xs text-[var(--text-secondary)]">
             This part was made in a newer version of the app. Reload the app to see it.

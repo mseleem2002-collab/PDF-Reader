@@ -1,7 +1,10 @@
-import { useMemo } from 'react';
+import { createContext, useMemo } from 'react';
 import { inkBlock, type BookNote } from './bookNotes';
 import type { InkStroke } from './ink';
 import { useNoteDrawing } from './inkStore';
+
+/** Pictures in notes may lie on each other, instead of making room */
+export const PictureOverlap = createContext(false);
 
 export interface NoteLook {
   /** The drawing. `undefined` while it is being read from the device. */

@@ -50,5 +50,7 @@ export const NoteOptions: React.FC<{ notes: NoteSettings; onChange: (notes: Note
       options={ON_OFF} onChange={(topicButton) => onChange({ ...notes, topicButton })} />
     <Choice id="picture-ink" label="Drawing on pictures in a note" hint="Inside: your marks belong to the picture and move and grow with it. Across: one drawing over the whole note, which stays where it is"
       value={notes.pictureInk} options={[['inside', 'Inside the picture'], ['across', 'Across the note']]} onChange={(pictureInk) => onChange({ ...notes, pictureInk })} />
+    <Choice id="picture-overlap" label="When one picture meets another in a note" hint="Make room: they push each other out of the way. Overlap: one can lie on top of the other" value={notes.pictureOverlap}
+      options={[[false, 'Make room'], [true, 'Overlap']]} onChange={(pictureOverlap) => onChange({ ...notes, pictureOverlap })} />
   </div>
 );

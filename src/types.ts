@@ -869,6 +869,8 @@ export interface NoteSettings {
   topicButton: boolean;
   /** Drawing on a picture in a note: part of the picture, or of the note across it */
   pictureInk: 'inside' | 'across';
+  /** Pictures in a note may lie on each other, instead of pushing each other out of the way */
+  pictureOverlap: boolean;
 }
 
 export interface PassmedBookConfig {

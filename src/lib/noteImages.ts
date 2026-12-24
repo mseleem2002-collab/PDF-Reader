@@ -172,6 +172,8 @@ export const removed = ({ id, kind, order }: NoteBlock): NoteBlock => ({ id, kin
 export interface SheetItem {
   block: PictureBlock;
   at: PicturePlace;
+  /** Another picture is where it would be, so it lies below that one */
+  pushed?: boolean;
 }
 
 /** What a picture's place hangs on, so it moves with the words around it */
@@ -287,27 +289,53 @@ function placeRows(els: SheetElements, rows: PictureRows, top: number): SheetIte
   return out;
 }
 
+/**
+ * Moves pictures down until none lies on another. The one whose middle is higher stays, so a picture dropped on the
+ * upper half of another pushes it down, and one dropped on the lower half goes below it.
+ */
+function apart(items: readonly SheetItem[], sheet: number): SheetItem[] {
+  const middle = ({ block, at }: SheetItem) => at.y + heightOf(block, at) / 2;
+  const placed: SheetItem[] = [];
+  // Touching is not overlapping
+  const least = 1 / sheet;
+  for (const item of [...items].sort((a, b) => middle(a) - middle(b) || (a.block.id < b.block.id ? -1 : 1))) {
+    const { x, w } = item.at;
+    const h = heightOf(item.block, item.at);
+    let { y } = item.at;
+    for (;;) {
+      const inTheWay = placed.filter(({ block, at }) =>
+        x + w - at.x > least && at.x + at.w - x > least && y + h - at.y > least && at.y + heightOf(block, at) - y > least);
+      if (inTheWay.length === 0) break;
+      y = Math.max(...inTheWay.map(({ block, at }) => at.y + heightOf(block, at))) + GAP / sheet;
+    }
+    placed.push(y === item.at.y ? item : { ...item, at: { ...item.at, y }, pushed: true });
+  }
+  const byId = new Map(placed.map((item) => [item.block.id, item]));
+  return items.map((item) => byId.get(item.block.id)!);
+}
+
 const settled = (a: number, b: number) => Math.abs(a - b) < 0.5;
 
 /**
  * Lays the sheet out and returns where every picture is. Pictures with an anchor follow their paragraph, whose own
  * place depends on the pictures above it, so this goes round until nothing moves.
  */
-export function layOut(els: SheetElements, items: readonly SheetItem[], rows: readonly PictureRows[] = [], anchors?: ReadonlyMap<string, Anchor>): SheetItem[] {
+export function layOut(els: SheetElements, items: readonly SheetItem[], overlap: boolean, rows: readonly PictureRows[] = [], anchors?: ReadonlyMap<string, Anchor>): SheetItem[] {
   const sheet = els.page.clientWidth;
   if (!sheet) return [...items];
-  let now = [...items];
+  const spread = (list: readonly SheetItem[]) => (overlap ? [...list] : apart(list, sheet));
+  let now = spread(items);
   for (let round = 0; round < 6; round++) {
     setBands(els, now);
-    const next = now.map((item) => {
+    const next = spread(items.map((item) => {
       const anchor = anchors?.get(item.block.id);
       if (!anchor || (anchor.node && !anchor.node.isConnected)) return item;
       const y = Math.max(PAD_Y / 2, (anchor.node ? lineOf(els, anchor.node).top : PAD_Y) + anchor.dy);
       return settled(y, item.at.y * sheet) ? item : { ...item, at: { ...item.at, y: y / sheet } };
-    });
-    const done = next.every((item, i) => item === now[i]);
-    now = next;
+    }));
+    const done = next.every((item, i) => settled(item.at.y * sheet, now[i].at.y * sheet));
     if (done) break;
+    now = next;
   }
   let below = 0;
   let place = -1;

@@ -1,9 +1,9 @@
-import React, { useLayoutEffect, useRef, useState } from 'react';
+import React, { useContext, useLayoutEffect, useRef, useState } from 'react';
 import { INK_UNITS, boxAround, type InkStroke } from '../lib/ink';
 import type { BookNote } from '../lib/bookNotes';
 import { BOARD_PAGE, picturePage } from '../lib/inkStore';
 import { heightOf, layOut, notePictures, sheetOf, type PictureBlock, type SheetItem } from '../lib/noteImages';
-import type { NoteLook } from '../lib/noteLook';
+import { PictureOverlap, type NoteLook } from '../lib/noteLook';
 import { InkedPicture, PictureTile } from './NotePictures';
 import { StillInk } from './StillInk';
 
@@ -16,14 +16,15 @@ const inkOf = (block: PictureBlock, strokes: readonly InkStroke[]) => strokes.fi
 /** The whole sheet of a note, laid out exactly as in its window: words, pictures and what was drawn */
 const StillSheet: React.FC<{ note: BookNote; strokes: readonly InkStroke[]; width: number }> = ({ note, strokes, width }) => {
   const sheet = sheetOf(note);
+  const overlap = useContext(PictureOverlap);
   const page = useRef<HTMLDivElement | null>(null);
   const bands = useRef<HTMLDivElement | null>(null);
   const words = useRef<HTMLDivElement | null>(null);
   const [items, setItems] = useState<readonly SheetItem[]>([]);
   useLayoutEffect(() => {
     const placed = sheet.pictures.flatMap((block): SheetItem[] => (block.at ? [{ block, at: block.at }] : []));
-    setItems(layOut({ page: page.current!, bands: bands.current!, words: words.current! }, placed, sheet.rows));
-  }, [sheet, width]);
+    setItems(layOut({ page: page.current!, bands: bands.current!, words: words.current! }, placed, overlap, sheet.rows));
+  }, [sheet, width, overlap]);
   const over = strokes.filter((s) => s.page === BOARD_PAGE);
   return (
     <div inert className="note-sheet relative isolate bg-[var(--bg-surface)] text-left"
