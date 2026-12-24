@@ -9,6 +9,7 @@ export const MAX_PRESETS_PER_MESSAGE = 3;
 export type BuiltInPresetId =
   | 'auto_decide'
   | 'what_is_this'
+  | 'simple_meaning'
   | 'clarify'
   | 'simplify'
   | 'analogy'
@@ -118,6 +119,13 @@ const BUILT_IN_PRESET_SPECS: readonly BuiltInPresetSpec[] = [
     group: 'understand',
     prompt: (t) =>
       `Say what ${t} is. Open with a one-sentence plain definition. Then add, only where useful, one line each for the category it belongs to, where the name comes from, and a typical example. Stop there: no causes, tests, or treatment.`,
+  },
+  {
+    id: 'simple_meaning',
+    label: 'Simple meaning',
+    group: 'understand',
+    prompt: (t) =>
+      `Give the meaning of ${t} in simple English. Write two short lines. "**Meaning:**" is the usual meaning, as a learner's dictionary would give it, in common words only. "**Here:**" is what it means in this exact sentence and topic, judged from the text around it. If the word means something different here from its everyday sense, say so plainly. If ${t} is longer than a short phrase, first give the whole of it in one simple sentence, then do the same two lines for each word or phrase in it that is hard to understand, five at most, with the word in bold above them. Stop there: no wider teaching on the topic.`,
   },
   {
     id: 'clarify',
@@ -298,13 +306,13 @@ export const QUESTION_PRESETS: readonly QuestionPreset[] = BUILT_IN_PRESET_SPECS
 
 /** Shown in the unexpanded bar before the first question: a few from each stage, in preset order. */
 const STARTER_BAR_IDS: ReadonlySet<string> = new Set<BuiltInPresetId>([
-  'auto_decide', 'what_is_this', 'clarify', 'compare', 'compare_prose', 'mechanism',
+  'auto_decide', 'what_is_this', 'simple_meaning', 'clarify', 'compare', 'compare_prose', 'mechanism',
   'differentials', 'management', 'exam_pearls', 'test_me', 'diagram', 'illustration',
 ]);
 
 /** Shown in the unexpanded bar under an answer: ways to rework or check what was just explained. */
 const FOLLOW_UP_BAR_IDS: ReadonlySet<string> = new Set<BuiltInPresetId>([
-  'auto_decide', 'simplify', 'compare', 'compare_prose', 'differentials', 'exam_pearls',
+  'auto_decide', 'simple_meaning', 'simplify', 'compare', 'compare_prose', 'differentials', 'exam_pearls',
   'test_me', 'diagram', 'summary_figure', 'illustration',
 ]);
 
@@ -336,6 +344,13 @@ const PREVIOUS_ORDERS: ReadonlyArray<readonly string[]> = [
   [
     'auto_decide', 'what_is_this', 'clarify', 'simplify', 'analogy', 'link_to_context',
     'compare', 'why', 'mechanism', 'how', 'why_it_matters', 'presentation',
+    'differentials', 'investigations', 'management', 'red_flags', 'key_takeaways', 'exam_pearls',
+    'memory_hook', 'test_me', 'organize_text', 'diagram', 'summary_figure', 'illustration',
+  ],
+  // Before Simple meaning was added
+  [
+    'auto_decide', 'what_is_this', 'clarify', 'simplify', 'analogy', 'link_to_context',
+    'compare', 'compare_prose', 'why', 'mechanism', 'how', 'why_it_matters', 'presentation',
     'differentials', 'investigations', 'management', 'red_flags', 'key_takeaways', 'exam_pearls',
     'memory_hook', 'test_me', 'organize_text', 'diagram', 'summary_figure', 'illustration',
   ],

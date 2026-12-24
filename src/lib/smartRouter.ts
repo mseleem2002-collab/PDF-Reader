@@ -36,7 +36,7 @@ export interface SmartClassificationResult {
 }
 
 /** Built-in preset IDs from `presets.ts`. Any preset not listed here counts as Standard. */
-const QUICK_PRESET_IDS = new Set(['what_is_this', 'simplify', 'memory_hook']);
+const QUICK_PRESET_IDS = new Set(['what_is_this', 'simple_meaning', 'simplify', 'memory_hook']);
 const DEEP_PRESET_IDS = new Set(['mechanism', 'compare', 'compare_prose', 'differentials', 'management', 'test_me']);
 
 const DEEP_QUESTION_REGEX =
