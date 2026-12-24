@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { ArrowDownToLine, ArrowRightToLine, LayoutTemplate, MapPin, Maximize2, Minimize2, Minus, PenLine, Plus, Trash2, X } from 'lucide-react';
+import { ArrowDownToLine, ArrowRightToLine, Grid3x3, Grip, LayoutTemplate, MapPin, Maximize2, Minimize2, Minus, PenLine, Plus, Rows3, Square, Trash2, X, type LucideIcon } from 'lucide-react';
 import { BOARD_COLORS, BOARD_PAPERS, BOARD_SHAPES, boardLook, boardSize, paperStyle, rememberBoard, reshapeBoard, shapeOfBoard, typedOn } from '../lib/boards';
-import type { BoardInfo, BookNote } from '../lib/bookNotes';
+import type { BoardInfo, BoardPaper, BookNote } from '../lib/bookNotes';
 import { changeNote, closeBoard, markNoteInk, saveBoardLook, useNoteProblem, useNoteSync } from '../lib/bookNoteStore';
 import { INK_UNITS, type InkBox, type InkStroke } from '../lib/ink';
 import { BOARD_PAGE, boardInkNow, closeInkBoard, openInkBoard, setBoardWidth, useInkTyping, usePageInk } from '../lib/inkStore';
@@ -19,6 +19,7 @@ const LARGEST = 60_000;
 /** Up to this zoom a line keeps its real size on the board. Beyond it lines get finer, so that small writing stays possible. */
 const FINE_FROM = 8;
 const ZOOM_STEP = 2;
+const PAPER_ICONS: Record<BoardPaper, LucideIcon> = { plain: Square, dots: Grip, lines: Rows3, squares: Grid3x3 };
 const MAP = { width: 128, height: 112 };
 
 // Moving the board must not go through all its ink again
@@ -227,6 +228,10 @@ export const BoardWindow: React.FC<{
     },
     [id, board, fitAll]
   );
+  const pickPaper = (paper: BoardPaper) => {
+    rememberBoard({ paper });
+    change({ paper });
+  };
   const isDrawing = ink.input !== null;
   const icon = 'grid size-10 shrink-0 touch-manipulation place-items-center rounded-lg text-[var(--text-secondary)] hover:bg-[var(--accent-soft)]';
   const zoomButton = 'grid h-9 min-w-9 touch-manipulation place-items-center text-[var(--text-secondary)] hover:text-[var(--text-primary)] disabled:opacity-35';
@@ -303,13 +308,30 @@ export const BoardWindow: React.FC<{
             </div>
           )}
         </div>
-        <div role="group" aria-label="Zoom" hidden={isTyping} className="absolute bottom-2 left-2 flex items-center [&[hidden]]:hidden rounded-lg bg-[var(--bg-surface)] text-xs font-medium shadow-md ring-1 ring-[var(--border-strong)]">
-          <button type="button" data-board-zoom="out" aria-label="Zoom out" disabled={view.zoom <= 1.001} onClick={() => view.zoomBy(1 / ZOOM_STEP)} className={zoomButton}><Minus className="h-4 w-4" /></button>
-          <button type="button" data-board-zoom="fit" title="Show the whole board" onClick={view.fitAll} className={`${zoomButton} min-w-12 px-1`}>
-            {view.zoom <= 1.001 ? 'Fit' : `${Math.round(view.zoom * 100)}%`}
-          </button>
-          <button type="button" data-board-zoom="in" aria-label="Zoom in" disabled={view.zoom >= MOST_ZOOM - 0.01} onClick={() => view.zoomBy(ZOOM_STEP)} className={zoomButton}><Plus className="h-4 w-4" /></button>
-        </div>
+        {!isTyping && (
+          // Leaves room for the map on the right
+          <div className="pointer-events-none absolute bottom-2 left-2 flex max-w-[calc(100%-9.5rem)] flex-wrap-reverse items-center gap-1.5 *:pointer-events-auto">
+            <div role="group" aria-label="Zoom" className="flex items-center rounded-lg bg-[var(--bg-surface)] text-xs font-medium shadow-md ring-1 ring-[var(--border-strong)]">
+              <button type="button" data-board-zoom="out" aria-label="Zoom out" disabled={view.zoom <= 1.001} onClick={() => view.zoomBy(1 / ZOOM_STEP)} className={zoomButton}><Minus className="h-4 w-4" /></button>
+              <button type="button" data-board-zoom="fit" title="Show the whole board" onClick={view.fitAll} className={`${zoomButton} min-w-12 px-1`}>
+                {view.zoom <= 1.001 ? 'Fit' : `${Math.round(view.zoom * 100)}%`}
+              </button>
+              <button type="button" data-board-zoom="in" aria-label="Zoom in" disabled={view.zoom >= MOST_ZOOM - 0.01} onClick={() => view.zoomBy(ZOOM_STEP)} className={zoomButton}><Plus className="h-4 w-4" /></button>
+            </div>
+            <div role="group" aria-label="Background" className="flex items-center rounded-lg bg-[var(--bg-surface)] shadow-md ring-1 ring-[var(--border-strong)]">
+              {BOARD_PAPERS.map(({ id: paper, label }) => {
+                const Icon = PAPER_ICONS[paper];
+                return (
+                  <button key={paper} type="button" data-board-quick-paper={paper} aria-label={label} title={label} aria-pressed={board.paper === paper}
+                    onClick={() => pickPaper(paper)}
+                    className={`${zoomButton} rounded-lg ${board.paper === paper ? 'bg-[var(--accent-soft)] text-[var(--accent)]' : ''}`}>
+                    <Icon className="h-4 w-4" />
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
         {view.zoom > 1.05 && !isTyping && <BoardMap size={size} strokes={strokes} seen={view.seen} look={look} onShow={view.show} />}
       </div>
       <footer className="note-foot flex shrink-0 items-center gap-2 border-t border-[var(--border-subtle)] py-0.5 pr-1 pl-1.5">

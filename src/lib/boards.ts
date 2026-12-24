@@ -89,10 +89,10 @@ export function paperStyle(paper: BoardPaper, look: ReturnType<typeof boardLook>
   // Zoomed in far, there are smaller squares between the lines
   while (step > 320) step /= 4;
   const mark = look ? (look.isDark ? '#cbd5e1' : '#64748b') : 'var(--text-muted)';
-  const line = `color-mix(in srgb, ${mark} 38%, transparent)`;
+  const line = `color-mix(in srgb, ${mark} 55%, transparent)`;
   const across = `linear-gradient(to bottom, ${line} 1px, transparent 1px)`;
   const down = `linear-gradient(to right, ${line} 1px, transparent 1px)`;
-  const dot = `color-mix(in srgb, ${mark} 70%, transparent)`;
+  const dot = `color-mix(in srgb, ${mark} 90%, transparent)`;
   const r = Math.max(0.7, Math.min(2.5, step / 18));
   return {
     backgroundColor,
