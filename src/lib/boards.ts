@@ -20,6 +20,20 @@ export const BOARD_PAPERS: ReadonlyArray<{ id: BoardPaper; label: string }> = [
   { id: 'squares', label: 'Squares' },
 ];
 
+export const BOARD_COLORS: ReadonlyArray<readonly [name: string, hex: string]> = [
+  ['White', '#ffffff'], ['Cream', '#fdf6e3'], ['Yellow', '#fef3b0'], ['Pink', '#fde2e7'], ['Blue', '#dbeafe'],
+  ['Green', '#dcfce7'], ['Grey', '#e5e7eb'], ['Dark green', '#14432f'], ['Black', '#111111'],
+];
+
+/** The board's own colour, and whether it is dark, when ink is shown light as in dark mode. null follows the app. */
+export function boardLook(board: Pick<BoardInfo, 'color'> | undefined): { color: string; isDark: boolean } | null {
+  const color = board?.color;
+  if (typeof color !== 'string' || !/^#[0-9a-f]{6}$/i.test(color)) return null;
+  const [r, g, b] = [1, 3, 5].map((i) => (parseInt(color.slice(i, i + 2), 16) / 255) ** 2.2);
+  // Below this, white is easier to read on it than black
+  return { color, isDark: 0.2126 * r + 0.7152 * g + 0.0722 * b < 0.18 };
+}
+
 /** Between the lines, dots or squares, in ink units */
 const PAPER_STEP = 400;
 /** Free space kept between the ink and the edge */
@@ -68,15 +82,20 @@ export function boxShape(box: InkBox | undefined): number {
 }
 
 /** `px` is pixels for one ink unit, and `x`, `y` where the board's corner lies */
-export function paperStyle(paper: BoardPaper, px: number, x = 0, y = 0): React.CSSProperties {
-  if (paper === 'plain') return {};
-  const step = PAPER_STEP * px;
-  const line = 'color-mix(in srgb, var(--text-muted) 38%, transparent)';
+export function paperStyle(paper: BoardPaper, look: ReturnType<typeof boardLook>, px: number, x = 0, y = 0): React.CSSProperties {
+  const backgroundColor = look?.color;
+  if (paper === 'plain') return { backgroundColor };
+  let step = PAPER_STEP * px;
+  // Zoomed in far, there are smaller squares between the lines
+  while (step > 320) step /= 4;
+  const mark = look ? (look.isDark ? '#cbd5e1' : '#64748b') : 'var(--text-muted)';
+  const line = `color-mix(in srgb, ${mark} 38%, transparent)`;
   const across = `linear-gradient(to bottom, ${line} 1px, transparent 1px)`;
   const down = `linear-gradient(to right, ${line} 1px, transparent 1px)`;
-  const dot = 'color-mix(in srgb, var(--text-muted) 70%, transparent)';
+  const dot = `color-mix(in srgb, ${mark} 70%, transparent)`;
   const r = Math.max(0.7, Math.min(2.5, step / 18));
   return {
+    backgroundColor,
     backgroundImage: paper === 'lines' ? across : paper === 'squares' ? `${across}, ${down}` : `radial-gradient(circle at ${r}px ${r}px, ${dot} ${r}px, transparent ${r + 0.4}px)`,
     backgroundSize: `${step}px ${step}px`,
     backgroundPosition: `${x}px ${y}px`,
@@ -105,6 +124,8 @@ const LAST_KEY = 'marginmd.board.last';
 interface LastBoard {
   shape?: string;
   paper?: BoardPaper;
+  /** Empty when the board followed the app */
+  color?: string;
 }
 
 function lastBoard(): LastBoard {
@@ -123,9 +144,10 @@ export function rememberBoard(change: LastBoard): void {
   }
 }
 
-export function newBoardInfo(start: 'last' | 'blank'): Pick<BoardInfo, 'w' | 'h' | 'paper'> {
+export function newBoardInfo(start: 'last' | 'blank'): Pick<BoardInfo, 'w' | 'h' | 'paper' | 'color'> {
   const last = lastBoard();
   const { ratio } = BOARD_SHAPES.find(({ id }) => id === last.shape) ?? BOARD_SHAPES[0];
   const paper = BOARD_PAPERS.find(({ id }) => id === last.paper)?.id;
-  return { ...reshapeBoard(ratio, []), paper: (start === 'last' && paper) || 'plain' };
+  const look = boardLook(last);
+  return { ...reshapeBoard(ratio, []), paper: (start === 'last' && paper) || 'plain', ...(look ? { color: look.color } : {}) };
 }

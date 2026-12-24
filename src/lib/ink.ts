@@ -87,6 +87,9 @@ export interface InkInput {
 
 export const INK_UNITS = 10_000;
 
+/** Ink drawn on a whiteboard zoomed in far needs parts of a unit */
+export const tenth = (v: number) => Math.round(v * 10) / 10;
+
 /** A point turned clockwise about 0, 0 */
 export function turn(x: number, y: number, degrees: number): readonly [number, number] {
   if (!degrees) return [x, y];
@@ -187,7 +190,9 @@ export function nibPath(points: readonly number[], width: number, isEven = false
   const pts = nibPoints(points, width, isEven);
   const xy = (x: number, y: number) => `${x.toFixed(1)} ${y.toFixed(1)}`;
   const disc = ({ x, y, r }: NibPoint) => {
-    const [size, across] = [r.toFixed(1), (r * 2).toFixed(1)];
+    // Exactly twice the rounded radius, or the two halves bulge
+    const size = r.toFixed(2);
+    const across = (Number(size) * 2).toFixed(2);
     return `M${xy(x - r, y)}a${size} ${size} 0 1 1 ${across} 0a${size} ${size} 0 1 1 -${across} 0Z`;
   };
   const direction = (a: NibPoint, b: NibPoint) => {
@@ -358,7 +363,7 @@ export interface InkShift {
 }
 
 export function shiftStroke(stroke: InkStroke, { dx, dy }: InkShift): InkStroke {
-  return { ...stroke, points: stroke.points.map((v, i) => (i % 3 === 2 ? v : Math.round(v + (i % 3 === 0 ? dx : dy)))) };
+  return { ...stroke, points: stroke.points.map((v, i) => (i % 3 === 2 ? v : tenth(v + Math.round(i % 3 === 0 ? dx : dy)))) };
 }
 
 /** Whether a point is inside a loop (x, y, pressure repeated). The loop may cross itself. */
@@ -530,7 +535,7 @@ function leaveOut(points: number[], isGone: (x: number, y: number) => boolean, s
     // Finer than the eye can see at normal zoom, and never so coarse that the eraser slips through
     const steps = Math.max(1, Math.ceil(Math.hypot(to[0] - from[0], to[1] - from[1]) / step));
     for (let k = 1; k <= steps; k++) {
-      visit(k === steps ? to : from.map((v, j) => Math.round(v + ((to[j] - v) * k) / steps)), k === steps);
+      visit(k === steps ? to : from.map((v, j) => tenth(v + ((to[j] - v) * k) / steps)), k === steps);
     }
   }
   if (missed) return [points];

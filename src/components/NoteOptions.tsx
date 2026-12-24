@@ -52,7 +52,7 @@ export const NoteOptions: React.FC<{ notes: NoteSettings; onChange: (notes: Note
       value={notes.pictureInk} options={[['inside', 'Inside the picture'], ['across', 'Across the note']]} onChange={(pictureInk) => onChange({ ...notes, pictureInk })} />
     <Choice id="picture-overlap" label="When one picture meets another in a note" hint="Make room: they push each other out of the way. Overlap: one can lie on top of the other" value={notes.pictureOverlap}
       options={[[false, 'Make room'], [true, 'Overlap']]} onChange={(pictureOverlap) => onChange({ ...notes, pictureOverlap })} />
-    <Choice id="board-paper" label="New whiteboards start with" hint="The dots, lines or squares you used last, or a blank board" value={notes.boardPaper}
+    <Choice id="board-paper" label="New whiteboards start with" hint="The dots, lines or squares you used last, or a blank board. The colour you used last is always kept" value={notes.boardPaper}
       options={[['last', 'Used last'], ['blank', 'Blank']]} onChange={(boardPaper) => onChange({ ...notes, boardPaper })} />
     <Choice id="board-preview" label="Show the background in whiteboard previews" hint="Off gives a clean drawing. Each board has its own switch too" value={notes.boardPaperInPreview}
       options={ON_OFF} onChange={(boardPaperInPreview) => onChange({ ...notes, boardPaperInPreview })} />

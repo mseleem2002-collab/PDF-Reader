@@ -1,4 +1,4 @@
-import { boxAround, INK_UNITS, isClosedShape, turn, type InkStroke } from './ink';
+import { boxAround, INK_UNITS, isClosedShape, tenth, turn, type InkStroke } from './ink';
 import { endsOf, readyShape, type ReadyShape } from './inkShapes';
 import { layoutText, TEXT_PADDING } from './inkText';
 
@@ -67,8 +67,8 @@ const mapPoints = (points: readonly number[], to: (x: number, y: number) => read
   const out = [...points];
   for (let i = 0; i < points.length; i += 3) {
     const [x, y] = to(points[i], points[i + 1]);
-    out[i] = Math.round(x);
-    out[i + 1] = Math.round(y);
+    out[i] = tenth(x);
+    out[i + 1] = tenth(y);
   }
   return out;
 };
@@ -182,7 +182,6 @@ export function resizeInk(strokes: readonly InkStroke[], side: Side, dx: number,
   });
 }
 
-const tenth = (v: number) => Math.round(v * 10) / 10;
 
 function scaleText(stroke: InkStroke, scale: number, from = stroke): InkStroke {
   if (!from.textSize) return stroke;

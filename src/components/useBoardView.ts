@@ -5,7 +5,7 @@ import { useInkTyping } from '../lib/inkStore';
 
 /** Around the whole board when it is not zoomed, in pixels */
 const PAD = 10;
-export const MOST_ZOOM = 8;
+export const MOST_ZOOM = 30;
 /** A finger that moves less than this is tapping */
 const SLACK = 8;
 /** A palm often lands just before or after the Pencil */
@@ -203,6 +203,8 @@ export function useBoardView(board: { w: number; h: number }, drawing: { fingerD
     stage, near, drawn, seen, show, fitAll, zoomBy,
     isReady: size.width > 0,
     zoom: at.scale / at.fit,
+    /** Stays the same while two fingers zoom */
+    drawnZoom: drawn / at.fit,
     transform: `translate(${Math.round(at.left)}px, ${Math.round(at.top)}px)${drawn === at.scale ? '' : ` scale(${at.scale / drawn})`}`,
   };
 }

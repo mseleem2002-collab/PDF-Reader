@@ -11,7 +11,9 @@ export const StillInk: React.FC<{
   lifted?: ReadonlySet<string>;
   /** Pen lines are never thinner than this, in pixels, so a drawing made very small can still be seen */
   least?: number;
-}> = ({ strokes: all, width, aspect, lifted, least = 0 }) => {
+  /** Dark ink turned light. Without it, this follows the app's dark mode. */
+  inverted?: boolean;
+}> = ({ strokes: all, width, aspect, lifted, least = 0, inverted }) => {
   if (all.length === 0) return null;
   const px = width / INK_UNITS;
   const strokes = least ? all.map((s) => (s.tool === 'pen' && s.nib !== 'text' && s.width * px < least ? { ...s, width: least / px } : s)) : all;
@@ -28,12 +30,12 @@ export const StillInk: React.FC<{
   }
   return (
     <>
-      <div className="absolute inset-0 opacity-[0.42] mix-blend-multiply dark:mix-blend-screen">
+      <div className={`absolute inset-0 opacity-[0.42] ${inverted === undefined ? 'mix-blend-multiply dark:mix-blend-screen' : inverted ? 'mix-blend-screen' : 'mix-blend-multiply'}`}>
         <svg {...svg}>
           {strokes.map((s) => s.tool === 'marker' && s.nib !== 'tape' && <path key={s.id} {...strokeLook(s)} />)}
         </svg>
       </div>
-      <div className="absolute inset-0 dark:[filter:invert(1)_hue-rotate(180deg)_drop-shadow(0_0_1px_#000)]">
+      <div className={`absolute inset-0 ${inverted === undefined ? 'dark:[filter:invert(1)_hue-rotate(180deg)_drop-shadow(0_0_1px_#000)]' : inverted ? '[filter:invert(1)_hue-rotate(180deg)_drop-shadow(0_0_1px_#000)]' : ''}`}>
         {runs.map((run, i) => {
           const last = run.at(-1);
           return (

@@ -39,6 +39,8 @@ export interface BoardInfo {
   w: number;
   h: number;
   paper: BoardPaper;
+  /** The board's own colour, as #rrggbb. Without it, the board follows light and dark mode. */
+  color?: string;
   /** Whether previews show the dots, lines or squares. Without it, the reader's setting decides. */
   paperInPreview?: boolean;
   /** The note that holds it, or the highlight whose chat it was made in */

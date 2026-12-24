@@ -13,6 +13,7 @@ import {
   shiftStroke,
   strokeLook,
   tapeBetween,
+  tenth,
   touchesStroke,
   turn,
   type InkBox,
@@ -66,6 +67,8 @@ const UNSNAP_PIXELS = 22;
 const FRAME_GAP = 10;
 /** The resize handle's touch area, in pixels */
 const HANDLE = 36;
+/** Whole ink units, or tenths when a unit is large enough on screen to be seen */
+const toUnits = (v: number, scale: number) => (scale < 3 ? tenth(v) : Math.round(v));
 const LASSO_COLOR = '#0f766e';
 
 const StrokePath = React.memo<{
@@ -557,8 +560,8 @@ const InkSurface: React.FC<{
     g.lastY = e.clientY;
     const scale = across / g.box.width;
     g.path.add(
-      Math.round((e.clientX - g.box.left) * scale),
-      Math.round((e.clientY - g.box.top) * scale),
+      toUnits((e.clientX - g.box.left) * scale, scale),
+      toUnits((e.clientY - g.box.top) * scale, scale),
       pressure
     );
   };
