@@ -64,7 +64,7 @@ import { PlainHighlights } from './components/plainHighlightContext';
 import { ThreadsSidebar } from './components/ThreadsSidebar';
 import { InkToolbar } from './components/InkToolbar';
 import { NoteWindow } from './components/NoteWindow';
-import { looseBoards } from './lib/boards';
+import { looseBoards, newNotePaper } from './lib/boards';
 import { PaperInPreview, PictureOverlap } from './lib/noteLook';
 import { NotePreview, NotesHere, PlacingBanner } from './components/NoteButtons';
 import type { NoteBadgePrefs } from './components/NotePageLayer';
@@ -3158,13 +3158,14 @@ export function App() {
     return () => setNoteMirror(null);
   }, [handleDeleteNote, handleSaveNote]);
 
+  const paperStart = settings.preferences.notes.boardPaper;
   const handleCreateNote = useCallback(
     (page: number, place: BookNote['place'], spot?: BookNote['spot']) => {
       const heading = pdfContextCacheRef.current.headings.get(page);
       const topicFrom = heading && heading.source !== 'fallback' ? heading.topic : undefined;
-      createNote({ page, place, spot, topicFrom, topic: pinnedTopic || topicFrom });
+      createNote({ page, place, spot, topicFrom, topic: pinnedTopic || topicFrom, paper: newNotePaper(paperStart) });
     },
-    [pinnedTopic]
+    [pinnedTopic, paperStart]
   );
 
   const noteSettings = settings.preferences.notes;

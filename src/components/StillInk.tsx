@@ -17,10 +17,13 @@ export const StillInk: React.FC<{
   if (all.length === 0) return null;
   const px = width / INK_UNITS;
   const strokes = least ? all.map((s) => (s.tool === 'pen' && s.nib !== 'text' && s.width * px < least ? { ...s, width: least / px } : s)) : all;
-  const height = aspect ? aspect * INK_UNITS : Math.max(1, boxAround(strokes).bottom);
+  const box = boxAround(strokes);
+  // A whiteboard can go on left of 0 and above it
+  const [left, top] = aspect ? [0, 0] : [Math.min(0, box.left), Math.min(0, box.top)];
+  const height = aspect ? aspect * INK_UNITS : Math.max(1, box.bottom - top);
   const svg = {
-    viewBox: `0 0 ${INK_UNITS} ${height}`, width, height: height * px, fill: 'none', strokeLinecap: 'round', strokeLinejoin: 'round',
-    className: 'absolute top-0 left-0 overflow-visible', 'aria-hidden': true,
+    viewBox: `${left} ${top} ${INK_UNITS - left} ${height}`, width: (INK_UNITS - left) * px, height: height * px, style: { left: left * px, top: top * px }, fill: 'none', strokeLinecap: 'round', strokeLinejoin: 'round',
+    className: 'absolute overflow-visible', 'aria-hidden': true,
   } as const;
   const runs: InkStroke[][] = [[]];
   for (const s of strokes) {

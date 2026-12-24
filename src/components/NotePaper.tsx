@@ -1,5 +1,7 @@
 import React, { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { INK_UNITS, boxAround, type InkBox, type InkInput } from '../lib/ink';
+import { notePaperStyle } from '../lib/boards';
+import type { BoardPaper } from '../lib/bookNotes';
 import { BOARD_PAGE, usePageInk } from '../lib/inkStore';
 import type { WordGeometry } from '../lib/pdfWordGeometry';
 import { TEXT_SCALE } from '../lib/inkText';
@@ -51,9 +53,11 @@ export const NotePaper: React.FC<{
   inverted: boolean;
   /** How wide the sheet is now. Kept up to date for the first stroke. */
   widthRef: React.RefObject<number>;
+  /** Dots, lines or squares behind the words */
+  backdrop?: BoardPaper;
   onNotify: (message: string) => void;
   children: React.ReactNode;
-}> = ({ input, inkWidth, page: words, pictures, avoid, inverted, widthRef, onNotify, children }) => {
+}> = ({ input, inkWidth, page: words, pictures, avoid, inverted, widthRef, backdrop, onNotify, children }) => {
   const scroller = useRef<HTMLDivElement | null>(null);
   const paper = useRef<HTMLDivElement | null>(null);
   const [size, setSize] = useState({ width: 0, view: 0, words: 0 });
@@ -85,7 +89,7 @@ export const NotePaper: React.FC<{
         ref={paper}
         data-note-paper
         className={`relative isolate overflow-hidden ${input ? '' : 'cursor-text'}`}
-        style={{ height }}
+        style={{ height, ...notePaperStyle(backdrop, scale) }}
         onClick={(e) => {
           if (input || e.target !== e.currentTarget && e.target !== words.current) return;
           // Below the writing: go on from its end

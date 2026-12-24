@@ -2,8 +2,8 @@ import type { BoardInfo, BoardPaper, BookNote, NoteBlock } from './bookNotes';
 import { boxAround, INK_UNITS, type InkBox, type InkStroke } from './ink';
 
 /**
- * A whiteboard is a `BookNote` with `board` set. Its strokes are the ink of that note, on page 0. The top left corner
- * never moves: a board only gets longer or wider, so changing its shape never cuts, stretches or rewrites a stroke.
+ * A whiteboard is a `BookNote` with `board` set. Its strokes are the ink of that note, on page 0. Only its edges move,
+ * also below zero on the left and above, so changing its shape or adding space never cuts, stretches or rewrites a stroke.
  */
 export const BOARD_SHAPES: ReadonlyArray<{ id: string; label: string; ratio: number }> = [
   { id: 'screen', label: 'iPad 4:3', ratio: 4 / 3 },
@@ -40,22 +40,41 @@ const PAPER_STEP = 400;
 const EDGE = 200;
 
 type Size = Pick<BoardInfo, 'w' | 'h'>;
+export type BoardArea = Required<Pick<BoardInfo, 'x' | 'y' | 'w' | 'h'>>;
+export type BoardSide = 'left' | 'right' | 'above' | 'below';
+/** A board can grow, but not without end */
+const LARGEST = 60_000;
 
 /** Never smaller than what is drawn, which may have come from another device */
-export function boardSize(board: Size, strokes: readonly InkStroke[]): Size {
-  if (strokes.length === 0) return { w: board.w, h: board.h };
-  const { right, bottom } = boxAround(strokes);
-  return { w: Math.max(board.w, Math.ceil(right)), h: Math.max(board.h, Math.ceil(bottom)) };
+export function boardSize(board: Size & Pick<BoardInfo, 'x' | 'y'>, strokes: readonly InkStroke[]): BoardArea {
+  const [x, y] = [board.x ?? 0, board.y ?? 0];
+  if (strokes.length === 0) return { x, y, w: board.w, h: board.h };
+  const ink = boxAround(strokes);
+  const [left, top] = [Math.min(x, Math.floor(ink.left)), Math.min(y, Math.floor(ink.top))];
+  return { x: left, y: top, w: Math.max(x + board.w, Math.ceil(ink.right)) - left, h: Math.max(y + board.h, Math.ceil(ink.bottom)) - top };
 }
 
 /** The smallest board of this shape that holds the whole drawing */
-export function reshapeBoard(ratio: number, strokes: readonly InkStroke[]): Size {
-  let w = INK_UNITS;
+export function reshapeBoard(ratio: number, strokes: readonly InkStroke[]): BoardArea {
+  let [x, y, w] = [0, 0, INK_UNITS];
   if (strokes.length > 0) {
-    const { right, bottom } = boxAround(strokes);
-    if (right > w || bottom > w / ratio) w = Math.max(w, right + EDGE, (bottom + EDGE) * ratio);
+    const { left, top, right, bottom } = boxAround(strokes);
+    if (left < 0) x = Math.round(left - EDGE);
+    if (top < 0) y = Math.round(top - EDGE);
+    if (right - x > w || bottom - y > w / ratio) w = Math.max(w, right + EDGE - x, (bottom + EDGE - y) * ratio);
   }
-  return { w: Math.round(w), h: Math.round(w / ratio) };
+  return { x, y, w: Math.round(w), h: Math.round(w / ratio) };
+}
+
+/** The board with more room on one side. null when it is as large as it may be. */
+export function addSpace(area: BoardArea, side: BoardSide): BoardArea | null {
+  const isWider = side === 'left' || side === 'right';
+  const now = isWider ? area.w : area.h;
+  const more = Math.min(LARGEST, Math.round(now * 1.4)) - now;
+  if (more <= 0) return null;
+  return isWider
+    ? { ...area, w: now + more, x: side === 'left' ? area.x - more : area.x }
+    : { ...area, h: now + more, y: side === 'above' ? area.y - more : area.y };
 }
 
 export const shapeOfBoard = ({ w, h }: Size) => BOARD_SHAPES.find(({ ratio }) => Math.abs(w / h / ratio - 1) < 0.005)?.id;
@@ -81,13 +100,25 @@ export function boxShape(box: InkBox | undefined): number {
   return Number.isFinite(ratio) && ratio > 0 ? ratio : 4 / 3;
 }
 
-/** `px` is pixels for one ink unit, and `x`, `y` where the board's corner lies */
+/** For a whiteboard. `px` is pixels for one ink unit, and `x`, `y` where the ink's 0, 0 lies. */
 export function paperStyle(paper: BoardPaper, look: ReturnType<typeof boardLook>, px: number, x = 0, y = 0): React.CSSProperties {
-  const backgroundColor = look?.color;
-  if (paper === 'plain') return { backgroundColor };
   let step = PAPER_STEP * px;
   // Zoomed in far, there are smaller squares between the lines
   while (step > 320) step /= 4;
+  return backdrop(paper, look, step, x, y);
+}
+
+/** As high as a line of a note's words, and where the first rule lies: just under the first line. See `.note-rich`. */
+const NOTE_LINE = 25.6;
+const FIRST_RULE = 34;
+
+/** For the sheet of a note. `scale` is how much its words are scaled. */
+export const notePaperStyle = (paper: BoardPaper | undefined, scale = 1): React.CSSProperties | undefined =>
+  paper && paper !== 'plain' ? backdrop(paper, null, NOTE_LINE * scale, 0, FIRST_RULE * scale) : undefined;
+
+function backdrop(paper: BoardPaper, look: ReturnType<typeof boardLook>, step: number, x: number, y: number): React.CSSProperties {
+  const backgroundColor = look?.color;
+  if (paper === 'plain') return { backgroundColor };
   const mark = look ? (look.isDark ? '#cbd5e1' : '#64748b') : 'var(--text-muted)';
   const line = `color-mix(in srgb, ${mark} 55%, transparent)`;
   const across = `linear-gradient(to bottom, ${line} 1px, transparent 1px)`;
@@ -124,6 +155,7 @@ const LAST_KEY = 'marginmd.board.last';
 interface LastBoard {
   shape?: string;
   paper?: BoardPaper;
+  notePaper?: BoardPaper;
   /** Empty when the board followed the app */
   color?: string;
 }
@@ -150,4 +182,9 @@ export function newBoardInfo(start: 'last' | 'blank'): Pick<BoardInfo, 'w' | 'h'
   const paper = BOARD_PAPERS.find(({ id }) => id === last.paper)?.id;
   const look = boardLook(last);
   return { ...reshapeBoard(ratio, []), paper: (start === 'last' && paper) || 'plain', ...(look ? { color: look.color } : {}) };
+}
+
+export function newNotePaper(start: 'last' | 'blank'): BoardPaper | undefined {
+  const last = lastBoard().notePaper;
+  return start === 'last' && last !== 'plain' && BOARD_PAPERS.some(({ id }) => id === last) ? last : undefined;
 }

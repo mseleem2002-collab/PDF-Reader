@@ -110,7 +110,9 @@ const Tape: React.FC<{
   shift: InkShift | null;
   inverted: boolean;
   tappable: boolean;
-}> = ({ stroke, across, aspect, lifted, fading, shift, inverted, tappable }) => {
+  /** Pixels for one ink unit, on a whiteboard */
+  px?: number;
+}> = ({ stroke, across, aspect, px, lifted, fading, shift, inverted, tappable }) => {
   const press = useRef<{ id: number; x: number; y: number } | null>(null);
   const { left, top, right, bottom } = boxAround([shift ? shiftStroke(stroke, shift) : stroke]);
   const label = lifted ? 'Cover this again' : 'Lift the tape';
@@ -145,10 +147,14 @@ const Tape: React.FC<{
         lifted ? 'border border-dashed' : 'shadow-sm ring-1 ring-black/10'
       }`}
       style={{
-        left: `${(left / across) * 100}%`,
-        top: `${(top / (across * aspect)) * 100}%`,
-        width: `${((right - left) / across) * 100}%`,
-        height: `${((bottom - top) / (across * aspect)) * 100}%`,
+        ...(px
+          ? { left: left * px, top: top * px, width: (right - left) * px, height: (bottom - top) * px }
+          : {
+              left: `${(left / across) * 100}%`,
+              top: `${(top / (across * aspect)) * 100}%`,
+              width: `${((right - left) / across) * 100}%`,
+              height: `${((bottom - top) / (across * aspect)) * 100}%`,
+            }),
         backgroundColor: lifted ? 'transparent' : stroke.color,
         borderColor: '#0f766e',
         opacity: fading ? 0.35 : undefined,
@@ -158,6 +164,12 @@ const Tape: React.FC<{
     />
   );
 };
+
+interface Corner {
+  x: number;
+  y: number;
+}
+const NO_CORNER: Corner = { x: 0, y: 0 };
 
 interface InkLayerProps {
   pageNumber: number;
@@ -178,11 +190,13 @@ interface InkLayerProps {
   avoid?: readonly InkBox[];
   /** How wide the page is, in ink units. Only whiteboards differ. `pageWidth` is then still the width of 10,000 units. */
   across?: number;
+  /** The top left corner, in ink units. Only whiteboards with space added on the left or above have one that is not 0, 0. */
+  corner?: Corner;
   /** The part near what is on screen, in ink units. Nothing else is painted, so a board can be zoomed far in. */
   view?: InkBox;
 }
 
-export const InkLayer: React.FC<InkLayerProps> = ({ pageNumber, aspect, pageWidth, visible, input, inverted, onTapHighlight, onNotify, getWords, avoid, across = INK_UNITS, view }) => {
+export const InkLayer: React.FC<InkLayerProps> = ({ pageNumber, aspect, pageWidth, visible, input, inverted, onTapHighlight, onNotify, getWords, avoid, across = INK_UNITS, corner = NO_CORNER, view }) => {
   const strokes = usePageInk(pageNumber);
   const [erasing, setErasing] = useState<ReadonlySet<string>>(new Set());
   const selection = useInkSelection();
@@ -243,7 +257,7 @@ export const InkLayer: React.FC<InkLayerProps> = ({ pageNumber, aspect, pageWidt
     return all;
   }, [near]);
 
-  return (
+  const layers = (
     <>
       <div
         data-ink-page={pageNumber}
@@ -295,6 +309,7 @@ export const InkLayer: React.FC<InkLayerProps> = ({ pageNumber, aspect, pageWidt
             stroke={s}
             across={across}
             aspect={aspect}
+            px={view && px}
             lifted={lifted.has(s.id)}
             fading={erasing.has(s.id)}
             shift={shift && selected.includes(s) ? shift : null}
@@ -314,6 +329,7 @@ export const InkLayer: React.FC<InkLayerProps> = ({ pageNumber, aspect, pageWidt
           strokes={strokes}
           selected={selected}
           across={across}
+          corner={corner}
           view={view}
           aspect={aspect}
           pageWidth={pageWidth}
@@ -332,6 +348,8 @@ export const InkLayer: React.FC<InkLayerProps> = ({ pageNumber, aspect, pageWidt
       )}
     </>
   );
+  // Everything on a board is placed from its 0, 0, wherever its corner is
+  return view ? <div className="absolute size-0" style={{ left: -corner.x * px, top: -corner.y * px }}>{layers}</div> : layers;
 };
 
 /** What is left of each stroke while the partial eraser is down */
@@ -383,6 +401,7 @@ const InkSurface: React.FC<{
   strokes: readonly InkStroke[];
   selected: readonly InkStroke[];
   across: number;
+  corner: Corner;
   view: InkBox | undefined;
   aspect: number;
   pageWidth: number;
@@ -397,12 +416,15 @@ const InkSurface: React.FC<{
   getWords: InkLayerProps['getWords'];
   avoid: InkLayerProps['avoid'];
   isTyping: boolean;
-}> = ({ pageNumber, input, visible, strokes, selected, across, view, aspect, pageWidth, shift, onShift, onDrafts, live, onErasing, onCuts, onTapHighlight, onNotify, getWords, avoid, isTyping }) => {
+}> = ({ pageNumber, input, visible, strokes, selected, across, corner, view, aspect, pageWidth, shift, onShift, onDrafts, live, onErasing, onCuts, onTapHighlight, onNotify, getWords, avoid, isTyping }) => {
   const ringRef = useRef<HTMLDivElement | null>(null);
   const surfaceRef = useRef<HTMLDivElement | null>(null);
   const gestureRef = useRef<Gesture | null>(null);
   const holdTimer = useRef<number | undefined>(undefined);
   const { fingerDraws } = input;
+  /** The edges, in ink units */
+  const edges = { left: corner.x, top: corner.y, right: corner.x + across, bottom: corner.y + across * aspect };
+  const px = pageWidth / INK_UNITS;
   const idleTouchAction = fingerDraws ? 'pinch-zoom' : 'pan-x pan-y pinch-zoom';
 
   // Safari scrolls with the Pencil unless the touch itself is cancelled. Fingers keep scrolling and pinching.
@@ -466,8 +488,8 @@ const InkSurface: React.FC<{
 
   const tapeFor = (g: Gesture, e: PointerEvent) => {
     const scale = across / g.box.width;
-    const x = (clientX: number) => Math.min(across, Math.max(0, (clientX - g.box.left) * scale));
-    const y = (clientY: number) => Math.min(across * aspect, Math.max(0, (clientY - g.box.top) * scale));
+    const x = (clientX: number) => Math.min(edges.right, Math.max(edges.left, (clientX - g.box.left) * scale));
+    const y = (clientY: number) => Math.min(edges.bottom, Math.max(edges.top, (clientY - g.box.top) * scale));
     return tapeBetween(x(g.startX), y(g.startY), x(e.clientX), y(e.clientY), g.words);
   };
 
@@ -492,9 +514,9 @@ const InkSurface: React.FC<{
     if (typeAt(x, y)) return;
     clearInkSelection();
     // Near the right edge the box starts further left, so there is room to type
-    const left = Math.max(0, Math.min(x, across - 1500));
-    const textWidth = Math.min(LINE_LENGTH, across - left - input.textSize);
-    typeInNewBox(pageNumber, left, Math.max(0, y - input.textSize), { color: input.color, textSize: input.textSize, textWidth });
+    const left = Math.max(edges.left, Math.min(x, edges.right - 1500));
+    const textWidth = Math.min(LINE_LENGTH, edges.right - left - input.textSize);
+    typeInNewBox(pageNumber, left, Math.max(edges.top, y - input.textSize), { color: input.color, textSize: input.textSize, textWidth });
   };
 
   const placeShape = (points: number[]) => {
@@ -615,7 +637,7 @@ const InkSurface: React.FC<{
     const [x, y] = [clientX - page.left, clientY - page.top];
     const frame = frameOf(selected);
     const away = (h: Handle) => Math.hypot(x - h.x, y - h.y);
-    const nearest = handlesFor(selected, frame, px, page.width, page.height).reduce((a, b) => (away(b) < away(a) ? b : a));
+    const nearest = handlesFor(selected, frame, px, edges).reduce((a, b) => (away(b) < away(a) ? b : a));
     const [dx, dy] = turn(x - frame.x * px, y - frame.y * px, -frame.angle);
     const within = (gap: number) => Math.abs(dx) <= (frame.w / 2) * px + gap && Math.abs(dy) <= (frame.h / 2) * px + gap;
     if (away(nearest) <= (within(0) ? 12 : HANDLE / 2)) return nearest.id;
@@ -628,19 +650,17 @@ const InkSurface: React.FC<{
     const { left, top, right, bottom } = boxAround(g.originals);
     const within = (d: number, low: number, high: number) => Math.min(Math.max(d, Math.min(low, 0)), Math.max(high, 0));
     return {
-      dx: within((e.clientX - g.startX) * scale, -left, across - right),
-      dy: within((e.clientY - g.startY) * scale, -top, across * aspect - bottom),
+      dx: within((e.clientX - g.startX) * scale, edges.left - left, edges.right - right),
+      dy: within((e.clientY - g.startY) * scale, edges.top - top, edges.bottom - bottom),
     };
   };
 
   /** The selection with one of its handles pulled to this point, which stays on the page */
   const pulled = (g: Gesture, e: PointerEvent): InkStroke[] => {
     const { handle, originals } = g;
-    const [px, py] = pointFor(
-      g,
-      Math.min(g.box.right, Math.max(g.box.left, e.clientX)),
-      Math.min(g.box.bottom, Math.max(g.box.top, e.clientY))
-    );
+    const [atX, atY] = pointFor(g, e.clientX, e.clientY);
+    const px = Math.min(edges.right, Math.max(edges.left, atX));
+    const py = Math.min(edges.bottom, Math.max(edges.top, atY));
     const [fromX, fromY] = pointFor(g, g.startX, g.startY);
     const [dx, dy] = [px - fromX, py - fromY];
     if (handle === 'rotate') {
@@ -710,7 +730,10 @@ const InkSurface: React.FC<{
     // Some pens report their own eraser button or tip
     const penEraser = e.pointerType === 'pen' && (e.buttons & 32) !== 0;
     const erases = input.tool === 'eraser' || penEraser;
-    const page = e.currentTarget.getBoundingClientRect();
+    const seen = e.currentTarget.getBoundingClientRect();
+    // As if it began at 0, 0, which is what all ink is measured from
+    const unit = seen.width / across;
+    const page = new DOMRect(seen.left - corner.x * unit, seen.top - corner.y * unit, seen.width, seen.height);
     const onFrame = erases ? null : grabAt(page, e.clientX, e.clientY);
     // A finger that scrolls must not pick shapes up on its way
     const pickedUp = onFrame || erases || (e.pointerType === 'touch' && !fingerDraws) ? null : pickUpAt(page, e.clientX, e.clientY);
@@ -898,7 +921,7 @@ const InkSurface: React.FC<{
       input.onStart();
       // Dragging sets how wide the text may grow
       if (g.moved && Math.abs(endX - x) > 300) {
-        typeInNewBox(pageNumber, Math.max(0, Math.min(x, endX)), Math.max(0, y - input.textSize / 2), {
+        typeInNewBox(pageNumber, Math.max(edges.left, Math.min(x, endX)), Math.max(edges.top, y - input.textSize / 2), {
           color: input.color,
           textSize: input.textSize,
           textWidth: Math.abs(endX - x),
@@ -914,14 +937,13 @@ const InkSurface: React.FC<{
       const [w, h] = [READY_SIZE[0] * fit, READY_SIZE[1] * fit];
       const isDrag = Math.hypot(e.clientX - g.startX, e.clientY - g.startY) >= MIN_TAPE;
       const hit = isDrag ? undefined : strokeNear(g.box, e.clientX, e.clientY);
-      const bottom = across * aspect;
       if (isDrag) placeShape(shapeFor(g, e.nativeEvent));
       else if (hit) selectInk(pageNumber, [hit]);
       // The first tap outside only lets go of the selection
       else if (hasFrame) clearInkSelection();
       else {
-        const left = Math.max(0, Math.min(x - w / 2, across - w));
-        const top = Math.max(0, Math.min(y - h / 2, bottom - h));
+        const left = Math.max(edges.left, Math.min(x - w / 2, edges.right - w));
+        const top = Math.max(edges.top, Math.min(y - h / 2, edges.bottom - h));
         const kind = input.shape === 'convert' ? 'box' : input.shape;
         const isFlat = kind === 'line' || kind === 'arrow' || kind === 'double-arrow';
         placeShape(isFlat ? readyShape(kind, left, y, left + w, y) : readyShape(kind, left, top, left + w, top + h));
@@ -990,17 +1012,22 @@ const InkSurface: React.FC<{
       onMouseDown={(e) => e.preventDefault()}
       onClick={(e) => e.stopPropagation()}
       onContextMenu={(e) => e.preventDefault()}
-      className={`swipe-capture-overlay absolute inset-0 z-[25] select-none ${
+      className={`swipe-capture-overlay absolute ${view ? '' : 'inset-0'} z-[25] select-none ${
         input.tool === 'eraser' ? 'cursor-cell' : input.tool === 'text' ? 'cursor-text' : 'cursor-crosshair'
       }`}
-      style={{ touchAction: idleTouchAction, WebkitTouchCallout: 'none', WebkitUserSelect: 'none' }}
+      style={{
+        touchAction: idleTouchAction, WebkitTouchCallout: 'none', WebkitUserSelect: 'none',
+        ...(view ? { left: edges.left * px, top: edges.top * px, width: across * px, height: across * aspect * px } : {}),
+      }}
     >
-      {hasFrame && <SelectionFrame selected={selected} across={across} aspect={aspect} pageWidth={pageWidth} shift={shift} />}
+      <div className="absolute size-0" style={{ left: -edges.left * px, top: -edges.top * px }}>
+      {hasFrame && <SelectionFrame selected={selected} edges={edges} pageWidth={pageWidth} shift={shift} />}
       <div
         ref={ringRef}
         className="pointer-events-none absolute top-0 left-0 hidden rounded-full border border-neutral-700 bg-white/40 ring-1 ring-white"
         style={{ width: input.eraserReach * 2, height: input.eraserReach * 2 }}
       />
+      </div>
     </div>
   );
 };
@@ -1021,7 +1048,7 @@ const SHORT_SIDE = 64;
 const STEM = 30;
 
 /** What the selection can be pulled by, in pixels on the page. A line or arrow has only its two ends. */
-function handlesFor(selected: readonly InkStroke[], frame: Frame, px: number, pageWidth: number, pageHeight: number): Handle[] {
+function handlesFor(selected: readonly InkStroke[], frame: Frame, px: number, edges: InkBox): Handle[] {
   const [only] = selected;
   const ends = selected.length === 1 ? lineEnds(only) : null;
   if (ends) {
@@ -1030,11 +1057,11 @@ function handlesFor(selected: readonly InkStroke[], frame: Frame, px: number, pa
       { id: 'to', x: ends.to[0] * px, y: ends.to[1] * px },
     ];
   }
-  const within = (v: number, size: number) => Math.min(Math.max(v, 10), size - 10);
+  const within = (v: number, from: number, to: number) => Math.min(Math.max(v, from * px + 10), to * px - 10);
   const [halfW, halfH] = [(frame.w / 2) * px + FRAME_GAP, (frame.h / 2) * px + FRAME_GAP];
   const at = (id: HandleId, dx: number, dy: number): Handle => {
     const [x, y] = turn(dx, dy, frame.angle);
-    return { id, x: within(frame.x * px + x, pageWidth), y: within(frame.y * px + y, pageHeight) };
+    return { id, x: within(frame.x * px + x, edges.left, edges.right), y: within(frame.y * px + y, edges.top, edges.bottom) };
   };
   const isText = selected.length === 1 && only.nib === 'text';
   const handles = SIDES.filter(([, across, down]) => {
@@ -1046,22 +1073,21 @@ function handlesFor(selected: readonly InkStroke[], frame: Frame, px: number, pa
   if (selected.every((s) => s.nib === 'tape')) return handles;
   // Above the shape, or below it at the top of the page
   const [, topY] = turn(0, -halfH - STEM, frame.angle);
-  const above = frame.y * px + topY > 12;
+  const above = (frame.y - edges.top) * px + topY > 12;
   return [...handles, at('rotate', 0, (above ? -1 : 1) * (halfH + STEM))];
 }
 
 /** Shows what is selected. The surface under it handles the presses; this only stops fingers scrolling from here. */
 const SelectionFrame: React.FC<{
   selected: readonly InkStroke[];
-  across: number;
-  aspect: number;
+  edges: InkBox;
   pageWidth: number;
   shift: InkShift | null;
-}> = ({ selected, across, aspect, pageWidth, shift }) => {
+}> = ({ selected, edges, pageWidth, shift }) => {
   const px = pageWidth / INK_UNITS;
   const moved = shift ? selected.map((s) => shiftStroke(s, shift)) : selected;
   const frame = frameOf(moved);
-  const handles = handlesFor(moved, frame, px, across * px, across * px * aspect);
+  const handles = handlesFor(moved, frame, px, edges);
   const cursors = ['cursor-ew-resize', 'cursor-nwse-resize', 'cursor-ns-resize', 'cursor-nesw-resize'];
   const cursorFor = (id: HandleId) => {
     const side = SIDES.find(([name]) => name === id);

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import type { BoardArea } from '../lib/boards';
 import type { InkBox } from '../lib/ink';
 import { blurActiveInput } from '../lib/device';
 import { useInkTyping } from '../lib/inkStore';
@@ -23,26 +24,28 @@ interface Camera {
 
 const START: Camera = { scale: null, x: 0, y: 0 };
 
-function place(cam: Camera, width: number, height: number, w: number, h: number) {
+type Area = BoardArea;
+
+function place(cam: Camera, width: number, height: number, { x, y, w, h }: Area) {
   const fit = Math.max(1e-5, Math.min((width - 2 * PAD) / w, (height - 2 * PAD) / h));
   const scale = Math.min(fit * MOST_ZOOM, Math.max(fit, cam.scale ?? fit));
   const along = (room: number, length: number, middle: number) =>
     length + 2 * PAD <= room ? (room - length) / 2 : Math.min(PAD, Math.max(room - PAD - length, room / 2 - middle * scale));
-  return { fit, scale, left: along(width, w * scale, cam.x), top: along(height, h * scale, cam.y) };
+  return { fit, scale, left: along(width, w * scale, cam.x - x), top: along(height, h * scale, cam.y - y) };
 }
 
 /** Moves and zooms a whiteboard: fingers, mouse wheel, trackpad and the buttons. The Pencil only draws. */
-export function useBoardView(board: { w: number; h: number }, drawing: { fingerDraws: boolean } | null) {
-  const { w, h } = board;
+export function useBoardView(board: Area, drawing: { fingerDraws: boolean } | null) {
+  const { x: x0, y: y0, w, h } = board;
   const stage = useRef<HTMLDivElement | null>(null);
   const [size, setSize] = useState({ width: 0, height: 0 });
   const [cam, setCam] = useState(START);
-  const at = place(cam, size.width, size.height, w, h);
+  const at = place(cam, size.width, size.height, board);
 
   /** Several moves can come before the screen is drawn again, so the newest place is kept here too */
-  const latest = useRef({ cam, size, w, h });
+  const latest = useRef({ cam, size, board });
   useLayoutEffect(() => {
-    latest.current = { cam, size, w, h };
+    latest.current = { cam, size, board };
   });
   const isTyping = useInkTyping() !== null;
   const mode = useRef({ drawing, isTyping });
@@ -52,17 +55,17 @@ export function useBoardView(board: { w: number; h: number }, drawing: { fingerD
 
   /** Zooms by `by` around a point of the window, which also moves by dx, dy */
   const move = useCallback((by: number, px: number, py: number, dx: number, dy: number, isPinching = false) => {
-    const { cam: from, size: { width, height }, w: bw, h: bh } = latest.current;
-    const old = place(from, width, height, bw, bh);
+    const { cam: from, size: { width, height }, board: area } = latest.current;
+    const old = place(from, width, height, area);
     const scale = Math.min(old.fit * MOST_ZOOM, Math.max(old.fit, old.scale * by));
     const left = px - ((px - old.left) * scale) / old.scale + dx;
     const top = py - ((py - old.top) * scale) / old.scale + dy;
     let drawn = isPinching ? (from.drawn ?? old.scale) : undefined;
     if (drawn && (scale / drawn > 1.8 || scale / drawn < 0.55)) drawn = scale;
-    const wanted: Camera = { scale: scale <= old.fit * 1.001 ? null : scale, x: (width / 2 - left) / scale, y: (height / 2 - top) / scale, drawn };
+    const wanted: Camera = { scale: scale <= old.fit * 1.001 ? null : scale, x: area.x + (width / 2 - left) / scale, y: area.y + (height / 2 - top) / scale, drawn };
     // Kept inside the board, so pushing against an edge does not have to be undone first
-    const now = place(wanted, width, height, bw, bh);
-    const next = { ...wanted, x: (width / 2 - now.left) / now.scale, y: (height / 2 - now.top) / now.scale };
+    const now = place(wanted, width, height, area);
+    const next = { ...wanted, x: area.x + (width / 2 - now.left) / now.scale, y: area.y + (height / 2 - now.top) / now.scale };
     latest.current.cam = next;
     setCam(next);
   }, []);
@@ -81,10 +84,10 @@ export function useBoardView(board: { w: number; h: number }, drawing: { fingerD
     const el = stage.current!;
     const measure = () => {
       const next = { width: el.clientWidth, height: el.clientHeight };
-      const { size: before, cam: from, w: bw, h: bh } = latest.current;
+      const { size: before, cam: from, board: area } = latest.current;
       if (next.width === before.width && next.height === before.height) return;
       // The keyboard makes the window lower. What is being typed must keep its size, and stay in view.
-      if (mode.current.isTyping && from.scale === null) setCam({ ...from, scale: place(from, before.width, before.height, bw, bh).scale });
+      if (mode.current.isTyping && from.scale === null) setCam({ ...from, scale: place(from, before.width, before.height, area).scale });
       setSize(next);
       if (mode.current.isTyping) window.requestAnimationFrame(() => el.querySelector('[data-ink-typing]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' }));
     };
@@ -188,15 +191,15 @@ export function useBoardView(board: { w: number; h: number }, drawing: { fingerD
 
   const drawn = cam.drawn ?? at.scale;
   const seen: InkBox = {
-    left: -at.left / at.scale, top: -at.top / at.scale,
-    right: (size.width - at.left) / at.scale, bottom: (size.height - at.top) / at.scale,
+    left: x0 - at.left / at.scale, top: y0 - at.top / at.scale,
+    right: x0 + (size.width - at.left) / at.scale, bottom: y0 + (size.height - at.top) / at.scale,
   };
   // Half a window more on every side, in steps, so a small move paints nothing new
   const [stepX, stepY] = [Math.max(1, size.width / drawn / 2), Math.max(1, size.height / drawn / 2)];
-  const left = Math.max(0, Math.round((Math.floor(seen.left / stepX) - 1) * stepX));
-  const top = Math.max(0, Math.round((Math.floor(seen.top / stepY) - 1) * stepY));
-  const right = Math.min(w, Math.round((Math.ceil(seen.right / stepX) + 1) * stepX));
-  const bottom = Math.min(h, Math.round((Math.ceil(seen.bottom / stepY) + 1) * stepY));
+  const left = Math.max(x0, Math.round((Math.floor(seen.left / stepX) - 1) * stepX));
+  const top = Math.max(y0, Math.round((Math.floor(seen.top / stepY) - 1) * stepY));
+  const right = Math.min(x0 + w, Math.round((Math.ceil(seen.right / stepX) + 1) * stepX));
+  const bottom = Math.min(y0 + h, Math.round((Math.ceil(seen.bottom / stepY) + 1) * stepY));
   const near = useMemo<InkBox>(() => ({ left, top, right: Math.max(right, left + 1), bottom: Math.max(bottom, top + 1) }), [left, top, right, bottom]);
 
   return {

@@ -1,10 +1,10 @@
 import React, { useContext, useLayoutEffect, useRef, useState } from 'react';
 import { INK_UNITS, boxAround, type InkStroke } from '../lib/ink';
-import { boardBlocks, isBoardBlock } from '../lib/boards';
+import { boardBlocks, isBoardBlock, notePaperStyle } from '../lib/boards';
 import type { BookNote } from '../lib/bookNotes';
 import { BOARD_PAGE, picturePage } from '../lib/inkStore';
 import { heightOf, layOut, notePictures, sheetOf, type PictureBlock, type SheetItem } from '../lib/noteImages';
-import { PictureOverlap, type NoteLook } from '../lib/noteLook';
+import { PictureOverlap, usePaperInPreview, type NoteLook } from '../lib/noteLook';
 import { BoardPreview } from './BoardPreview';
 import { InkedPicture, PictureTile } from './NotePictures';
 import { StillInk } from './StillInk';
@@ -19,6 +19,7 @@ const inkOf = (block: PictureBlock, strokes: readonly InkStroke[]) => strokes.fi
 const StillSheet: React.FC<{ note: BookNote; strokes: readonly InkStroke[]; width: number }> = ({ note, strokes, width }) => {
   const sheet = sheetOf(note);
   const overlap = useContext(PictureOverlap);
+  const showsPaper = usePaperInPreview();
   const page = useRef<HTMLDivElement | null>(null);
   const bands = useRef<HTMLDivElement | null>(null);
   const words = useRef<HTMLDivElement | null>(null);
@@ -30,7 +31,7 @@ const StillSheet: React.FC<{ note: BookNote; strokes: readonly InkStroke[]; widt
   const over = strokes.filter((s) => s.page === BOARD_PAGE);
   return (
     <div inert className="note-sheet relative isolate bg-[var(--bg-surface)] text-left"
-      style={{ width, minHeight: over.length > 0 ? (boxAround(over).bottom * width) / INK_UNITS + 12 : undefined }}>
+      style={{ width, minHeight: over.length > 0 ? (boxAround(over).bottom * width) / INK_UNITS + 12 : undefined, ...(showsPaper ? notePaperStyle(note.paper) : {}) }}>
       <div ref={page} className="relative flow-root px-4 py-3">
         <div ref={bands} className="contents" />
         {/* Only ever the few tags `cleanNoteHtml` allows: the store cleans every note it saves or receives */}

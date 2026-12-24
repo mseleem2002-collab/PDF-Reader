@@ -65,8 +65,9 @@ const boardKey = (noteId: string) => `board:${noteId}`;
 let openPdf: string | null = null;
 /** The note open beside the page, and who to tell when the reader changes its ink */
 let openBoard: string | null = null;
-/** How wide what is open there is. Whiteboards can be wider than a page. */
-let boardWidth = INK_UNITS;
+/** The edges of what is open there. Whiteboards can be wider than a page, and begin left of zero. */
+const PAGE_EDGES = { left: 0, top: 0, right: INK_UNITS };
+let boardEdges = PAGE_EDGES;
 let onBoardInk: ((hasInk: boolean) => void) | null = null;
 let known = new Map<string, InkStroke>();
 let pages = new Map<number, readonly InkStroke[]>();
@@ -223,13 +224,13 @@ export function openInk(pdf: string | null): void {
 export function openInkBoard(noteId: string, onInk: (hasInk: boolean) => void): void {
   closeInkBoard();
   openBoard = boardKey(noteId);
-  boardWidth = INK_UNITS;
+  boardEdges = PAGE_EDGES;
   onBoardInk = onInk;
   void load(openBoard).then(syncInk);
 }
 
-export function setBoardWidth(units: number): void {
-  boardWidth = units;
+export function setBoardEdges(edges: typeof PAGE_EDGES): void {
+  boardEdges = edges;
 }
 
 /** The ink of the open note, from its first page */
@@ -489,9 +490,9 @@ export function nudgeSelectedInk(dx: number, dy: number): void {
   const strokes = selectedInk();
   if (strokes.length === 0) return;
   const { left, top, right } = boxAround(strokes);
-  const width = isBoard(strokes[0].page) ? boardWidth : INK_UNITS;
-  const across = dx < 0 ? Math.max(dx, Math.min(0, -left)) : Math.min(dx, Math.max(0, width - right));
-  changeStrokes(strokes, (s) => shiftStroke(s, { dx: across, dy: Math.max(dy, Math.min(0, -top)) }));
+  const edges = isBoard(strokes[0].page) ? boardEdges : PAGE_EDGES;
+  const across = dx < 0 ? Math.max(dx, Math.min(0, edges.left - left)) : Math.min(dx, Math.max(0, edges.right - right));
+  changeStrokes(strokes, (s) => shiftStroke(s, { dx: across, dy: Math.max(dy, Math.min(0, edges.top - top)) }));
 }
 
 /** In front of the rest of the page's ink, or behind it. Ink is drawn in the order it was made. */
@@ -509,8 +510,8 @@ export function duplicateSelectedInk(): void {
   const strokes = selectedInk();
   if (!selection || strokes.length === 0) return;
   const { right, left } = boxAround(strokes);
-  const width = isBoard(selection.page) ? boardWidth : INK_UNITS;
-  const dx = right + 250 <= width || left < 250 ? 250 : -250;
+  const edges = isBoard(selection.page) ? boardEdges : PAGE_EDGES;
+  const dx = right + 250 <= edges.right || left - edges.left < 250 ? 250 : -250;
   const now = Date.now();
   const copies = strokes.map((stroke, i) => ({
     ...shiftStroke(stroke, { dx, dy: 250 }),

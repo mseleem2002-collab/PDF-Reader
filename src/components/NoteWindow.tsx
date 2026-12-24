@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from
 import { flushSync } from 'react-dom';
 import { Images, MapPin, PenLine, SquarePen, Trash2, Type, X } from 'lucide-react';
 import { isBlank, NOTE_MARKS, AMBER, type BookNote } from '../lib/bookNotes';
-import { boxShape, isBoardBlock, newBoardInfo } from '../lib/boards';
+import { boxShape, isBoardBlock, newBoardInfo, rememberBoard } from '../lib/boards';
 import { changeNote, closeNote, createBoard, finishTyping, markNoteInk, noteNow, openNote, placeNote, putBlocks, useNoteProblem, useNoteSync, useOpenNote } from '../lib/bookNoteStore';
 import { INK_UNITS, boxAround } from '../lib/ink';
 import { BOARD_PAGE, closeInkBoard, openInkBoard, picturePage, rehomeInk, usePageInk } from '../lib/inkStore';
@@ -17,6 +17,7 @@ import { NoteMarkIcon } from './NoteMarkIcon';
 import { NotePaper } from './NotePaper';
 import { LargePicture, NotePictures, PictureBar } from './NotePictures';
 import { problemText, SYNC_TEXT, useDockWidth } from './noteDock';
+import { PaperButtons } from './PaperButtons';
 import { ImageTools, type ImageToolsHandle } from './ThreadImages';
 import { useNoteImages, type NoteNotify } from './useNoteImages';
 import { useNoteSheet } from './useNoteSheet';
@@ -453,7 +454,7 @@ const OpenNote: React.FC<NoteWindowProps & { note: BookNote }> = ({
       ) : (
         <NoteFormatBar />
       )}
-      <NotePaper input={isDrawing ? ink.input : null} inkWidth={content.width} inverted={isDark} widthRef={paperWidth} onNotify={onNotify}
+      <NotePaper input={isDrawing ? ink.input : null} inkWidth={content.width} inverted={isDark} backdrop={note.paper} widthRef={paperWidth} onNotify={onNotify}
         page={sheet.page}
         avoid={avoid}
         pictures={(width, natural) => (
@@ -480,9 +481,15 @@ const OpenNote: React.FC<NoteWindowProps & { note: BookNote }> = ({
         ))}
       </NotePaper>
       <footer className="note-foot flex shrink-0 items-center justify-between gap-2 border-t border-[var(--border-subtle)] py-0.5 pr-1 pl-3">
-        <span data-note-sync={sync} className={`text-[11px] ${sync === 'not_saved' || sync === 'no_table' ? 'text-amber-800 dark:text-amber-300' : 'text-[var(--text-muted)]'}`}>
+        <span data-note-sync={sync} className={`min-w-0 flex-1 text-[11px] ${sync === 'not_saved' || sync === 'no_table' ? 'text-amber-800 dark:text-amber-300' : 'text-[var(--text-muted)]'}`}>
           {problem ? problemText(problem) : SYNC_TEXT[sync]}
         </span>
+        <PaperButtons value={note.paper ?? 'plain'}
+          onPick={(paper) => {
+            rememberBoard({ notePaper: paper });
+            changeNote(note.id, { paper });
+          }}
+        />
         <button type="button" data-note-delete onClick={() => onDelete(note)}
           className="inline-flex min-h-10 shrink-0 items-center gap-1 rounded-lg px-2.5 text-xs font-medium text-[var(--text-secondary)] hover:text-red-600 dark:hover:text-red-400">
           <Trash2 className="h-3.5 w-3.5" />

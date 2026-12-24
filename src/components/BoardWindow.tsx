@@ -1,25 +1,26 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { ArrowDownToLine, ArrowRightToLine, Grid3x3, Grip, LayoutTemplate, MapPin, Maximize2, Minimize2, Minus, PenLine, Plus, Rows3, Square, Trash2, X, type LucideIcon } from 'lucide-react';
-import { BOARD_COLORS, BOARD_PAPERS, BOARD_SHAPES, boardLook, boardSize, paperStyle, rememberBoard, reshapeBoard, shapeOfBoard, typedOn } from '../lib/boards';
+import { ArrowDownToLine, ArrowLeftToLine, ArrowRightToLine, ArrowUpToLine, LayoutTemplate, MapPin, Maximize2, Minimize2, Minus, PenLine, Plus, Trash2, X, type LucideIcon } from 'lucide-react';
+import { BOARD_COLORS, BOARD_PAPERS, BOARD_SHAPES, addSpace, boardLook, boardSize, paperStyle, rememberBoard, reshapeBoard, shapeOfBoard, typedOn, type BoardArea, type BoardSide } from '../lib/boards';
 import type { BoardInfo, BoardPaper, BookNote } from '../lib/bookNotes';
 import { changeNote, closeBoard, markNoteInk, saveBoardLook, useNoteProblem, useNoteSync } from '../lib/bookNoteStore';
 import { INK_UNITS, type InkBox, type InkStroke } from '../lib/ink';
-import { BOARD_PAGE, boardInkNow, closeInkBoard, openInkBoard, setBoardWidth, useInkTyping, usePageInk } from '../lib/inkStore';
+import { BOARD_PAGE, boardInkNow, closeInkBoard, openInkBoard, setBoardEdges, useInkTyping, usePageInk } from '../lib/inkStore';
 import { TEXT_SCALE } from '../lib/inkText';
 import type { InkTools } from '../lib/inkTools';
 import { AnyColor, Colors } from './InkFormat';
 import { InkLayer } from './InkLayer';
 import { problemText, SYNC_TEXT, useDockWidth } from './noteDock';
+import { PaperButtons } from './PaperButtons';
 import { StillInk } from './StillInk';
 import { MOST_ZOOM, useBoardView } from './useBoardView';
 import type { NoteNotify } from './useNoteImages';
 
-/** A board can grow, but not without end */
-const LARGEST = 60_000;
+const SPACES: ReadonlyArray<readonly [side: BoardSide, label: string, icon: LucideIcon]> = [
+  ['left', 'Left', ArrowLeftToLine], ['right', 'Right', ArrowRightToLine], ['above', 'Above', ArrowUpToLine], ['below', 'Below', ArrowDownToLine],
+];
 /** Up to this zoom a line keeps its real size on the board. Beyond it lines get finer, so that small writing stays possible. */
 const FINE_FROM = 8;
 const ZOOM_STEP = 2;
-const PAPER_ICONS: Record<BoardPaper, LucideIcon> = { plain: Square, dots: Grip, lines: Rows3, squares: Grid3x3 };
 const MAP = { width: 128, height: 112 };
 
 // Moving the board must not go through all its ink again
@@ -36,15 +37,15 @@ const small = (on = false) =>
   }`;
 
 /** The whole board in a corner, with a box around what is on screen. Drag it to go somewhere else. */
-const BoardMap: React.FC<{ size: { w: number; h: number }; strokes: readonly InkStroke[]; seen: InkBox; look: ReturnType<typeof boardLook>; onShow: (x: number, y: number) => void }> = ({
+const BoardMap: React.FC<{ size: BoardArea; strokes: readonly InkStroke[]; seen: InkBox; look: ReturnType<typeof boardLook>; onShow: (x: number, y: number) => void }> = ({
   size, strokes, seen, look, onShow,
 }) => {
   const px = Math.min(MAP.width / size.w, MAP.height / size.h);
   const go = (e: React.PointerEvent<HTMLDivElement>) => {
     const box = e.currentTarget.getBoundingClientRect();
-    onShow((e.clientX - box.left) / px, (e.clientY - box.top) / px);
+    onShow(size.x + (e.clientX - box.left) / px, size.y + (e.clientY - box.top) / px);
   };
-  const [left, top] = [Math.max(0, seen.left), Math.max(0, seen.top)];
+  const [left, top] = [Math.max(0, seen.left - size.x), Math.max(0, seen.top - size.y)];
   return (
     <div
       data-board-map
@@ -59,17 +60,19 @@ const BoardMap: React.FC<{ size: { w: number; h: number }; strokes: readonly Ink
       className="absolute right-2 bottom-2 isolate cursor-move touch-none overflow-hidden rounded-md bg-[var(--bg-surface)] shadow-md ring-1 ring-[var(--border-strong)] select-none"
       style={{ width: size.w * px, height: size.h * px, backgroundColor: look?.color }}
     >
-      <MapInk strokes={strokes} width={INK_UNITS * px} least={1} inverted={look?.isDark} />
+      <div className="absolute size-0" style={{ left: -size.x * px, top: -size.y * px }}>
+        <MapInk strokes={strokes} width={INK_UNITS * px} least={1} inverted={look?.isDark} />
+      </div>
       <div
         data-board-map-view
         className="absolute rounded-[2px] bg-[var(--accent)]/10 ring-2 ring-[var(--accent)]"
-        style={{ left: left * px, top: top * px, width: (Math.min(size.w, seen.right) - left) * px, height: (Math.min(size.h, seen.bottom) - top) * px }}
+        style={{ left: left * px, top: top * px, width: (Math.min(size.w, seen.right - size.x) - left) * px, height: (Math.min(size.h, seen.bottom - size.y) - top) * px }}
       />
     </div>
   );
 };
 
-const BoardOptions: React.FC<{ board: BoardInfo; size: { w: number; h: number }; paperByDefault: boolean; onChange: (change: Partial<BoardInfo>) => void }> = ({
+const BoardOptions: React.FC<{ board: BoardInfo; size: BoardArea; paperByDefault: boolean; onChange: (change: Partial<BoardInfo>) => void }> = ({
   board, size, paperByDefault, onChange,
 }) => {
   const shape = shapeOfBoard(size);
@@ -100,16 +103,15 @@ const BoardOptions: React.FC<{ board: BoardInfo; size: { w: number; h: number };
       </div>
       <div role="group" aria-label="Add space" className={row}>
         <span className={name}>Add space</span>
-        <button type="button" data-board-space="right" disabled={size.w >= LARGEST} className={`${small()} disabled:opacity-40`}
-          onClick={() => onChange({ w: Math.min(LARGEST, Math.round(size.w * 1.4)), h: size.h })}>
-          <ArrowRightToLine className="h-3.5 w-3.5" />
-          On the right
-        </button>
-        <button type="button" data-board-space="below" disabled={size.h >= LARGEST} className={`${small()} disabled:opacity-40`}
-          onClick={() => onChange({ w: size.w, h: Math.min(LARGEST, Math.round(size.h * 1.4)) })}>
-          <ArrowDownToLine className="h-3.5 w-3.5" />
-          Below
-        </button>
+        {SPACES.map(([side, label, Icon]) => {
+          const larger = addSpace(size, side);
+          return (
+            <button key={side} type="button" data-board-space={side} disabled={!larger} className={`${small()} disabled:opacity-40`} onClick={() => larger && onChange(larger)}>
+              <Icon className="h-3.5 w-3.5" />
+              {label}
+            </button>
+          );
+        })}
       </div>
       <div className={row}>
         <span className={name}>Colour</span>
@@ -171,7 +173,7 @@ export const BoardWindow: React.FC<{
   const strokes = usePageInk(BOARD_PAGE);
   // Above the keyboard there is no room for the map and the zoom buttons beside the words
   const isTyping = useInkTyping() !== null;
-  const size = useMemo(() => boardSize({ w: board.w, h: board.h }, strokes), [board.w, board.h, strokes]);
+  const size = useMemo(() => boardSize({ x: board.x, y: board.y, w: board.w, h: board.h }, strokes), [board.x, board.y, board.w, board.h, strokes]);
   const look = useMemo(() => boardLook({ color: board.color }), [board.color]);
   const view = useBoardView(size, ink.input);
   const fine = Math.min(1, FINE_FROM / view.drawnZoom);
@@ -206,7 +208,7 @@ export const BoardWindow: React.FC<{
       closeInkBoard();
     };
   }, [id]);
-  useEffect(() => setBoardWidth(size.w), [size.w, id]);
+  useEffect(() => setBoardEdges({ left: size.x, top: size.y, right: size.x + size.w }), [size, id]);
 
   // Fits above the on-screen keyboard
   const measure = useCallback(() => {
@@ -290,11 +292,12 @@ export const BoardWindow: React.FC<{
             <div
               data-board
               className="absolute top-0 left-0 isolate bg-[var(--bg-surface)] shadow-md ring-1 ring-[var(--border-strong)]"
-              style={{ width: size.w * view.drawn, height: size.h * view.drawn, transform: view.transform, transformOrigin: '0 0', ...paperStyle(board.paper, look, view.drawn) }}
+              style={{ width: size.w * view.drawn, height: size.h * view.drawn, transform: view.transform, transformOrigin: '0 0', ...paperStyle(board.paper, look, view.drawn, -size.x * view.drawn, -size.y * view.drawn) }}
             >
               <Ink
                 pageNumber={BOARD_PAGE}
                 across={size.w}
+                corner={size}
                 view={view.near}
                 aspect={size.h / size.w}
                 pageWidth={INK_UNITS * view.drawn}
@@ -318,18 +321,7 @@ export const BoardWindow: React.FC<{
               </button>
               <button type="button" data-board-zoom="in" aria-label="Zoom in" disabled={view.zoom >= MOST_ZOOM - 0.01} onClick={() => view.zoomBy(ZOOM_STEP)} className={zoomButton}><Plus className="h-4 w-4" /></button>
             </div>
-            <div role="group" aria-label="Background" className="flex items-center rounded-lg bg-[var(--bg-surface)] shadow-md ring-1 ring-[var(--border-strong)]">
-              {BOARD_PAPERS.map(({ id: paper, label }) => {
-                const Icon = PAPER_ICONS[paper];
-                return (
-                  <button key={paper} type="button" data-board-quick-paper={paper} aria-label={label} title={label} aria-pressed={board.paper === paper}
-                    onClick={() => pickPaper(paper)}
-                    className={`${zoomButton} rounded-lg ${board.paper === paper ? 'bg-[var(--accent-soft)] text-[var(--accent)]' : ''}`}>
-                    <Icon className="h-4 w-4" />
-                  </button>
-                );
-              })}
-            </div>
+            <PaperButtons value={board.paper} onPick={pickPaper} className="bg-[var(--bg-surface)] shadow-md ring-1 ring-[var(--border-strong)]" />
           </div>
         )}
         {view.zoom > 1.05 && !isTyping && <BoardMap size={size} strokes={strokes} seen={view.seen} look={look} onShow={view.show} />}

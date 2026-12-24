@@ -21,6 +21,8 @@ export interface BookNote {
   topicFrom?: string;
   mark?: NoteMark;
   threadId?: string;
+  /** What lies behind the words of a note. Without it, nothing. */
+  paper?: BoardPaper;
   /** Set when this is a whiteboard: then its only block is its ink */
   board?: BoardInfo;
   blocks: NoteBlock[];
@@ -38,6 +40,9 @@ export interface BoardInfo {
   /** In ink units. A new board is 10,000 wide. */
   w: number;
   h: number;
+  /** The top left corner, in ink units: below zero once space was added on the left or above. Without them, 0. */
+  x?: number;
+  y?: number;
   paper: BoardPaper;
   /** The board's own colour, as #rrggbb. Without it, the board follows light and dark mode. */
   color?: string;

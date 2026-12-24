@@ -233,7 +233,7 @@ function write(next: BookNote, typing = false): void {
   finishTyping();
 }
 
-type NoteHead = Pick<BookNote, 'board' | 'title' | 'place' | 'spot' | 'topic' | 'topicFrom' | 'mark' | 'page'>;
+type NoteHead = Pick<BookNote, 'board' | 'title' | 'place' | 'spot' | 'topic' | 'topicFrom' | 'mark' | 'page' | 'paper'>;
 
 export function changeNote(id: string, change: Partial<NoteHead>, typing = false): void {
   const note = known.get(id);
@@ -285,7 +285,7 @@ const textBlock = (html: string, order: number, at: number): NoteBlock => ({
   id: crypto.randomUUID(), kind: 'text', html, order, updatedAt: at,
 });
 
-export function createNote(head: Pick<BookNote, 'page' | 'place' | 'spot' | 'topic' | 'topicFrom'>): void {
+export function createNote(head: Pick<BookNote, 'page' | 'place' | 'spot' | 'topic' | 'topicFrom' | 'paper'>): void {
   if (!openPdf) return;
   const now = Date.now();
   const note: BookNote = {
