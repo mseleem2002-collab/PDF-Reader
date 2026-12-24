@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
-import type { InkInput, InkTool, PenTool } from './ink';
-import { clearInkSelection } from './inkStore';
+import type { InkFill, InkInput, InkTool, PenTool } from './ink';
+import { clearInkSelection, stopTyping } from './inkStore';
 
 interface PenChoice {
   color: string;
@@ -15,6 +15,12 @@ interface InkPrefs {
   marker: PenChoice;
   /** Its height comes from the text it covers, so `width` is not used */
   tape: PenChoice;
+  /** `width` is the height of the letters */
+  text: PenChoice;
+  /** `width` is the outline's thickness */
+  shape: PenChoice;
+  shapeKind: InkInput['shape'];
+  fills: { text?: InkFill; shape?: InkFill };
   eraser: { cuts: boolean; reach: number };
   /** Colours the reader mixed, newest first */
   myColors: string[];
@@ -36,6 +42,8 @@ const INKS = [
 export const COLORS: Record<PenTool, ReadonlyArray<readonly [name: string, hex: string]>> = {
   pen: INKS,
   fountain: INKS,
+  text: INKS,
+  shape: INKS,
   marker: [
     ['Yellow', '#facc15'],
     ['Green', '#4ade80'],
@@ -69,6 +77,8 @@ const MORE_INKS = [
 export const MORE_COLORS: Record<PenTool, ReadonlyArray<readonly [name: string, hex: string]>> = {
   pen: MORE_INKS,
   fountain: MORE_INKS,
+  text: MORE_INKS,
+  shape: MORE_INKS,
   marker: [
     ['Lemon', '#fde047'],
     ['Lime', '#a3e635'],
@@ -95,39 +105,27 @@ export const MORE_COLORS: Record<PenTool, ReadonlyArray<readonly [name: string, 
   ],
 };
 
-/** In units of 1/10,000 of the page width */
-export const WIDTHS: Record<Exclude<PenTool, 'tape'>, ReadonlyArray<readonly [name: string, width: number]>> = {
-  pen: [
-    ['Thin', 14],
-    ['Medium', 25],
-    ['Thick', 46],
-  ],
-  // At middling pressure. It runs from about half to one and a half times this.
-  fountain: [
-    ['Thin', 22],
-    ['Medium', 38],
-    ['Thick', 66],
-  ],
-  marker: [
-    ['Thin', 110],
-    ['Medium', 190],
-    ['Thick', 300],
-  ],
+/** The smallest and largest a size slider goes. In units of 1/10,000 of the page width, but pixels for the eraser. */
+export const SIZES: Record<Exclude<PenTool, 'tape'> | 'eraser', readonly [min: number, max: number]> = {
+  pen: [6, 130],
+  fountain: [10, 180],
+  marker: [50, 650],
+  shape: [6, 130],
+  text: [100, 900],
+  eraser: [3, 60],
 };
-
-export const ERASER_SIZES = [
-  ['Small', 5],
-  ['Medium', 11],
-  ['Large', 24],
-] as const;
 
 const DEFAULTS: InkPrefs = {
   mode: 'draw',
-  pen: { color: COLORS.pen[1][1], width: WIDTHS.pen[1][1] },
-  fountain: { color: COLORS.fountain[0][1], width: WIDTHS.fountain[1][1] },
-  marker: { color: COLORS.marker[0][1], width: WIDTHS.marker[1][1] },
+  pen: { color: COLORS.pen[1][1], width: 25 },
+  fountain: { color: COLORS.fountain[0][1], width: 38 },
+  marker: { color: COLORS.marker[0][1], width: 190 },
   tape: { color: COLORS.tape[0][1], width: 0 },
-  eraser: { cuts: false, reach: ERASER_SIZES[1][1] },
+  text: { color: COLORS.text[1][1], width: 200 },
+  shape: { color: COLORS.shape[1][1], width: 25 },
+  shapeKind: 'box',
+  fills: {},
+  eraser: { cuts: false, reach: 11 },
   myColors: [],
   holdForShape: true,
   fingerDraws: null,
@@ -152,16 +150,27 @@ export function useInkTools(fingerDrawsByDefault: boolean) {
 
   const input = useMemo<InkInput | null>(() => {
     if (!open || !tool) return null;
-    const { color, width } = prefs[tool === 'marker' || tool === 'fountain' || tool === 'tape' ? tool : 'pen'];
+    const { color, width } = prefs[tool === 'eraser' || tool === 'lasso' ? 'pen' : tool];
     const { cuts: eraserCuts, reach: eraserReach } = prefs.eraser;
-    return { tool, color, width, fingerDraws, holdForShape: prefs.holdForShape, eraserCuts, eraserReach, locked, onStart: () => setShowInk(true) };
+    return {
+      tool, color, width, fingerDraws, eraserCuts, eraserReach, locked,
+      holdForShape: prefs.holdForShape,
+      shape: prefs.shapeKind,
+      textSize: prefs.text.width,
+      fill: tool === 'text' || tool === 'shape' ? prefs.fills[tool] : undefined,
+      onStart: () => setShowInk(true),
+    };
   }, [open, tool, prefs, fingerDraws, locked]);
 
-  // A selection only means something while the lasso is in hand
-  const lassoing = open && tool === 'lasso';
-  useEffect(() => {
-    if (!lassoing) clearInkSelection();
-  }, [lassoing]);
+  // A selection, or text being typed, belongs to the tool it was made with
+  const { shapeKind } = prefs;
+  useEffect(
+    () => () => {
+      stopTyping();
+      clearInkSelection();
+    },
+    [open, tool, shapeKind]
+  );
 
   const change = (patch: Partial<InkPrefs>) => {
     const next = { ...prefs, ...patch };

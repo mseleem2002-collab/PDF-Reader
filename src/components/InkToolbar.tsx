@@ -1,13 +1,15 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
-  Bandage, Check, Copy, Ellipsis, Eraser, Eye, EyeOff, Hand, Highlighter, Lasso, PenLine, PenTool, Plus, Pointer, Redo2, Shapes, Trash2, Undo2,
+  ALargeSmall, Bandage, Check, ChevronDown, Copy, Ellipsis, Eraser, Eye, EyeOff, Hand, Highlighter, Lasso, PenLine, PenTool, Plus, Pointer, Redo2, Shapes, Trash2, Type, Undo2, WandSparkles,
 } from 'lucide-react';
 import {
-  changeStrokes, coverAllTape, deleteSelectedInk, duplicateSelectedInk, liftAllTape, selectedInk, useInkSelection, useInkState,
-  type InkSync,
+  changeStrokes, coverAllTape, deleteSelectedInk, duplicateSelectedInk, liftAllTape, selectedInk, useInkSelection, useInkState, usePageInk,
+  typeIn, useInkTyping, type InkSync,
 } from '../lib/inkStore';
-import type { InkTool } from '../lib/ink';
-import { COLORS, ERASER_SIZES, MORE_COLORS, WIDTHS, type InkTools } from '../lib/inkTools';
+import { isClosedShape, strokePath, type InkFill, type InkInput, type InkTool } from '../lib/ink';
+import { READY_SHAPES, readyShape } from '../lib/inkShapes';
+import { layoutText } from '../lib/inkText';
+import { COLORS, MORE_COLORS, SIZES, type InkTools } from '../lib/inkTools';
 
 const SYNC_NOTES: Partial<Record<InkSync, readonly [label: string, help: string]>> = {
   signed_out: ['This device only', 'Sign in to Cloud Sync to see your drawings on your other devices'],
@@ -21,8 +23,9 @@ const TOOLS: ReadonlyArray<readonly [id: InkTool, label: string, icon: typeof Pe
   ['fountain', 'Fountain', PenTool],
   ['marker', 'Marker', Highlighter],
   ['tape', 'Tape', Bandage],
+  ['text', 'Text', Type],
+  ['shape', 'Shapes', Shapes],
   ['lasso', 'Lasso', Lasso],
-  ['shape', 'Make shape', Shapes],
   ['eraser', 'Erase ink', Eraser],
 ];
 
@@ -80,6 +83,46 @@ const AnyColor: React.FC<{ value: string; onPick: (color: string) => void }> = (
 };
 
 const RAINBOW = 'conic-gradient(#ef4444, #facc15, #22c55e, #38bdf8, #6366f1, #d946ef, #ef4444)';
+/** Slides evenly from thin to thick, whatever the range. Reports once, on letting go, so it is one undo. */
+const SizeSlider: React.FC<{
+  label: string;
+  value: number;
+  range: readonly [min: number, max: number];
+  preview: (value: number) => React.ReactNode;
+  onPick: (value: number) => void;
+}> = ({ label, value, range: [min, max], preview, onPick }) => {
+  const ref = useRef<HTMLInputElement | null>(null);
+  const toStep = (v: number) => Math.round((Math.log(Math.min(max, Math.max(min, v)) / min) / Math.log(max / min)) * 100);
+  const [step, setStep] = useState(toStep(value));
+  const toSize = (n: number) => Math.round(min * (max / min) ** (n / 100) * 10) / 10;
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const settled = () => onPick(toSize(Number(el.value)));
+    el.addEventListener('change', settled);
+    return () => el.removeEventListener('change', settled);
+  });
+  return (
+    <label className="flex min-h-9 shrink-0 items-center gap-3 text-xs text-[var(--text-secondary)]">
+      {label}
+      <input ref={ref} type="range" min={0} max={100} value={step} aria-label={label}
+        onChange={(e) => setStep(Number(e.target.value))} className="h-9 w-52 accent-[#0f766e]" />
+      <span className="flex h-9 w-24 items-center justify-center overflow-hidden">{preview(toSize(step))}</span>
+    </label>
+  );
+};
+
+const ShapeIcon: React.FC<{ kind: Exclude<InkInput['shape'], 'convert'> }> = ({ kind }) => (
+  <svg viewBox="0 0 2400 2400" className="h-5 w-5" fill="none" stroke="currentColor" strokeWidth={170}
+    strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+    <path d={strokePath(
+      kind === 'line' || kind.endsWith('arrow') ? readyShape(kind, 250, 1200, 2150, 1200)
+        : kind === 'brace' ? readyShape(kind, 850, 250, 1550, 2150)
+          : readyShape(kind, 250, 450, 2150, 1950)
+    )} />
+  </svg>
+);
+
 const quiet = 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] disabled:opacity-35';
 const chosen = 'bg-[var(--bg-surface)] text-[var(--accent)] shadow-xs ring-1 ring-[var(--accent)]/50';
 
@@ -95,32 +138,75 @@ export const InkToolbar: React.FC<{
 }> = ({ ink, touch, showHighlights, onShowHighlights, onPickTool, onUndo, onRedo }) => {
   const { canUndo, canRedo, sync } = useInkState();
   const { prefs, tool, change } = ink;
-  const pen = tool === 'pen' || tool === 'fountain' || tool === 'marker' || tool === 'tape' ? tool : null;
+  const isConverting = tool === 'shape' && prefs.shapeKind === 'convert';
+  const pen = tool && tool !== 'eraser' && tool !== 'lasso' && !isConverting ? tool : null;
   useInkSelection();
-  const picked = tool === 'lasso' ? selectedInk() : [];
+  const typing = useInkTyping();
+  const pickedPage = usePageInk(typing?.stroke.page ?? -1);
+  const typedIn = typing && !typing.isNew ? pickedPage.filter((s) => s.id === typing.stroke.id) : [];
+  /** What the bar changes: the lasso's selection, or the text or shape being typed in. Otherwise it sets up the next stroke. */
+  const picked = typedIn.length > 0 ? typedIn : selectedInk();
+  /** Changing the shape or text just made also sets up the next one */
+  const setsNext = pen !== null && (picked.length === 0 || tool === 'shape' || tool === 'text');
   const pickedPens = picked.filter((s) => s.tool === 'pen');
   // Marker colours are too pale for writing, so a mixed selection recolours only its pen strokes
   const toRecolor = pickedPens.length > 0 ? pickedPens : picked;
   const note = SYNC_NOTES[sync];
 
   /** What the row under the tools shows, if anything */
-  const [row, setRow] = useState<'colors' | 'more' | null>(null);
+  const [row, setRow] = useState<'colors' | 'more' | 'size' | 'shapes' | null>(null);
+  const toggleRow = (next: NonNullable<typeof row>) => setRow(row === next ? null : next);
   const moreColors = row === 'colors';
   const palette = pen ?? (picked.length > 0 ? (pickedPens.length > 0 ? 'pen' : 'marker') : null);
-  const color = pen
+  const color = pen && picked.length === 0
     ? prefs[pen].color
     : toRecolor.length > 0 && toRecolor.every((s) => s.color === toRecolor[0].color)
       ? toRecolor[0].color
       : null;
   const pickColor = (next: string) => {
-    if (pen) change({ [pen]: { ...prefs[pen], color: next } });
-    else changeStrokes(toRecolor, (s) => ({ ...s, color: next }));
+    if (pen && setsNext) change({ [pen]: { ...prefs[pen], color: next } });
+    if (picked.length > 0) changeStrokes(toRecolor, (s) => ({ ...s, color: next }));
   };
   const mixColor = (next: string) => {
     const myColors = [next, ...prefs.myColors.filter((c) => c !== next)].slice(0, 8);
-    change({ myColors, ...(pen ? { [pen]: { ...prefs[pen], color: next } } : {}) });
-    if (!pen) changeStrokes(toRecolor, (s) => ({ ...s, color: next }));
+    change({ myColors, ...(pen && setsNext ? { [pen]: { ...prefs[pen], color: next } } : {}) });
+    if (picked.length > 0) changeStrokes(toRecolor, (s) => ({ ...s, color: next }));
   };
+  const sizable = picked.filter((s) => s.nib !== 'tape');
+  const isTextSize = picked.length > 0 ? typedIn.length > 0 || sizable.every((s) => s.text) : tool === 'text';
+  const sizeKind =
+    picked.length > 0
+      ? isTextSize ? 'text' : sizable.every((s) => s.tool === 'marker') ? 'marker' : 'pen'
+      : tool === 'eraser' ? 'eraser' : pen !== 'tape' ? pen : null;
+  const size =
+    picked.length > 0
+      ? sizable.length > 0 ? ((isTextSize ? (sizable[0].textSize ?? prefs.text.width) : sizable[0].width) ?? 0) : null
+      : tool === 'eraser' ? prefs.eraser.reach : pen && pen !== 'tape' ? prefs[pen].width : null;
+  const pickSize = (next: number) => {
+    if (picked.length > 0) {
+      changeStrokes(isTextSize ? sizable : sizable.filter((s) => !s.nib || s.nib === 'fountain'), (s) =>
+        isTextSize ? layoutText({ ...s, textSize: next }) : { ...s, width: next }
+      );
+    }
+    if (tool === 'eraser') change({ eraser: { ...prefs.eraser, reach: next } });
+    else if (pen && setsNext && sizeKind === (tool === 'text' ? 'text' : picked.length > 0 ? 'pen' : pen)) {
+      change({ [pen]: { ...prefs[pen], width: next } });
+    }
+  };
+  const sizePreview = (value: number) =>
+    sizeKind === 'text' ? <span style={{ fontSize: Math.min(34, value * 0.09) }}>Aa</span>
+      : sizeKind === 'eraser' ? (
+        <span className="shrink-0 rounded-full border-[1.5px] border-current" style={{ width: value * 2, height: value * 2 }} />
+      ) : <span className="w-full rounded-full bg-current" style={{ height: Math.max(1, value * 0.1), color: color ?? undefined }} />;
+
+  const fillable = picked.filter((s) => s.nib === 'text' || isClosedShape(s));
+  const fillTool = tool === 'text' || (tool === 'shape' && !isConverting) ? tool : null;
+  const fill = picked.length > 0 ? fillable[0]?.fill : fillTool ? prefs.fills[fillTool] : undefined;
+  const pickFill = (next: InkFill | undefined) => {
+    if (picked.length > 0) changeStrokes(fillable, (s) => ({ ...s, fill: next }));
+    if (fillTool) change({ fills: { ...prefs.fills, [fillTool]: next } });
+  };
+
   const colorButtons = (label: string) => {
     if (!palette) return null;
     // A colour from the second row stays in view after that row is closed
@@ -130,7 +216,7 @@ export const InkToolbar: React.FC<{
     return (
       <Colors label={label} colors={shown} current={color} onPick={pickColor}>
         <button type="button" aria-label="More colours" title="More colours" aria-expanded={moreColors}
-          onClick={() => setRow(moreColors ? null : 'colors')}
+          onClick={() => toggleRow('colors')}
           className={`inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg ${moreColors ? chosen : ''}`}>
           <span className="flex h-5 w-5 items-center justify-center rounded-full" style={{ background: RAINBOW }}>
             <Plus className="h-3.5 w-3.5 rounded-full bg-white text-black" />
@@ -148,8 +234,21 @@ export const InkToolbar: React.FC<{
     </button>
   );
 
+  // The bar takes its room from the page, so the page scrolls by as much and stays where it was under the pen
+  const barRef = useRef<HTMLDivElement | null>(null);
+  const barHeight = useRef(0);
+  const keepPageStill = (height: number) => {
+    const page = document.getElementById('pdf-scroll-container');
+    if (page) page.scrollTop += height - barHeight.current;
+    barHeight.current = height;
+  };
+  useLayoutEffect(() => {
+    keepPageStill(barRef.current?.offsetHeight ?? 0);
+  });
+  useLayoutEffect(() => () => keepPageStill(0), []);
+
   return (
-    <>
+    <div ref={barRef}>
     <div
       id="ink-toolbar"
       role="toolbar"
@@ -173,29 +272,17 @@ export const InkToolbar: React.FC<{
       <div role="group" aria-label="Ink tool" className={group}>
         {TOOLS.map(([id, label, Icon]) => (
           <button key={id} type="button" data-ink-tool={id} aria-label={label} title={label} aria-pressed={tool === id}
-            onClick={() => onPickTool(id)} className={`${button} ${tool === id ? chosen : quiet}`}>
+            onClick={() => {
+              onPickTool(id);
+              setRow(id === 'shape' ? 'shapes' : row === 'shapes' ? null : row);
+            }} className={`${button} ${tool === id ? chosen : quiet}`}>
             <Icon className="h-4 w-4" />
             {tool === id && <span>{label}</span>}
           </button>
         ))}
       </div>
 
-      {pen && (
-        <>
-          {colorButtons('Ink colour')}
-          {pen !== 'tape' && (
-            <div role="group" aria-label="Ink thickness" className={group}>
-              {WIDTHS[pen].map(([name, width], i) => (
-                <button key={name} type="button" aria-label={name} title={name} aria-pressed={prefs[pen].width === width}
-                  onClick={() => change({ [pen]: { ...prefs[pen], width } })}
-                  className={`${button} ${prefs[pen].width === width ? chosen : quiet}`}>
-                  <span className="w-4 rounded-full bg-current" style={{ height: `${[1.5, 3, 6][i]}px` }} />
-                </button>
-              ))}
-            </div>
-          )}
-        </>
-      )}
+      {pen && picked.length === 0 && colorButtons('Ink colour')}
 
       {tool === 'tape' && (
         <div role="group" aria-label="All tape in this book" className={group}>
@@ -220,31 +307,56 @@ export const InkToolbar: React.FC<{
               </button>
             ))}
           </div>
-          <div role="group" aria-label="Eraser size" className={group}>
-            {ERASER_SIZES.map(([name, reach], i) => (
-              <button key={name} type="button" aria-label={name} title={name} aria-pressed={prefs.eraser.reach === reach}
-                onClick={() => change({ eraser: { ...prefs.eraser, reach } })}
-                className={`${button} ${prefs.eraser.reach === reach ? chosen : quiet}`}>
-                <span className="rounded-full border-[1.5px] border-current" style={{ width: 7 + i * 5, height: 7 + i * 5 }} />
-              </button>
-            ))}
-          </div>
         </>
       )}
 
       {picked.length > 0 && (
         <>
           {colorButtons('Colour of the selection')}
-          <button type="button" onClick={duplicateSelectedInk} className={`${button} bg-[var(--bg-subtle)] ${quiet}`}>
-            <Copy className="h-3.5 w-3.5" />
-            Duplicate
-          </button>
-          <button type="button" onClick={deleteSelectedInk}
-            className={`${button} bg-[var(--bg-subtle)] text-red-600 dark:text-red-400`}>
-            <Trash2 className="h-3.5 w-3.5" />
-            Delete
-          </button>
+          {typedIn.length === 0 && (
+            <div role="group" aria-label="Selection" className={group}>
+              {picked.length === 1 && fillable.length === 1 && (
+                <button type="button" aria-label={picked[0].text ? 'Edit text' : 'Add text'} title={picked[0].text ? 'Edit text' : 'Add text'}
+                  onClick={() => typeIn(picked[0])} className={`${button} ${quiet}`}>
+                  <Type className="h-4 w-4" />
+                </button>
+              )}
+              <button type="button" aria-label="Duplicate" title="Duplicate" onClick={duplicateSelectedInk}
+                className={`${button} ${quiet}`}>
+                <Copy className="h-4 w-4" />
+              </button>
+              <button type="button" aria-label="Delete" title="Delete" onClick={deleteSelectedInk}
+                className={`${button} text-red-600 dark:text-red-400`}>
+                <Trash2 className="h-4 w-4" />
+              </button>
+            </div>
+          )}
         </>
+      )}
+
+      {tool === 'shape' && (
+        <button type="button" aria-label="Choose a shape" title="Choose a shape" aria-expanded={row === 'shapes'}
+          onClick={() => toggleRow('shapes')} className={`${button} bg-[var(--bg-subtle)] ${row === 'shapes' ? chosen : quiet}`}>
+          {prefs.shapeKind === 'convert' ? <WandSparkles className="h-4 w-4" /> : <ShapeIcon kind={prefs.shapeKind} />}
+          <ChevronDown className="h-3 w-3" />
+        </button>
+      )}
+
+      {size !== null && (
+        <button type="button" aria-label="Size" title="Size" aria-expanded={row === 'size'} onClick={() => toggleRow('size')}
+          className={`${button} bg-[var(--bg-subtle)] ${row === 'size' ? chosen : quiet}`}>
+          {sizeKind === 'text' ? <ALargeSmall className="h-4 w-4" /> : (
+            <span
+              className={`rounded-full ${sizeKind === 'eraser' ? 'border-[1.5px] border-current' : 'bg-current'}`}
+              style={
+                sizeKind === 'eraser'
+                  ? { width: Math.max(5, Math.min(20, size)), height: Math.max(5, Math.min(20, size)) }
+                  : { width: 18, height: Math.max(1.5, Math.min(14, size * (sizeKind === 'marker' ? 0.035 : 0.12))) }
+              }
+            />
+          )}
+          Size
+        </button>
       )}
 
       {tool === 'lasso' && picked.length === 0 && (
@@ -253,7 +365,7 @@ export const InkToolbar: React.FC<{
         </span>
       )}
 
-      {tool === 'shape' && (
+      {isConverting && (
         <span className="shrink-0 text-xs whitespace-nowrap text-[var(--text-secondary)]">
           Tap a figure you drew, or draw through all its lines
         </span>
@@ -270,16 +382,12 @@ export const InkToolbar: React.FC<{
         </button>
       </div>
 
-      <div role="group" aria-label="Show on the page" className={group}>
-        {eye('drawings', ink.showInk, () => ink.setShowInk(!ink.showInk))}
-        {eye('highlights', showHighlights, () => onShowHighlights(!showHighlights))}
-      </div>
-
       <button type="button" aria-label="More options" title="More options" aria-expanded={row === 'more'}
-        onClick={() => setRow(row === 'more' ? null : 'more')}
+        onClick={() => toggleRow('more')}
         className={`${button} ${row === 'more' ? chosen : quiet}`}>
         <Ellipsis className="h-4 w-4" />
         More
+        {(!ink.showInk || !showHighlights) && <EyeOff className="h-3.5 w-3.5 text-amber-700 dark:text-amber-300" />}
       </button>
 
       {note && (
@@ -312,6 +420,66 @@ export const InkToolbar: React.FC<{
         <span className="mr-auto" />
       </div>
     )}
+    {row === 'shapes' && tool === 'shape' && (
+      <div
+        id="ink-shapes"
+        role="group"
+        aria-label="Shapes"
+        className="scrollbar-none flex items-center gap-1 overflow-x-auto border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1"
+      >
+        <span className="ml-auto" />
+        <button type="button" aria-pressed={isConverting} title="Tap a figure you drew to make it a real shape"
+          onClick={() => change({ shapeKind: 'convert' })} className={`${button} ${isConverting ? chosen : quiet}`}>
+          <WandSparkles className="h-4 w-4" />
+          From my drawing
+        </button>
+        {READY_SHAPES.map(([kind, name]) => (
+          <button key={kind} type="button" aria-label={name} title={name} aria-pressed={prefs.shapeKind === kind}
+            onClick={() => change({ shapeKind: kind })} className={`${button} ${prefs.shapeKind === kind ? chosen : quiet}`}>
+            <ShapeIcon kind={kind} />
+          </button>
+        ))}
+        {!isConverting && (
+          <span className="shrink-0 pl-2 text-xs whitespace-nowrap text-[var(--text-secondary)]">
+            Drag to place. Tap a shape to move or resize it, and tap again to type in it.
+          </span>
+        )}
+        <span className="mr-auto" />
+      </div>
+    )}
+    {row === 'size' && size !== null && (
+      <div
+        id="ink-size"
+        className="scrollbar-none flex items-center gap-3 overflow-x-auto border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1"
+      >
+        <span className="ml-auto" />
+        <SizeSlider
+          key={`${sizeKind}-${size}`}
+          label={sizeKind === 'text' ? 'Text size' : sizeKind === 'eraser' ? 'Eraser size' : 'Thickness'}
+          value={size}
+          range={SIZES[sizeKind ?? 'pen']}
+          preview={sizePreview}
+          onPick={pickSize}
+        />
+        {(fillTool || fillable.length > 0) && (
+          <div role="group" aria-label="Background" className={group}>
+            {(
+              [
+                ['No background', undefined],
+                ['White', 'paper'],
+                ['Tinted', 'tint'],
+              ] as const
+            ).map(([label, value]) => (
+              <button key={label} type="button" aria-pressed={fill === value} onClick={() => pickFill(value)}
+                className={`${button} px-2.5 ${fill === value ? chosen : quiet}`}>
+                {label}
+              </button>
+            ))}
+          </div>
+        )}
+        <span className="mr-auto" />
+      </div>
+    )}
     {row === 'more' && (
       <div
         id="ink-more-options"
@@ -340,9 +508,13 @@ export const InkToolbar: React.FC<{
             {ink.fingerDraws ? 'Finger draws' : 'Finger scrolls'}
           </button>
         )}
+        <div role="group" aria-label="Show on the page" className={group}>
+          {eye('drawings', ink.showInk, () => ink.setShowInk(!ink.showInk))}
+          {eye('highlights', showHighlights, () => onShowHighlights(!showHighlights))}
+        </div>
         <span className="mr-auto" />
       </div>
     )}
-    </>
+    </div>
   );
 };

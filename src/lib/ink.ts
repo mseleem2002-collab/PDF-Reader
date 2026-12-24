@@ -1,7 +1,11 @@
+import type { ReadyShape } from './inkShapes';
+
 export type InkPen = 'pen' | 'marker';
-/** The pens the reader can pick. Each keeps its own colour and thickness. */
-export type PenTool = InkPen | 'fountain' | 'tape';
-export type InkTool = PenTool | 'eraser' | 'shape' | 'lasso';
+/** The tools that leave something on the page. Each keeps its own colour and thickness. */
+export type PenTool = InkPen | 'fountain' | 'tape' | 'text' | 'shape';
+export type InkTool = PenTool | 'eraser' | 'lasso';
+/** Behind the text, or inside a closed shape: plain white, or a light wash of its own colour */
+export type InkFill = 'paper' | 'tint';
 
 /**
  * One stroke of ink on a PDF page. Lengths are in units of 1/10,000 of the page width, both across and down,
@@ -17,8 +21,16 @@ export interface InkStroke {
    * because a device with an older version of the app drops strokes whose tool it does not know.
    * Tape is a 'marker' stroke for the same reason: a level line of two points, `width` tall, that hides what is
    * under it until it is tapped.
+   * A text box is a 'pen' stroke whose two points are the corners of its box.
    */
-  nib?: 'fountain' | 'tape';
+  nib?: 'fountain' | 'tape' | 'text';
+  /** Typed text: a text box's own, or centred inside a closed shape */
+  text?: string;
+  /** The height of its letters */
+  textSize?: number;
+  /** Text boxes only: how long a line may grow before it wraps */
+  textWidth?: number;
+  fill?: InkFill;
   color: string;
   width: number;
   /** x, y, pressure (0 to 100), repeated */
@@ -39,6 +51,12 @@ export interface InkInput {
   eraserCuts: boolean;
   /** The eraser's size on screen, in pixels from its centre */
   eraserReach: number;
+  /** What the shape tool does: turn a drawing into a shape, or place a ready-made one */
+  shape: 'convert' | ReadyShape;
+  /** For new text, in boxes and in shapes */
+  textSize: number;
+  /** For the next text box or shape */
+  fill?: InkFill;
   /** Keeping the pen still at the end of a stroke turns it into a real shape */
   holdForShape: boolean;
   /** Draw only: highlights cannot be opened or changed. Otherwise a finger tap or a click opens one. */
@@ -178,10 +196,23 @@ export function nibPath(points: readonly number[], width: number): string {
 }
 
 /** The path of any stroke, with the attributes that paint it */
-export function strokeLook(stroke: Pick<InkStroke, 'nib' | 'color' | 'width'> & { points: readonly number[] }) {
+export function strokeLook(stroke: Pick<InkStroke, 'nib' | 'color' | 'width' | 'fill'> & { points: readonly number[] }) {
+  const { points, fill } = stroke;
+  const inside = fill ? { fill: fill === 'paper' ? '#ffffff' : stroke.color, fillOpacity: fill === 'paper' ? 1 : 0.16 } : null;
+  if (stroke.nib === 'text') {
+    // Only its background. The words are drawn above the ink, as real text.
+    const d = inside ? `M${points[0]} ${points[1]}H${points[3]}V${points[4]}H${points[0]}Z` : '';
+    return { d, ...inside, stroke: 'none', strokeWidth: 0 };
+  }
   return stroke.nib === 'fountain'
     ? { d: nibPath(stroke.points, stroke.width), fill: stroke.color, stroke: 'none', strokeWidth: 0 }
-    : { d: strokePath(stroke.points), fill: 'none', stroke: stroke.color, strokeWidth: stroke.width };
+    : {
+        d: strokePath(points),
+        fill: 'none',
+        ...(isClosed(points) ? inside : null),
+        stroke: stroke.color,
+        strokeWidth: stroke.width,
+      };
 }
 
 /** Builds the same path as `strokePath` while the pen moves, without redoing the whole line each time. */
@@ -221,7 +252,7 @@ function boundsOf(stroke: InkStroke): [number, number, number, number] {
 
 /** Whether the eraser, a circle at x, y, touches any part of the stroke. */
 export function touchesStroke(stroke: InkStroke, x: number, y: number, radius: number): boolean {
-  if (stroke.nib === 'tape') {
+  if (stroke.nib === 'tape' || stroke.nib === 'text') {
     const { left, top, right, bottom } = boxAround([stroke]);
     return x >= left - radius && x <= right + radius && y >= top - radius && y <= bottom + radius;
   }
@@ -274,6 +305,8 @@ export function shiftStroke(stroke: InkStroke, { dx, dy, scale, left, top }: Ink
   return {
     ...stroke,
     width: Math.round(stroke.width * scale * 10) / 10,
+    ...(stroke.textSize ? { textSize: Math.round(stroke.textSize * scale * 10) / 10 } : {}),
+    ...(stroke.textWidth ? { textWidth: Math.round(stroke.textWidth * scale) } : {}),
     points: stroke.points.map((v, i) =>
       i % 3 === 0 ? Math.round(left + (v - left) * scale + dx) : i % 3 === 1 ? Math.round(top + (v - top) * scale + dy) : v
     ),
@@ -290,6 +323,46 @@ function isInside(loop: readonly number[], x: number, y: number): boolean {
     if (x0 + ((y - y0) / (y1 - y0)) * (x1 - x0) > x) winding += y1 > y0 ? 1 : -1;
   }
   return winding !== 0;
+}
+
+/** Real shapes end exactly where they began. Handwriting almost never does. */
+function isClosed(points: readonly number[]): boolean {
+  const n = points.length;
+  return n >= 12 && Math.hypot(points[n - 3] - points[0], points[n - 2] - points[1]) <= 3;
+}
+
+/** Whether text can be typed inside it */
+export const isClosedShape = (stroke: InkStroke) => !stroke.nib && stroke.tool === 'pen' && isClosed(stroke.points);
+
+/** Whether a press here is meant for this text box, or for the inside of this shape */
+export const holdsPoint = (stroke: InkStroke, x: number, y: number) =>
+  stroke.nib === 'text' ? touchesStroke(stroke, x, y, 0) : isClosedShape(stroke) && isInside(stroke.points, x, y);
+
+/** Where text goes inside a closed shape: around its centre of mass, and narrower in shapes that taper */
+export function roomInShape(points: readonly number[]) {
+  let area = 0, sx = 0, sy = 0;
+  let [left, top, right, bottom] = [Infinity, Infinity, -Infinity, -Infinity];
+  const [ox, oy] = points;
+  for (let i = 0; i < points.length; i += 3) {
+    const j = (i + 3) % points.length;
+    const [x0, y0, x1, y1] = [points[i] - ox, points[i + 1] - oy, points[j] - ox, points[j + 1] - oy];
+    const c = x0 * y1 - x1 * y0;
+    area += c / 2;
+    sx += ((x0 + x1) * c) / 6;
+    sy += ((y0 + y1) * c) / 6;
+    [left, top] = [Math.min(left, points[i]), Math.min(top, points[i + 1])];
+    [right, bottom] = [Math.max(right, points[i]), Math.max(bottom, points[i + 1])];
+  }
+  const [w, h] = [right - left, bottom - top];
+  // 1 for a box, 0.79 for an oval, 0.5 for a diamond or triangle
+  const fullness = Math.abs(area) / (w * h || 1);
+  const share = Math.min(0.92, 0.55 + Math.max(0, fullness - 0.5) * 0.74);
+  return {
+    x: area ? ox + sx / area : left + w / 2,
+    y: area ? oy + sy / area : top + h / 2,
+    width: w * share,
+    height: h * share,
+  };
 }
 
 /** Whether more than half of the stroke's length is inside the loop */

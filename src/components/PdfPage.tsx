@@ -2837,6 +2837,7 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
         <InkLayer
           pageNumber={pageNumber}
           aspect={displayHeight / displayWidth}
+          pageWidth={displayWidth}
           visible={showInk}
           input={inkInput}
           inverted={pdfReadingFilter === 'smart_dark'}

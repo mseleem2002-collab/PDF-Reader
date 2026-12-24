@@ -162,6 +162,7 @@ export function openInk(pdf: string | null): void {
   redoStack = [];
   selection = null;
   lifted = new Set();
+  typing = null;
   emit();
   void loadOpenPdf().then(syncInk);
 }
@@ -298,6 +299,41 @@ export function liftAllTape(): void {
   emit();
 }
 
+// --- Typing ---
+
+/** The text box or shape being typed in. `isNew` means it is not on the page yet. */
+export interface InkTyping {
+  stroke: InkStroke;
+  isNew: boolean;
+}
+
+let typing: InkTyping | null = null;
+
+export const useInkTyping = () => useSyncExternalStore(subscribe, () => typing);
+
+export function typeIn(stroke: InkStroke): void {
+  typing = { stroke, isNew: false };
+  emit();
+}
+
+export function typeInNewBox(page: number, x: number, y: number, look: Pick<InkStroke, 'color' | 'textSize' | 'textWidth'>): void {
+  if (!openPdf) return;
+  const now = Date.now();
+  const points = [Math.round(x), Math.round(y), 50, Math.round(x), Math.round(y), 50];
+  const stroke: InkStroke = {
+    ...look, id: crypto.randomUUID(), pdf: openPdf, page, tool: 'pen', nib: 'text', width: 1, points, createdAt: now, updatedAt: now,
+  };
+  typing = { stroke, isNew: true };
+  emit();
+}
+
+/** The editor saves as it closes */
+export function stopTyping(): void {
+  if (!typing) return;
+  typing = null;
+  emit();
+}
+
 // --- Lasso selection ---
 
 export interface InkSelection {
@@ -367,7 +403,7 @@ interface InkRow {
   id: string;
   pdf_fingerprint: string;
   page_number: number;
-  payload: Pick<InkStroke, 'tool' | 'nib' | 'color' | 'width' | 'points' | 'createdAt'>;
+  payload: Pick<InkStroke, 'tool' | 'nib' | 'color' | 'width' | 'points' | 'createdAt' | 'text' | 'textSize' | 'textWidth' | 'fill'>;
   deleted: boolean;
   updated_at: number;
   seq: number;
@@ -398,7 +434,18 @@ async function runSync(): Promise<InkSync> {
         id: s.id,
         pdf_fingerprint: s.pdf,
         page_number: s.page,
-        payload: { tool: s.tool, nib: s.nib, color: s.color, width: s.width, points: s.points, createdAt: s.createdAt },
+        payload: {
+          tool: s.tool,
+          nib: s.nib,
+          color: s.color,
+          width: s.width,
+          points: s.points,
+          createdAt: s.createdAt,
+          text: s.text,
+          textSize: s.textSize,
+          textWidth: s.textWidth,
+          fill: s.fill,
+        },
         deleted: Boolean(s.deleted),
         updated_at: s.updatedAt,
       })),

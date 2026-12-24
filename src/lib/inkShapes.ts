@@ -343,6 +343,102 @@ function joinEnds(strokes: readonly P[][]): P[] | null {
   return chain;
 }
 
+/** Shapes that can be placed without drawing them */
+export const READY_SHAPES = [
+  ['box', 'Box'],
+  ['rounded', 'Rounded box'],
+  ['oval', 'Oval or circle'],
+  ['diamond', 'Diamond (decision)'],
+  ['triangle', 'Triangle'],
+  ['hexagon', 'Hexagon'],
+  ['star', 'Star'],
+  ['line', 'Line'],
+  ['arrow', 'Arrow'],
+  ['double-arrow', 'Two-way arrow'],
+  ['brace', 'Curly bracket'],
+] as const;
+
+export type ReadyShape = (typeof READY_SHAPES)[number][0];
+
+const arc = (cx: number, cy: number, rx: number, ry: number, from: number, to: number, steps: number): P[] =>
+  Array.from({ length: steps + 1 }, (_, i) => {
+    const t = deg(from + ((to - from) * i) / steps);
+    return [cx + rx * Math.cos(t), cy + ry * Math.sin(t)];
+  });
+
+const smooth = (pts: readonly P[]) => pts.flatMap((p) => [Math.round(p[0]), Math.round(p[1]), 50]);
+
+/** The points of a ready-made shape, dragged from one corner to the other. Lines and arrows run from start to end. */
+export function readyShape(kind: ReadyShape, x0: number, y0: number, x1: number, y1: number): number[] {
+  if (kind === 'line' || kind === 'arrow' || kind === 'double-arrow') {
+    const [from, to] = straighten([x0, y0], [x1, y1]);
+    if (kind === 'line') return build('line', [from, to]).points;
+    const length = dist(from, to);
+    const head = Math.min(length * 0.4, Math.max(140, Math.min(360, length * 0.2)));
+    if (kind === 'arrow') return makeArrow(from, to, head).points;
+    const angle = Math.atan2(to[1] - from[1], to[0] - from[0]);
+    const barb = (tip: P, back: number, side: number) => at(tip, back + deg(28) * side, head);
+    return build('arrow', [
+      barb(from, angle, 1), from, barb(from, angle, -1), from, to,
+      barb(to, angle + Math.PI, 1), to, barb(to, angle + Math.PI, -1),
+    ]).points;
+  }
+
+  let [w, h] = [Math.abs(x1 - x0), Math.abs(y1 - y0)];
+  // Nearly equal sides were meant to be equal: a square, a circle
+  if (kind !== 'brace' && Math.abs(w - h) < Math.max(w, h) * 0.08) w = h = (w + h) / 2;
+  const left = x1 < x0 ? x0 - w : x0;
+  const top = y1 < y0 ? y0 - h : y0;
+  const [right, bottom, cx, cy] = [left + w, top + h, left + w / 2, top + h / 2];
+
+  if (kind === 'oval') return smooth(arc(cx, cy, w / 2, h / 2, 0, 360, 48));
+  if (kind === 'rounded') {
+    const r = Math.min(w, h) * 0.22;
+    const corners = [
+      ...arc(right - r, top + r, r, r, -90, 0, 8),
+      ...arc(right - r, bottom - r, r, r, 0, 90, 8),
+      ...arc(left + r, bottom - r, r, r, 90, 180, 8),
+      ...arc(left + r, top + r, r, r, 180, 270, 8),
+    ];
+    return smooth([...corners, corners[0]]);
+  }
+  if (kind === 'brace') {
+    // Opens towards where the drag ended
+    const tip = x1 < x0 ? right : left;
+    const open = x1 < x0 ? left : right;
+    const [rx, ry] = [(open - cx), Math.min(w / 2, h / 4)];
+    const upper: P[] = [...arc(open, top + ry, -rx, -ry, 90, 0, 8), ...arc(tip, cy - ry, rx, ry, 0, 90, 8)];
+    const lower = upper.map(([x, y]): P => [x, top + bottom - y]).reverse();
+    return smooth([...upper, ...lower]);
+  }
+  const corners: P[] =
+    kind === 'diamond'
+      ? [[cx, top], [right, cy], [cx, bottom], [left, cy]]
+      : kind === 'triangle'
+        ? [[cx, top], [right, bottom], [left, bottom]]
+        : kind === 'hexagon'
+          ? [[left + w / 4, top], [right - w / 4, top], [right, cy], [right - w / 4, bottom], [left + w / 4, bottom], [left, cy]]
+          : kind === 'star'
+            ? Array.from({ length: 10 }, (_, i): P => {
+                const share = i % 2 ? 0.42 : 1;
+                return [cx + (w / 2) * share * Math.sin(deg(i * 36)), cy - (h / 2) * share * Math.cos(deg(i * 36))];
+              })
+            : [[left, top], [right, top], [right, bottom], [left, bottom]];
+  return closed('rectangle', corners).points;
+}
+
+/** The two ends of a real line or arrow, so each can be dragged. They are told apart by their number of points. */
+export function endsOf(points: readonly number[]): { kind: 'line' | 'arrow' | 'double-arrow'; from: P; to: P } | null {
+  const p = pointsOf(points);
+  const same = (i: number, j: number) => p[i][0] === p[j][0] && p[i][1] === p[j][1];
+  if (p.length === 2) return { kind: 'line', from: p[0], to: p[1] };
+  if (p.length === 8 && same(1, 2) && same(1, 5) && same(3, 4) && same(5, 6)) return { kind: 'arrow', from: p[0], to: p[1] };
+  if (p.length === 14 && same(1, 2) && same(1, 5) && same(3, 4) && same(7, 8) && same(7, 11)) {
+    return { kind: 'double-arrow', from: p[1], to: p[7] };
+  }
+  return null;
+}
+
 export interface ShapeEdit {
   /** The strokes the shape replaces. The first one becomes the shape. */
   from: InkStroke[];

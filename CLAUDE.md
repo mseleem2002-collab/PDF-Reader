@@ -121,6 +121,10 @@ One step at a time. The owner tests each on the iPad (A2051, the 2nd generation 
      - **Colours: built** (December 2026). Five in the bar, more in a second row, and the device's own picker; mixed colours are kept per device.
      - **Cover tape: built** (December 2026). Hides words until tapped, in every mode. Saved as `tool: 'marker'` with `nib: 'tape'`. `tapeBetween` fits it to the words, so no part of a letter shows. Which strips are lifted is never saved, so a book always opens covered.
      - **Partial eraser: built** (December 2026). "Part" beside "Whole line". `cutLine` splits a stroke into pieces, one undo for the lot. Tape is only removed whole.
+     - **Sizes: built** (December 2026). One Size button opens a slider for the tool in hand, or for what is selected. Ranges are in `SIZES`.
+     - **Text: built** (December 2026). `InkText.tsx`, `src/lib/inkText.ts`. A text box is `tool: 'pen'` with `nib: 'text'`, its two points being its corners. Any closed shape can hold `text`, which shrinks to fit. Call `layoutText` after changing the words, their size or the frame. The field is typed at 16px and scaled, because Safari zooms the page for smaller ones. Text only comes off whole.
+     - **Ready-made shapes: built** (December 2026). `READY_SHAPES` and `readyShape`; "From my drawing" is the old "Make shape".
+     - **Moving and resizing: built** (December 2026). A placed shape or text box stays selected, with handles for the sides and corner, or for the ends of a line or arrow (`handlesFor`, `stretchStroke`, `endsOf`). First tap selects, second tap types. The lasso shows the same handles.
      - Not built yet: pencil (tilt), ruler, stamps, favourite pens, moving ink to another page. The bar is full at iPad width, so put new options in the "More" row.
    - Safari gives web apps pressure, tilt and hover. Squeeze, double tap and barrel roll did not appear to be available in December 2026; check again.
 3. **Plain highlights and the Threads tab** (agreed, next). Highlights with no chat and no notes, on any text: the book, AI answers, notes and PassMedicine Compare.
