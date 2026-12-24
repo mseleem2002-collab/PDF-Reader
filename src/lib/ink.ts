@@ -4,8 +4,8 @@ export type InkPen = 'pen' | 'marker';
 /** The tools that leave something on the page. Each keeps its own colour and thickness. */
 export type PenTool = InkPen | 'fountain' | 'tape' | 'text' | 'shape';
 export type InkTool = PenTool | 'eraser' | 'lasso';
-/** Behind the text, or inside a closed shape: plain white, or a light wash of its own colour */
-export type InkFill = 'paper' | 'tint';
+/** A colour such as '#fef3c7'. Older ink has 'paper' for white and 'tint' for a light wash of its line's colour. */
+export type InkFill = string;
 
 /**
  * One stroke of ink on a PDF page. Lengths are in units of 1/10,000 of the page width, both across and down,
@@ -28,9 +28,24 @@ export interface InkStroke {
   text?: string;
   /** The height of its letters */
   textSize?: number;
+  /** In a shape: the size the reader chose. `textSize` is smaller when that does not fit. */
+  textWish?: number;
   /** Text boxes only: how long a line may grow before it wraps */
   textWidth?: number;
+  /** The box is always `textWidth` wide, even when its words are shorter, because the reader set it */
+  textFixed?: boolean;
+  /** Words in a shape. Otherwise they have the colour of its outline. A text box's words are `color`. */
+  textColor?: string;
+  /** Which ready-made shape it is */
+  shape?: ReadyShape;
+  /** Degrees clockwise. The points of a shape are already turned, but those of a text box are not. */
+  angle?: number;
+  /** Behind the text, or inside a closed shape */
   fill?: InkFill;
+  /** 0 to 1 */
+  fillOpacity?: number;
+  /** The outline. Without it the line is solid. */
+  dash?: 'dash' | 'dot' | 'none';
   color: string;
   width: number;
   /** x, y, pressure (0 to 100), repeated */
@@ -40,6 +55,9 @@ export interface InkStroke {
   /** An erased stroke stays as an empty marker, so other devices erase it too */
   deleted?: boolean;
 }
+
+/** The formatting that text boxes and shapes have beyond a colour and a thickness */
+export type InkLook = Pick<InkStroke, 'fill' | 'fillOpacity' | 'dash' | 'textColor'>;
 
 /** What the Pencil does on the page. null means drawing is off and the page behaves as usual. */
 export interface InkInput {
@@ -56,7 +74,9 @@ export interface InkInput {
   /** For new text, in boxes and in shapes */
   textSize: number;
   /** For the next text box or shape */
-  fill?: InkFill;
+  look: InkLook;
+  /** Corners keep the proportions of a shape */
+  keepRatio: boolean;
   /** Keeping the pen still at the end of a stroke turns it into a real shape */
   holdForShape: boolean;
   /** Draw only: highlights cannot be opened or changed. Otherwise a finger tap or a click opens one. */
@@ -66,6 +86,30 @@ export interface InkInput {
 }
 
 export const INK_UNITS = 10_000;
+
+/** A point turned clockwise about 0, 0 */
+export function turn(x: number, y: number, degrees: number): readonly [number, number] {
+  if (!degrees) return [x, y];
+  const [cos, sin] = [Math.cos((degrees * Math.PI) / 180), Math.sin((degrees * Math.PI) / 180)];
+  return [x * cos - y * sin, x * sin + y * cos];
+}
+
+/** The corners of a text box as it lies on the page */
+function textCorners([left, top, , right, bottom]: readonly number[], angle = 0): (readonly [number, number])[] {
+  const [cx, cy] = [(left + right) / 2, (top + bottom) / 2];
+  return [[left, top], [right, top], [right, bottom], [left, bottom]].map(([x, y]) => {
+    const [dx, dy] = turn(x - cx, y - cy, angle);
+    return [cx + dx, cy + dy];
+  });
+}
+
+/** What shows inside a shape or behind text. null when that is the page itself. */
+export function fillOf({ fill, fillOpacity, color }: Pick<InkStroke, 'fill' | 'fillOpacity' | 'color'>) {
+  if (!fill) return null;
+  if (fill === 'paper') return { color: '#ffffff', opacity: fillOpacity ?? 1 };
+  if (fill === 'tint') return { color, opacity: fillOpacity ?? 0.16 };
+  return { color: fill, opacity: fillOpacity ?? 1 };
+}
 
 const start = (x: number, y: number) => `M${x} ${y}`;
 /** A curve through the middle of each pair of points, which rounds off the corners of quick handwriting */
@@ -196,12 +240,15 @@ export function nibPath(points: readonly number[], width: number): string {
 }
 
 /** The path of any stroke, with the attributes that paint it */
-export function strokeLook(stroke: Pick<InkStroke, 'nib' | 'color' | 'width' | 'fill'> & { points: readonly number[] }) {
-  const { points, fill } = stroke;
-  const inside = fill ? { fill: fill === 'paper' ? '#ffffff' : stroke.color, fillOpacity: fill === 'paper' ? 1 : 0.16 } : null;
+export function strokeLook(
+  stroke: Pick<InkStroke, 'nib' | 'color' | 'width' | 'angle'> & InkLook & { points: readonly number[] }
+) {
+  const { points, width, dash } = stroke;
+  const wash = fillOf(stroke);
+  const inside = wash && { fill: wash.color, fillOpacity: wash.opacity };
   if (stroke.nib === 'text') {
     // Only its background. The words are drawn above the ink, as real text.
-    const d = inside ? `M${points[0]} ${points[1]}H${points[3]}V${points[4]}H${points[0]}Z` : '';
+    const d = inside ? `M${textCorners(points, stroke.angle).map(([x, y]) => `${x} ${y}`).join('L')}Z` : '';
     return { d, ...inside, stroke: 'none', strokeWidth: 0 };
   }
   return stroke.nib === 'fountain'
@@ -210,8 +257,10 @@ export function strokeLook(stroke: Pick<InkStroke, 'nib' | 'color' | 'width' | '
         d: strokePath(points),
         fill: 'none',
         ...(isClosed(points) ? inside : null),
-        stroke: stroke.color,
-        strokeWidth: stroke.width,
+        stroke: dash === 'none' ? 'none' : stroke.color,
+        strokeWidth: width,
+        ...(dash === 'dash' ? { strokeDasharray: `${width * 4} ${width * 3}` } : {}),
+        ...(dash === 'dot' ? { strokeDasharray: `0.1 ${width * 2.4}` } : {}),
       };
 }
 
@@ -239,11 +288,12 @@ function boundsOf(stroke: InkStroke): [number, number, number, number] {
   let b = boundsCache.get(stroke);
   if (!b) {
     b = [Infinity, Infinity, -Infinity, -Infinity];
-    for (let i = 0; i < stroke.points.length; i += 3) {
-      b[0] = Math.min(b[0], stroke.points[i]);
-      b[1] = Math.min(b[1], stroke.points[i + 1]);
-      b[2] = Math.max(b[2], stroke.points[i]);
-      b[3] = Math.max(b[3], stroke.points[i + 1]);
+    const p = stroke.nib === 'text' ? textCorners(stroke.points, stroke.angle).flatMap(([x, y]) => [x, y, 0]) : stroke.points;
+    for (let i = 0; i < p.length; i += 3) {
+      b[0] = Math.min(b[0], p[i]);
+      b[1] = Math.min(b[1], p[i + 1]);
+      b[2] = Math.max(b[2], p[i]);
+      b[3] = Math.max(b[3], p[i + 1]);
     }
     boundsCache.set(stroke, b);
   }
@@ -252,7 +302,12 @@ function boundsOf(stroke: InkStroke): [number, number, number, number] {
 
 /** Whether the eraser, a circle at x, y, touches any part of the stroke. */
 export function touchesStroke(stroke: InkStroke, x: number, y: number, radius: number): boolean {
-  if (stroke.nib === 'tape' || stroke.nib === 'text') {
+  if (stroke.nib === 'text') {
+    const [left, top, , right, bottom] = stroke.points;
+    const [dx, dy] = turn(x - (left + right) / 2, y - (top + bottom) / 2, -(stroke.angle ?? 0));
+    return Math.abs(dx) <= (right - left) / 2 + radius && Math.abs(dy) <= (bottom - top) / 2 + radius;
+  }
+  if (stroke.nib === 'tape') {
     const { left, top, right, bottom } = boxAround([stroke]);
     return x >= left - radius && x <= right + radius && y >= top - radius && y <= bottom + radius;
   }
@@ -261,6 +316,8 @@ export function touchesStroke(stroke: InkStroke, x: number, y: number, radius: n
   if (x < left - reach || x > right + reach || y < top - reach || y > bottom + reach) return false;
   const p = stroke.points;
   if (p.length === 3) return Math.hypot(x - p[0], y - p[1]) <= reach;
+  // With no outline, all there is to touch is the inside
+  if (stroke.dash === 'none' && holdsPoint(stroke, x, y)) return true;
   for (let i = 0; i + 3 < p.length; i += 3) {
     const dx = p[i + 3] - p[i];
     const dy = p[i + 4] - p[i + 1];
@@ -292,25 +349,13 @@ export function boxAround(strokes: readonly InkStroke[]): InkBox {
   return box;
 }
 
-/** Moves by dx, dy and resizes by `scale`, away from the corner at `left`, `top` */
 export interface InkShift {
   dx: number;
   dy: number;
-  scale: number;
-  left: number;
-  top: number;
 }
 
-export function shiftStroke(stroke: InkStroke, { dx, dy, scale, left, top }: InkShift): InkStroke {
-  return {
-    ...stroke,
-    width: Math.round(stroke.width * scale * 10) / 10,
-    ...(stroke.textSize ? { textSize: Math.round(stroke.textSize * scale * 10) / 10 } : {}),
-    ...(stroke.textWidth ? { textWidth: Math.round(stroke.textWidth * scale) } : {}),
-    points: stroke.points.map((v, i) =>
-      i % 3 === 0 ? Math.round(left + (v - left) * scale + dx) : i % 3 === 1 ? Math.round(top + (v - top) * scale + dy) : v
-    ),
-  };
+export function shiftStroke(stroke: InkStroke, { dx, dy }: InkShift): InkStroke {
+  return { ...stroke, points: stroke.points.map((v, i) => (i % 3 === 2 ? v : Math.round(v + (i % 3 === 0 ? dx : dy)))) };
 }
 
 /** Whether a point is inside a loop (x, y, pressure repeated). The loop may cross itself. */
@@ -338,8 +383,14 @@ export const isClosedShape = (stroke: InkStroke) => !stroke.nib && stroke.tool =
 export const holdsPoint = (stroke: InkStroke, x: number, y: number) =>
   stroke.nib === 'text' ? touchesStroke(stroke, x, y, 0) : isClosedShape(stroke) && isInside(stroke.points, x, y);
 
+/** Whether there is something to take hold of here. An empty shape is held by its outline, as in Word. */
+export const isSolidAt = (stroke: InkStroke, x: number, y: number, reach: number) =>
+  touchesStroke(stroke, x, y, reach) || (Boolean(stroke.fill || stroke.text) && holdsPoint(stroke, x, y));
+
 /** Where text goes inside a closed shape: around its centre of mass, and narrower in shapes that taper */
-export function roomInShape(points: readonly number[]) {
+export function roomInShape({ points: placed, angle = 0 }: Pick<InkStroke, 'points' | 'angle'>) {
+  // Measured level, then the middle is turned back
+  const points = angle ? placed.flatMap((v, i) => (i % 3 ? [] : [...turn(v, placed[i + 1], -angle), 0])) : placed;
   let area = 0, sx = 0, sy = 0;
   let [left, top, right, bottom] = [Infinity, Infinity, -Infinity, -Infinity];
   const [ox, oy] = points;
@@ -357,9 +408,10 @@ export function roomInShape(points: readonly number[]) {
   // 1 for a box, 0.79 for an oval, 0.5 for a diamond or triangle
   const fullness = Math.abs(area) / (w * h || 1);
   const share = Math.min(0.92, 0.55 + Math.max(0, fullness - 0.5) * 0.74);
+  const [x, y] = turn(area ? ox + sx / area : left + w / 2, area ? oy + sy / area : top + h / 2, angle);
   return {
-    x: area ? ox + sx / area : left + w / 2,
-    y: area ? oy + sy / area : top + h / 2,
+    x,
+    y,
     width: w * share,
     height: h * share,
   };

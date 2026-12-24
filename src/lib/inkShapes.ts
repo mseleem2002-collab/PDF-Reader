@@ -350,8 +350,13 @@ export const READY_SHAPES = [
   ['oval', 'Oval or circle'],
   ['diamond', 'Diamond (decision)'],
   ['triangle', 'Triangle'],
+  ['parallelogram', 'Parallelogram'],
+  ['pentagon', 'Pentagon'],
   ['hexagon', 'Hexagon'],
   ['star', 'Star'],
+  ['cross', 'Cross'],
+  ['block-arrow', 'Block arrow'],
+  ['callout', 'Speech bubble'],
   ['line', 'Line'],
   ['arrow', 'Arrow'],
   ['double-arrow', 'Two-way arrow'],
@@ -366,10 +371,25 @@ const arc = (cx: number, cy: number, rx: number, ry: number, from: number, to: n
     return [cx + rx * Math.cos(t), cy + ry * Math.sin(t)];
   });
 
+/** Corners as shares of the width and height */
+const POLYGONS: Partial<Record<ReadyShape, readonly P[]>> = {
+  parallelogram: [[0.22, 0], [1, 0], [0.78, 1], [0, 1]],
+  pentagon: [[0.5, 0], [1, 0.38], [0.81, 1], [0.19, 1], [0, 0.38]],
+  cross: [
+    [0.33, 0], [0.67, 0], [0.67, 0.33], [1, 0.33], [1, 0.67], [0.67, 0.67],
+    [0.67, 1], [0.33, 1], [0.33, 0.67], [0, 0.67], [0, 0.33], [0.33, 0.33],
+  ],
+  'block-arrow': [[0, 0.25], [0.62, 0.25], [0.62, 0], [1, 0.5], [0.62, 1], [0.62, 0.75], [0, 0.75]],
+  callout: [[0, 0], [1, 0], [1, 0.76], [0.42, 0.76], [0.16, 1], [0.2, 0.76], [0, 0.76]],
+};
+
 const smooth = (pts: readonly P[]) => pts.flatMap((p) => [Math.round(p[0]), Math.round(p[1]), 50]);
 
-/** The points of a ready-made shape, dragged from one corner to the other. Lines and arrows run from start to end. */
-export function readyShape(kind: ReadyShape, x0: number, y0: number, x1: number, y1: number): number[] {
+/**
+ * The points of a ready-made shape, dragged from one corner to the other. Lines and arrows run from start to end.
+ * `exact` leaves out the help with drawing squares and circles.
+ */
+export function readyShape(kind: ReadyShape, x0: number, y0: number, x1: number, y1: number, exact = false): number[] {
   if (kind === 'line' || kind === 'arrow' || kind === 'double-arrow') {
     const [from, to] = straighten([x0, y0], [x1, y1]);
     if (kind === 'line') return build('line', [from, to]).points;
@@ -386,7 +406,7 @@ export function readyShape(kind: ReadyShape, x0: number, y0: number, x1: number,
 
   let [w, h] = [Math.abs(x1 - x0), Math.abs(y1 - y0)];
   // Nearly equal sides were meant to be equal: a square, a circle
-  if (kind !== 'brace' && Math.abs(w - h) < Math.max(w, h) * 0.08) w = h = (w + h) / 2;
+  if (!exact && kind !== 'brace' && Math.abs(w - h) < Math.max(w, h) * 0.08) w = h = (w + h) / 2;
   const left = x1 < x0 ? x0 - w : x0;
   const top = y1 < y0 ? y0 - h : y0;
   const [right, bottom, cx, cy] = [left + w, top + h, left + w / 2, top + h / 2];
@@ -423,7 +443,8 @@ export function readyShape(kind: ReadyShape, x0: number, y0: number, x1: number,
                 const share = i % 2 ? 0.42 : 1;
                 return [cx + (w / 2) * share * Math.sin(deg(i * 36)), cy - (h / 2) * share * Math.cos(deg(i * 36))];
               })
-            : [[left, top], [right, top], [right, bottom], [left, bottom]];
+            : (POLYGONS[kind]?.map(([x, y]): P => [left + w * x, top + h * y]) ??
+              [[left, top], [right, top], [right, bottom], [left, bottom]]);
   return closed('rectangle', corners).points;
 }
 

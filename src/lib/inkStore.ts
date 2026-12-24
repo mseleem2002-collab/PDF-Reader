@@ -214,7 +214,13 @@ export function replaceWithShapes(edits: readonly ShapeEdit[]): void {
 
 /** One undo puts them all back as they were. */
 export function changeStrokes(strokes: readonly InkStroke[], change: (stroke: InkStroke) => InkStroke): void {
-  commit(strokes.map((stroke) => ({ id: stroke.id, before: stroke, after: change(stroke) })));
+  commit(
+    strokes.map((stroke) => {
+      // The caller may hold a version from before the last change
+      const now = known.get(stroke.id) ?? stroke;
+      return { id: stroke.id, before: now, after: change(now) };
+    })
+  );
 }
 
 /** Leaves only the given pieces of each stroke. One undo makes them whole again. */
@@ -222,10 +228,10 @@ export function cutStrokes(cuts: ReadonlyArray<readonly [stroke: InkStroke, piec
   const now = Date.now();
   commit(
     cuts.flatMap(([stroke, [first, ...others]]) => [
-      { id: stroke.id, before: stroke, after: first ? { ...stroke, points: first } : null },
+      { id: stroke.id, before: stroke, after: first ? { ...stroke, points: first, shape: undefined } : null },
       ...others.map((points) => {
         const id = crypto.randomUUID();
-        return { id, before: null, after: { ...stroke, id, points, updatedAt: now } };
+        return { id, before: null, after: { ...stroke, id, points, shape: undefined, updatedAt: now } };
       }),
     ])
   );
@@ -363,15 +369,34 @@ export function deleteSelectedInk(): void {
   eraseStrokes(strokes);
 }
 
+/** For the arrow keys. It stops at the edges of the page's width and at its top. */
+export function nudgeSelectedInk(dx: number, dy: number): void {
+  const strokes = selectedInk();
+  if (strokes.length === 0) return;
+  const { left, top, right } = boxAround(strokes);
+  const across = dx < 0 ? Math.max(dx, Math.min(0, -left)) : Math.min(dx, Math.max(0, 10_000 - right));
+  changeStrokes(strokes, (s) => shiftStroke(s, { dx: across, dy: Math.max(dy, Math.min(0, -top)) }));
+}
+
+/** In front of the rest of the page's ink, or behind it. Ink is drawn in the order it was made. */
+export function layerSelectedInk(toFront: boolean): void {
+  const strokes = selectedInk();
+  const others = (selection && pages.get(selection.page)?.filter((s) => !selection?.ids.has(s.id))) || [];
+  if (strokes.length === 0 || others.length === 0) return;
+  const start = toFront ? others[others.length - 1].createdAt + 1 : others[0].createdAt - strokes.length;
+  const order = new Map(strokes.map((s, i) => [s.id, start + i]));
+  changeStrokes(strokes, (s) => ({ ...s, createdAt: order.get(s.id) ?? s.createdAt }));
+}
+
 /** The copy sits a little to one side, on the page, and becomes the selection */
 export function duplicateSelectedInk(): void {
   const strokes = selectedInk();
   if (!selection || strokes.length === 0) return;
-  const { right, left, top } = boxAround(strokes);
+  const { right, left } = boxAround(strokes);
   const dx = right + 250 <= 10_000 || left < 250 ? 250 : -250;
   const now = Date.now();
   const copies = strokes.map((stroke, i) => ({
-    ...shiftStroke(stroke, { dx, dy: 250, scale: 1, left, top }),
+    ...shiftStroke(stroke, { dx, dy: 250 }),
     id: crypto.randomUUID(),
     createdAt: now + i,
     updatedAt: now,
@@ -399,11 +424,17 @@ export async function importInk(list: unknown): Promise<number> {
 
 // --- Sync ---
 
+/** Everything about a stroke that has no column of its own */
+const SYNCED = [
+  'tool', 'nib', 'color', 'width', 'points', 'createdAt', 'text', 'textSize', 'textWish', 'textWidth', 'textFixed',
+  'textColor', 'shape', 'angle', 'fill', 'fillOpacity', 'dash',
+] as const;
+
 interface InkRow {
   id: string;
   pdf_fingerprint: string;
   page_number: number;
-  payload: Pick<InkStroke, 'tool' | 'nib' | 'color' | 'width' | 'points' | 'createdAt' | 'text' | 'textSize' | 'textWidth' | 'fill'>;
+  payload: Pick<InkStroke, (typeof SYNCED)[number]>;
   deleted: boolean;
   updated_at: number;
   seq: number;
@@ -434,18 +465,7 @@ async function runSync(): Promise<InkSync> {
         id: s.id,
         pdf_fingerprint: s.pdf,
         page_number: s.page,
-        payload: {
-          tool: s.tool,
-          nib: s.nib,
-          color: s.color,
-          width: s.width,
-          points: s.points,
-          createdAt: s.createdAt,
-          text: s.text,
-          textSize: s.textSize,
-          textWidth: s.textWidth,
-          fill: s.fill,
-        },
+        payload: Object.fromEntries(SYNCED.map((key) => [key, s[key]])),
         deleted: Boolean(s.deleted),
         updated_at: s.updatedAt,
       })),

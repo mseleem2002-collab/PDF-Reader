@@ -1,4 +1,4 @@
-import { boxAround, roomInShape, type InkStroke } from './ink';
+import { roomInShape, turn, type InkStroke } from './ink';
 
 /** Line height, and the space between a text box's edge and its words, as shares of the letter size */
 export const LINE_HEIGHT = 1.3;
@@ -30,60 +30,28 @@ function measure(text: string, width: number, size: number): { width: number; he
   return result;
 }
 
-/** The smallest a shape can be made, in ink units */
-const NARROWEST = 150;
-
-/**
- * One stroke pulled wider or taller until its frame ends at `right` or `bottom`. Its line and letters keep their size.
- * A text box only gets longer or shorter lines.
- */
-export function stretchStroke(stroke: InkStroke, edge: { right?: number; bottom?: number }): InkStroke {
-  const box = boxAround([stroke]);
-  const width = Math.max(NARROWEST, (edge.right ?? box.right) - box.left);
-  const height = Math.max(NARROWEST, (edge.bottom ?? box.bottom) - box.top);
-  if (stroke.nib === 'text') {
-    const size = stroke.textSize ?? 200;
-    return layoutText({ ...stroke, textWidth: Math.round(Math.max(size, width - size * TEXT_PADDING * 2)) });
-  }
-  if (stroke.nib === 'tape') {
-    const y = Math.round(edge.bottom === undefined ? stroke.points[1] : box.top + height / 2);
-    const { points } = stroke;
-    return {
-      ...stroke,
-      width: edge.bottom === undefined ? stroke.width : Math.round(height),
-      points: [points[0], y, 50, edge.right === undefined ? points[3] : Math.round(box.left + width), y, 50],
-    };
-  }
-  // The frame includes the line's thickness, which does not stretch
-  const line = stroke.width;
-  const [left, top] = [box.left + line / 2, box.top + line / 2];
-  const across = edge.right === undefined ? 1 : (width - line) / (box.right - box.left - line || 1);
-  const down = edge.bottom === undefined ? 1 : (height - line) / (box.bottom - box.top - line || 1);
-  return layoutText({
-    ...stroke,
-    points: stroke.points.map((v, i) =>
-      i % 3 === 0 ? Math.round(left + (v - left) * across) : i % 3 === 1 ? Math.round(top + (v - top) * down) : v
-    ),
-  });
-}
-
 /** Fits a text box's frame to its words, or shrinks text that is too big for its shape. Use after changing either. */
 export function layoutText(stroke: InkStroke): InkStroke {
   const { text, textSize } = stroke;
   if (!text || !textSize) return stroke;
   if (stroke.nib === 'text') {
-    const [left, top] = stroke.points;
-    const size = measure(text, stroke.textWidth ?? 3000, textSize);
+    const { points, textWidth = 3000, textFixed, angle = 0 } = stroke;
+    const size = measure(text, textWidth, textSize);
     const padding = textSize * TEXT_PADDING * 2;
-    const [right, bottom] = [left + size.width + padding, top + size.height + padding];
-    return { ...stroke, points: [left, top, 50, Math.round(right), Math.round(bottom), 50] };
+    const [w, h] = [(textFixed ? textWidth : size.width) + padding, size.height + padding];
+    // It turns about its middle, which moves as the box grows. The corner where the words begin stays put.
+    const [oldW, oldH] = [points[3] - points[0], points[4] - points[1]];
+    const [dx, dy] = turn((w - oldW) / 2, (h - oldH) / 2, angle);
+    const [left, top] = [Math.round(points[0] + oldW / 2 + dx - w / 2), Math.round(points[1] + oldH / 2 + dy - h / 2)];
+    return { ...stroke, points: [left, top, 50, Math.round(left + w), Math.round(top + h), 50] };
   }
-  const room = roomInShape(stroke.points);
-  let size = textSize;
+  const room = roomInShape(stroke);
+  const textWish = stroke.textWish ?? textSize;
+  let size = textWish;
   while (size > SMALLEST) {
     const needed = measure(text, room.width, size);
     if (needed.height <= room.height && needed.width <= room.width * 1.01) break;
     size *= 0.93;
   }
-  return { ...stroke, textSize: Math.round(size * 10) / 10 };
+  return { ...stroke, textWish, textSize: Math.round(size * 10) / 10 };
 }

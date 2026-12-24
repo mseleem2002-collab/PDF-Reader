@@ -145,6 +145,7 @@ import {
   coverAllTape,
   deleteInkForPdf,
   deleteSelectedInk,
+  nudgeSelectedInk,
   openInk,
   redoInk,
   selectedInk,
@@ -596,6 +597,13 @@ export function App() {
       if (key === 'escape') {
         if (hasSelection) clearInkSelection();
         else setIsDrawing(false);
+      } else if (hasSelection && key.startsWith('arrow')) {
+        e.preventDefault();
+        const step = e.shiftKey ? 100 : 15;
+        nudgeSelectedInk(
+          key === 'arrowleft' ? -step : key === 'arrowright' ? step : 0,
+          key === 'arrowup' ? -step : key === 'arrowdown' ? step : 0
+        );
       } else if (hasSelection && (key === 'delete' || key === 'backspace')) {
         e.preventDefault();
         deleteSelectedInk();

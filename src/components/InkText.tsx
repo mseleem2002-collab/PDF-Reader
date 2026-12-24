@@ -6,15 +6,18 @@ import { layoutText, LINE_HEIGHT, TEXT_PADDING } from '../lib/inkText';
 /** Where the words of a text box or shape go, in ink units. Text in a shape is centred on x, y. */
 function placeOf(stroke: InkStroke) {
   const size = stroke.textSize ?? 200;
-  if (stroke.nib !== 'text') return { ...roomInShape(stroke.points), size, centred: true };
+  if (stroke.nib !== 'text') return { ...roomInShape(stroke), size, centred: true };
   const padding = size * TEXT_PADDING;
   return { x: stroke.points[0] + padding, y: stroke.points[1] + padding, width: stroke.textWidth ?? 3000, size, centred: false };
 }
+
+const wordsColor = (stroke: InkStroke) => (stroke.nib === 'text' ? stroke.color : (stroke.textColor ?? stroke.color));
 
 /** The typed words of one stroke. They never take a press: the page and the drawing surface handle those. */
 export const InkText: React.FC<{ stroke: InkStroke; pageWidth: number; fading: boolean }> = ({ stroke, pageWidth, fading }) => {
   const px = pageWidth / INK_UNITS;
   const { x, y, width, size, centred } = placeOf(stroke);
+  const [left, top, , right, bottom] = stroke.points;
   return (
     <div
       data-ink-text={stroke.id}
@@ -25,9 +28,13 @@ export const InkText: React.FC<{ stroke: InkStroke; pageWidth: number; fading: b
         width: width * px,
         fontSize: size * px,
         lineHeight: LINE_HEIGHT,
-        color: stroke.color,
+        color: wordsColor(stroke),
         opacity: fading ? 0.25 : undefined,
-        transform: centred ? 'translate(-50%, -50%)' : undefined,
+        transform: `${centred ? 'translate(-50%, -50%)' : ''} rotate(${stroke.angle ?? 0}deg)`,
+        // A text box turns about its middle
+        transformOrigin: centred
+          ? undefined
+          : `${((left + right) / 2 - x) * px}px ${((top + bottom) / 2 - y) * px}px`,
       }}
     >
       {stroke.text}
@@ -52,7 +59,7 @@ export const InkTextEditor: React.FC<{
   const saved = strokes.find((s) => s.id === typing.stroke.id) ?? typing.stroke;
   const stroke: InkStroke = typing.isNew
     ? isStyled
-      ? { ...typing.stroke, color: input.color, textSize: input.textSize, fill: input.fill }
+      ? { ...typing.stroke, color: input.color, textSize: input.textSize, ...input.look }
       : typing.stroke
     : { ...saved, textSize: saved.textSize ?? input?.textSize ?? 200 };
 
@@ -76,7 +83,7 @@ export const InkTextEditor: React.FC<{
       } else if (text !== (target.text ?? '')) {
         if (text.trim()) changeStrokes([target], (s) => layoutText({ ...s, textSize: target.textSize, text }));
         else if (target.nib === 'text') eraseStrokes([target]);
-        else changeStrokes([target], (s) => ({ ...s, text: undefined, textSize: undefined }));
+        else changeStrokes([target], (s) => ({ ...s, text: undefined, textSize: undefined, textWish: undefined }));
       }
     };
   }, [typing]);
@@ -121,7 +128,7 @@ export const InkTextEditor: React.FC<{
       onPointerMove={hold}
       onPointerUp={hold}
       onClick={hold}
-      className={`absolute z-[29] block resize-none overflow-hidden rounded-sm bg-white/85 p-0 font-sans outline-2 outline-offset-4 outline-[#0f766e] outline-dashed select-text placeholder:text-neutral-400 ${
+      className={`absolute z-[29] block resize-none overflow-hidden rounded-sm bg-white/85 p-0 font-sans outline-[#0f766e] outline-dashed select-text placeholder:text-neutral-400 ${
         centred ? 'text-center' : ''
       }`}
       style={{
@@ -130,7 +137,10 @@ export const InkTextEditor: React.FC<{
         width: (width * px) / scale,
         fontSize: 16,
         lineHeight: LINE_HEIGHT,
-        color: stroke.color,
+        // The same frame at every letter size
+        outlineWidth: 2 / scale,
+        outlineOffset: 4 / scale,
+        color: wordsColor(stroke),
         touchAction: 'manipulation',
         transformOrigin: '0 0',
         transform: `scale(${scale})${centred ? ' translate(-50%, -50%)' : ''}`,

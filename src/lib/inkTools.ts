@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useState } from 'react';
-import type { InkFill, InkInput, InkTool, PenTool } from './ink';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import type { InkFill, InkInput, InkLook, InkTool, PenTool } from './ink';
 import { clearInkSelection, stopTyping } from './inkStore';
 
 interface PenChoice {
@@ -20,7 +20,11 @@ interface InkPrefs {
   /** `width` is the outline's thickness */
   shape: PenChoice;
   shapeKind: InkInput['shape'];
-  fills: { text?: InkFill; shape?: InkFill };
+  looks: { text?: InkLook; shape?: InkLook };
+  /** From before there were looks */
+  fills?: { text?: InkFill; shape?: InkFill };
+  /** Corners keep the proportions of a shape */
+  keepRatio: boolean;
   eraser: { cuts: boolean; reach: number };
   /** Colours the reader mixed, newest first */
   myColors: string[];
@@ -105,6 +109,26 @@ export const MORE_COLORS: Record<PenTool, ReadonlyArray<readonly [name: string, 
   ],
 };
 
+export const FILLS = [
+  ['White', '#ffffff'],
+  ['Cream', '#fef3c7'],
+  ['Peach', '#fed7aa'],
+  ['Pink', '#fbcfe8'],
+  ['Lavender', '#ddd6fe'],
+  ['Light blue', '#bfdbfe'],
+  ['Light green', '#bbf7d0'],
+  ['Light grey', '#e5e7eb'],
+  ['Yellow', '#facc15'],
+  ['Red', '#dc2626'],
+  ['Blue', '#1d4ed8'],
+  ['Green', '#15803d'],
+  ['Purple', '#7e22ce'],
+  ['Black', '#1b1f24'],
+] as const;
+
+/** Colours for outlines and words */
+export const LINES = [...INKS, ['White', '#ffffff'], ...MORE_INKS.filter(([name]) => !/Maroon|Navy|Violet/.test(name))] as const;
+
 /** The smallest and largest a size slider goes. In units of 1/10,000 of the page width, but pixels for the eraser. */
 export const SIZES: Record<Exclude<PenTool, 'tape'> | 'eraser', readonly [min: number, max: number]> = {
   pen: [6, 130],
@@ -124,12 +148,17 @@ const DEFAULTS: InkPrefs = {
   text: { color: COLORS.text[1][1], width: 200 },
   shape: { color: COLORS.shape[1][1], width: 25 },
   shapeKind: 'box',
-  fills: {},
+  looks: {},
+  keepRatio: false,
   eraser: { cuts: false, reach: 11 },
   myColors: [],
   holdForShape: true,
   fingerDraws: null,
 };
+
+/** The formatting the next text box or shape starts with */
+export const lookFor = (prefs: InkPrefs, tool: 'text' | 'shape'): InkLook =>
+  prefs.looks[tool] ?? { fill: prefs.fills?.[tool] };
 
 function readPrefs(): InkPrefs {
   try {
@@ -145,6 +174,7 @@ export function useInkTools(fingerDrawsByDefault: boolean) {
   const [tool, setTool] = useState<InkTool | null>('pen');
   const [showInk, setShowInk] = useState(true);
   const [prefs, setPrefs] = useState(readPrefs);
+  const latest = useRef(prefs);
   const fingerDraws = prefs.fingerDraws ?? fingerDrawsByDefault;
   const locked = open && prefs.mode === 'draw';
 
@@ -157,7 +187,8 @@ export function useInkTools(fingerDrawsByDefault: boolean) {
       holdForShape: prefs.holdForShape,
       shape: prefs.shapeKind,
       textSize: prefs.text.width,
-      fill: tool === 'text' || tool === 'shape' ? prefs.fills[tool] : undefined,
+      look: tool === 'text' || tool === 'shape' ? lookFor(prefs, tool) : {},
+      keepRatio: prefs.keepRatio,
       onStart: () => setShowInk(true),
     };
   }, [open, tool, prefs, fingerDraws, locked]);
@@ -173,7 +204,9 @@ export function useInkTools(fingerDrawsByDefault: boolean) {
   );
 
   const change = (patch: Partial<InkPrefs>) => {
-    const next = { ...prefs, ...patch };
+    // Two changes can follow each other before the screen is drawn again
+    const next = { ...latest.current, ...patch };
+    latest.current = next;
     setPrefs(next);
     // In "Draw only" there is always an ink tool, because the highlight tools are locked
     if (next.mode === 'draw' && !tool) setTool('pen');
@@ -184,7 +217,10 @@ export function useInkTools(fingerDrawsByDefault: boolean) {
     }
   };
 
-  return { open, setOpen, tool, setTool, showInk, setShowInk, prefs, change, fingerDraws, locked, input };
+  const addMyColor = (color: string) =>
+    change({ myColors: [color, ...latest.current.myColors.filter((c) => c !== color)].slice(0, 8) });
+
+  return { addMyColor, open, setOpen, tool, setTool, showInk, setShowInk, prefs, change, fingerDraws, locked, input };
 }
 
 export type InkTools = ReturnType<typeof useInkTools>;

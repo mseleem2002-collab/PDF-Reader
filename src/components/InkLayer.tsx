@@ -1,8 +1,10 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { RotateCw } from 'lucide-react';
 import {
   boxAround,
   holdsPoint,
   isClosedShape,
+  isSolidAt,
   cutLine,
   INK_UNITS,
   isLassoed,
@@ -11,14 +13,15 @@ import {
   strokeLook,
   tapeBetween,
   touchesStroke,
+  turn,
   type InkBox,
   type InkInput,
   type InkShift,
   type InkStroke,
 } from '../lib/ink';
 import { InkText, InkTextEditor } from './InkText';
-import { endsOf, readyShape, recognizeShape, shapesFrom, type Shape } from '../lib/inkShapes';
-import { stretchStroke } from '../lib/inkText';
+import { readyShape, recognizeShape, shapesFrom, type Shape } from '../lib/inkShapes';
+import { frameOf, isShape, lineEnds, resizeInk, rotateInk, snapTurn, withEnds, type Frame, type Side } from '../lib/inkFrame';
 import type { WordGeometry } from '../lib/pdfWordGeometry';
 import {
   addStroke,
@@ -83,9 +86,7 @@ const StrokePath = React.memo<{
         {...look}
         opacity={fading ? 0.25 : undefined}
         transform={
-          shift
-            ? `translate(${shift.left + shift.dx} ${shift.top + shift.dy}) scale(${shift.scale}) translate(${-shift.left} ${-shift.top})`
-            : undefined
+          shift ? `translate(${shift.dx} ${shift.dy})` : undefined
         }
       />
     );
@@ -172,9 +173,12 @@ export const InkLayer: React.FC<InkLayerProps> = ({ pageNumber, aspect, pageWidt
   const strokes = usePageInk(pageNumber);
   const [erasing, setErasing] = useState<ReadonlySet<string>>(new Set());
   const selection = useInkSelection();
-  /** The one selected shape as it is being stretched. Saved once, when it is let go. */
-  const [draft, setDraft] = useState<InkStroke | null>(null);
-  const shown = useMemo(() => (draft ? strokes.map((s) => (s.id === draft.id ? draft : s)) : strokes), [strokes, draft]);
+  /** The selected ink as it is being resized or turned. Saved once, when it is let go. */
+  const [drafts, setDrafts] = useState<readonly InkStroke[]>([]);
+  const shown = useMemo(() => {
+    const byId = new Map(drafts.map((s) => [s.id, s]));
+    return byId.size > 0 ? strokes.map((s) => byId.get(s.id) ?? s) : strokes;
+  }, [strokes, drafts]);
   const selected = useMemo(
     () => (selection?.page === pageNumber ? shown.filter((s) => selection.ids.has(s.id)) : []),
     [selection, shown, pageNumber]
@@ -196,10 +200,21 @@ export const InkLayer: React.FC<InkLayerProps> = ({ pageNumber, aspect, pageWidt
     strokeLinejoin: 'round',
     'aria-hidden': true,
   } as const;
-  const draw = (tool: InkStroke['tool']) =>
-    shown.map((s) => s.tool === tool && s.nib !== 'tape' && (
+  const draw = (list: readonly InkStroke[]) =>
+    list.map((s) => (
       <StrokePath key={s.id} stroke={s} pieces={cuts.get(s.id)} fading={erasing.has(s.id)} shift={shift && selected.includes(s) ? shift : null} />
     ));
+  const markers = shown.filter((s) => s.tool === 'marker' && s.nib !== 'tape');
+  /** Pen ink in the order it was made. Each run ends with a stroke that holds words, so later shapes can cover them. */
+  const runs = useMemo(() => {
+    const all: InkStroke[][] = [[]];
+    for (const s of shown) {
+      if (s.tool !== 'pen') continue;
+      all[all.length - 1].push(s);
+      if (s.text) all.push([]);
+    }
+    return all;
+  }, [shown]);
 
   return (
     <>
@@ -214,26 +229,28 @@ export const InkLayer: React.FC<InkLayerProps> = ({ pageNumber, aspect, pageWidt
           className="absolute inset-0 h-full w-full"
           style={{ opacity: MARKER_OPACITY, mixBlendMode: inverted ? 'screen' : 'multiply' }}
         >
-          {draw('marker')}
+          {draw(markers)}
           <path ref={liveMarker} />
         </svg>
-        <svg
-          {...svg}
-          className="absolute inset-0 h-full w-full"
-          style={{ filter: inverted ? 'invert(1) hue-rotate(180deg)' : undefined }}
-        >
-          {draw('pen')}
-          <path ref={livePen} />
-        </svg>
         <div className="absolute inset-0" style={{ filter: inverted ? 'invert(1) hue-rotate(180deg)' : undefined }}>
-          {shown.map((s) => s.text && !(isTyping && typing.stroke.id === s.id) && (
-            <InkText
-              key={s.id}
-              stroke={shift && selected.includes(s) ? shiftStroke(s, shift) : s}
-              pageWidth={pageWidth}
-              fading={erasing.has(s.id)}
-            />
-          ))}
+          {runs.map((run, i) => {
+            const last = run[run.length - 1];
+            return (
+              <React.Fragment key={i}>
+                <svg {...svg} className="absolute inset-0 h-full w-full">
+                  {draw(run)}
+                  {i === runs.length - 1 && <path ref={livePen} />}
+                </svg>
+                {last?.text && !(isTyping && typing.stroke.id === last.id) && (
+                  <InkText
+                    stroke={shift && selected.includes(last) ? shiftStroke(last, shift) : last}
+                    pageWidth={pageWidth}
+                    fading={erasing.has(last.id)}
+                  />
+                )}
+              </React.Fragment>
+            );
+          })}
         </div>
       </div>
       {/* Above the highlighter's own surface, so a tap reaches the tape in every mode, and below the chat badges */}
@@ -268,7 +285,7 @@ export const InkLayer: React.FC<InkLayerProps> = ({ pageNumber, aspect, pageWidt
           pageWidth={pageWidth}
           shift={shift}
           onShift={setShift}
-          onDraft={setDraft}
+          onDrafts={setDrafts}
           live={input.tool === 'marker' ? liveMarker : livePen}
           onErasing={setErasing}
           onCuts={setCuts}
@@ -307,8 +324,10 @@ interface Gesture {
   erases: boolean;
   cuts: Map<string, number[][]>;
   handle: HandleId;
-  /** The selected stroke as it was before a handle pulled it */
-  original: InkStroke | null;
+  /** What is being moved, resized or turned, as it was before */
+  originals: readonly InkStroke[];
+  /** This press also selected it, so letting go without moving must not start typing */
+  isNewPick: boolean;
   /** For fitting tape */
   words: InkBox[];
   /** Where the pen last came to rest, and the shape its drawing became there */
@@ -332,7 +351,7 @@ const InkSurface: React.FC<{
   pageWidth: number;
   shift: InkShift | null;
   onShift: (shift: InkShift | null) => void;
-  onDraft: (stroke: InkStroke | null) => void;
+  onDrafts: (strokes: readonly InkStroke[]) => void;
   live: React.RefObject<SVGPathElement | null>;
   onErasing: (ids: ReadonlySet<string>) => void;
   onCuts: (cuts: Cuts) => void;
@@ -340,7 +359,7 @@ const InkSurface: React.FC<{
   onNotify: InkLayerProps['onNotify'];
   getWords: InkLayerProps['getWords'];
   isTyping: boolean;
-}> = ({ pageNumber, input, visible, strokes, selected, aspect, pageWidth, shift, onShift, onDraft, live, onErasing, onCuts, onTapHighlight, onNotify, getWords, isTyping }) => {
+}> = ({ pageNumber, input, visible, strokes, selected, aspect, pageWidth, shift, onShift, onDrafts, live, onErasing, onCuts, onTapHighlight, onNotify, getWords, isTyping }) => {
   const ringRef = useRef<HTMLDivElement | null>(null);
   const surfaceRef = useRef<HTMLDivElement | null>(null);
   const gestureRef = useRef<Gesture | null>(null);
@@ -371,7 +390,7 @@ const InkSurface: React.FC<{
   useEffect(() => () => window.clearTimeout(holdTimer.current), []);
 
   const selects = input.tool === 'lasso' || input.tool === 'text' || (input.tool === 'shape' && input.shape !== 'convert');
-  const box: InkBox | null = selects && !isTyping && visible && selected.length > 0 ? boxAround(selected) : null;
+  const hasFrame = selects && !isTyping && visible && selected.length > 0;
 
   const paintLive = (points: readonly number[]) => {
     const el = live.current;
@@ -381,13 +400,14 @@ const InkSurface: React.FC<{
         ? { color: LASSO_COLOR, width: 14, points }
         : input.tool === 'text'
         ? { color: LASSO_COLOR, width: 14, points }
-        : { color: input.color, width: input.width, points, nib: input.tool === 'fountain' ? 'fountain' : undefined }
+        : { ...input.look, color: input.color, width: input.width, points, nib: input.tool === 'fountain' ? 'fountain' : undefined }
     );
     el.setAttribute('d', look.d);
     el.setAttribute('fill', look.fill ?? 'none');
+    el.setAttribute('fill-opacity', String('fillOpacity' in look ? look.fillOpacity : 1));
     el.setAttribute('stroke', look.stroke);
     el.setAttribute('stroke-width', String(look.strokeWidth));
-    el.setAttribute('stroke-dasharray', input.tool === 'lasso' ? '50 40' : 'none');
+    el.setAttribute('stroke-dasharray', input.tool === 'lasso' ? '50 40' : 'strokeDasharray' in look ? String(look.strokeDasharray) : 'none');
     el.setAttribute('stroke-linecap', 'round');
     el.setAttribute('opacity', '1');
   };
@@ -440,8 +460,9 @@ const InkSurface: React.FC<{
   };
 
   const placeShape = (points: number[]) => {
-    const { color, width, fill } = input;
-    const placed = addStroke({ page: pageNumber, tool: 'pen', color, width, points, fill });
+    const { color, width, look, shape } = input;
+    if (shape === 'convert') return;
+    const placed = addStroke({ page: pageNumber, tool: 'pen', color, width, points, shape, ...look });
     if (placed) selectInk(pageNumber, [placed]);
   };
 
@@ -477,7 +498,7 @@ const InkSurface: React.FC<{
     onErasing(new Set());
     onCuts(NO_CUTS);
     onShift(null);
-    onDraft(null);
+    onDrafts([]);
     showRing(null);
   };
 
@@ -526,7 +547,7 @@ const InkSurface: React.FC<{
     if (g.touched.size > before) onErasing(new Set(g.touched.keys()));
   };
 
-  /** The partial eraser. Tape and anything with text in it only come off whole. */
+  /** The partial eraser. Tape, and shapes with a fill or text, only come off whole. */
   const cutAlong = (g: Gesture, e: PointerEvent) => {
     const scale = INK_UNITS / g.box.width;
     const x = (clientX: number) => (clientX - g.box.left) * scale;
@@ -536,7 +557,7 @@ const InkSurface: React.FC<{
     g.lastX = e.clientX;
     g.lastY = e.clientY;
     for (const s of strokes) {
-      if (s.nib === 'tape' || s.text) continue;
+      if (s.nib === 'tape' || s.text || (s.fill && isClosedShape(s))) continue;
       const before = g.cuts.get(s.id) ?? [s.points];
       const box = boxAround([s]);
       if (
@@ -548,73 +569,77 @@ const InkSurface: React.FC<{
     }
   };
 
-  /** What a press on the selection does. The handles win where they overlap it. */
+  /** What a press on the selection does. The handles win where they overlap it, except well inside a small shape. */
   const grabAt = (page: DOMRect, clientX: number, clientY: number): 'move' | HandleId | null => {
-    if (!box) return null;
+    if (!hasFrame) return null;
     const px = page.width / INK_UNITS;
     const [x, y] = [clientX - page.left, clientY - page.top];
+    const frame = frameOf(selected);
     const away = (h: Handle) => Math.hypot(x - h.x, y - h.y);
-    const nearest = handlesFor(selected, box, px, page.width, page.height).reduce((a, b) => (away(b) < away(a) ? b : a));
-    if (away(nearest) <= HANDLE / 2) return nearest.id;
-    const inside =
-      x >= box.left * px - FRAME_GAP && x <= box.right * px + FRAME_GAP &&
-      y >= box.top * px - FRAME_GAP && y <= box.bottom * px + FRAME_GAP;
-    return inside ? 'move' : null;
+    const nearest = handlesFor(selected, frame, page.width, page.height).reduce((a, b) => (away(b) < away(a) ? b : a));
+    const [dx, dy] = turn(x - frame.x * px, y - frame.y * px, -frame.angle);
+    const within = (gap: number) => Math.abs(dx) <= (frame.w / 2) * px + gap && Math.abs(dy) <= (frame.h / 2) * px + gap;
+    if (away(nearest) <= (within(0) ? 12 : HANDLE / 2)) return nearest.id;
+    return within(FRAME_GAP) ? 'move' : null;
   };
 
-  /** Keeps the selection on the page while it is dragged */
-  const shiftFor = (g: Gesture, e: PointerEvent): InkShift | null => {
-    if (!box) return null;
+  /** Keeps the ink on the page while it is dragged */
+  const shiftFor = (g: Gesture, e: PointerEvent): InkShift => {
     const scale = INK_UNITS / g.box.width;
-    const [dx, dy] = [(e.clientX - g.startX) * scale, (e.clientY - g.startY) * scale];
-    const { left, top, right, bottom } = box;
-    const pageBottom = INK_UNITS * aspect;
-    if (g.kind === 'move') {
-      const within = (d: number, low: number, high: number) => Math.min(Math.max(d, Math.min(low, 0)), Math.max(high, 0));
-      return { dx: within(dx, -left, INK_UNITS - right), dy: within(dy, -top, pageBottom - bottom), scale: 1, left, top };
-    }
-    const [w, h] = [right - left, bottom - top];
-    // Follows the pen along the frame's diagonal
-    const wanted = 1 + (dx * w + dy * h) / (w * w + h * h);
-    const most = Math.max(1, Math.min((INK_UNITS - left) / w, (pageBottom - top) / h));
-    const least = Math.min(1, 120 / Math.max(w, h));
-    return { dx: 0, dy: 0, scale: Math.min(Math.max(wanted, least), most), left, top };
+    const { left, top, right, bottom } = boxAround(g.originals);
+    const within = (d: number, low: number, high: number) => Math.min(Math.max(d, Math.min(low, 0)), Math.max(high, 0));
+    return {
+      dx: within((e.clientX - g.startX) * scale, -left, INK_UNITS - right),
+      dy: within((e.clientY - g.startY) * scale, -top, INK_UNITS * aspect - bottom),
+    };
   };
 
-  /** The selected stroke with one of its handles pulled to this point. null for the corner, which resizes any selection. */
-  const pulled = (g: Gesture, e: PointerEvent): InkStroke | null => {
-    const { handle, original } = g;
-    if (!original || handle === 'corner') return null;
-    const [px, py] = pointFor(g, e.clientX, e.clientY);
+  /** The selection with one of its handles pulled to this point, which stays on the page */
+  const pulled = (g: Gesture, e: PointerEvent): InkStroke[] => {
+    const { handle, originals } = g;
+    const [px, py] = pointFor(
+      g,
+      Math.min(g.box.right, Math.max(g.box.left, e.clientX)),
+      Math.min(g.box.bottom, Math.max(g.box.top, e.clientY))
+    );
     const [fromX, fromY] = pointFor(g, g.startX, g.startY);
-    const pageBottom = INK_UNITS * aspect;
-    if (handle === 'from' || handle === 'to') {
-      const ends = endsOf(original.points);
-      if (!ends) return null;
-      const x = Math.min(INK_UNITS, Math.max(0, ends[handle][0] + px - fromX));
-      const y = Math.min(pageBottom, Math.max(0, ends[handle][1] + py - fromY));
-      const [from, to] = handle === 'from' ? [[x, y], ends.to] : [ends.from, [x, y]];
-      if (Math.hypot(to[0] - from[0], to[1] - from[1]) < 100) return null;
-      return { ...original, points: readyShape(ends.kind, from[0], from[1], to[0], to[1]) };
+    const [dx, dy] = [px - fromX, py - fromY];
+    if (handle === 'rotate') {
+      const { x, y, angle } = frameOf(originals);
+      const bearing = (bx: number, by: number) => (Math.atan2(by - y, bx - x) * 180) / Math.PI;
+      const by = bearing(px, py) - bearing(fromX, fromY);
+      return rotateInk(originals, snapTurn(angle + by) - angle);
     }
-    const { right, bottom } = boxAround([original]);
-    return stretchStroke(
-      original,
-      handle === 'right' ? { right: Math.min(INK_UNITS, right + px - fromX) } : { bottom: Math.min(pageBottom, bottom + py - fromY) }
+    if (handle === 'from' || handle === 'to') {
+      const ends = lineEnds(originals[0]);
+      if (!ends) return [];
+      const [x, y] = [ends[handle][0] + dx, ends[handle][1] + dy];
+      const [from, to] = handle === 'from' ? [[x, y] as const, ends.to] : [ends.from, [x, y] as const];
+      return Math.hypot(to[0] - from[0], to[1] - from[1]) < 100 ? [] : [withEnds(originals[0], from, to)];
+    }
+    return resizeInk(originals, handle, dx, dy, input.keepRatio || e.shiftKey);
+  };
+
+  const strokeNear = (page: DOMRect, clientX: number, clientY: number) => {
+    const scale = INK_UNITS / page.width;
+    const [x, y] = [(clientX - page.left) * scale, (clientY - page.top) * scale];
+    // The one drawn last is on top. The inside of an empty shape only counts when nothing else is there.
+    return (
+      strokes.findLast((s) => isSolidAt(s, x, y, TOUCH_REACH * 1.5 * scale)) ?? strokes.findLast((s) => holdsPoint(s, x, y))
     );
   };
 
-  const strokeAt = (g: Gesture, e: React.PointerEvent) => {
-    const scale = INK_UNITS / g.box.width;
-    const [x, y] = pointFor(g, e.clientX, e.clientY);
-    // The one drawn last is on top
-    return (
-      strokes.findLast((s) => touchesStroke(s, x, y, TOUCH_REACH * 1.5 * scale)) ?? strokes.findLast((s) => holdsPoint(s, x, y))
-    );
+  /** A shape or text box that can be dragged from here without selecting it first */
+  const pickUpAt = (page: DOMRect, clientX: number, clientY: number): InkStroke | null => {
+    if (!selects || !visible) return null;
+    const hit = strokeNear(page, clientX, clientY);
+    if (!hit || !(hit.nib === 'text' || isShape(hit))) return null;
+    const scale = INK_UNITS / page.width;
+    return isSolidAt(hit, (clientX - page.left) * scale, (clientY - page.top) * scale, TOUCH_REACH * scale) ? hit : null;
   };
 
   const selectTapped = (g: Gesture, e: React.PointerEvent) => {
-    const hit = strokeAt(g, e);
+    const hit = strokeNear(g.box, e.clientX, e.clientY);
     selectInk(pageNumber, hit ? [hit] : []);
   };
 
@@ -647,7 +672,11 @@ const InkSurface: React.FC<{
     const penEraser = e.pointerType === 'pen' && (e.buttons & 32) !== 0;
     const erases = input.tool === 'eraser' || penEraser;
     const page = e.currentTarget.getBoundingClientRect();
-    const grabbed = erases ? null : grabAt(page, e.clientX, e.clientY);
+    const onFrame = erases ? null : grabAt(page, e.clientX, e.clientY);
+    // A finger that scrolls must not pick shapes up on its way
+    const pickedUp = onFrame || erases || (e.pointerType === 'touch' && !fingerDraws) ? null : pickUpAt(page, e.clientX, e.clientY);
+    if (pickedUp) selectInk(pageNumber, [pickedUp]);
+    const grabbed = pickedUp ? 'move' : onFrame;
     const kind =
       // A finger may move the selection even when fingers otherwise scroll
       (grabbed && (grabbed === 'move' ? 'move' : 'resize')) ??
@@ -681,8 +710,9 @@ const InkSurface: React.FC<{
       touched: new Map(),
       erases,
       cuts: new Map(),
-      handle: grabbed && grabbed !== 'move' ? grabbed : 'corner',
-      original: selected.length === 1 ? selected[0] : null,
+      handle: grabbed && grabbed !== 'move' ? grabbed : 'se',
+      originals: pickedUp ? [pickedUp] : selected,
+      isNewPick: pickedUp !== null,
       words:
         kind === 'tape'
           ? getWords().map(({ normRect: r }) => ({
@@ -731,9 +761,9 @@ const InkSurface: React.FC<{
     if (Math.hypot(e.clientX - g.startX, e.clientY - g.startY) > (g.pointerType === 'touch' ? 8 : g.kind === 'move' ? 5 : 3)) g.moved = true;
     if (g.kind === 'tap') return;
     if (g.kind === 'move' || g.kind === 'resize') {
-      const stroke = g.moved && g.kind === 'resize' ? pulled(g, e.nativeEvent) : null;
-      if (stroke) onDraft(stroke);
-      else if (g.moved && (g.kind === 'move' || g.handle === 'corner')) onShift(shiftFor(g, e.nativeEvent));
+      if (!g.moved) return;
+      if (g.kind === 'move') onShift(shiftFor(g, e.nativeEvent));
+      else onDrafts(pulled(g, e.nativeEvent));
       return;
     }
     if (g.kind === 'tape') {
@@ -832,12 +862,12 @@ const InkSurface: React.FC<{
       const [x, y] = pointFor(g, e.clientX, e.clientY);
       const [w, h] = READY_SIZE;
       const isDrag = Math.hypot(e.clientX - g.startX, e.clientY - g.startY) >= MIN_TAPE;
-      const hit = isDrag ? undefined : strokeAt(g, e);
+      const hit = isDrag ? undefined : strokeNear(g.box, e.clientX, e.clientY);
       const bottom = INK_UNITS * aspect;
       if (isDrag) placeShape(shapeFor(g, e.nativeEvent));
       else if (hit) selectInk(pageNumber, [hit]);
       // The first tap outside only lets go of the selection
-      else if (box) clearInkSelection();
+      else if (hasFrame) clearInkSelection();
       else {
         const left = Math.max(0, Math.min(x - w / 2, INK_UNITS - w));
         const top = Math.max(0, Math.min(y - h / 2, bottom - h));
@@ -854,15 +884,19 @@ const InkSurface: React.FC<{
       return;
     }
     if (g.kind === 'move' || g.kind === 'resize') {
-      if (g.moved && g.kind === 'resize' && g.handle !== 'corner') {
-        const stroke = pulled(g, e.nativeEvent);
-        if (stroke && g.original) changeStrokes([g.original], () => stroke);
+      const [only] = g.originals;
+      if (g.moved && g.kind === 'resize') {
+        const after = new Map(pulled(g, e.nativeEvent).map((s) => [s.id, s]));
+        if (after.size > 0) changeStrokes(g.originals, (s) => after.get(s.id) ?? s);
       } else if (g.moved) {
-        const last = shiftFor(g, e.nativeEvent);
-        if (last) changeStrokes(selected, (s) => shiftStroke(s, last));
-      } else if (g.kind === 'move' && g.original && (g.original.nib === 'text' || isClosedShape(g.original))) {
-        // A tap on what is already selected types in it
-        typeIn(g.original);
+        const by = shiftFor(g, e.nativeEvent);
+        changeStrokes(g.originals, (s) => shiftStroke(s, by));
+      } else if (
+        g.kind === 'move' && g.originals.length === 1 && (only.nib === 'text' || isClosedShape(only)) &&
+        // A tap on what is already selected types in it. With the text tool the first tap is enough.
+        (!g.isNewPick || input.tool === 'text')
+      ) {
+        typeIn(only);
       }
       clear();
       return;
@@ -910,7 +944,7 @@ const InkSurface: React.FC<{
       }`}
       style={{ touchAction: idleTouchAction, WebkitTouchCallout: 'none', WebkitUserSelect: 'none' }}
     >
-      {box && <SelectionFrame box={box} selected={selected} aspect={aspect} pageWidth={pageWidth} shift={shift} />}
+      {hasFrame && <SelectionFrame selected={selected} aspect={aspect} pageWidth={pageWidth} shift={shift} />}
       <div
         ref={ringRef}
         className="pointer-events-none absolute top-0 left-0 hidden rounded-full border border-neutral-700 bg-white/40 ring-1 ring-white"
@@ -920,81 +954,98 @@ const InkSurface: React.FC<{
   );
 };
 
-type HandleId = 'corner' | 'right' | 'bottom' | 'from' | 'to';
+type HandleId = Side | 'rotate' | 'from' | 'to';
 interface Handle {
   id: HandleId;
   x: number;
   y: number;
 }
 
-/**
- * What the selection can be pulled by, in pixels on the page. The corner keeps the proportions. One shape can also be
- * stretched by its sides, and a line or arrow by its ends.
- */
-function handlesFor(selected: readonly InkStroke[], box: InkBox, px: number, pageWidth: number, pageHeight: number): Handle[] {
-  const within = (v: number, size: number) => Math.min(Math.max(v, HANDLE / 2), size - HANDLE / 2);
-  const right = within(box.right * px + FRAME_GAP + 6, pageWidth);
-  const bottom = within(box.bottom * px + FRAME_GAP + 6, pageHeight);
-  const corner: Handle = { id: 'corner', x: right, y: bottom };
-  const [stroke] = selected;
-  if (selected.length !== 1) return [corner];
-  const ends = !stroke.nib && stroke.tool === 'pen' ? endsOf(stroke.points) : null;
+const SIDES: ReadonlyArray<readonly [id: Side, across: number, down: number]> = [
+  ['nw', -1, -1], ['n', 0, -1], ['ne', 1, -1], ['e', 1, 0], ['se', 1, 1], ['s', 0, 1], ['sw', -1, 1], ['w', -1, 0],
+];
+/** A side shorter than this on screen has no handle in its middle, so there is room to take hold of the shape */
+const SHORT_SIDE = 64;
+/** The rotation handle's distance from the frame, in pixels */
+const STEM = 30;
+
+/** What the selection can be pulled by, in pixels on the page. A line or arrow has only its two ends. */
+function handlesFor(selected: readonly InkStroke[], frame: Frame, pageWidth: number, pageHeight: number): Handle[] {
+  const px = pageWidth / INK_UNITS;
+  const [only] = selected;
+  const ends = selected.length === 1 ? lineEnds(only) : null;
   if (ends) {
     return [
       { id: 'from', x: ends.from[0] * px, y: ends.from[1] * px },
       { id: 'to', x: ends.to[0] * px, y: ends.to[1] * px },
     ];
   }
-  const side: Handle = { id: 'right', x: right, y: within(((box.top + box.bottom) / 2) * px, pageHeight) };
-  const foot: Handle = { id: 'bottom', x: within(((box.left + box.right) / 2) * px, pageWidth), y: bottom };
-  if (stroke.nib === 'text') return [corner, side];
-  return stroke.nib === 'tape' || isClosedShape(stroke) ? [corner, side, foot] : [corner];
+  const within = (v: number, size: number) => Math.min(Math.max(v, 10), size - 10);
+  const [halfW, halfH] = [(frame.w / 2) * px + FRAME_GAP, (frame.h / 2) * px + FRAME_GAP];
+  const at = (id: HandleId, dx: number, dy: number): Handle => {
+    const [x, y] = turn(dx, dy, frame.angle);
+    return { id, x: within(frame.x * px + x, pageWidth), y: within(frame.y * px + y, pageHeight) };
+  };
+  const isText = selected.length === 1 && only.nib === 'text';
+  const handles = SIDES.filter(([, across, down]) => {
+    if (across && down) return true;
+    // A text box is as tall as its words
+    if (isText) return across !== 0;
+    return (across ? halfH : halfW) * 2 >= SHORT_SIDE;
+  }).map(([id, across, down]) => at(id, across * halfW, down * halfH));
+  if (selected.every((s) => s.nib === 'tape')) return handles;
+  // Above the shape, or below it at the top of the page
+  const [, topY] = turn(0, -halfH - STEM, frame.angle);
+  const above = frame.y * px + topY > 12;
+  return [...handles, at('rotate', 0, (above ? -1 : 1) * (halfH + STEM))];
 }
 
 /** Shows what is selected. The surface under it handles the presses; this only stops fingers scrolling from here. */
 const SelectionFrame: React.FC<{
-  box: InkBox;
   selected: readonly InkStroke[];
   aspect: number;
   pageWidth: number;
   shift: InkShift | null;
-}> = ({ box, selected, aspect, pageWidth, shift }) => {
+}> = ({ selected, aspect, pageWidth, shift }) => {
   const px = pageWidth / INK_UNITS;
-  const { dx, dy, scale } = shift ?? { dx: 0, dy: 0, scale: 1 };
-  const now: InkBox = {
-    left: box.left + dx,
-    top: box.top + dy,
-    right: box.left + dx + (box.right - box.left) * scale,
-    bottom: box.top + dy + (box.bottom - box.top) * scale,
+  const moved = shift ? selected.map((s) => shiftStroke(s, shift)) : selected;
+  const frame = frameOf(moved);
+  const handles = handlesFor(moved, frame, pageWidth, pageWidth * aspect);
+  const cursors = ['cursor-ew-resize', 'cursor-nwse-resize', 'cursor-ns-resize', 'cursor-nesw-resize'];
+  const cursorFor = (id: HandleId) => {
+    const side = SIDES.find(([name]) => name === id);
+    if (!side) return 'cursor-grab';
+    const direction = Math.round((Math.atan2(side[2], side[1]) * 180) / Math.PI / 45 + frame.angle / 45);
+    return cursors[((direction % 4) + 4) % 4];
   };
-  const moved = shift && selected.length === 1 ? selected.map((s) => shiftStroke(s, shift)) : selected;
   return (
     <>
       <div
         data-ink-selection
-        className="absolute cursor-move rounded-md border-2 border-dashed border-[#0f766e] bg-[#0f766e]/5"
+        className="absolute cursor-move border border-dashed border-[#0f766e]"
         style={{
-          left: now.left * px - FRAME_GAP,
-          top: now.top * px - FRAME_GAP,
-          width: (now.right - now.left) * px + FRAME_GAP * 2,
-          height: (now.bottom - now.top) * px + FRAME_GAP * 2,
+          left: (frame.x - frame.w / 2) * px - FRAME_GAP,
+          top: (frame.y - frame.h / 2) * px - FRAME_GAP,
+          width: frame.w * px + FRAME_GAP * 2,
+          height: frame.h * px + FRAME_GAP * 2,
+          transform: `rotate(${frame.angle}deg)`,
           touchAction: 'none',
         }}
       />
-      {handlesFor(moved, now, px, pageWidth, pageWidth * aspect).map(({ id, x, y }) => (
+      {handles.map(({ id, x, y }) => (
         <div
           key={id}
           data-ink-handle={id}
-          className={`absolute flex items-center justify-center ${
-            id === 'right' ? 'cursor-ew-resize' : id === 'bottom' ? 'cursor-ns-resize' : id === 'corner' ? 'cursor-nwse-resize' : 'cursor-grab'
-          }`}
+          className={`absolute flex items-center justify-center ${cursorFor(id)}`}
           style={{ left: x - HANDLE / 2, top: y - HANDLE / 2, width: HANDLE, height: HANDLE, touchAction: 'none' }}
         >
-          <span
-            className={`border-2 border-white bg-[#0f766e] shadow ${
-              id === 'right' ? 'h-6 w-2.5 rounded-full' : id === 'bottom' ? 'h-2.5 w-6 rounded-full' : 'h-4 w-4 rounded-full'
-            }`}
-          />
+          {id === 'rotate' ? (
+            <span className="flex h-6 w-6 items-center justify-center rounded-full bg-[#0f766e] text-white shadow ring-2 ring-white">
+              <RotateCw className="h-3.5 w-3.5" />
+            </span>
+          ) : (
+            <span className="h-3.5 w-3.5 rounded-full border-2 border-[#0f766e] bg-white shadow" />
+          )}
         </div>
       ))}
     </>
