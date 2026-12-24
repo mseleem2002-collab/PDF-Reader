@@ -43,6 +43,7 @@ import {
   X,
   ZoomIn,
   ZoomOut,
+  NotebookPen,
 } from 'lucide-react';
 import { ChatPopup } from './components/ChatPopup';
 import { CloudSyncModal } from './components/CloudSyncModal';
@@ -62,6 +63,24 @@ import { PlainHighlightBar } from './components/PlainHighlightBar';
 import { PlainHighlights } from './components/plainHighlightContext';
 import { ThreadsSidebar } from './components/ThreadsSidebar';
 import { InkToolbar } from './components/InkToolbar';
+import { NoteWindow } from './components/NoteWindow';
+import { NotePreview, NotesHere, PlacingBanner } from './components/NoteButtons';
+import type { NoteBadgePrefs } from './components/NotePageLayer';
+import { isBlank, isNoteHere, noteText, type BookNote } from './lib/bookNotes';
+import {
+  closeNote,
+  createNote,
+  deleteBookNote,
+  deleteNotesForPdf,
+  openBookNotes,
+  openNote,
+  placeNote,
+  restoreBookNote,
+  setNoteMirror,
+  syncBookNotes,
+  useBookNotes,
+  usePlacingNote,
+} from './lib/bookNoteStore';
 import type { InkTool } from './lib/ink';
 import { useInkTools } from './lib/inkTools';
 import { UnifiedSearchPanel } from './components/UnifiedSearchPanel';
@@ -202,6 +221,7 @@ import {
   createPdfTextSearchCache,
   runProgressivePdfSearch,
   searchAnnotationsInstant,
+  searchBookNotes,
   type PdfSearchMatch,
   type PdfTextSearchCache,
   type SearchScope,
@@ -307,6 +327,13 @@ const TOOL_LABELS = { text: 'Text', swipe: 'Swipe', textbox: 'Text Box', box: 'B
 /** The eraser works only on highlights with nothing attached yet: no chat and no pictures. */
 const isUnusedHighlight = (t: HighlightThread) =>
   t.messages.length === 0 && liveNotes(t).length === 0 && !t.lessonAnchor && !t.replyAnchor && !t.imageLibrary?.grids.length && !t.imageLibrary?.attachments.length;
+/** The small note on a highlight that a big one belongs to, when both still exist */
+function smallNoteOf(threads: readonly HighlightThread[], note: BookNote) {
+  const thread = note.threadId ? threads.find((t) => t.id === note.threadId) : undefined;
+  const small = thread && liveNotes(thread).find((n) => n.id === note.id);
+  return thread && small ? { thread, small } : null;
+}
+
 const NO_THREADS: HighlightThread[] = [];
 /** The box around a highlight's marks in an answer, a note or the PassMedicine panel */
 function locateHighlight(id: string): AnchorBox | null {
@@ -419,6 +446,8 @@ export function App() {
       setFocusMessageRequest(null);
     }
     setThreadId(id);
+    // The chat waits behind an open note unless both fit, so a chat the reader opens puts the note away
+    if (id && window.innerWidth < 1600) closeNote();
   }, []);
   const [appendTargetThreadId, setAppendTargetThreadId] = useState<string | null>(null);
   const [overlappingThreadIds, setOverlappingThreadIds] = useState<string[]>([]);
@@ -612,6 +641,7 @@ export function App() {
 
   useEffect(() => {
     openInk(pdfState?.fingerprint ?? null);
+    openBookNotes(pdfState?.fingerprint ?? null);
   }, [pdfState?.fingerprint]);
 
   const liftedTape = useLiftedTape();
@@ -654,6 +684,7 @@ export function App() {
 
   /** One tool at a time: an ink tool puts the highlight tools away */
   const pickInkTool = (tool: InkTool) => {
+    placeNote(null);
     window.getSelection()?.removeAllRanges();
     setAppendTargetThreadId(null);
     setIsErasing(false);
@@ -1236,7 +1267,7 @@ export function App() {
       setCloudSyncStatus('syncing');
       setCloudSyncError(null);
       try {
-        const [summary] = await Promise.all([performFullCloudSync(), syncInk()]);
+        const [summary] = await Promise.all([performFullCloudSync(), syncInk(), syncBookNotes()]);
         setLastCloudSyncSummary(summary);
         setCloudSyncStatus('synced');
 
@@ -1441,7 +1472,8 @@ export function App() {
 
   const scale = useMemo(() => {
     if (!fitWidthMode || !pdfState) return manualScale;
-    const horizontalPadding = containerWidth < 640 ? 28 : 88;
+    // The page area's own padding follows the screen, not the column it is in
+    const horizontalPadding = window.innerWidth < 640 ? 28 : 88;
     const available = Math.max(280, containerWidth - horizontalPadding);
     const target = Math.max(
       MIN_SCALE,
@@ -1732,7 +1764,7 @@ export function App() {
     async (fingerprint: string, deleteThreads: boolean) => {
       await deleteStoredPdf(fingerprint, { deleteThreads });
       void deletePdfInCloud(fingerprint, deleteThreads);
-      if (deleteThreads) await deleteInkForPdf(fingerprint);
+      if (deleteThreads) await Promise.all([deleteInkForPdf(fingerprint), deleteNotesForPdf(fingerprint)]);
       if (pdfState?.fingerprint === fingerprint && deleteThreads) {
         setThreads([]);
         setActiveThreadId(null);
@@ -1742,8 +1774,8 @@ export function App() {
       await refreshSavedPdfs();
       showToast(
         deleteThreads
-          ? 'Removed cached PDF, its saved threads and drawings.'
-          : 'Removed cached PDF to free space (highlights and drawings kept).'
+          ? 'Removed cached PDF, its saved threads, notes and drawings.'
+          : 'Removed cached PDF to free space (highlights, notes and drawings kept).'
       );
     },
     [setActiveThreadId, pdfState, refreshSavedPdfs, showToast]
@@ -2469,7 +2501,44 @@ export function App() {
     const ids = new Set(threads.map((t) => t.id));
     return bookSideQuestions.filter((sq) => ids.has(sq.parentThreadId));
   }, [threads, bookSideQuestions]);
-  const savedCount = threads.length + listedSideQuestions.length;
+  // A note on a highlight is counted and listed with its highlight. If that is gone, the note stands on its own.
+  const bookNotes = useBookNotes();
+  const standaloneNotes = useMemo(() => {
+    const onHighlights = new Set(threads.flatMap((t) => liveNotes(t).map((n) => n.id)));
+    return bookNotes.filter((n) => !onHighlights.has(n.id));
+  }, [bookNotes, threads]);
+  const pageTopic = pinnedTopic || (detectedTopic && detectedTopic.source !== 'fallback' ? detectedTopic.topic : '');
+  const pageTopics = useMemo(
+    () => [pageTopic, detectedTopic?.source === 'fallback' ? '' : (detectedTopic?.topic ?? '')].filter(Boolean),
+    [pageTopic, detectedTopic]
+  );
+  const notesOnPage = useMemo(
+    () => new Set(standaloneNotes.filter((n) => (n.place === 'spot' ? n.page === currentPage : isNoteHere(n, currentPage, pageTopics))).map((n) => n.id)),
+    [standaloneNotes, currentPage, pageTopics]
+  );
+  const savedCount = threads.length + listedSideQuestions.length + standaloneNotes.length;
+
+  const showNoteInBook = useCallback(
+    (note: BookNote) => {
+      const thread = note.threadId ? threadsRef.current.find((t) => t.id === note.threadId) : undefined;
+      // On a phone the note fills the screen
+      if (window.innerWidth < 700) closeNote();
+      if (thread) revealHighlight(thread);
+      else viewerRef.current?.scrollToSpot(note.page, note.spot?.y ?? 0);
+    },
+    [revealHighlight]
+  );
+
+  const openNoteFromList = useCallback(
+    (note: BookNote) => {
+      // Upright on an iPad, the list, the page and the note do not all fit
+      if (window.innerWidth < 1100) setIsSidebarOpen(false);
+      openNote(note.id);
+      // The page gets narrower first, then the book goes to the note
+      if (window.innerWidth >= 700) window.setTimeout(() => showNoteInBook(note), 250);
+    },
+    [showNoteInBook]
+  );
 
   const handleSelectSideQuestion = useCallback(
     (sq: SideQuestionThread, messageId?: string) => {
@@ -2486,8 +2555,11 @@ export function App() {
 
   const annotationSearchMatches = useMemo(() => {
     if (!isSearchOpen || !trimmedSearchQuery || searchScope === 'pdf') return [];
-    return searchAnnotationsInstant(threads, trimmedSearchQuery, listedSideQuestions);
-  }, [isSearchOpen, trimmedSearchQuery, searchScope, threads, listedSideQuestions]);
+    return [
+      ...searchAnnotationsInstant(threads, trimmedSearchQuery, listedSideQuestions),
+      ...searchBookNotes(standaloneNotes, trimmedSearchQuery),
+    ].sort((a, b) => a.pageNumber - b.pageNumber);
+  }, [isSearchOpen, trimmedSearchQuery, searchScope, threads, listedSideQuestions, standaloneNotes]);
 
   useEffect(() => {
     if (!wantsPdfSearch || !pdfState) return;
@@ -2596,6 +2668,10 @@ export function App() {
         viewerRef.current?.scrollToPage(result.pageNumber);
         return;
       }
+      if (result.kind === 'note') {
+        openNoteFromList(result.note);
+        return;
+      }
 
       const target = threadsRef.current.find((t) => t.id === result.threadId) ?? result.thread;
       if (target.plain) {
@@ -2621,7 +2697,7 @@ export function App() {
         });
       }
     },
-    [setActiveThreadId, clearUnread, searchQuery, revealHighlight, showPlain]
+    [setActiveThreadId, clearUnread, searchQuery, revealHighlight, showPlain, openNoteFromList]
   );
 
   const handleStepSearchResult = useCallback(
@@ -3019,16 +3095,88 @@ export function App() {
 
   const handleDeleteNote = useCallback(
     (threadId: string, note: ThreadNote) => {
+      const large = deleteBookNote(note.id);
       handleSaveNote(threadId, { ...note, text: '', deleted: true, updatedAt: Date.now() });
       showToast('Note deleted', {
         actionLabel: 'Undo',
         durationMs: 6000,
         position: 'bottom',
-        onAction: () => handleSaveNote(threadId, { ...note, updatedAt: Date.now() }),
+        onAction: () => {
+          handleSaveNote(threadId, { ...note, updatedAt: Date.now() });
+          if (large && !isBlank(large)) restoreBookNote(large);
+        },
       });
     },
     [handleSaveNote, showToast]
   );
+
+  const handleDeleteBookNote = useCallback(
+    (note: BookNote) => {
+      const on = smallNoteOf(threadsRef.current, note);
+      if (on) {
+        handleDeleteNote(on.thread.id, { ...on.small, text: noteText(note) || on.small.text });
+        return;
+      }
+      const gone = deleteBookNote(note.id);
+      if (!gone || isBlank(gone)) return;
+      showToast('Note deleted', {
+        actionLabel: 'Undo',
+        durationMs: 6000,
+        position: 'bottom',
+        onAction: () => restoreBookNote(gone),
+      });
+    },
+    [handleDeleteNote, showToast]
+  );
+
+  useEffect(() => {
+    setNoteMirror((note) => {
+      const on = smallNoteOf(threadsRef.current, note);
+      if (!on) return;
+      const text = noteText(note);
+      if (isBlank(note)) handleDeleteNote(on.thread.id, on.small);
+      else if (text !== on.small.text) {
+        handleSaveNote(on.thread.id, { ...on.small, text, updatedAt: Math.max(note.updatedAt, on.small.updatedAt + 1) });
+      }
+    });
+    return () => setNoteMirror(null);
+  }, [handleDeleteNote, handleSaveNote]);
+
+  const handleCreateNote = useCallback(
+    (page: number, place: BookNote['place'], spot?: BookNote['spot']) => {
+      const heading = pdfContextCacheRef.current.headings.get(page);
+      const topicFrom = heading && heading.source !== 'fallback' ? heading.topic : undefined;
+      createNote({ page, place, spot, topicFrom, topic: pinnedTopic || topicFrom });
+    },
+    [pinnedTopic]
+  );
+
+  const noteSettings = settings.preferences.notes;
+  const notePrefs = useMemo<NoteBadgePrefs>(
+    () => ({ ...noteSettings, onCreate: (page, spot) => handleCreateNote(page, 'spot', spot) }),
+    [noteSettings, handleCreateNote]
+  );
+  const setNoteSettings = useCallback((change: Partial<typeof noteSettings>) => {
+    setSettings((prev) => ({
+      ...prev,
+      preferences: { ...prev.preferences, notes: { ...prev.preferences.notes, ...change }, updatedAt: Date.now() },
+    }));
+  }, []);
+
+  const placingNote = usePlacingNote();
+  // A badge that is about to be placed must be seen
+  if (placingNote && !noteSettings.showBadges) setNoteSettings({ showBadges: true });
+  const startNote = () => {
+    if (placingNote) {
+      placeNote(null);
+      return;
+    }
+    window.getSelection()?.removeAllRanges();
+    setAppendTargetThreadId(null);
+    setIsErasing(false);
+    setIsDrawing(false);
+    placeNote({});
+  };
 
   const handleToggleHideThread = useCallback(
     (threadId: string) => {
@@ -5439,6 +5587,7 @@ export function App() {
               aria-label={label}
               aria-pressed={selected}
               onClick={() => {
+                placeNote(null);
                 setIsErasing(false);
                 setInkTool(null);
                 setSelectionMode(id);
@@ -5504,6 +5653,7 @@ export function App() {
             aria-label="Erase"
             aria-pressed={isErasing}
             onClick={() => {
+              placeNote(null);
               setAppendTargetThreadId(null);
               window.getSelection()?.removeAllRanges();
               setInkTool(null);
@@ -5539,6 +5689,25 @@ export function App() {
     >
       <PenLine className="h-3.5 w-3.5 shrink-0" />
       <span>Draw</span>
+    </button>
+  );
+
+  const noteButton = (
+    <button
+      type="button"
+      id="toolbar-note-btn"
+      aria-pressed={Boolean(placingNote)}
+      aria-label="Note"
+      title="Add a note anywhere on the page, or for the whole page or topic"
+      onClick={startNote}
+      className={`inline-flex min-h-7 shrink-0 items-center gap-1 rounded-lg border px-2 py-1 text-xs font-medium whitespace-nowrap ${
+        placingNote
+          ? 'border-amber-600 bg-amber-500/20 text-amber-800 dark:text-amber-200'
+          : 'border-[var(--border-subtle)] bg-[var(--bg-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+      }`}
+    >
+      <NotebookPen className="h-3.5 w-3.5 shrink-0" />
+      <span>Note</span>
     </button>
   );
 
@@ -5625,6 +5794,16 @@ export function App() {
                 type="checkbox"
                 checked={ink.showInk}
                 onChange={(e) => ink.setShowInk(e.target.checked)}
+                className="accent-[#0f766e]"
+              />
+            </label>
+            <label className="flex cursor-pointer items-center justify-between rounded-lg px-2.5 py-1.5 hover:bg-[var(--bg-subtle)]">
+              <span>Show note badges</span>
+              <input
+                type="checkbox"
+                id="eye-note-badges"
+                checked={noteSettings.showBadges}
+                onChange={(e) => setNoteSettings({ showBadges: e.target.checked })}
                 className="accent-[#0f766e]"
               />
             </label>
@@ -6030,6 +6209,7 @@ export function App() {
               {!narrowToolbar && zoomControls}
               {!phoneToolbar && renderHighlightTools()}
               {!phoneToolbar && drawButton}
+              {!phoneToolbar && noteButton}
 
               {/* Unified Search Toggle Button (PDF / Annotations / Both · Cmd/Ctrl+F) */}
               <button
@@ -6217,6 +6397,7 @@ export function App() {
           <div className="phone-tools-row scrollbar-none flex overflow-x-auto border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1">
             {renderHighlightTools()}
             {drawButton}
+            {noteButton}
           </div>
         )}
         {pdfState && isDrawing && (
@@ -6268,6 +6449,9 @@ export function App() {
             onDeleteThread={(id) => void handleDeleteThread(id)}
             onDeletePlain={handleDeletePlain}
             onToggleHideThread={handleToggleHideThread}
+            bookNotes={standaloneNotes}
+            notesOnPage={notesOnPage}
+            onOpenNote={openNoteFromList}
           />
         )}
 
@@ -6344,11 +6528,17 @@ export function App() {
               onEraseWords={handleEraseWords}
               inkInput={ink.input}
               showInk={ink.showInk}
+              notePrefs={notePrefs}
               onCreateTextThread={handleCreateTextThreadSync}
               onCreateBoxThread={handleCreateBoxThreadSync}
               onOpenThread={handleOpenThread}
               onNotify={showToast}
             />
+
+            <PlacingBanner onCreate={(place) => handleCreateNote(currentPage, place)} />
+            {noteSettings.topicButton && !placingNote && (
+              <NotesHere notes={standaloneNotes} page={currentPage} topics={pageTopics} side={sidebarOnLeft ? 'left' : 'right'} />
+            )}
 
             <UnifiedSearchPanel
               isOpen={isSearchOpen}
@@ -6523,6 +6713,17 @@ export function App() {
         {!sidebarOnLeft && chatSidebarElement}
         {/* Image search renders here so it takes its own column and never covers the page. */}
         <div id="image-search-host" data-side={sidebarOnLeft ? 'left' : 'right'} className="contents" />
+        <NoteWindow
+          side={sidebarOnLeft ? 'left' : 'right'}
+          marksOn={noteSettings.badgeKinds}
+          suggestedTopic={pageTopic}
+          passageOf={(note) => {
+            const on = smallNoteOf(threads, note);
+            return on ? cleanPdfExcerptPreview(on.thread.selectedText) || 'Picture' : undefined;
+          }}
+          onShowInBook={showNoteInBook}
+          onDelete={handleDeleteBookNote}
+        />
       </main>
 
       {/* OCR Page Range Dialog */}
@@ -6604,6 +6805,8 @@ export function App() {
           </div>
         </div>
       )}
+
+      {noteSettings.badgeTap === 'preview' && <NotePreview onDelete={handleDeleteBookNote} />}
 
       {/* Interactive Toast Notification */}
       {plainThread && (

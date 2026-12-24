@@ -1,0 +1,52 @@
+import React from 'react';
+import type { NoteSettings } from '../types';
+
+function Choice<T extends string | boolean>({ label, hint, id, value, options, onChange }: {
+  label: string;
+  hint: string;
+  id: string;
+  value: T;
+  options: ReadonlyArray<readonly [value: T, label: string]>;
+  onChange: (value: T) => void;
+}) {
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-2">
+      <div className="min-w-0 flex-1 basis-52">
+        <p className="font-medium text-[var(--text-primary)]">{label}</p>
+        <p className="text-[11px] text-[var(--text-muted)]">{hint}</p>
+      </div>
+      <div role="group" aria-label={label} className="flex rounded-lg bg-[var(--bg-surface)] p-0.5 ring-1 ring-[var(--border-subtle)]">
+        {options.map(([option, name]) => (
+          <button
+            key={String(option)}
+            type="button"
+            data-note-option={`${id}-${option}`}
+            aria-pressed={value === option}
+            onClick={() => onChange(option)}
+            className={`min-h-9 rounded-md px-3 font-medium ${
+              value === option ? 'bg-amber-500/20 text-[var(--text-primary)] ring-1 ring-amber-600' : 'text-[var(--text-secondary)]'
+            }`}
+          >
+            {name}
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+const ON_OFF = [[true, 'On'], [false, 'Off']] as const;
+
+export const NoteOptions: React.FC<{ notes: NoteSettings; onChange: (notes: NoteSettings) => void }> = ({ notes, onChange }) => (
+  <div id="note-options" className="space-y-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)] p-3.5 text-xs">
+    <p className="font-semibold text-[var(--text-primary)]">Notes on the page</p>
+    <Choice id="tap" label="Tapping a badge" hint="Open the note large, or show a small preview first" value={notes.badgeTap}
+      options={[['open', 'Open large'], ['preview', 'Preview']]} onChange={(badgeTap) => onChange({ ...notes, badgeTap })} />
+    <Choice id="kinds" label="Badges" hint="Types are Important, Mnemonic, Ask a senior and Revise, each with its colour" value={notes.badgeKinds}
+      options={[[false, 'One amber badge'], [true, 'Let me choose a type']]} onChange={(badgeKinds) => onChange({ ...notes, badgeKinds })} />
+    <Choice id="show" label="Show badges on the page" hint="Hidden notes stay in the Threads list" value={notes.showBadges}
+      options={ON_OFF} onChange={(showBadges) => onChange({ ...notes, showBadges })} />
+    <Choice id="topic" label="Page and topic notes button" hint="Appears in the corner while you read a page or topic that has notes" value={notes.topicButton}
+      options={ON_OFF} onChange={(topicButton) => onChange({ ...notes, topicButton })} />
+  </div>
+);

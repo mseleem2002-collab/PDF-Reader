@@ -1,5 +1,7 @@
 import { openDB, type DBSchema, type IDBPDatabase } from 'idb';
 import type { InkStroke } from './ink';
+import { exportBookNotes, importBookNotes } from './bookNoteStore';
+import type { BookNote } from './bookNotes';
 import { exportInk, importInk } from './inkStore';
 import { mergeNotes, sameNotes } from './notes';
 import type {
@@ -616,13 +618,16 @@ export interface BackupPayload {
   threads: HighlightThread[];
   sideQuestions?: SideQuestionThread[];
   ink?: InkStroke[];
+  bookNotes?: BookNote[];
 }
 
 /**
- * Exports ONLY highlight threads, chats and drawings (never PDF binaries) so backups stay tiny and portable.
+ * Exports ONLY highlight threads, chats, notes and drawings (never PDF binaries) so backups stay tiny and portable.
  */
 export async function exportAllThreadsJson(): Promise<string> {
-  const [threads, sideQuestions, ink] = await Promise.all([getAllThreads(), getAllSideQuestions(), exportInk()]);
+  const [threads, sideQuestions, ink, bookNotes] = await Promise.all([
+    getAllThreads(), getAllSideQuestions(), exportInk(), exportBookNotes(),
+  ]);
   const payload: BackupPayload = {
     version: 1,
     app: 'pdf-study-reader',
@@ -630,6 +635,7 @@ export async function exportAllThreadsJson(): Promise<string> {
     threads,
     ...(sideQuestions.length > 0 ? { sideQuestions } : {}),
     ...(ink.length > 0 ? { ink } : {}),
+    ...(bookNotes.length > 0 ? { bookNotes } : {}),
   };
   return JSON.stringify(payload, null, 2);
 }
@@ -949,7 +955,8 @@ export async function importAndMergeThreads(rawJson: string): Promise<ImportSumm
 
   const validIncoming = incomingList.filter(isValidThread);
   const importedInk = await importInk((parsed as { ink?: unknown }).ink);
-  if (validIncoming.length === 0 && importedInk === 0) {
+  const importedNotes = await importBookNotes((parsed as { bookNotes?: unknown }).bookNotes);
+  if (validIncoming.length === 0 && importedInk === 0 && importedNotes === 0) {
     throw new Error('No valid highlight threads were found in this backup file.');
   }
 

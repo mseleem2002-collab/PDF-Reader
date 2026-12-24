@@ -46,6 +46,8 @@ Env vars: `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY` (public, built into t
 | `src/lib/pdfTextOrganizer.ts`, `src/lib/smallCaps.ts` | Organized text: headings, bullets, tables, line joining. The book stores small-capital headings in a muddled case, so `readSmallCaps` takes the real case from the letter size |
 | `src/components/EraseLayer.tsx`, `src/lib/eraseHighlight.ts` | The eraser. It only changes highlights with no chat, no notes and no pictures (`isUnusedHighlight` in `App.tsx`); keep it that way, so a conversation never loses its passage |
 | `src/lib/glyphWidths.ts` | Real letter positions, learnt from the drawn page, so highlight edges sit on the words. Reads a private PDF.js field, so check it after upgrading `pdfjs-dist` |
+| `src/lib/bookNotes.ts`, `bookNoteStore.ts`, `noteHtml.ts` | Big notes: shape and merging, saving and sync, and the only HTML a note may hold |
+| `src/components/NoteWindow.tsx`, `NotePageLayer.tsx`, `NoteButtons.tsx` | The note window beside the page, badges on the page, and the placing banner, preview and page/topic button |
 | `src/components/ChatPopup.tsx`, `ChatMessageBubble.tsx` | Thread window and Markdown answers |
 | `api/` | Vercel functions: AI proxy and image search, both for signed-in users only (`api/_auth.ts`) |
 
@@ -139,8 +141,14 @@ One step at a time. The owner tests each on the iPad (A2051, the 2nd generation 
    - A tap in the sidebar goes to exactly what was tapped: the highlight, the note (alone, in the thread's Notes view) or the message, through `focusMessageRequest`. The Notes tab has one card per note, mostly the note's own words.
    - Side chats (`SideQuestionThread`, opened from words in an answer) are stored apart from `threads`. `bookSideQuestions` in `App.tsx` holds all of them for the open book, refreshed by `subscribeSideQuestions`, so the sidebar and search list them. One whose thread was deleted stays in storage and is not listed.
    - Not included: highlighting the reader's own question bubbles.
-4. **Bigger notes** (agreed, next). A note opens in a large window beside the page and holds text, image searches and whiteboards, any number of each. A note can also belong to a page or, preferably, a topic, without a highlight. Suggest the topic from the page's heading and let the owner change it.
-5. **Whiteboards** (agreed), using the same pens, inside notes and from a Whiteboard button in the image bar. Sync each drawing as its own item, because `imageLibrary` syncs as one bundle where the newest copy wins. Steps 4 and 5 should need one SQL paste in total.
+4. **Bigger notes.** A note opens in a large window beside the page and holds text, image searches and whiteboards, any number of each.
+   - 4a. **Built** (December 2026): badges anywhere on the page, notes for a whole page or a topic, the window with formatted text, fuller cards in Threads, search and backup. Settings are in `preferences.notes`.
+   - 4b. Not built yet: image searches as blocks inside a note, and small previews of them on the cards. `NoteBlock.kind` is ready for it: unknown kinds are kept as they are, so older versions never lose them.
+   - Notes sync through the `book_notes` table (`20261226_book_notes.sql`). Without it they stay on the one device and the window says so. A device may only replace the cloud version it has seen (`seq`); otherwise it fetches, merges block by block and tries again.
+   - A highlight's note opened large keeps the id of its `ThreadNote`, whose `text` stays a plain copy (`setNoteMirror`). It becomes a big note only when something is changed. If the highlight is deleted, the big note stays as a page note.
+   - Any HTML that enters a note must go through `cleanNoteHtml`. Notes are never sent to the AI.
+   - Opening a chat below 1600px closes the note, because the chat waits hidden behind it.
+5. **Whiteboards** (agreed), using the same pens, inside notes and from a Whiteboard button in the image bar. Sync each drawing as its own item, because `imageLibrary` syncs as one bundle where the newest copy wins. No more SQL is needed: a whiteboard's own row fits in `book_notes` (`kind`), and its strokes can go in `ink_strokes` with `board:<id>` in place of the PDF.
 6. **AI enhancement.** The AI looks at the sketch and decides by itself whether it is a flowchart or pathway (rebuild as a diagram) or a picture such as anatomy (redraw as an image), with a way to override it. Always keep the original beside the AI version, marked as AI-made. Image models are not supported yet and may cost money, so ask before using a paid one.
 
 ## Working with the owner

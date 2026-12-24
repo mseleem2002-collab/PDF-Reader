@@ -1,0 +1,532 @@
+import { openDB, type DBSchema, type IDBPDatabase } from 'idb';
+import { useSyncExternalStore } from 'react';
+import type { HighlightThread, ThreadNote } from '../types';
+import {
+  isBlank,
+  isBookNote,
+  mergeBookNotes,
+  noteText,
+  noteVersion,
+  type BookNote,
+  type NoteBlock,
+} from './bookNotes';
+import { cleanNoteHtml, textToNoteHtml } from './noteHtml';
+import { getSupabaseClient } from './supabase';
+
+/**
+ * Big notes have their own small database, like ink. A note is saved on the device first (`dirty` until the cloud
+ * has it), then synced. `seq` is the cloud version this copy was last joined with.
+ */
+type SavedNote = BookNote & { dirty?: 1; seq?: number };
+
+interface NotesDB extends DBSchema {
+  notes: { key: string; value: SavedNote; indexes: { 'by-pdf': string; 'by-dirty': number } };
+  /** How far each account's changes have been fetched */
+  cursors: { key: string; value: number };
+}
+
+export type NoteSync =
+  | 'idle'
+  | 'synced'
+  | 'signed_out'
+  /** The owner has not run the notes SQL yet */
+  | 'no_table'
+  | 'offline'
+  /** The device refused to save. The note is on screen only. */
+  | 'not_saved';
+
+export interface NotePreviewAt {
+  id: string;
+  /** The badge on the screen */
+  left: number;
+  top: number;
+  bottom: number;
+}
+
+const BATCH = 100;
+/** Fetches a few changes again, in case two devices saved at the same moment */
+const REFETCH = 100;
+const TYPING_MS = 500;
+
+let openPdf: string | null = null;
+let known = new Map<string, BookNote>();
+/** Made from a highlight's note just to show it. Saved only once the reader changes something. */
+let unsaved = new Set<string>();
+let list: readonly BookNote[] = [];
+let sync: NoteSync = 'idle';
+let openId: string | null = null;
+let placing: { noteId?: string } | null = null;
+let preview: NotePreviewAt | null = null;
+const listeners = new Set<() => void>();
+
+function emit(): void {
+  listeners.forEach((listener) => listener());
+}
+
+function refresh(): void {
+  list = [...known.values()]
+    .filter((note) => !note.deleted && !unsaved.has(note.id))
+    .sort((a, b) => a.page - b.page || (a.spot?.y ?? 0) - (b.spot?.y ?? 0) || a.createdAt - b.createdAt);
+  emit();
+}
+
+const subscribe = (listener: () => void) => {
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
+};
+
+/** Every note of the open book, by page */
+export const useBookNotes = () => useSyncExternalStore(subscribe, () => list);
+export const useBookNote = (id: string | null) =>
+  useSyncExternalStore(subscribe, () => {
+    const note = id ? known.get(id) : undefined;
+    return note && !note.deleted && !unsaved.has(note.id) ? note : null;
+  });
+export const useNoteSync = () => useSyncExternalStore(subscribe, () => sync);
+export const useOpenNote = () => useSyncExternalStore(subscribe, () => (openId && known.get(openId)) || null);
+export const usePlacingNote = () => useSyncExternalStore(subscribe, () => placing);
+export const useNotePreview = () => useSyncExternalStore(subscribe, () => preview);
+
+// --- Device storage ---
+
+let dbPromise: Promise<IDBPDatabase<NotesDB>> | null = null;
+
+function getDb(): Promise<IDBPDatabase<NotesDB>> {
+  const forget = () => {
+    dbPromise = null;
+  };
+  dbPromise ??= openDB<NotesDB>('marginmd-notes', 1, {
+    upgrade(db) {
+      const notes = db.createObjectStore('notes', { keyPath: 'id' });
+      notes.createIndex('by-pdf', 'pdf');
+      notes.createIndex('by-dirty', 'dirty');
+      db.createObjectStore('cursors');
+    },
+    // iPad Safari can drop the connection while the app is in the background
+    terminated: forget,
+  }).catch((err) => {
+    forget();
+    throw err;
+  });
+  return dbPromise;
+}
+
+async function withDb<T>(run: (db: IDBPDatabase<NotesDB>) => Promise<T>): Promise<T> {
+  try {
+    return await run(await getDb());
+  } catch {
+    // A dropped connection works again once reopened. Other errors fail again and are reported.
+    (await dbPromise?.catch(() => null))?.close();
+    dbPromise = null;
+    return run(await getDb());
+  }
+}
+
+function bare({ dirty: _dirty, seq: _seq, ...note }: SavedNote): BookNote {
+  return note;
+}
+
+/** Joins notes with the device's copies. Returns what the device now has. */
+function saveOnDevice(notes: readonly BookNote[]): Promise<BookNote[]> {
+  return withDb(async (db) => {
+    const tx = db.transaction('notes', 'readwrite');
+    const saved: BookNote[] = [];
+    for (const note of notes) {
+      const mine = await tx.store.get(note.id);
+      const next = mine ? mergeBookNotes(bare(mine), note) : note;
+      if (!mine || noteVersion(mine) !== noteVersion(next)) {
+        await tx.store.put({ ...next, dirty: 1, ...(mine?.seq === undefined ? {} : { seq: mine.seq }) });
+      }
+      saved.push(next);
+    }
+    await tx.done;
+    return saved;
+  });
+}
+
+/** Puts notes on screen, joined with what is being written now. */
+function show(notes: readonly BookNote[]): void {
+  for (const note of notes) {
+    if (note.pdf !== openPdf) continue;
+    const mine = known.get(note.id);
+    known.set(note.id, mine && !unsaved.has(note.id) ? mergeBookNotes(mine, note) : note);
+    unsaved.delete(note.id);
+  }
+  if (openId && known.get(openId)?.deleted) openId = null;
+  refresh();
+}
+
+async function loadOpenPdf(): Promise<void> {
+  const pdf = openPdf;
+  if (!pdf) return;
+  try {
+    const saved = await withDb((db) => db.getAllFromIndex('notes', 'by-pdf', pdf));
+    if (openPdf === pdf) show(saved.map(bare));
+  } catch {
+    sync = 'not_saved';
+    emit();
+  }
+}
+
+export function openBookNotes(pdf: string | null): void {
+  if (pdf === openPdf) return;
+  closeNote();
+  openPdf = pdf;
+  known = new Map();
+  unsaved = new Set();
+  placing = null;
+  refresh();
+  void loadOpenPdf().then(syncBookNotes);
+}
+
+function save(note: BookNote): void {
+  saveOnDevice([note]).then(
+    () => queueSync(),
+    () => {
+      sync = 'not_saved';
+      emit();
+    }
+  );
+}
+
+// --- Changing notes ---
+
+let typingId: string | null = null;
+let typingTimer: number | undefined;
+
+/** Saves what has been typed so far. Lists are refreshed only now, so typing stays light. */
+function finishTyping(): void {
+  window.clearTimeout(typingTimer);
+  const note = typingId && known.get(typingId);
+  typingId = null;
+  if (!note) return;
+  const clean = { ...note, blocks: note.blocks.map((b) => (b.html ? { ...b, html: cleanNoteHtml(b.html) } : b)) };
+  known.set(note.id, clean);
+  refresh();
+  save(clean);
+}
+
+const nextTime = (before: number) => Math.max(Date.now(), before + 1);
+
+/** `typing` waits for a pause before saving */
+function write(next: BookNote, typing = false): void {
+  known.set(next.id, next);
+  unsaved.delete(next.id);
+  if (typingId && typingId !== next.id) finishTyping();
+  if (typing) {
+    typingId = next.id;
+    window.clearTimeout(typingTimer);
+    typingTimer = window.setTimeout(finishTyping, TYPING_MS);
+    return;
+  }
+  typingId = next.id;
+  finishTyping();
+}
+
+type NoteHead = Pick<BookNote, 'title' | 'place' | 'spot' | 'topic' | 'topicFrom' | 'mark' | 'page'>;
+
+export function changeNote(id: string, change: Partial<NoteHead>, typing = false): void {
+  const note = known.get(id);
+  if (!note) return;
+  const at = nextTime(note.updatedAt);
+  write({ ...note, ...change, headAt: at, updatedAt: at }, typing);
+}
+
+export function writeBlock(id: string, blockId: string, html: string): void {
+  const note = known.get(id);
+  if (!note) return;
+  const at = nextTime(note.updatedAt);
+  write(
+    { ...note, updatedAt: at, blocks: note.blocks.map((b) => (b.id === blockId ? { ...b, html, updatedAt: at } : b)) },
+    true
+  );
+}
+
+const textBlock = (html: string, order: number, at: number): NoteBlock => ({
+  id: crypto.randomUUID(), kind: 'text', html, order, updatedAt: at,
+});
+
+export function createNote(head: Pick<BookNote, 'page' | 'place' | 'spot' | 'topic' | 'topicFrom'>): void {
+  if (!openPdf) return;
+  const now = Date.now();
+  const note: BookNote = {
+    ...head, id: crypto.randomUUID(), pdf: openPdf, title: '', blocks: [textBlock('', 0, now)],
+    createdAt: now, headAt: now, updatedAt: now,
+  };
+  write(note);
+  openNote(note.id);
+}
+
+export function deleteBookNote(id: string): BookNote | null {
+  if (typingId === id) finishTyping();
+  const note = known.get(id);
+  if (!note || note.deleted) return null;
+  if (unsaved.delete(id)) {
+    known.delete(id);
+    if (openId === id) openId = null;
+    refresh();
+    return null;
+  }
+  const at = nextTime(note.updatedAt);
+  if (openId === id) openId = null;
+  if (preview?.id === id) preview = null;
+  write({
+    ...note, title: '', headAt: at, updatedAt: at, deleted: true,
+    blocks: note.blocks.map(({ id: blockId, kind, order }) => ({ id: blockId, kind, order, updatedAt: at, deleted: true })),
+  });
+  return note;
+}
+
+/** Brings back a note that was just deleted */
+export function restoreBookNote(note: BookNote): void {
+  if (note.pdf !== openPdf) return;
+  const at = nextTime(known.get(note.id)?.updatedAt ?? note.updatedAt);
+  write({ ...note, headAt: at, updatedAt: at, blocks: note.blocks.map((b) => ({ ...b, updatedAt: at })) });
+}
+
+// --- The note window ---
+
+/** Keeps the plain copy on the highlight up to date. Set by the app. */
+let mirror: ((note: BookNote) => void) | null = null;
+
+export function setNoteMirror(next: typeof mirror): void {
+  mirror = next;
+}
+
+/** Finishes with the note in the window: saves it, or removes it when nothing was written. */
+function settle(): void {
+  finishTyping();
+  const note = openId ? known.get(openId) : undefined;
+  if (!note) return;
+  if (unsaved.has(note.id)) {
+    unsaved.delete(note.id);
+    known.delete(note.id);
+    return;
+  }
+  if (note.threadId) mirror?.(note);
+  if (isBlank(note)) deleteBookNote(note.id);
+}
+
+export function openNote(id: string): void {
+  if (openId === id) return;
+  settle();
+  openId = known.has(id) ? id : null;
+  preview = null;
+  refresh();
+}
+
+export function closeNote(): void {
+  if (!openId) return;
+  settle();
+  openId = null;
+  refresh();
+}
+
+/** Opens a highlight's note large. The note itself is untouched until the reader changes something. */
+export function openThreadNote(thread: HighlightThread, note: ThreadNote): void {
+  if (thread.pdfFingerprint !== openPdf) return;
+  const mine = known.get(note.id);
+  if (mine && !mine.deleted) {
+    // Changed since in the small form, on a device that did not have the large one yet
+    if (!unsaved.has(note.id) && note.updatedAt > mine.updatedAt && note.text.trim() !== noteText(mine)) {
+      const at = nextTime(mine.updatedAt);
+      const order = Math.max(0, ...mine.blocks.map((b) => b.order)) + 1;
+      write({ ...mine, updatedAt: at, blocks: [...mine.blocks, textBlock(textToNoteHtml(note.text), order, at)] });
+    }
+    openNote(note.id);
+    return;
+  }
+  // The highlight's own copy is alive, so an older deletion of the large one no longer counts
+  const at = mine ? nextTime(mine.updatedAt) : note.updatedAt;
+  settle();
+  openId = null;
+  known.set(note.id, {
+    id: note.id, pdf: thread.pdfFingerprint, page: thread.pageNumber, title: '', place: 'page', threadId: thread.id,
+    topic: thread.contextSnapshot?.topic, blocks: [textBlock(textToNoteHtml(note.text), 0, at)],
+    createdAt: note.createdAt, headAt: at, updatedAt: at,
+  });
+  unsaved.add(note.id);
+  openId = note.id;
+  preview = null;
+  refresh();
+}
+
+export function placeNote(next: typeof placing): void {
+  placing = next;
+  preview = null;
+  emit();
+}
+
+export function previewNote(next: NotePreviewAt | null): void {
+  if (next === preview) return;
+  preview = next;
+  emit();
+}
+
+// --- Backup file, and removing a PDF ---
+
+export async function exportBookNotes(): Promise<BookNote[]> {
+  finishTyping();
+  const all = await withDb((db) => db.getAll('notes'));
+  return all.filter((n) => !n.deleted).map(bare);
+}
+
+const cleaned = (note: BookNote): BookNote => ({
+  ...note,
+  blocks: note.blocks.map((b) => (b.html ? { ...b, html: cleanNoteHtml(b.html) } : b)),
+});
+
+/** Returns how many notes were read. */
+export async function importBookNotes(incoming: unknown): Promise<number> {
+  if (!Array.isArray(incoming)) return 0;
+  const saved = await saveOnDevice(incoming.filter(isBookNote).map(cleaned));
+  show(saved);
+  void syncBookNotes();
+  return saved.length;
+}
+
+/** Used when a PDF is removed together with its threads. */
+export async function deleteNotesForPdf(pdf: string): Promise<void> {
+  const all = await withDb((db) => db.getAllFromIndex('notes', 'by-pdf', pdf));
+  const gone = all.filter((n) => !n.deleted).map((saved) => {
+    const at = nextTime(saved.updatedAt);
+    return {
+      ...bare(saved), title: '', headAt: at, updatedAt: at, deleted: true,
+      blocks: saved.blocks.map(({ id, kind, order }) => ({ id, kind, order, updatedAt: at, deleted: true })),
+    };
+  });
+  await saveOnDevice(gone);
+  show(gone);
+  void syncBookNotes();
+}
+
+// --- Sync ---
+
+interface NoteRow {
+  id: string;
+  payload: unknown;
+  seq: number;
+}
+
+/** Joins cloud copies with the device's. What the cloud lacks stays marked to be sent. */
+async function receive(rows: readonly NoteRow[]): Promise<void> {
+  const joined = await withDb(async (db) => {
+    const tx = db.transaction('notes', 'readwrite');
+    const out: BookNote[] = [];
+    for (const row of rows) {
+      if (!isBookNote(row.payload)) continue;
+      const theirs = cleaned(row.payload);
+      const mine = await tx.store.get(theirs.id);
+      const next = mine ? mergeBookNotes(bare(mine), theirs) : theirs;
+      const isBehind = noteVersion(next) !== noteVersion(theirs);
+      await tx.store.put({ ...next, seq: row.seq, ...(isBehind ? { dirty: 1 as const } : {}) });
+      out.push(next);
+    }
+    await tx.done;
+    return out;
+  });
+  show(joined);
+}
+
+async function runSync(): Promise<NoteSync> {
+  const supabase = getSupabaseClient();
+  const userId = (await supabase?.auth.getSession())?.data.session?.user.id;
+  if (!supabase || !userId) return 'signed_out';
+  const failed = (error: { code?: string }): NoteSync =>
+    error.code === 'PGRST205' || error.code === '42P01' ? 'no_table' : 'offline';
+
+  // Fetch first, so what is sent already holds the other device's writing
+  const cursor = (await withDb((db) => db.get('cursors', userId))) ?? 0;
+  let from = Math.max(0, cursor - REFETCH);
+  for (;;) {
+    const { data, error } = await supabase
+      .from('book_notes').select('id,payload,seq').eq('user_id', userId).eq('kind', 'note').gt('seq', from).order('seq').limit(BATCH);
+    if (error) return failed(error);
+    const rows = data as NoteRow[];
+    if (rows.length === 0) break;
+    await receive(rows);
+    from = rows[rows.length - 1].seq;
+    if (from > cursor) await withDb((db) => db.put('cursors', from, userId));
+  }
+
+  const waiting = await withDb((db) => db.getAllFromIndex('notes', 'by-dirty', 1));
+  for (const { id } of waiting) {
+    // Tried again when another device saved the same note in between
+    for (let attempt = 0; ; attempt++) {
+      const mine = await withDb((db) => db.get('notes', id));
+      if (!mine?.dirty) break;
+      if (attempt === 4) return 'offline';
+      const row = { pdf_fingerprint: mine.pdf, payload: bare(mine), deleted: Boolean(mine.deleted), updated_at: mine.updatedAt };
+      const table = supabase.from('book_notes');
+      const { data, error } = await (mine.seq === undefined
+        ? table
+            .upsert({ ...row, user_id: userId, id, kind: 'note' }, { onConflict: 'user_id,id', ignoreDuplicates: true })
+            .select('seq')
+        : table.update(row).eq('user_id', userId).eq('id', id).eq('seq', mine.seq).select('seq'));
+      if (error) return failed(error);
+      const seq = (data as { seq: number }[])[0]?.seq;
+      if (seq !== undefined) {
+        await withDb(async (db) => {
+          const tx = db.transaction('notes', 'readwrite');
+          const now = await tx.store.get(id);
+          if (now) {
+            const { dirty: _dirty, ...clean } = now;
+            // Changed again while it was being sent: leave it for the next round
+            await tx.store.put({ ...(noteVersion(now) === noteVersion(mine) ? clean : now), seq });
+          }
+          await tx.done;
+        });
+        break;
+      }
+      const theirs = await supabase.from('book_notes').select('id,payload,seq').eq('user_id', userId).eq('id', id);
+      if (theirs.error) return failed(theirs.error);
+      if (theirs.data.length > 0) await receive(theirs.data as NoteRow[]);
+      else await withDb((db) => db.put('notes', { ...bare(mine), dirty: 1 }));
+    }
+  }
+  return 'synced';
+}
+
+let running: Promise<void> | null = null;
+let again = false;
+let timer: number | undefined;
+
+/** Never throws: notes stay on the device until they are sent. */
+export function syncBookNotes(): Promise<void> {
+  window.clearTimeout(timer);
+  if (running) {
+    again = true;
+    return running;
+  }
+  running = runSync()
+    .catch((): NoteSync => 'offline')
+    .then((result) => {
+      running = null;
+      if (sync !== 'not_saved') sync = result;
+      emit();
+      if (!again) return;
+      again = false;
+      return syncBookNotes();
+    });
+  return running;
+}
+
+function queueSync(): void {
+  window.clearTimeout(timer);
+  timer = window.setTimeout(() => void syncBookNotes(), 1500);
+}
+
+/** Picks up notes from another device or tab when the reader comes back, and sends the rest when they leave. */
+document.addEventListener('visibilitychange', () => {
+  if (!openPdf) return;
+  if (document.visibilityState === 'visible') {
+    void loadOpenPdf().then(syncBookNotes);
+    return;
+  }
+  finishTyping();
+  const note = openId && !unsaved.has(openId) ? known.get(openId) : undefined;
+  if (note?.threadId && !isBlank(note)) mirror?.(note);
+  void syncBookNotes();
+});

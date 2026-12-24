@@ -31,12 +31,15 @@ import {
   type PageBadgePreferences,
   type PageSelectionPreferences,
 } from './PdfPage';
+import type { NoteBadgePrefs } from './NotePageLayer';
 import { SelectionActionBar } from './SelectionActionBar';
 import type { HighlighterKind } from '../lib/plainHighlights';
 
 export interface PdfViewerHandle {
   scrollToPage: (pageNumber: number) => void;
   scrollToHighlight: (thread: HighlightThread) => void;
+  /** `y` is a fraction of the page's height */
+  scrollToSpot: (pageNumber: number, y: number) => void;
   getAnchorForThread: (thread: HighlightThread) => AnchorBox | null;
   getContainerWidth: () => number;
   getScrollTop: () => number;
@@ -65,6 +68,7 @@ interface PdfViewerProps {
   onEraseWords?: (edits: ThreadErase[]) => void;
   inkInput?: InkInput | null;
   showInk?: boolean;
+  notePrefs: NoteBadgePrefs;
   ocrPagesByPage?: ReadonlyMap<number, StoredOcrPage>;
   pdfReadingFilter?: PdfReadingFilter;
   badgePrefs: PageBadgePreferences;
@@ -145,6 +149,7 @@ export const PdfViewer = React.forwardRef<PdfViewerHandle, PdfViewerProps>(
       onEraseWords,
       inkInput,
       showInk,
+      notePrefs,
       ocrPagesByPage,
       pdfReadingFilter = 'original',
       badgePrefs,
@@ -446,33 +451,34 @@ export const PdfViewer = React.forwardRef<PdfViewerHandle, PdfViewerProps>(
       [navigateToPage, numPages]
     );
 
+    const scrollToSpot = useCallback(
+      (pageNumber: number, y: number) => {
+        userScrolledRef.current = true;
+        const clamped = Math.max(1, Math.min(numPages, pageNumber));
+        const container = scrollContainerRef.current;
+        if (!container) return;
+        const pageTop = layoutMetricsRef.current.tops[clamped - 1] ?? SCROLL_TOP_PADDING;
+        const pageHeight = layoutMetricsRef.current.heights[clamped - 1] ?? 800;
+        const isLargeJump = Math.abs(clamped - activePage) > 8;
+        container.scrollTo({
+          top: Math.max(0, pageTop + y * pageHeight - Math.min(container.clientHeight * 0.28, 220)),
+          behavior: isLargeJump ? 'auto' : 'smooth',
+        });
+        setActivePage(clamped);
+        onCurrentPageChange(clamped);
+      },
+      [numPages, activePage, onCurrentPageChange]
+    );
+
     useImperativeHandle(
       ref,
       () => ({
         scrollToPage(pageNumber: number) {
           navigateToPage(pageNumber);
         },
+        scrollToSpot,
         scrollToHighlight(thread: HighlightThread) {
-          userScrolledRef.current = true;
-          const clamped = Math.max(1, Math.min(numPages, thread.pageNumber));
-          const container = scrollContainerRef.current;
-          if (container) {
-            const pageTop = layoutMetricsRef.current.tops[clamped - 1] ?? SCROLL_TOP_PADDING;
-            const pageHeight = layoutMetricsRef.current.heights[clamped - 1] ?? 800;
-            const bbox = getThreadBoundingBox(thread.rects, thread.box);
-            const highlightOffset = bbox ? bbox.y * pageHeight : 0;
-            const targetTop = Math.max(
-              0,
-              pageTop + highlightOffset - Math.min(container.clientHeight * 0.28, 220)
-            );
-            const isLargeJump = Math.abs(clamped - activePage) > 8;
-            container.scrollTo({
-              top: targetTop,
-              behavior: isLargeJump ? 'auto' : 'smooth',
-            });
-            setActivePage(clamped);
-            onCurrentPageChange(clamped);
-          }
+          scrollToSpot(thread.pageNumber, getThreadBoundingBox(thread.rects, thread.box)?.y ?? 0);
           setPulsingThreadId(thread.id);
           if (pulseTimerRef.current !== null) window.clearTimeout(pulseTimerRef.current);
           pulseTimerRef.current = window.setTimeout(() => {
@@ -507,7 +513,7 @@ export const PdfViewer = React.forwardRef<PdfViewerHandle, PdfViewerProps>(
           scrollContainerRef.current?.scrollTo({ top: Math.max(0, top), behavior: 'smooth' });
         },
       }),
-      [navigateToPage, numPages, activePage, onCurrentPageChange]
+      [navigateToPage, scrollToSpot]
     );
 
     const startPage = Math.max(1, activePage - windowRadius);
@@ -580,6 +586,7 @@ export const PdfViewer = React.forwardRef<PdfViewerHandle, PdfViewerProps>(
                   onEraseWords={onEraseWords}
                   inkInput={inkInput}
                   showInk={showInk}
+                  notePrefs={notePrefs}
                   ocrPage={ocrPagesByPage?.get(pageNumber) ?? null}
                   pdfReadingFilter={pdfReadingFilter}
                   badgePrefs={badgePrefs}

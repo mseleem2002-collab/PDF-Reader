@@ -78,7 +78,9 @@ import type {
 
 import { EraseLayer } from './EraseLayer';
 import { InkLayer } from './InkLayer';
+import { NotePageLayer, type NoteBadgePrefs } from './NotePageLayer';
 import type { InkInput } from '../lib/ink';
+import { openNote } from '../lib/bookNoteStore';
 
 export interface AnchorBox {
   left: number;
@@ -136,6 +138,7 @@ interface PdfPageProps {
   /** Set only while an ink tool is in use */
   inkInput?: InkInput | null;
   showInk?: boolean;
+  notePrefs: NoteBadgePrefs;
   ocrPage?: StoredOcrPage | null;
   pdfReadingFilter?: PdfReadingFilter;
   badgePrefs: PageBadgePreferences;
@@ -873,6 +876,7 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
     onEraseWords,
     inkInput = null,
     showInk = true,
+    notePrefs,
     ocrPage,
     pdfReadingFilter = 'original',
     badgePrefs,
@@ -1734,6 +1738,20 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
         threads.length,
         openExistingHighlightAtClientPoint,
       ]
+    );
+
+    /** In "Both", a finger tap. The drawing surface lies over the note badges. */
+    const openNoteOrHighlightAt = useCallback(
+      (x: number, y: number): boolean => {
+        for (const badge of containerRef.current?.querySelectorAll('[data-note-badge]') ?? []) {
+          const box = badge.getBoundingClientRect();
+          if (x < box.left || x > box.right || y < box.top || y > box.bottom) continue;
+          openNote(badge.getAttribute('data-note-badge')!);
+          return true;
+        }
+        return openExistingHighlightAtClientPoint(x, y);
+      },
+      [openExistingHighlightAtClientPoint]
     );
 
     const handleBadgeClick = useCallback(
@@ -2884,10 +2902,12 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
           visible={showInk}
           input={inkInput}
           inverted={pdfReadingFilter === 'smart_dark'}
-          onTapHighlight={openExistingHighlightAtClientPoint}
+          onTapHighlight={openNoteOrHighlightAt}
           onNotify={onNotify}
           getWords={ensureWordGeometryReady}
         />
+
+        <NotePageLayer pageNumber={pageNumber} prefs={notePrefs} idle={Boolean(inkInput || erasableThreadIds)} />
 
         {/* Subtle page number watermark */}
         <div className="pointer-events-none absolute right-2 bottom-1.5 z-10 rounded bg-black/5 px-1.5 py-0.5 font-mono-code text-[10px] text-neutral-500">

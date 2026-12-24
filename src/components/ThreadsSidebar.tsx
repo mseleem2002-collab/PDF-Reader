@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { threadHasBoxCropImage } from '../lib/storageManager';
 import { useThreadCropUrl } from '../lib/useThreadCropUrl';
 import {
@@ -8,7 +8,7 @@ import {
   EyeOff,
   Image as ImageIcon,
   Loader2,
-  NotebookPen,
+  Maximize2,
   MessageSquare,
   Quote,
   Search,
@@ -20,12 +20,15 @@ import {
   type HighlightHierarchyNode,
   type SidebarHierarchyItem,
 } from '../lib/hierarchy';
+import { AMBER, liveBlocks, noteBody, NOTE_MARKS, noteText, type BookNote } from '../lib/bookNotes';
+import { openThreadNote, useBookNotes } from '../lib/bookNoteStore';
 import { liveNotes } from '../lib/notes';
 import { formatUserMessagePreview } from '../lib/presets';
 import { cleanPdfExcerptPreview } from '../lib/textCleanup';
 import { formatMoment } from '../lib/time';
 import { stripMarkdownForSearch } from '../lib/pdfSearch';
 import { getEffectiveSideQuestionExcerpt } from '../lib/pdfTextOrganizer';
+import { NoteMarkIcon } from './NoteMarkIcon';
 import type { ChatMessage, HighlightThread, SideQuestionThread, ThreadNote, ThreadRequestState } from '../types';
 
 interface ThreadsSidebarProps {
@@ -48,6 +51,11 @@ interface ThreadsSidebarProps {
   /** Plain highlights go at once, with an undo */
   onDeletePlain: (threadId: string) => void;
   onToggleHideThread: (threadId: string) => void;
+  /** Notes that are not on a highlight: on a spot, a page or a topic */
+  bookNotes: readonly BookNote[];
+  /** Those that belong to the current page or its topic */
+  notesOnPage: ReadonlySet<string>;
+  onOpenNote: (note: BookNote) => void;
 }
 
 type Kind = 'all' | 'chats' | 'notes' | 'plain' | 'hidden';
@@ -105,12 +113,13 @@ function Switch<T extends string>({
 
 const PlainRow: React.FC<{
   thread: HighlightThread;
+  /** The words of its newest note */
+  noteText?: string;
   indent: number;
   onSelect: () => void;
   onDelete: () => void;
   onToggleHide: () => void;
-}> = ({ thread, indent, onSelect, onDelete, onToggleHide }) => {
-  const note = liveNotes(thread).at(-1);
+}> = ({ thread, noteText: note, indent, onSelect, onDelete, onToggleHide }) => {
   const place = thread.replyAnchor ? (thread.replyAnchor.isNote ? 'In a note' : 'In an answer') : null;
   return (
     <div
@@ -128,7 +137,10 @@ const PlainRow: React.FC<{
             {cleanPdfExcerptPreview(thread.selectedText) || 'Highlight'}
           </span>
           {note && (
-            <span className="block truncate text-[11px] text-amber-800 dark:text-amber-300">Note: {note.text}</span>
+            <span className="mt-0.5 line-clamp-5 text-[11.5px] leading-snug break-words whitespace-pre-wrap text-[var(--text-primary)]">
+              <span className="font-medium text-amber-800 dark:text-amber-300">My note: </span>
+              {note}
+            </span>
           )}
         </span>
         <span className="shrink-0 text-right font-mono-code text-[10px] text-[var(--text-muted)]">
@@ -203,28 +215,92 @@ const LastMessage: React.FC<{ message?: ChatMessage; onSelect: (messageId: strin
     </button>
   ) : null;
 
-/** One note in the Notes list: mostly the note itself, with a line below saying where it is. */
-const NoteRow: React.FC<{ note: ThreadNote; thread: HighlightThread; onSelect: () => void }> = ({ note, thread, onSelect }) => (
-  <button
-    type="button"
-    data-sidebar-note-id={note.id}
-    onClick={onSelect}
-    className="block w-full rounded-xl border border-amber-500/40 bg-amber-500/10 px-3 pt-2.5 pb-2 text-left hover:border-amber-500"
-  >
-    <span className="line-clamp-[10] text-sm leading-relaxed break-words whitespace-pre-wrap text-[var(--text-primary)]">
-      {note.text}
-    </span>
-    <span className="mt-1.5 flex items-center gap-1.5 text-[10px] text-[var(--text-secondary)]">
-      <NotebookPen className="h-3 w-3 shrink-0 text-amber-700 dark:text-amber-300" />
-      <span className="shrink-0">
-        p. {thread.pageNumber} · {formatRelativeDate(note.updatedAt)}
-      </span>
-      <span className="min-w-0 truncate opacity-80">
-        {cleanPdfExcerptPreview(thread.selectedText) || (thread.type === 'box' ? 'Picture' : 'Highlight')}
-      </span>
-    </span>
-  </button>
-);
+function newestNote(thread: HighlightThread, largeNotes: ReadonlyMap<string, BookNote>): string | undefined {
+  const note = liveNotes(thread).at(-1);
+  const large = note && largeNotes.get(note.id);
+  return large ? noteText(large) : note?.text;
+}
+
+const cardAction = 'inline-flex min-h-9 items-center gap-1 rounded-lg px-2 text-[11px] font-medium text-amber-800 hover:bg-amber-500/15 dark:text-amber-300';
+
+/**
+ * One note: its title, its words, and where it belongs. A note on a highlight has `thread` and `note`, and `large`
+ * once it was opened large. Any other note has only `large`.
+ */
+const NoteRow: React.FC<{
+  note?: ThreadNote;
+  thread?: HighlightThread;
+  large?: BookNote;
+  onSelect: () => void;
+  onOpenLarge?: () => void;
+}> = ({ note, thread, large, onSelect, onOpenLarge }) => {
+  const [isWhole, setIsWhole] = useState(false);
+  const [isCut, setIsCut] = useState(false);
+  const words = useRef<HTMLSpanElement | null>(null);
+  const body = large ? noteBody(large) : (note?.text ?? '');
+  useLayoutEffect(() => {
+    const el = words.current;
+    if (el && !isWhole) setIsCut(el.scrollHeight > el.clientHeight + 2);
+  }, [body, isWhole]);
+
+  const mark = NOTE_MARKS.find((m) => m.id === large?.mark);
+  const topic = (large?.topic || thread?.contextSnapshot?.topic || '').trim();
+  const page = thread?.pageNumber ?? large?.page;
+  const place = thread ? null : large?.place === 'topic' ? 'Topic note' : large?.place === 'spot' ? 'On the page' : 'Whole page';
+  const quote = thread && (cleanPdfExcerptPreview(thread.selectedText) || (thread.type === 'box' ? 'Picture' : 'Highlight'));
+  const changedAt = Math.max(note?.updatedAt ?? 0, large?.updatedAt ?? 0);
+  const createdAt = large?.createdAt ?? note?.createdAt;
+  const more = large ? liveBlocks(large).filter((b) => b.kind !== 'text').length : 0;
+
+  return (
+    <div data-sidebar-note-id={note?.id ?? large?.id} className="overflow-hidden rounded-xl border border-amber-500/40 bg-amber-500/10 hover:border-amber-500">
+      <button type="button" onClick={onSelect} className="block w-full px-3 pt-2.5 pb-2 text-left">
+        <span className="mb-1.5 flex items-center gap-1.5 text-[11px] text-[var(--text-secondary)]">
+          <span className="grid size-5 shrink-0 place-items-center rounded-full text-white" style={{ backgroundColor: mark?.color ?? AMBER }}>
+            <NoteMarkIcon mark={mark?.id} className="h-3 w-3" />
+          </span>
+          <span className="shrink-0 font-semibold text-[var(--text-primary)]">p. {page}</span>
+          <span className="min-w-0 truncate">{[mark?.label, place].filter(Boolean).join(' · ')}</span>
+        </span>
+        {large?.title && <span className="mb-0.5 block text-sm font-semibold break-words text-[var(--text-primary)]">{large.title}</span>}
+        <span
+          ref={words}
+          className={`text-sm leading-relaxed break-words whitespace-pre-wrap text-[var(--text-primary)] ${isWhole ? 'block' : 'line-clamp-[12]'}`}
+        >
+          {body || (large?.title ? '' : <span className="text-[var(--text-muted)]">Nothing written yet</span>)}
+        </span>
+        {more > 0 && <span className="mt-1 block text-[11px] text-[var(--text-secondary)]">+ {more} more in this note</span>}
+        {quote && (
+          <span className="mt-2 line-clamp-2 border-l-2 border-amber-600/50 pl-2 text-[11.5px] leading-snug break-words text-[var(--text-secondary)]">
+            {quote}
+          </span>
+        )}
+        <span className="mt-2 block space-y-0.5 text-[11px] text-[var(--text-secondary)]">
+          {topic && <span className="block truncate">Topic: {topic}</span>}
+          <span className="block">
+            {formatMoment(createdAt)}
+            {createdAt && changedAt > createdAt + 60_000 ? ` · edited ${formatMoment(changedAt)}` : ''}
+          </span>
+        </span>
+      </button>
+      {(isCut || onOpenLarge) && (
+        <div className="flex flex-wrap items-center border-t border-amber-500/30 px-1">
+          {isCut && (
+            <button type="button" data-note-more aria-expanded={isWhole} onClick={() => setIsWhole((v) => !v)} className={cardAction}>
+              {isWhole ? 'Show less' : 'Show more'}
+            </button>
+          )}
+          {onOpenLarge && (
+            <button type="button" data-note-large onClick={onOpenLarge} className={cardAction}>
+              <Maximize2 className="h-3 w-3" />
+              Open large
+            </button>
+          )}
+        </div>
+      )}
+    </div>
+  );
+};
 
 const SideRow: React.FC<{
   question: SideQuestionThread;
@@ -275,9 +351,10 @@ const SideRow: React.FC<{
 );
 
 type Row =
-  | (SidebarHierarchyItem & { question?: undefined; note?: undefined })
-  | { question: SideQuestionThread; note?: undefined; visualDepth: number }
-  | { note: ThreadNote; thread: HighlightThread; question?: undefined };
+  | (SidebarHierarchyItem & { question?: undefined; note?: undefined; book?: undefined })
+  | { question: SideQuestionThread; note?: undefined; book?: undefined; visualDepth: number }
+  | { note: ThreadNote; thread: HighlightThread; question?: undefined; book?: undefined }
+  | { book: BookNote; note?: undefined; question?: undefined };
 
 function formatRelativeDate(ts: number): string {
   const diffSec = Math.floor((Date.now() - ts) / 1000);
@@ -308,7 +385,12 @@ export const ThreadsSidebar: React.FC<ThreadsSidebarProps> = ({
   onDeleteThread,
   onDeletePlain,
   onToggleHideThread,
+  bookNotes,
+  notesOnPage,
+  onOpenNote,
 }) => {
+  const allNotes = useBookNotes();
+  const largeNotes = useMemo(() => new Map(allNotes.map((n) => [n.id, n])), [allNotes]);
   const [pageOnly, setPageOnly] = useState(false);
   const [kind, setKind] = useState<Kind>('all');
   const [query, setQuery] = useState('');
@@ -329,10 +411,14 @@ export const ThreadsSidebar: React.FC<ThreadsSidebarProps> = ({
     () => sideQuestions.filter((sq) => sq.pageNumber === currentPage).length,
     [sideQuestions, currentPage]
   );
+  const notesInScope = useMemo(
+    () => (pageOnly ? bookNotes.filter((n) => notesOnPage.has(n.id)) : bookNotes),
+    [bookNotes, notesOnPage, pageOnly]
+  );
   const counts = useMemo(() => {
     const count = (id: Kind) => inScope.filter((t) => isKind(t, id)).length;
-    return { all: inScope.length + sidesInScope.length, chats: count('chats') + sidesInScope.length, notes: inScope.reduce((sum, t) => sum + liveNotes(t).length, 0), plain: count('plain'), hidden: count('hidden') };
-  }, [inScope, sidesInScope]);
+    return { all: inScope.length + sidesInScope.length + notesInScope.length, chats: count('chats') + sidesInScope.length, notes: inScope.reduce((sum, t) => sum + liveNotes(t).length, notesInScope.length), plain: count('plain'), hidden: count('hidden') };
+  }, [inScope, sidesInScope, notesInScope]);
   const effectiveKind = kind === 'hidden' && counts.hidden === 0 ? 'all' : kind;
 
   const orderedItems = useMemo<Row[]>(() => {
@@ -392,8 +478,17 @@ export const ThreadsSidebar: React.FC<ThreadsSidebarProps> = ({
       holdSide(sq.id, parent.id);
     }
 
+    // Notes that are not on a highlight come first on their page
+    const books = effectiveKind === 'all' || effectiveKind === 'notes'
+      ? notesInScope.filter((n) => !q || has(noteText(n)) || has(n.topic ?? '')).map((book) => ({ book }))
+      : [];
     const rows: Row[] = [];
+    let placed = 0;
+    const placeBooks = (page: number) => {
+      while (placed < books.length && books[placed].book.page <= page) rows.push(books[placed++]);
+    };
     for (const item of buildSidebarHierarchyList([...roots, ...holders.values()], hierarchyMap)) {
+      placeBooks(item.thread.pageNumber);
       const listed = shownThreads.has(item.thread.id);
       if (listed) rows.push(item);
       const visited = new Set<string>();
@@ -411,15 +506,18 @@ export const ThreadsSidebar: React.FC<ThreadsSidebarProps> = ({
       };
       addUnder(item.thread.id, listed ? item.visualDepth + 1 : item.visualDepth);
     }
+    placeBooks(Infinity);
     if (effectiveKind !== 'notes') return rows;
-    return rows.flatMap((row) =>
-      'thread' in row
+    return rows.flatMap<Row>((row) =>
+      row.book
+        ? [row]
+        : 'thread' in row
         ? liveNotes(row.thread)
             .filter((note) => !q || has(note.text) || has(row.thread.selectedText))
             .map((note) => ({ note, thread: row.thread }))
         : []
     );
-  }, [inScope, sidesInScope, threads, sideQuestions, effectiveKind, query, hierarchyMap]);
+  }, [inScope, sidesInScope, notesInScope, threads, sideQuestions, effectiveKind, query, hierarchyMap]);
 
   if (!isOpen) return null;
 
@@ -442,7 +540,7 @@ export const ThreadsSidebar: React.FC<ThreadsSidebarProps> = ({
           <div>
             <h2 className="text-sm font-semibold text-[var(--text-primary)]">Threads and highlights</h2>
             <p className="text-[11px] text-[var(--text-muted)]">
-              {threads.length + sideQuestions.length} saved in this PDF
+              {threads.length + sideQuestions.length + bookNotes.length} saved in this PDF
             </p>
           </div>
           <button
@@ -459,8 +557,8 @@ export const ThreadsSidebar: React.FC<ThreadsSidebarProps> = ({
           <Switch
             label="Where"
             options={[
-              { id: 'page', label: `This page (${pageCount + sidePageCount})` },
-              { id: 'book', label: `Whole book (${threads.length + sideQuestions.length})` },
+              { id: 'page', label: `This page (${pageCount + sidePageCount + notesOnPage.size})` },
+              { id: 'book', label: `Whole book (${threads.length + sideQuestions.length + bookNotes.length})` },
             ]}
             value={pageOnly ? 'page' : 'book'}
             onChange={(id) => setPageOnly(id === 'page')}
@@ -503,6 +601,10 @@ export const ThreadsSidebar: React.FC<ThreadsSidebarProps> = ({
             </div>
           ) : (
             orderedItems.map((row) => {
+              if (row.book) {
+                const { book } = row;
+                return <NoteRow key={book.id} large={book} onSelect={() => onOpenNote(book)} />;
+              }
               if (row.note) {
                 const { note, thread } = row;
                 return (
@@ -510,7 +612,12 @@ export const ThreadsSidebar: React.FC<ThreadsSidebarProps> = ({
                     key={note.id}
                     note={note}
                     thread={thread}
+                    large={largeNotes.get(note.id)}
                     onSelect={() => onSelectThread(thread, { messageId: note.id, isNote: true })}
+                    onOpenLarge={() => {
+                      if (window.innerWidth < 1100) onClose();
+                      openThreadNote(thread, note);
+                    }}
                   />
                 );
               }
@@ -533,6 +640,7 @@ export const ThreadsSidebar: React.FC<ThreadsSidebarProps> = ({
                   <PlainRow
                     key={thread.id}
                     thread={thread}
+                    noteText={newestNote(thread, largeNotes)}
                     indent={Math.min(visualDepth, 4) * 14}
                     onSelect={() => onSelectThread(thread)}
                     onDelete={() => onDeletePlain(thread.id)}
@@ -678,9 +786,9 @@ export const ThreadsSidebar: React.FC<ThreadsSidebarProps> = ({
                         onClick={() => onSelectThread(thread, { messageId: lastNote.id, isNote: true })}
                         className={lineClass}
                       >
-                        <span className="line-clamp-3 text-xs break-words text-[var(--text-primary)]">
+                        <span className="line-clamp-6 text-xs leading-relaxed break-words whitespace-pre-wrap text-[var(--text-primary)]">
                           <span className="font-medium text-amber-800 dark:text-amber-300">My note: </span>
-                          {lastNote.text}
+                          {newestNote(thread, largeNotes)}
                         </span>
                       </button>
                     )}

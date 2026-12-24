@@ -1,3 +1,4 @@
+import { noteBody, type BookNote } from './bookNotes';
 import { liveNotes } from './notes';
 import type { ChatMessage, HighlightThread, SideQuestionThread } from '../types';
 import { getEffectiveSideQuestionExcerpt } from './pdfTextOrganizer';
@@ -34,7 +35,29 @@ export interface AnnotationSearchMatch {
   thread: HighlightThread;
 }
 
-export type UnifiedSearchResult = PdfSearchMatch | AnnotationSearchMatch;
+/** A note that is not on a highlight */
+export interface NoteSearchMatch {
+  id: string;
+  kind: 'note';
+  note: BookNote;
+  pageNumber: number;
+  snippet: string;
+  matchOffsetInSnippet: number;
+  matchLength: number;
+}
+
+export type UnifiedSearchResult = PdfSearchMatch | AnnotationSearchMatch | NoteSearchMatch;
+
+export function searchBookNotes(notes: readonly BookNote[], query: string): NoteSearchMatch[] {
+  const wanted = query.trim().toLowerCase();
+  if (!wanted) return [];
+  return notes.flatMap((note) => {
+    const text = [note.title, noteBody(note), note.place === 'topic' ? note.topic : ''].filter(Boolean).join(' · ').replace(/\s+/g, ' ');
+    const at = text.toLowerCase().indexOf(wanted);
+    if (at === -1) return [];
+    return [{ id: `note-${note.id}`, kind: 'note' as const, note, pageNumber: note.page, ...buildSnippetAround(text, at, wanted.length, 48) }];
+  });
+}
 
 interface CachedPageText {
   text: string;

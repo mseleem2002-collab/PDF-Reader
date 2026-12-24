@@ -852,8 +852,21 @@ export interface PreferencesConfig {
   /** Section 11: PassMedicine Compare (off = no UI and no requests) */
   passmed: PassmedSettings;
 
+  /** Section 12: notes on the page */
+  notes: NoteSettings;
+
   /** Timestamp for cloud sync conflict resolution */
   updatedAt: number;
+}
+
+export interface NoteSettings {
+  /** What a tap on a badge does: open the note large, or show a small preview first */
+  badgeTap: 'open' | 'preview';
+  /** Colours and icons to choose from, instead of one amber badge */
+  badgeKinds: boolean;
+  showBadges: boolean;
+  /** The button for notes that belong to the page or its topic */
+  topicButton: boolean;
 }
 
 export interface PassmedBookConfig {

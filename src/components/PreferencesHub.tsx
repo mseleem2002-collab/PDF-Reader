@@ -92,6 +92,7 @@ import type {
 } from '../types';
 import { CloudSyncPanel, type CloudSyncPanelProps } from './CloudSyncModal';
 import { HighlightLooks } from './HighlightLooks';
+import { NoteOptions } from './NoteOptions';
 import { HighlightPaletteEditor } from './HighlightPaletteEditor';
 import { LimitsDashboard } from './LimitsDashboard';
 import { PassmedBookSetup, PassmedImport } from './PassmedCompare';
@@ -214,7 +215,7 @@ const SECTIONS: SectionMeta[] = [
   {
     id: 'pdf_layout',
     label: 'PDF, Highlights & Layout',
-    keywords: 'palette hex color opacity nested accent model preview semantic label sharpness retina hidpi ultra balanced ai context shading reading filter warm dimmed dark split sidebar left right zoom toolbar badges gutter connector swipe apple pencil lock text box snap column containment spaces auto open ipad touch word paint tap range double tap block text stabilization box native extraction ocr',
+    keywords: 'palette hex color opacity nested accent model preview semantic label sharpness retina hidpi ultra balanced ai context shading reading filter warm dimmed dark split sidebar left right zoom toolbar badges gutter connector notes note topic preview mnemonic swipe apple pencil lock text box snap column containment spaces auto open ipad touch word paint tap range double tap block text stabilization box native extraction ocr',
     icon: <BookOpen className="h-3.5 w-3.5" />,
   },
   {
@@ -391,6 +392,7 @@ export const PreferencesHub: React.FC<PreferencesHubProps> = ({
           preferences: {
             ...prefs,
             palette: getDefaultHighlightPalette(),
+            notes: def.notes,
             pdfRenderSharpness: def.pdfRenderSharpness,
             showAiContextOnPage: def.showAiContextOnPage,
             pencilOnlyModes: getDefaultPencilOnlyModes('touch-and-pen'),
@@ -2442,6 +2444,8 @@ export const PreferencesHub: React.FC<PreferencesHubProps> = ({
               />
 
               <HighlightLooks prefs={prefs} onChange={(highlightLooks) => updatePrefs({ highlightLooks })} />
+
+              <NoteOptions notes={prefs.notes} onChange={(notes) => updatePrefs({ notes })} />
 
               {/* Feature 1: Crisp Retina PDF Rendering Quality + Feature 2: AI Context Shading */}
               <div className="space-y-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)] p-3 text-xs">

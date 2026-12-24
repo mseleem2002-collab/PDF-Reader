@@ -506,6 +506,7 @@ export function getDefaultPreferences(
     boxNativeTextExtraction: true,
     ocr: getDefaultOcrSettings(),
     passmed: { enabled: false, books: {} },
+    notes: { badgeTap: 'open', badgeKinds: false, showBadges: true, topicButton: true },
     updatedAt: 0,
   };
 }
@@ -1241,6 +1242,12 @@ export function mergePreferencesWithDefaults(
     passmed: {
       enabled: raw.passmed?.enabled === true,
       books: raw.passmed?.books ?? def.passmed.books,
+    },
+    notes: {
+      badgeTap: raw.notes?.badgeTap === 'preview' ? 'preview' : 'open',
+      badgeKinds: raw.notes?.badgeKinds === true,
+      showBadges: raw.notes?.showBadges !== false,
+      topicButton: raw.notes?.topicButton !== false,
     },
     updatedAt: typeof raw.updatedAt === 'number' ? raw.updatedAt : def.updatedAt,
   };

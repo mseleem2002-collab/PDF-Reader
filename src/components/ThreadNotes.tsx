@@ -1,10 +1,12 @@
 import React, { useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { MessageSquarePlus, NotebookPen, Pencil, Trash2 } from 'lucide-react';
+import { Maximize2, MessageSquarePlus, NotebookPen, Pencil, Trash2 } from 'lucide-react';
 import { applyPlainMarks, unwrapInlineHighlights } from '../lib/inlineHighlights';
 import { readNoteDraft, writeNoteDraft } from '../lib/notes';
 import { marksIn } from '../lib/plainHighlights';
 import { formatMoment } from '../lib/time';
-import type { ThreadNote } from '../types';
+import { noteText } from '../lib/bookNotes';
+import { openThreadNote, useBookNote } from '../lib/bookNoteStore';
+import type { HighlightThread, ThreadNote } from '../types';
 import { usePlainHighlights } from './plainHighlightContext';
 
 export type ThreadView = 'all' | 'chat' | 'notes';
@@ -118,13 +120,18 @@ const NoteText: React.FC<{ note: ThreadNote }> = ({ note }) => {
 };
 
 export const NoteCard: React.FC<{
+  thread: HighlightThread;
   note: ThreadNote;
   highlighted: boolean;
   onSave: (text: string) => void;
   onDelete: () => void;
   /** Left out where there is no question box */
   onUseInChat?: () => void;
-}> = ({ note, highlighted, onSave, onDelete, onUseInChat }) => {
+}> = ({ thread, note: saved, highlighted, onSave, onDelete, onUseInChat }) => {
+  // Once a note has been opened large and changed, the large one holds the writing
+  const large = useBookNote(saved.id);
+  const note = large ? { ...saved, text: noteText(large), updatedAt: Math.max(saved.updatedAt, large.updatedAt) } : saved;
+  const openLarge = () => openThreadNote(thread, saved);
   const [draft, setDraft] = useState<string | null>(null);
   const save = () => {
     const text = draft?.trim();
@@ -159,7 +166,11 @@ export const NoteCard: React.FC<{
                 Use in chat
               </button>
             )}
-            <button type="button" onClick={() => setDraft(note.text)} className={actionClass}>
+            <button type="button" data-note-large onClick={openLarge} title="Open in a large window beside the page" className={actionClass}>
+              <Maximize2 className="h-3 w-3" />
+              Open large
+            </button>
+            <button type="button" onClick={() => (large ? openLarge() : setDraft(note.text))} className={actionClass}>
               <Pencil className="h-3 w-3" />
               Edit
             </button>

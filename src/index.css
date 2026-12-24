@@ -909,3 +909,63 @@ body:has(.image-dock) :is([data-chat-scrim], [data-chat-layout="drawer"], [data-
     padding: max(8px, var(--safe-top)) 8px max(8px, var(--safe-bottom));
   }
 }
+
+/* Big notes */
+.note-rich {
+  font-size: 16px;
+  line-height: 1.6;
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
+}
+#note-preview .note-rich {
+  font-size: 14px;
+}
+.note-rich h3 {
+  margin: 0.5em 0 0.15em;
+  font-size: 1.2em;
+  font-weight: 700;
+  line-height: 1.35;
+}
+.note-rich h3:first-child {
+  margin-top: 0;
+}
+.note-rich :is(b, strong) {
+  font-weight: 700;
+}
+.note-rich :is(ul, ol) {
+  margin: 0.2em 0;
+  padding-left: 1.4em;
+}
+.note-rich ul {
+  list-style: disc;
+}
+.note-rich ol {
+  list-style: decimal;
+}
+.note-rich[contenteditable]:is(:empty, :has(> br:only-child))::before {
+  float: left;
+  height: 0;
+  color: var(--text-muted);
+  content: attr(data-placeholder);
+  pointer-events: none;
+}
+@media (width < 1600px) {
+  /* Two columns beside the page would leave it no room. The search is back when the note closes. */
+  body:has(.note-dock) [data-image-window="search"][data-floating="false"] {
+    display: none;
+  }
+}
+@media (700px <= width < 1600px) {
+  /* Leaves the page a readable width when the threads list is open too */
+  main:has(> [data-threads-sidebar]) .note-dock {
+    max-width: 38%;
+  }
+}
+@media (width >= 700px) {
+  [data-keyboard-open] .note-dock {
+    height: calc(var(--visible-top) + var(--visible-height) - var(--note-top, 0px));
+  }
+}
+[data-keyboard-open] .note-foot {
+  display: none;
+}

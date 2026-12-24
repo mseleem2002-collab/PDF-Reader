@@ -130,6 +130,7 @@ export const PlainHighlightBar: React.FC<PlainHighlightBarProps> = ({
           {notes.map((note) => (
             <NoteCard
               key={note.id}
+              thread={thread}
               note={note}
               highlighted={note.id === focusNoteId}
               onSave={(text) => onSaveNote({ ...note, text, updatedAt: Date.now() })}

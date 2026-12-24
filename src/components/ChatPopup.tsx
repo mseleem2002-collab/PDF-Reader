@@ -1425,6 +1425,7 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
   const renderNote = (note: ThreadNote) => (
     <NoteCard
       key={note.id}
+      thread={thread}
       note={note}
       highlighted={jumpHighlightId === note.id}
       onSave={(text) => onSaveNote(thread.id, { ...note, text, updatedAt: Date.now() })}
