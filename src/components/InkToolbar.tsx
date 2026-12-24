@@ -16,7 +16,7 @@ const SYNC_NOTES: Partial<Record<InkSync, readonly [label: string, help: string]
   signed_out: ['This device only', 'Sign in to Cloud Sync to see your drawings on your other devices'],
   no_table: ['This device only', 'Drawings are saved here. To sync them, run the drawing SQL in Supabase once'],
   offline: ['Waiting to sync', 'Drawings are saved here and will sync when the connection is back'],
-  not_saved: ['Not saved', 'This device could not save your drawings. They will be lost when the app closes'],
+  not_saved: ['Not saved yet', 'This device has trouble with its storage. The app keeps trying. Leave it open until this goes away'],
 };
 
 const TOOLS: ReadonlyArray<readonly [id: InkTool, label: string, icon: typeof PenLine]> = [

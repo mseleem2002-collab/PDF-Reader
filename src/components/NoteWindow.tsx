@@ -1,12 +1,13 @@
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Images, MapPin, PenLine, Trash2, Type, X } from 'lucide-react';
 import { isBlank, NOTE_MARKS, AMBER, type BookNote, type PicturePlace } from '../lib/bookNotes';
-import { changeNote, closeNote, finishTyping, markNoteInk, noteNow, placeNote, putBlocks, useNoteSync, useOpenNote, type NoteSync } from '../lib/bookNoteStore';
+import { changeNote, closeNote, finishTyping, markNoteInk, noteNow, placeNote, putBlocks, useNoteProblem, useNoteSync, useOpenNote, type NoteSync } from '../lib/bookNoteStore';
 import { INK_UNITS, boxAround } from '../lib/ink';
 import { BOARD_PAGE, closeInkBoard, openInkBoard, picturePage, rehomeInk, usePageInk } from '../lib/inkStore';
 import type { InkTools } from '../lib/inkTools';
 import { cleanNoteHtml } from '../lib/noteHtml';
 import { heightOf, noteLibrary, notePictures, searchOf, sheetOf, type PictureBlock, type SheetItem } from '../lib/noteImages';
+import type { SaveProblem } from '../lib/deviceDb';
 import { ImageViewerLayout } from '../lib/imageViewerLayout';
 import type { PreferencesConfig, RelayPresenceStatus } from '../types';
 import { NoteFormatBar } from './NoteFormatBar';
@@ -17,6 +18,11 @@ import { ImageTools, type ImageToolsHandle } from './ThreadImages';
 import { useNoteImages, type NoteNotify } from './useNoteImages';
 import { useNoteSheet } from './useNoteSheet';
 
+const problemText = ({ reason, hasCopy }: SaveProblem) =>
+  !hasCopy ? `Not saved (${reason}). Trying again. Copy your note before closing the app.`
+  : reason === 'QuotaExceededError' ? 'This device is full. A spare copy of your note is kept. Free some space in Settings, Storage.'
+  : `The device could not save yet (${reason}). A spare copy is kept, and the app keeps trying.`;
+
 const WIDTH_KEY = 'marginmd.noteDock.width';
 
 const SYNC_TEXT: Record<NoteSync, string> = {
@@ -25,7 +31,7 @@ const SYNC_TEXT: Record<NoteSync, string> = {
   signed_out: 'Saved on this device. Sign in to sync it.',
   no_table: 'Saved on this device only, until the notes SQL has been run in Supabase',
   offline: 'Saved on this device. It will sync when you are online.',
-  not_saved: 'This device refused to save. Copy your note before closing the app.',
+  not_saved: 'This device could not read all your saved notes. Trying again…',
 };
 
 function savedWidth(): number | undefined {
@@ -215,6 +221,7 @@ const OpenNote: React.FC<NoteWindowProps & { note: BookNote }> = ({
   note, side, marksOn, suggestedTopic, passageOf, onShowInBook, onDelete, ink, onStartDrawing, tools, isDark, onNotify, preferences, relayPresence,
 }) => {
   const sync = useNoteSync();
+  const problem = useNoteProblem();
   const panel = useRef<HTMLElement | null>(null);
   const [width, setWidth] = useState(savedWidth);
   const content = sheetOf(note);
@@ -452,7 +459,7 @@ const OpenNote: React.FC<NoteWindowProps & { note: BookNote }> = ({
       </NotePaper>
       <footer className="note-foot flex shrink-0 items-center justify-between gap-2 border-t border-[var(--border-subtle)] py-0.5 pr-1 pl-3">
         <span data-note-sync={sync} className={`text-[11px] ${sync === 'not_saved' || sync === 'no_table' ? 'text-amber-800 dark:text-amber-300' : 'text-[var(--text-muted)]'}`}>
-          {SYNC_TEXT[sync]}
+          {problem ? problemText(problem) : SYNC_TEXT[sync]}
         </span>
         <button type="button" data-note-delete onClick={() => onDelete(note)}
           className="inline-flex min-h-10 shrink-0 items-center gap-1 rounded-lg px-2.5 text-xs font-medium text-[var(--text-secondary)] hover:text-red-600 dark:hover:text-red-400">

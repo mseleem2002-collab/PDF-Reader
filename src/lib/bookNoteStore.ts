@@ -1,4 +1,4 @@
-import { openDB, type DBSchema, type IDBPDatabase } from 'idb';
+import { openDB, type DBSchema } from 'idb';
 import { useSyncExternalStore } from 'react';
 import type { HighlightThread, ThreadNote } from '../types';
 import {
@@ -12,6 +12,7 @@ import {
   type BookNote,
   type NoteBlock,
 } from './bookNotes';
+import { change, deviceDb, keepUntilSaved } from './deviceDb';
 import { deleteInkForNote, finishBoardTyping } from './inkStore';
 import { cleanNoteHtml, textToNoteHtml } from './noteHtml';
 import { getSupabaseClient } from './supabase';
@@ -57,6 +58,8 @@ let known = new Map<string, BookNote>();
 let unsaved = new Set<string>();
 let list: readonly BookNote[] = [];
 let sync: NoteSync = 'idle';
+/** The saved notes could not be read, so some may be missing on screen */
+let loadFailed = false;
 let openId: string | null = null;
 let placing: { noteId?: string } | null = null;
 let preview: NotePreviewAt | null = null;
@@ -87,7 +90,7 @@ export const useBookNote = (id: string | null) =>
     const note = id ? known.get(id) : undefined;
     return note && !note.deleted && !unsaved.has(note.id) ? note : null;
   });
-export const useNoteSync = () => useSyncExternalStore(subscribe, () => sync);
+export const useNoteSync = () => useSyncExternalStore(subscribe, syncNow);
 export const useOpenNote = () => useSyncExternalStore(subscribe, () => (openId && known.get(openId)) || null);
 export const useIsNoteOpen = () => useSyncExternalStore(subscribe, () => openId !== null);
 export const usePlacingNote = () => useSyncExternalStore(subscribe, () => placing);
@@ -95,13 +98,8 @@ export const useNotePreview = () => useSyncExternalStore(subscribe, () => previe
 
 // --- Device storage ---
 
-let dbPromise: Promise<IDBPDatabase<NotesDB>> | null = null;
-
-function getDb(): Promise<IDBPDatabase<NotesDB>> {
-  const forget = () => {
-    dbPromise = null;
-  };
-  dbPromise ??= openDB<NotesDB>('marginmd-notes', 1, {
+const withDb = deviceDb<NotesDB>((dropped) =>
+  openDB<NotesDB>('marginmd-notes', 1, {
     upgrade(db) {
       const notes = db.createObjectStore('notes', { keyPath: 'id' });
       notes.createIndex('by-pdf', 'pdf');
@@ -109,24 +107,9 @@ function getDb(): Promise<IDBPDatabase<NotesDB>> {
       db.createObjectStore('cursors');
     },
     // iPad Safari can drop the connection while the app is in the background
-    terminated: forget,
-  }).catch((err) => {
-    forget();
-    throw err;
-  });
-  return dbPromise;
-}
-
-async function withDb<T>(run: (db: IDBPDatabase<NotesDB>) => Promise<T>): Promise<T> {
-  try {
-    return await run(await getDb());
-  } catch {
-    // A dropped connection works again once reopened. Other errors fail again and are reported.
-    (await dbPromise?.catch(() => null))?.close();
-    dbPromise = null;
-    return run(await getDb());
-  }
-}
+    terminated: dropped,
+  })
+);
 
 function bare({ dirty: _dirty, seq: _seq, ...note }: SavedNote): BookNote {
   return note;
@@ -134,21 +117,32 @@ function bare({ dirty: _dirty, seq: _seq, ...note }: SavedNote): BookNote {
 
 /** Joins notes with the device's copies. Returns what the device now has. */
 function saveOnDevice(notes: readonly BookNote[]): Promise<BookNote[]> {
-  return withDb(async (db) => {
-    const tx = db.transaction('notes', 'readwrite');
+  return withDb((db) => change(db, 'notes', async (store) => {
     const saved: BookNote[] = [];
     for (const note of notes) {
-      const mine = await tx.store.get(note.id);
+      const mine = await store.get(note.id);
       const next = mine ? mergeBookNotes(bare(mine), note) : note;
       if (!mine || noteVersion(mine) !== noteVersion(next)) {
-        await tx.store.put({ ...next, dirty: 1, ...(mine?.seq === undefined ? {} : { seq: mine.seq }) });
+        await store.put({ ...next, dirty: 1, ...(mine?.seq === undefined ? {} : { seq: mine.seq }) });
       }
       saved.push(next);
     }
-    await tx.done;
     return saved;
-  });
+  }));
 }
+
+/** Notes the device has refused so far */
+const keeper = keepUntilSaved<BookNote>({
+  key: 'marginmd.notes.unsaved',
+  isItem: isBookNote,
+  save: saveOnDevice,
+  onChange: () => {
+    emit();
+    if (!keeper.problem()) queueSync();
+  },
+});
+const syncNow = (): NoteSync => (keeper.problem() || loadFailed ? 'not_saved' : sync);
+export const useNoteProblem = () => useSyncExternalStore(subscribe, keeper.problem);
 
 /** Puts notes on screen, joined with what is being written now. */
 function show(notes: readonly BookNote[]): void {
@@ -162,16 +156,21 @@ function show(notes: readonly BookNote[]): void {
   refresh();
 }
 
+let loadTimer: number | undefined;
 async function loadOpenPdf(): Promise<void> {
   const pdf = openPdf;
   if (!pdf) return;
   try {
     const saved = await withDb((db) => db.getAllFromIndex('notes', 'by-pdf', pdf));
-    if (openPdf === pdf) show(saved.map(bare));
+    loadFailed = false;
+    if (openPdf === pdf) show([...saved.map(bare), ...keeper.waiting()]);
   } catch {
-    sync = 'not_saved';
-    emit();
+    loadFailed = true;
+    if (openPdf === pdf) show(keeper.waiting());
+    window.clearTimeout(loadTimer);
+    loadTimer = window.setTimeout(() => void loadOpenPdf(), 10_000);
   }
+  await keeper.retry();
 }
 
 export function openBookNotes(pdf: string | null): void {
@@ -186,13 +185,8 @@ export function openBookNotes(pdf: string | null): void {
 }
 
 function save(note: BookNote): void {
-  saveOnDevice([note]).then(
-    () => queueSync(),
-    () => {
-      sync = 'not_saved';
-      emit();
-    }
-  );
+  // Also after a failure, because the cloud may still take it
+  void keeper.save([note]).then(queueSync);
 }
 
 // --- Changing notes ---
@@ -450,22 +444,38 @@ interface NoteRow {
 
 /** Joins cloud copies with the device's. What the cloud lacks stays marked to be sent. */
 async function receive(rows: readonly NoteRow[]): Promise<void> {
-  const joined = await withDb(async (db) => {
-    const tx = db.transaction('notes', 'readwrite');
+  const joined = await withDb((db) => change(db, 'notes', async (store) => {
     const out: BookNote[] = [];
     for (const row of rows) {
       if (!isBookNote(row.payload)) continue;
       const theirs = cleaned(row.payload);
-      const mine = await tx.store.get(theirs.id);
+      const mine = await store.get(theirs.id);
       const next = mine ? mergeBookNotes(bare(mine), theirs) : theirs;
       const isBehind = noteVersion(next) !== noteVersion(theirs);
-      await tx.store.put({ ...next, seq: row.seq, ...(isBehind ? { dirty: 1 as const } : {}) });
+      await store.put({ ...next, seq: row.seq, ...(isBehind ? { dirty: 1 as const } : {}) });
       out.push(next);
     }
-    await tx.done;
     return out;
-  });
+  }));
   show(joined);
+}
+
+/** The versions of refused notes the cloud already has */
+const sent = new Map<string, string>();
+
+/** Puts a note the device refused straight into the cloud. The device's own copy joins it once it can save again. */
+async function sendRefused(note: BookNote, userId: string): Promise<void> {
+  const table = getSupabaseClient()?.from('book_notes');
+  if (!table || sent.get(note.id) === noteVersion(note)) return;
+  const { data, error } = await table.select('id,payload,seq').eq('user_id', userId).eq('id', note.id);
+  if (error) return;
+  const theirs = (data as NoteRow[])[0];
+  const payload = theirs && isBookNote(theirs.payload) ? mergeBookNotes(cleaned(theirs.payload), note) : note;
+  const row = { pdf_fingerprint: payload.pdf, payload, deleted: Boolean(payload.deleted), updated_at: payload.updatedAt };
+  const { data: done } = await (theirs
+    ? table.update(row).eq('user_id', userId).eq('id', note.id).eq('seq', theirs.seq).select('seq')
+    : table.upsert({ ...row, user_id: userId, id: note.id, kind: 'note' }, { onConflict: 'user_id,id', ignoreDuplicates: true }).select('seq'));
+  if (done?.length) sent.set(note.id, noteVersion(note));
 }
 
 async function runSync(): Promise<NoteSync> {
@@ -474,6 +484,8 @@ async function runSync(): Promise<NoteSync> {
   if (!supabase || !userId) return 'signed_out';
   const failed = (error: { code?: string }): NoteSync =>
     error.code === 'PGRST205' || error.code === '42P01' ? 'no_table' : 'offline';
+
+  for (const note of keeper.waiting()) await sendRefused(note, userId);
 
   // Fetch first, so what is sent already holds the other device's writing
   const cursor = (await withDb((db) => db.get('cursors', userId))) ?? 0;
@@ -506,16 +518,14 @@ async function runSync(): Promise<NoteSync> {
       if (error) return failed(error);
       const seq = (data as { seq: number }[])[0]?.seq;
       if (seq !== undefined) {
-        await withDb(async (db) => {
-          const tx = db.transaction('notes', 'readwrite');
-          const now = await tx.store.get(id);
+        await withDb((db) => change(db, 'notes', async (store) => {
+          const now = await store.get(id);
           if (now) {
             const { dirty: _dirty, ...clean } = now;
             // Changed again while it was being sent: leave it for the next round
-            await tx.store.put({ ...(noteVersion(now) === noteVersion(mine) ? clean : now), seq });
+            await store.put({ ...(noteVersion(now) === noteVersion(mine) ? clean : now), seq });
           }
-          await tx.done;
-        });
+        }));
         break;
       }
       const theirs = await supabase.from('book_notes').select('id,payload,seq').eq('user_id', userId).eq('id', id);
@@ -542,7 +552,7 @@ export function syncBookNotes(): Promise<void> {
     .catch((): NoteSync => 'offline')
     .then((result) => {
       running = null;
-      if (sync !== 'not_saved') sync = result;
+      sync = result;
       emit();
       if (!again) return;
       again = false;

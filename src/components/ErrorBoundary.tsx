@@ -90,6 +90,11 @@ export const RuntimeErrorBanner: React.FC = () => {
 
     const handleRejection = (event: PromiseRejectionEvent) => {
       const reason = event.reason;
+      // What `idb` reports beside the real error of a failed save, which must not be covered by it
+      if (reason instanceof DOMException && reason.message === 'AbortError') {
+        setRuntimeError((shown) => shown ?? 'The device storage stopped a save. If this keeps appearing, reload the app.');
+        return;
+      }
       const msg =
         reason instanceof Error
           ? reason.message

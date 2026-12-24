@@ -210,7 +210,9 @@ function isRetryableIdbError(err: unknown): boolean {
   if (
     name === 'UnknownError' ||
     name === 'InvalidStateError' ||
-    name === 'TransactionInactiveError'
+    name === 'TransactionInactiveError' ||
+    // What `idb` reports when Safari ends a transaction without giving a reason
+    name === 'AbortError'
   ) {
     return true;
   }

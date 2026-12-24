@@ -1,6 +1,7 @@
-import { openDB, type DBSchema, type IDBPDatabase } from 'idb';
+import { openDB, type DBSchema } from 'idb';
 import { useEffect, useSyncExternalStore } from 'react';
 import { flushSync } from 'react-dom';
+import { change, deviceDb, keepUntilSaved } from './deviceDb';
 import { boxAround, isInkStroke, shiftStroke, type InkStroke } from './ink';
 import type { ShapeEdit } from './inkShapes';
 import { getSupabaseClient } from './supabase';
@@ -72,7 +73,13 @@ let redoStack: Change[][] = [];
 let state: InkState = { canUndo: false, canRedo: false, sync: 'idle' };
 const listeners = new Set<() => void>();
 
-function emit(sync: InkSync = state.sync): void {
+let lastSync: InkSync = 'idle';
+/** The PDF or note whose saved ink could not be read */
+const unread = new Set<string>();
+
+function emit(result: InkSync = lastSync): void {
+  lastSync = result;
+  const sync = keeper.problem() || unread.size > 0 ? 'not_saved' : result;
   const next = { canUndo: undoStack.length > 0, canRedo: redoStack.length > 0, sync };
   if (next.canUndo !== state.canUndo || next.canRedo !== state.canRedo || next.sync !== state.sync) state = next;
   listeners.forEach((listener) => listener());
@@ -90,13 +97,8 @@ export const useInkState = () => useSyncExternalStore(subscribe, () => state);
 
 // --- Device storage ---
 
-let dbPromise: Promise<IDBPDatabase<InkDB>> | null = null;
-
-function getDb(): Promise<IDBPDatabase<InkDB>> {
-  const forget = () => {
-    dbPromise = null;
-  };
-  dbPromise ??= openDB<InkDB>('marginmd-ink', 1, {
+const withDb = deviceDb<InkDB>((dropped) =>
+  openDB<InkDB>('marginmd-ink', 1, {
     upgrade(db) {
       const strokes = db.createObjectStore('strokes', { keyPath: 'id' });
       strokes.createIndex('by-pdf', 'pdf');
@@ -104,43 +106,42 @@ function getDb(): Promise<IDBPDatabase<InkDB>> {
       db.createObjectStore('cursors');
     },
     // iPad Safari can drop the connection while the app is in the background
-    terminated: forget,
-  }).catch((err) => {
-    forget();
-    throw err;
-  });
-  return dbPromise;
-}
-
-async function withDb<T>(run: (db: IDBPDatabase<InkDB>) => Promise<T>): Promise<T> {
-  try {
-    return await run(await getDb());
-  } catch {
-    // A dropped connection works again once reopened. Other errors fail again and are reported.
-    (await dbPromise?.catch(() => null))?.close();
-    dbPromise = null;
-    return run(await getDb());
-  }
-}
+    terminated: dropped,
+  })
+);
 
 /** Saves each stroke unless the device already has the same or a newer version. Returns the ones it saved. */
 function saveNewer(strokes: readonly InkStroke[], dirty: boolean): Promise<InkStroke[]> {
-  return withDb(async (db) => {
-    const tx = db.transaction('strokes', 'readwrite');
+  return withDb((db) => change(db, 'strokes', async (store) => {
     const saved: InkStroke[] = [];
     for (const stroke of strokes) {
-      const mine = await tx.store.get(stroke.id);
+      const mine = await store.get(stroke.id);
       if (mine && mine.updatedAt >= stroke.updatedAt) continue;
-      await tx.store.put(dirty ? { ...stroke, dirty: 1 } : stroke);
+      await store.put(dirty ? { ...stroke, dirty: 1 } : stroke);
       saved.push(stroke);
     }
-    await tx.done;
     return saved;
-  }).then((saved) => {
+  })).then((saved) => {
     for (const board of new Set(saved.map((s) => s.pdf))) if (previews.has(board)) void loadPreview(board);
     return saved;
   });
 }
+
+/** Strokes the device has refused so far */
+const keeper = keepUntilSaved<InkStroke>({
+  key: 'marginmd.ink.unsaved',
+  isItem: isInkStroke,
+  save: (strokes) => saveNewer(strokes, true),
+  onChange: () => {
+    emit();
+    if (!keeper.problem()) queueSync();
+  },
+});
+
+const store = (strokes: readonly InkStroke[]): void => {
+  // Also after a failure, because the cloud may still take them
+  void keeper.save(strokes).then(queueSync);
+};
 
 // --- Previews of the drawings on notes ---
 
@@ -186,11 +187,18 @@ async function load(pdf: string | null): Promise<void> {
   if (!pdf) return;
   try {
     const saved = await withDb((db) => db.getAllFromIndex('strokes', 'by-pdf', pdf));
-    show(saved);
-    emit();
+    unread.delete(pdf);
+    show([...saved, ...keeper.waiting()]);
   } catch {
-    emit('not_saved');
+    unread.add(pdf);
+    show(keeper.waiting());
+    window.setTimeout(() => {
+      if (pdf === openPdf || pdf === openBoard) void load(pdf);
+      else unread.delete(pdf);
+    }, 10_000);
   }
+  emit();
+  await keeper.retry();
 }
 
 export function openInk(pdf: string | null): void {
@@ -244,10 +252,7 @@ function apply(changes: readonly Change[], side: 'before' | 'after'): void {
   show(next);
   emit();
   if (next.some((stroke) => isBoard(stroke.page))) onBoardInk?.([...pages].some(([page, list]) => isBoard(page) && list.length > 0));
-  saveNewer(next, true).then(
-    () => queueSync(),
-    () => emit('not_saved')
-  );
+  store(next);
 }
 
 function commit(changes: Change[]): void {
@@ -289,7 +294,7 @@ export function rehomeInk(strokes: readonly InkStroke[], change: (stroke: InkStr
   undoStack = undoStack.filter(isApart);
   redoStack = redoStack.filter(isApart);
   emit();
-  saveNewer(next, true).then(() => queueSync(), () => emit('not_saved'));
+  store(next);
 }
 
 /** One undo brings the hand-drawn strokes back. */
@@ -556,11 +561,9 @@ async function runSync(): Promise<InkSync> {
   const failed = (error: { code?: string }): InkSync =>
     error.code === 'PGRST205' || error.code === '42P01' ? 'no_table' : 'offline';
 
-  for (;;) {
-    const batch = await withDb((db) => db.getAllFromIndex('strokes', 'by-dirty', 1, BATCH));
-    if (batch.length === 0) break;
-    const { error } = await supabase.from('ink_strokes').upsert(
-      batch.map((s) => ({
+  const send = (strokes: readonly InkStroke[]) =>
+    supabase.from('ink_strokes').upsert(
+      strokes.map((s) => ({
         user_id: userId,
         id: s.id,
         pdf_fingerprint: s.pdf,
@@ -571,18 +574,25 @@ async function runSync(): Promise<InkSync> {
       })),
       { onConflict: 'user_id,id' }
     );
+
+  // Straight into the cloud, whose copy never becomes older. They stay waiting for the device too.
+  const refused = keeper.waiting();
+  if (refused.length > 0) await send(refused);
+
+  for (;;) {
+    const batch = await withDb((db) => db.getAllFromIndex('strokes', 'by-dirty', 1, BATCH));
+    if (batch.length === 0) break;
+    const { error } = await send(batch);
     if (error) return failed(error);
-    await withDb(async (db) => {
-      const tx = db.transaction('strokes', 'readwrite');
+    await withDb((db) => change(db, 'strokes', async (store) => {
       for (const sent of batch) {
-        const mine = await tx.store.get(sent.id);
+        const mine = await store.get(sent.id);
         // Changed again while it was being sent: leave it for the next round
         if (!mine || mine.updatedAt !== sent.updatedAt) continue;
         const { dirty: _dirty, ...clean } = mine;
-        await tx.store.put(clean);
+        await store.put(clean);
       }
-      await tx.done;
-    });
+    }));
   }
 
   const cursor = (await withDb((db) => db.get('cursors', userId))) ?? 0;
@@ -621,7 +631,7 @@ export function syncInk(): Promise<void> {
     .catch((): InkSync => 'offline')
     .then((sync) => {
       running = null;
-      emit(state.sync === 'not_saved' ? 'not_saved' : sync);
+      emit(sync);
       if (!again) return;
       again = false;
       return syncInk();
