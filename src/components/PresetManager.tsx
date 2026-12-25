@@ -23,6 +23,7 @@ import {
   toStandardPresetOrder,
   type QuestionPreset,
 } from '../lib/presets';
+import { PresetIcon } from './PresetIcon';
 import type {
   PresetOverrideTriState,
   PresetThinkingOverride,
@@ -493,6 +494,7 @@ export const PresetManagerPanel: React.FC<PresetManagerPanelProps> = ({
               <div className="flex flex-col items-start justify-between gap-2 sm:flex-row">
                 <div className="min-w-0 flex-1">
                   <div className="flex flex-wrap items-center gap-1.5">
+                    <PresetIcon id={preset.id} className="h-4 w-4 shrink-0 text-[var(--accent)]" />
                     <span className="text-xs font-semibold text-[var(--text-primary)]">
                       {preset.label}
                     </span>

@@ -1,6 +1,6 @@
 import React, { useLayoutEffect, useRef, useState } from 'react';
 import {
-  Bandage, Check, ChevronDown, Copy, Ellipsis, Eraser, Eye, EyeOff, Hand, Highlighter, Lasso, PenLine, PenTool, Plus, Pointer, Redo2, Shapes, SendToBack, SquarePen, Trash2, Type, Undo2, WandSparkles,
+  Bandage, Brush, Check, ChevronDown, Copy, Ellipsis, Eraser, Eye, EyeOff, Hand, Lasso, PenLine, PenTool, Plus, Pointer, Redo2, Shapes, SendToBack, SquarePen, Trash2, Type, Undo2, WandSparkles,
 } from 'lucide-react';
 import {
   changeStrokes, coverAllTape, deleteSelectedInk, duplicateSelectedInk, liftAllTape, selectedInk, useInkSelection, useInkState, usePageInk,
@@ -22,7 +22,7 @@ const SYNC_NOTES: Partial<Record<InkSync, readonly [label: string, help: string]
 const TOOLS: ReadonlyArray<readonly [id: InkTool, label: string, icon: typeof PenLine]> = [
   ['pen', 'Pen', PenLine],
   ['fountain', 'Fountain', PenTool],
-  ['marker', 'Marker', Highlighter],
+  ['marker', 'Marker', Brush],
   ['tape', 'Tape', Bandage],
   ['text', 'Text', Type],
   ['shape', 'Shapes', Shapes],

@@ -6,8 +6,6 @@ import {
   ChevronUp,
   CornerDownRight,
   Cpu,
-  GitBranch,
-  ImagePlus,
   Globe,
   Layers,
   Pencil,
@@ -39,6 +37,7 @@ import {
 } from '../lib/smartRouter';
 import { formatCompactModelName, getModelCapabilities } from '../lib/modelCapabilities';
 import { AUTO_CHAIN_AGENT_ID, PC_RELAY_AGENT_ID } from '../lib/settings';
+import { PresetIcon } from './PresetIcon';
 import { evaluateAgentHealth, subscribeUsageRecords } from '../lib/usageLimits';
 import type {
   FailoverChainEntry,
@@ -226,13 +225,7 @@ function QuickPresetButton({ preset, disabled, onSend }: {
           : 'border-[var(--border-subtle)] bg-[var(--bg-subtle)] text-[var(--text-secondary)] hover:bg-[var(--accent-soft)] hover:text-[var(--accent)]'
       }`}
     >
-      {preset.isAuto ? (
-        <Sparkles className="h-2.5 w-2.5 shrink-0" />
-      ) : preset.id === 'illustration' ? (
-        <ImagePlus className="h-3 w-3 shrink-0" />
-      ) : preset.isDiagram ? (
-        <GitBranch className="h-2.5 w-2.5 shrink-0" />
-      ) : null}
+      <PresetIcon id={preset.id} />
       <span>{preset.label}</span>
     </button>
   );
@@ -729,7 +722,6 @@ export const ChatComposer = React.memo(
         const isSelected = selectedPresets.includes(preset.id);
         const wasUsed = usedPresetIds.has(preset.id);
         const isAuto = Boolean(preset.isAuto);
-        const isDiagram = Boolean(preset.isDiagram);
 
         return (
           <button
@@ -757,19 +749,7 @@ export const ChatComposer = React.memo(
                     : 'border-[var(--border-subtle)] bg-[var(--bg-subtle)] text-[var(--text-secondary)] hover:border-[var(--accent)] hover:bg-[var(--accent-soft)] hover:text-[var(--accent)]'
             }`}
           >
-            {isAuto ? (
-              <Sparkles className="h-2.5 w-2.5 shrink-0" />
-            ) : isDiagram ? (
-              preset.id === 'illustration' ? (
-                <ImagePlus className="h-3 w-3 shrink-0" />
-              ) : isSelected ? (
-                <Check className="h-2.5 w-2.5 shrink-0" />
-              ) : (
-                <GitBranch className="h-2.5 w-2.5 shrink-0" />
-              )
-            ) : (
-              isSelected && <Check className="h-2.5 w-2.5 shrink-0" />
-            )}
+            <PresetIcon id={preset.id} />
             <span>{preset.label}</span>
           </button>
         );

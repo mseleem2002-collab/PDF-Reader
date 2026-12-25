@@ -33,11 +33,14 @@ import {
   ScanText,
   Search,
   Settings,
-  Sparkles,
   SquareDashedMousePointer,
   Sun,
   Trash2,
-  Type,
+  TextCursor,
+  TextSelect,
+  Lock,
+  LockOpen,
+  ScanEye,
   Upload,
   X,
   NotebookPen,
@@ -353,9 +356,9 @@ function locateHighlight(id: string): AnchorBox | null {
 }
 const NO_PENCIL_LOCKS: PencilOnlyModes = { text: false, swipe: false, textbox: false, box: false };
 const HIGHLIGHT_TOOLS = [
-  { id: 'text', Icon: Type, title: 'Text selection mode' },
+  { id: 'text', Icon: TextCursor, title: 'Text selection mode' },
   { id: 'swipe', Icon: Highlighter, title: 'Swipe highlight mode' },
-  { id: 'textbox', Icon: ScanText, title: 'Text Box: drag a rectangle to highlight selectable text only (no image/OCR)' },
+  { id: 'textbox', Icon: TextSelect, title: 'Text Box: drag a rectangle to highlight selectable text only (no image/OCR)' },
   { id: 'box', Icon: SquareDashedMousePointer, title: 'Box region capture mode' },
 ] as const;
 
@@ -5548,7 +5551,7 @@ export function App() {
                 onClick={() => void handleEnhancePageWithVision(currentPage)}
                 className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left font-medium hover:bg-[var(--bg-subtle)]"
               >
-                <Sparkles className="h-3.5 w-3.5 text-[var(--accent)]" />
+                <ScanEye className="h-3.5 w-3.5 text-[var(--accent)]" />
                 Enhance page text with Vision
               </button>
               <div className="my-1 border-t border-[var(--border-subtle)]" />
@@ -5624,7 +5627,7 @@ export function App() {
                 locked ? 'bg-[#0f766e] text-white' : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
               }`}
             >
-              <PenTool className="h-3 w-3" />
+              {locked ? <Lock className="h-3 w-3" /> : <LockOpen className="h-3 w-3 opacity-60" />}
             </button>}
           </div>
         );
@@ -6307,7 +6310,7 @@ export function App() {
                         }}
                         className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left hover:bg-[var(--bg-subtle)]"
                       >
-                        <Sparkles className="h-3.5 w-3.5 text-[var(--accent)]" />
+                        <ScanEye className="h-3.5 w-3.5 text-[var(--accent)]" />
                         Enhance page text with Vision
                       </button>
                     </div>

@@ -55,18 +55,40 @@ export interface QuestionPreset {
   updatedAt?: number;
 }
 
-const DIAGRAM_FORMAT_RULES = [
-  'Choose the visual format that genuinely matches the underlying structure of this concept (do NOT default to generic boxes-and-arrows when another structure fits better):',
-  '- Classifications, taxonomies, syndromes, or families → Mermaid `mindmap` (```mermaid).',
-  '- Progression, staging, natural history, or sequential steps → Mermaid `timeline` (```mermaid).',
-  '- Feedback loops, cycles, or state transitions → Mermaid `stateDiagram-v2` (```mermaid).',
-  '- Multi-actor interactions, signaling cascades, or step-by-step exchanges → Mermaid `sequenceDiagram` (```mermaid) or color-coded `flowchart` with grouped `subgraph` blocks.',
-  '- Structural, physiological, dose-threshold, or comparative schematics where Mermaid feels clunky → a clean, self-contained responsive inline SVG inside a ```svg code block (must include an explicit `viewBox`, clean legible sans-serif text, high-contrast theme-safe fills/strokes, zero external URLs, zero `<script>`, and zero `<foreignObject>`).',
-  'Use plain Unicode symbols (α, β, γ, →, ↑, ↓, ≥, ≤) with NO `$` LaTeX inside diagrams. For Mermaid flowchart/graph nodes, always wrap labels in double quotes like `A["Destruction complex"]`.',
+const MERMAID_RULES = [
+  'Write it as one ```mermaid block that is complete and valid:',
+  '- Put every flowchart label in double quotes, such as `A["Low sodium"]`, and every decision in `B{"Fluid status?"}` with the answer on each arrow, such as `B -->|"Dry"| C`. Use simple ids (A, B, C1).',
+  '- Use plain Unicode symbols (α, β, →, ↑, ↓, ≥, ≤). No `$`, no LaTeX, no Markdown and no HTML except `<br/>` inside a label.',
+  '- In `mindmap`, `timeline` and `sequenceDiagram`, keep brackets, quotes and semicolons out of the text. In `timeline`, use a colon only between the period and its event.',
 ].join('\n');
 
-const ILLUSTRATION_RULES =
-  'Generate an actual image: a medical illustration or infographic. Choose anatomy, pathophysiology, a mechanism, or a diagnostic pathway to fit the subject. Show one main idea, with a clear visual hierarchy, a few short legible labels, and correct spelling. Keep any text outside the image to one or two lines. Do not use Mermaid, ASCII art, or a description in place of the image.';
+const SVG_RULES = [
+  'Write it as one complete ```svg block:',
+  '- Start with `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 H">`, with H as tall as the content needs. The first shape is a full-size `<rect>` in a very light colour, so the figure is readable in light and dark mode.',
+  '- Set every look with attributes (`fill`, `stroke`, `font-size`). `style`, CSS, scripts, images, links and `<foreignObject>` are removed.',
+  '- Text does not wrap by itself. Break it into `<tspan>` lines of at most 54 characters across the full width, or 25 in a half-width box, at `font-size` 17 or larger, in a dark colour and `font-family="sans-serif"`. Leave 16 units between text and edges, and check that nothing overlaps or runs outside its box.',
+  '- Use two or three soft fill colours, each with one meaning.',
+].join('\n');
+
+/** For Diagram: the shape of the drawing follows the shape of the idea */
+const DIAGRAM_FORMAT_RULES = [
+  'Pick the one form that matches how the idea is built:',
+  '- Decisions, or causes that lead to effects → `flowchart TD`.',
+  '- One thing divided into types or features → `mindmap`.',
+  '- Stages over time → `timeline`.',
+  '- States that change into each other, or a feedback loop → `stateDiagram-v2`.',
+  '- Several cells, organs or people acting on each other in turn → `sequenceDiagram`.',
+  '- A structure, a graph with axes, a dose-response curve or a position in the body → a labelled SVG.',
+  MERMAID_RULES,
+  `If an SVG fits best: ${SVG_RULES}`,
+].join('\n');
+
+const ILLUSTRATION_RULES = [
+  'Generate one actual image in the style of a modern medical textbook plate: clean outlines, soft natural colours, a plain white background and even light.',
+  'Show a single main idea and decide what the viewer sees first. Choose the view that teaches it best: a cutaway for anatomy, normal beside abnormal for a disease, or three or four numbered steps for a mechanism.',
+  'Anatomy, sides and proportions must be correct. Use at most eight labels of one to three words, spelled correctly, in large dark letters outside the drawing, each with a thin line that touches what it names. Leave out paragraphs, logos, watermarks and decoration.',
+  'Below the image, add one or two sentences on what to look at. Do not replace the image with Mermaid, SVG, ASCII art or a description.',
+].join(' ');
 
 export type PresetGroupId = 'understand' | 'clinical' | 'exam' | 'visual' | 'mine';
 
@@ -266,7 +288,7 @@ const BUILT_IN_PRESET_SPECS: readonly BuiltInPresetSpec[] = [
     heading: 'Organized Text',
     group: 'visual',
     prompt: (t) =>
-      `Reorganize ${t} without changing what it says. Use headings, bullets, or a compact Markdown table, whichever suits it. Keep every fact, number, and qualifier. Add nothing, and remove only repetition. Do not explain it or draw a diagram.`,
+      `Reorganize ${t} so it can be taken in at a glance, without changing what it says. Pick one layout: a compact Markdown table when several items share the same features, numbered steps when order matters, otherwise short headings with bullets. Put one fact on each line, start each line with its key term in bold, and place exceptions directly under the rule they belong to. Keep every fact, number, unit and qualifier such as "usually" or "may". Add nothing, and remove only repetition. Do not explain it or draw a diagram.`,
   },
   {
     id: 'diagram',
@@ -274,7 +296,7 @@ const BUILT_IN_PRESET_SPECS: readonly BuiltInPresetSpec[] = [
     group: 'visual',
     isDiagram: true,
     prompt: (t) =>
-      `Draw one diagram that shows how the parts of ${t} relate to each other. Keep it to about 12 nodes, with labels of a few words each. Underneath, add two or three bullets saying what to notice.\n${DIAGRAM_FORMAT_RULES}`,
+      `Draw one diagram that shows how the parts of ${t} are connected: what leads to what, what belongs to what, or what decides the next step. First find the single relationship worth seeing, and leave out facts that do not take part in it. Use 5 to 12 parts, with labels of at most six words, and write on an arrow what it means when that is not obvious. Underneath, add two or three bullets: where to start reading, and what the picture shows that the text does not make obvious.\n${DIAGRAM_FORMAT_RULES}`,
   },
   {
     id: 'summary_figure',
@@ -282,7 +304,7 @@ const BUILT_IN_PRESET_SPECS: readonly BuiltInPresetSpec[] = [
     group: 'visual',
     isDiagram: true,
     prompt: (t) =>
-      `Create one revision figure that summarizes all of ${t} at a glance. Group related facts, keep every key number, and use short phrases instead of sentences. Underneath, add two or three bullets with the points most worth remembering.\n${DIAGRAM_FORMAT_RULES}`,
+      `Make one revision sheet that puts all of ${t} on a single page, to be recalled as a picture before an exam. Give it a short title, then three to six boxes, each with a heading of one to three words and at most four short lines. Give each box one kind of information, such as cause, clue, test or treatment, in the order they are needed. Show the numbers and thresholds larger than the rest, and mark the one fact most often confused. Use phrases, not sentences, and keep every key number. It is a set of facts, not a flowchart: draw arrows only where the order matters. Do not repeat the sheet in words underneath; add only one line with the fact to remember if nothing else.\n${SVG_RULES}`,
   },
   {
     id: 'illustration',
@@ -399,7 +421,8 @@ const RETIRED_PROMPT_HASHES = new Set(
     '7h2gfn mvutvz 1njqwv9 wfr9rg bi5gtb 2ksxq7 uyoa6q 1yqjiku 1vdd83t iik583 ' +
     'lj7xuj 18pbtv6 l6x2o9 ch94uc 1l3y24a 15umbew 1t4ld5u 1tw2ovp 1mor530 1od5kl8 ' +
     'wibfjx 1x6b8wk jqk6mo er57ks evnv7e w724i5 1l3iaoo vyoq0e pdbf29 1ui12qx ' +
-    'qr28tl 1t77yp6 1ul1e4f 3zdgmv 1m7haxc 1110ry8'
+    'qr28tl 1t77yp6 1ul1e4f 3zdgmv 1m7haxc 1110ry8 ' +
+    'ur0e7k 3u2zjv hpubhd toe6m 9x4aex yu37sm qv5q3o 1odh0oz'
   ).split(' ')
 );
 
