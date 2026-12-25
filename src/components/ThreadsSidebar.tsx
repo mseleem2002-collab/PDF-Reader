@@ -1,3 +1,4 @@
+import { useScreenSign } from '../lib/screenSigns';
 import React, { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { FullButton } from './FullButton';
 import { useFullPanel } from '../lib/fullPanel';
@@ -238,7 +239,7 @@ const LastMessage: React.FC<{ message?: ChatMessage; onSelect: (messageId: strin
         <span className="font-medium">{message.role === 'user' ? 'You: ' : 'Gemini: '}</span>
         {message.role === 'user'
           ? formatUserMessagePreview(message)
-          : message.text.replace(/[#*_`>]+/g, '').replace(/\s+/g, ' ').trim()}
+          : message.text.slice(0, 600).replace(/[#*_`>]+/g, '').replace(/\s+/g, ' ').trim()}
       </span>
     </button>
   ) : null;
@@ -430,6 +431,282 @@ function formatRelativeDate(ts: number): string {
   return new Date(ts).toLocaleDateString();
 }
 
+type PanelProps = Pick<ThreadsSidebarProps, 'threads' | 'activeThreadId' | 'requestStates' | 'sideRequestStates' | 'unreadThreadIds' | 'onClose' | 'onSelectThread'
+  | 'onSelectSideQuestion' | 'onDeleteSideQuestion' | 'onDeleteThread' | 'onDeletePlain' | 'onToggleHideThread' | 'onOpenNote'>;
+
+/** One chat. It is drawn again only when something of its own changes, because there can be hundreds. */
+const ThreadCard = React.memo<
+  Pick<SidebarHierarchyItem, 'thread' | 'depth' | 'color' | 'visualDepth'> &
+    Pick<PanelProps, 'onSelectThread' | 'onDeleteThread' | 'onToggleHideThread'> & {
+      largeNotes: ReadonlyMap<string, BookNote>;
+      isActive: boolean;
+      isUnread: boolean;
+      request?: ThreadRequestState;
+    }
+>(({ thread, depth, color, visualDepth, largeNotes, isActive, isUnread, request, onSelectThread, onDeleteThread, onToggleHideThread }) => {
+  const lastNote = liveNotes(thread).at(-1);
+  const reqState = request;
+  const isPending = reqState?.status === 'pending';
+  const isErrored = reqState?.status === 'error';
+  const indentPx = Math.min(visualDepth, 4) * 14;
+
+  return (
+    <div
+      key={thread.id}
+      data-sidebar-thread-id={thread.id}
+      data-sidebar-depth={depth}
+      data-sidebar-visual-depth={visualDepth}
+      className="relative"
+      style={indentPx > 0 ? { marginLeft: `${indentPx}px` } : undefined}
+    >
+      {/* Tree connector line for nested child highlights */}
+      {visualDepth > 0 && (
+        <span
+          aria-hidden="true"
+          className="pointer-events-none absolute top-0 bottom-2 -left-2.5 w-2.5 rounded-bl-md border-b-2 border-l-2"
+          style={{ borderColor: `${color.accent}66` }}
+        />
+      )}
+
+      <div
+        className={`list-card group overflow-hidden rounded-xl border transition-colors ${
+          isActive
+            ? 'border-[var(--accent)] bg-[var(--accent-soft)]'
+            : 'border-[var(--border-subtle)] bg-[var(--bg-elevated)] hover:border-[var(--border-strong)]'
+        }`}
+        style={
+          isActive
+            ? { borderColor: color.accent }
+            : depth > 0
+              ? { borderLeftWidth: '3px', borderLeftColor: color.accent }
+              : undefined
+        }
+      >
+        <button
+          type="button"
+          onClick={() => onSelectThread(thread)}
+          className="block w-full p-2.5 pb-1.5 text-left"
+        >
+          <div className="mb-1.5 flex items-center justify-between gap-1.5">
+            <div className="flex min-w-0 flex-wrap items-center gap-1">
+              <span
+                className="h-2.5 w-2.5 shrink-0 rounded-full ring-1 ring-black/10"
+                style={{ backgroundColor: color.accent }}
+                title={`Level ${depth} (${color.name})`}
+              />
+              <span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded bg-[var(--bg-subtle)] px-1.5 py-0.5 font-mono-code text-[10px] font-medium text-[var(--text-secondary)]">
+                {thread.type === 'box' ? (
+                  <ImageIcon className="h-2.5 w-2.5 shrink-0" style={{ color: color.accent }} />
+                ) : thread.spot ? (
+                  <MessageCircle className="h-2.5 w-2.5 shrink-0 text-[var(--accent)]" />
+                ) : (
+                  <Quote className="h-2.5 w-2.5 shrink-0" style={{ color: color.accent }} />
+                )}
+                p. {thread.pageNumber}
+                {thread.lessonAnchor && ' 📗'}
+              </span>
+              {depth > 0 && (
+                <span
+                  className="shrink-0 whitespace-nowrap rounded px-1 py-0.5 font-mono-code text-[9.5px] font-semibold"
+                  style={{ backgroundColor: color.softBg, color: color.accent }}
+                >
+                  L{depth}
+                </span>
+              )}
+              {thread.isHidden && (
+                <span
+                  data-sidebar-hidden-badge={thread.id}
+                  className="inline-flex shrink-0 items-center gap-0.5 whitespace-nowrap rounded-full bg-neutral-500/15 px-1.5 py-0.5 text-[9.5px] font-semibold text-[var(--text-secondary)]"
+                  title="Hidden from PDF canvas"
+                >
+                  <EyeOff className="h-2.5 w-2.5 shrink-0" />
+                  Hidden
+                </span>
+              )}
+              {isPending && (
+                <span
+                  data-sidebar-pending={thread.id}
+                  className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full bg-[var(--accent-soft)] px-1.5 py-0.5 text-[9.5px] font-semibold text-[var(--accent)]"
+                >
+                  <Loader2 className="h-2.5 w-2.5 shrink-0 animate-spin" />
+                  Thinking
+                </span>
+              )}
+              {isErrored && !isPending && (
+                <span
+                  data-sidebar-error={thread.id}
+                  className="inline-flex items-center gap-1 rounded-full bg-amber-500/15 px-1.5 py-0.5 text-[9.5px] font-semibold text-amber-700 dark:text-amber-300"
+                >
+                  <AlertTriangle className="h-2.5 w-2.5" />
+                  Retry
+                </span>
+              )}
+              {isUnread && !isPending && (
+                <span
+                  data-sidebar-unread={thread.id}
+                  className="h-2 w-2 shrink-0 rounded-full bg-[#0f766e] dark:bg-[#2dd4bf]"
+                  title="Unread reply ready"
+                />
+              )}
+            </div>
+
+            <span className="inline-flex shrink-0 items-center gap-1 text-[10px] text-[var(--text-muted)]">
+              <LinkCount end={{ kind: 'thread', id: thread.id }} />
+              <MessageSquare className="h-2.5 w-2.5" />
+              {thread.messages.length} · {formatRelativeDate(thread.updatedAt)}
+            </span>
+          </div>
+
+          {thread.type === 'box' && threadHasBoxCropImage(thread) ? (
+            <div className="mb-1.5 overflow-hidden rounded-md border border-[var(--border-subtle)] bg-white">
+              <SidebarCropImg
+                thread={thread}
+                alt={`Cropped region on page ${thread.pageNumber}`}
+                className="h-16 w-full object-contain"
+              />
+            </div>
+          ) : (
+            <p className="line-clamp-2 text-xs font-medium leading-snug text-[var(--text-primary)]">
+              {thread.spot ? threadTitle(thread) : `“${threadTitle(thread, 'Text highlight')}”`}
+            </p>
+          )}
+
+          <p data-sidebar-created className="mt-1 text-[10px] text-[var(--text-muted)]">
+            {thread.spot ? `${PAGE_CHAT}, started` : 'Highlighted'} {formatMoment(thread.createdAt)}
+          </p>
+        </button>
+
+        {lastNote && (
+          <button
+            type="button"
+            data-sidebar-last-note
+            onClick={() => onSelectThread(thread, { messageId: lastNote.id, isNote: true })}
+            className={lineClass}
+          >
+            <span className="line-clamp-6 text-xs leading-relaxed break-words whitespace-pre-wrap text-[var(--text-primary)]">
+              <span className="font-medium text-amber-800 dark:text-amber-300">My note: </span>
+              {newestNote(thread, largeNotes)}
+            </span>
+          </button>
+        )}
+        <LastMessage
+          message={thread.messages.at(-1)}
+          onSelect={(messageId) => onSelectThread(thread, { messageId })}
+        />
+
+        {/* Footer Hide/Show & Delete Actions */}
+        <div className="flex items-center justify-between border-t border-[var(--border-subtle)]/60 px-2.5">
+          <button
+            type="button"
+            data-sidebar-toggle-hide={thread.id}
+            onClick={() => onToggleHideThread(thread.id)}
+            title={
+              thread.isHidden
+                ? 'Show this highlight on the PDF page'
+                : 'Hide this highlight from the PDF page'
+            }
+            className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10.5px] font-medium transition-colors ${
+              thread.isHidden
+                ? 'bg-[var(--accent-soft)] text-[var(--accent)] hover:opacity-85'
+                : 'text-[var(--text-muted)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]'
+            }`}
+          >
+            {thread.isHidden ? (
+              <>
+                <Eye className="h-3 w-3" />
+                <span>Show</span>
+              </>
+            ) : (
+              <>
+                <EyeOff className="h-3 w-3" />
+                <span>Hide</span>
+              </>
+            )}
+          </button>
+
+          <DeleteButton onDelete={() => onDeleteThread(thread.id)} />
+        </div>
+      </div>
+    </div>
+  );
+});
+ThreadCard.displayName = 'ThreadCard';
+
+/** The list itself, apart from the panel, so that a page turned in the book does not draw it again */
+const Rows = React.memo<PanelProps & { rows: readonly Row[]; largeNotes: ReadonlyMap<string, BookNote> }>(
+  ({ rows, threads, largeNotes, activeThreadId, requestStates, sideRequestStates, unreadThreadIds, onClose, onSelectThread, onSelectSideQuestion, onDeleteSideQuestion, onDeleteThread, onDeletePlain, onToggleHideThread, onOpenNote }) =>
+    rows.map((row) => {
+      if (row.book) {
+        const { book } = row;
+        if (book.board) {
+          const { threadId } = book.board;
+          return <BoardRow key={book.id} board={book} thread={threads.find((t) => t.id === threadId)} onSelect={() => onOpenNote(book)} />;
+        }
+        return <NoteRow key={book.id} large={book} onSelect={() => onOpenNote(book)} />;
+      }
+      if (row.note) {
+        const { note, thread } = row;
+        return (
+          <NoteRow
+            key={note.id}
+            note={note}
+            thread={thread}
+            large={largeNotes.get(note.id)}
+            onSelect={() => onSelectThread(thread, { messageId: note.id, isNote: true })}
+            onOpenLarge={() => {
+              if (window.innerWidth < 1100) onClose();
+              openThreadNote(thread, note);
+            }}
+          />
+        );
+      }
+      if (row.question) {
+        const { question } = row;
+        return (
+          <SideRow
+            key={question.id}
+            question={question}
+            indent={Math.min(row.visualDepth, 4) * 14}
+            status={sideRequestStates[question.id]?.status}
+            onSelect={(messageId) => onSelectSideQuestion(question, messageId)}
+            onDelete={() => onDeleteSideQuestion(question.id)}
+          />
+        );
+      }
+      const { thread, depth, color, visualDepth } = row;
+      if (thread.plain) {
+        return (
+          <PlainRow
+            key={thread.id}
+            thread={thread}
+            noteText={newestNote(thread, largeNotes)}
+            indent={Math.min(visualDepth, 4) * 14}
+            onSelect={() => onSelectThread(thread)}
+            onDelete={() => onDeletePlain(thread.id)}
+            onToggleHide={() => onToggleHideThread(thread.id)}
+          />
+        );
+      }
+      return (
+        <ThreadCard
+          key={thread.id}
+          thread={thread}
+          depth={depth}
+          color={color}
+          visualDepth={visualDepth}
+          largeNotes={largeNotes}
+          isActive={thread.id === activeThreadId}
+          isUnread={unreadThreadIds.has(thread.id)}
+          request={requestStates[thread.id]}
+          onSelectThread={onSelectThread}
+          onDeleteThread={onDeleteThread}
+          onToggleHideThread={onToggleHideThread}
+        />
+      );
+    })
+);
+Rows.displayName = 'Rows';
+
 export const ThreadsSidebar: React.FC<ThreadsSidebarProps> = ({
   isOpen,
   colorNames,
@@ -453,6 +730,7 @@ export const ThreadsSidebar: React.FC<ThreadsSidebarProps> = ({
   onOpenNote,
 }) => {
   const isFull = useFullPanel() === 'threads';
+  useScreenSign('threads-list', isOpen);
   const allNotes = useBookNotes();
   const boards = useBoards();
   const largeNotes = useMemo(() => new Map(allNotes.map((n) => [n.id, n])), [allNotes]);
@@ -715,246 +993,23 @@ export const ThreadsSidebar: React.FC<ThreadsSidebarProps> = ({
               </p>
             </div>
           ) : (
-            orderedItems.map((row) => {
-              if (row.book) {
-                const { book } = row;
-                if (book.board) {
-                  const { threadId } = book.board;
-                  return <BoardRow key={book.id} board={book} thread={threads.find((t) => t.id === threadId)} onSelect={() => onOpenNote(book)} />;
-                }
-                return <NoteRow key={book.id} large={book} onSelect={() => onOpenNote(book)} />;
-              }
-              if (row.note) {
-                const { note, thread } = row;
-                return (
-                  <NoteRow
-                    key={note.id}
-                    note={note}
-                    thread={thread}
-                    large={largeNotes.get(note.id)}
-                    onSelect={() => onSelectThread(thread, { messageId: note.id, isNote: true })}
-                    onOpenLarge={() => {
-                      if (window.innerWidth < 1100) onClose();
-                      openThreadNote(thread, note);
-                    }}
-                  />
-                );
-              }
-              if (row.question) {
-                const { question } = row;
-                return (
-                  <SideRow
-                    key={question.id}
-                    question={question}
-                    indent={Math.min(row.visualDepth, 4) * 14}
-                    status={sideRequestStates[question.id]?.status}
-                    onSelect={(messageId) => onSelectSideQuestion(question, messageId)}
-                    onDelete={() => onDeleteSideQuestion(question.id)}
-                  />
-                );
-              }
-              const { thread, depth, color, visualDepth } = row;
-              if (thread.plain) {
-                return (
-                  <PlainRow
-                    key={thread.id}
-                    thread={thread}
-                    noteText={newestNote(thread, largeNotes)}
-                    indent={Math.min(visualDepth, 4) * 14}
-                    onSelect={() => onSelectThread(thread)}
-                    onDelete={() => onDeletePlain(thread.id)}
-                    onToggleHide={() => onToggleHideThread(thread.id)}
-                  />
-                );
-              }
-              const isActive = thread.id === activeThreadId;
-              const lastNote = liveNotes(thread).at(-1);
-              const reqState = requestStates[thread.id];
-              const isPending = reqState?.status === 'pending';
-              const isErrored = reqState?.status === 'error';
-              const isUnread = unreadThreadIds.has(thread.id);
-              const indentPx = Math.min(visualDepth, 4) * 14;
-
-              return (
-                <div
-                  key={thread.id}
-                  data-sidebar-thread-id={thread.id}
-                  data-sidebar-depth={depth}
-                  data-sidebar-visual-depth={visualDepth}
-                  className="relative"
-                  style={indentPx > 0 ? { marginLeft: `${indentPx}px` } : undefined}
-                >
-                  {/* Tree connector line for nested child highlights */}
-                  {visualDepth > 0 && (
-                    <span
-                      aria-hidden="true"
-                      className="pointer-events-none absolute top-0 bottom-2 -left-2.5 w-2.5 rounded-bl-md border-b-2 border-l-2"
-                      style={{ borderColor: `${color.accent}66` }}
-                    />
-                  )}
-
-                  <div
-                    className={`group overflow-hidden rounded-xl border transition-colors ${
-                      isActive
-                        ? 'border-[var(--accent)] bg-[var(--accent-soft)]'
-                        : 'border-[var(--border-subtle)] bg-[var(--bg-elevated)] hover:border-[var(--border-strong)]'
-                    }`}
-                    style={
-                      isActive
-                        ? { borderColor: color.accent }
-                        : depth > 0
-                          ? { borderLeftWidth: '3px', borderLeftColor: color.accent }
-                          : undefined
-                    }
-                  >
-                    <button
-                      type="button"
-                      onClick={() => onSelectThread(thread)}
-                      className="block w-full p-2.5 pb-1.5 text-left"
-                    >
-                      <div className="mb-1.5 flex items-center justify-between gap-1.5">
-                        <div className="flex min-w-0 flex-wrap items-center gap-1">
-                          <span
-                            className="h-2.5 w-2.5 shrink-0 rounded-full ring-1 ring-black/10"
-                            style={{ backgroundColor: color.accent }}
-                            title={`Level ${depth} (${color.name})`}
-                          />
-                          <span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded bg-[var(--bg-subtle)] px-1.5 py-0.5 font-mono-code text-[10px] font-medium text-[var(--text-secondary)]">
-                            {thread.type === 'box' ? (
-                              <ImageIcon className="h-2.5 w-2.5 shrink-0" style={{ color: color.accent }} />
-                            ) : thread.spot ? (
-                              <MessageCircle className="h-2.5 w-2.5 shrink-0 text-[var(--accent)]" />
-                            ) : (
-                              <Quote className="h-2.5 w-2.5 shrink-0" style={{ color: color.accent }} />
-                            )}
-                            p. {thread.pageNumber}
-                            {thread.lessonAnchor && ' 📗'}
-                          </span>
-                          {depth > 0 && (
-                            <span
-                              className="shrink-0 whitespace-nowrap rounded px-1 py-0.5 font-mono-code text-[9.5px] font-semibold"
-                              style={{ backgroundColor: color.softBg, color: color.accent }}
-                            >
-                              L{depth}
-                            </span>
-                          )}
-                          {thread.isHidden && (
-                            <span
-                              data-sidebar-hidden-badge={thread.id}
-                              className="inline-flex shrink-0 items-center gap-0.5 whitespace-nowrap rounded-full bg-neutral-500/15 px-1.5 py-0.5 text-[9.5px] font-semibold text-[var(--text-secondary)]"
-                              title="Hidden from PDF canvas"
-                            >
-                              <EyeOff className="h-2.5 w-2.5 shrink-0" />
-                              Hidden
-                            </span>
-                          )}
-                          {isPending && (
-                            <span
-                              data-sidebar-pending={thread.id}
-                              className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full bg-[var(--accent-soft)] px-1.5 py-0.5 text-[9.5px] font-semibold text-[var(--accent)]"
-                            >
-                              <Loader2 className="h-2.5 w-2.5 shrink-0 animate-spin" />
-                              Thinking
-                            </span>
-                          )}
-                          {isErrored && !isPending && (
-                            <span
-                              data-sidebar-error={thread.id}
-                              className="inline-flex items-center gap-1 rounded-full bg-amber-500/15 px-1.5 py-0.5 text-[9.5px] font-semibold text-amber-700 dark:text-amber-300"
-                            >
-                              <AlertTriangle className="h-2.5 w-2.5" />
-                              Retry
-                            </span>
-                          )}
-                          {isUnread && !isPending && (
-                            <span
-                              data-sidebar-unread={thread.id}
-                              className="h-2 w-2 shrink-0 rounded-full bg-[#0f766e] dark:bg-[#2dd4bf]"
-                              title="Unread reply ready"
-                            />
-                          )}
-                        </div>
-
-                        <span className="inline-flex shrink-0 items-center gap-1 text-[10px] text-[var(--text-muted)]">
-                          <LinkCount end={{ kind: 'thread', id: thread.id }} />
-                          <MessageSquare className="h-2.5 w-2.5" />
-                          {thread.messages.length} · {formatRelativeDate(thread.updatedAt)}
-                        </span>
-                      </div>
-
-                      {thread.type === 'box' && threadHasBoxCropImage(thread) ? (
-                        <div className="mb-1.5 overflow-hidden rounded-md border border-[var(--border-subtle)] bg-white">
-                          <SidebarCropImg
-                            thread={thread}
-                            alt={`Cropped region on page ${thread.pageNumber}`}
-                            className="h-16 w-full object-contain"
-                          />
-                        </div>
-                      ) : (
-                        <p className="line-clamp-2 text-xs font-medium leading-snug text-[var(--text-primary)]">
-                          {thread.spot ? threadTitle(thread) : `“${threadTitle(thread, 'Text highlight')}”`}
-                        </p>
-                      )}
-
-                      <p data-sidebar-created className="mt-1 text-[10px] text-[var(--text-muted)]">
-                        {thread.spot ? `${PAGE_CHAT}, started` : 'Highlighted'} {formatMoment(thread.createdAt)}
-                      </p>
-                    </button>
-
-                    {lastNote && (
-                      <button
-                        type="button"
-                        data-sidebar-last-note
-                        onClick={() => onSelectThread(thread, { messageId: lastNote.id, isNote: true })}
-                        className={lineClass}
-                      >
-                        <span className="line-clamp-6 text-xs leading-relaxed break-words whitespace-pre-wrap text-[var(--text-primary)]">
-                          <span className="font-medium text-amber-800 dark:text-amber-300">My note: </span>
-                          {newestNote(thread, largeNotes)}
-                        </span>
-                      </button>
-                    )}
-                    <LastMessage
-                      message={thread.messages.at(-1)}
-                      onSelect={(messageId) => onSelectThread(thread, { messageId })}
-                    />
-
-                    {/* Footer Hide/Show & Delete Actions */}
-                    <div className="flex items-center justify-between border-t border-[var(--border-subtle)]/60 px-2.5">
-                      <button
-                        type="button"
-                        data-sidebar-toggle-hide={thread.id}
-                        onClick={() => onToggleHideThread(thread.id)}
-                        title={
-                          thread.isHidden
-                            ? 'Show this highlight on the PDF page'
-                            : 'Hide this highlight from the PDF page'
-                        }
-                        className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10.5px] font-medium transition-colors ${
-                          thread.isHidden
-                            ? 'bg-[var(--accent-soft)] text-[var(--accent)] hover:opacity-85'
-                            : 'text-[var(--text-muted)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]'
-                        }`}
-                      >
-                        {thread.isHidden ? (
-                          <>
-                            <Eye className="h-3 w-3" />
-                            <span>Show</span>
-                          </>
-                        ) : (
-                          <>
-                            <EyeOff className="h-3 w-3" />
-                            <span>Hide</span>
-                          </>
-                        )}
-                      </button>
-
-                      <DeleteButton onDelete={() => onDeleteThread(thread.id)} />
-                    </div>
-                  </div>
-                </div>
-              );
-            })
+            <Rows
+              rows={orderedItems}
+              threads={threads}
+              largeNotes={largeNotes}
+              activeThreadId={activeThreadId}
+              requestStates={requestStates}
+              sideRequestStates={sideRequestStates}
+              unreadThreadIds={unreadThreadIds}
+              onClose={onClose}
+              onSelectThread={onSelectThread}
+              onSelectSideQuestion={onSelectSideQuestion}
+              onDeleteSideQuestion={onDeleteSideQuestion}
+              onDeleteThread={onDeleteThread}
+              onDeletePlain={onDeletePlain}
+              onToggleHideThread={onToggleHideThread}
+              onOpenNote={onOpenNote}
+            />
           )}
         </div>
       </aside>

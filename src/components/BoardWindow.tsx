@@ -1,3 +1,4 @@
+import { useScreenSign } from '../lib/screenSigns';
 import React, { useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ArrowDownToLine, ArrowLeftToLine, ArrowRightToLine, ArrowUpToLine, Images, LayoutTemplate, MapPin, Maximize2, Minimize2, Minus, PenLine, Plus, Trash2, X, type LucideIcon } from 'lucide-react';
 import { BOARD_COLORS, BOARD_PAPERS, BOARD_SHAPES, addSpace, boardLook, boardSize, paperStyle, rememberBoard, reshapeBoard, shapeOfBoard, typedOn, type BoardArea, type BoardSide } from '../lib/boards';
@@ -182,6 +183,9 @@ export const BoardWindow: React.FC<{
   const board = note.board!;
   const sync = useNoteSync();
   const problem = useNoteProblem();
+  useScreenSign('dock', true);
+  useScreenSign('note-dock', true);
+  useScreenSign('note-full', isFull);
   const panel = useRef<HTMLElement | null>(null);
   const dock = useDockWidth(panel, side);
   const [showsOptions, setShowsOptions] = useState(false);

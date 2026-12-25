@@ -1,3 +1,4 @@
+import { useScreenSign } from '../lib/screenSigns';
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 import { Images, MapPin, PenLine, SquarePen, Trash2, Type, X } from 'lucide-react';
@@ -230,6 +231,9 @@ const OpenNote: React.FC<NoteWindowProps & { note: BookNote }> = ({
 }) => {
   const sync = useNoteSync();
   const problem = useNoteProblem();
+  useScreenSign('dock', true);
+  useScreenSign('note-dock', true);
+  useScreenSign('note-full', isFull);
   const panel = useRef<HTMLElement | null>(null);
   const dock = useDockWidth(panel, side);
   const content = sheetOf(note);

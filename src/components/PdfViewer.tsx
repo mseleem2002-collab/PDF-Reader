@@ -39,6 +39,7 @@ import type { HighlighterKind } from '../lib/plainHighlights';
 import { pagesInRow, rowOfPage, type PageView } from '../lib/pageView';
 import { setTurn, turnOf, turnRect, useBookTurns } from '../lib/pageTurns';
 import { setFullPanel } from '../lib/fullPanel';
+import { setSlidingBook } from '../lib/edgeSlide';
 import { usePageTurns } from './usePageTurns';
 import { usePageZoom } from './usePageZoom';
 
@@ -259,9 +260,11 @@ export const PdfViewer = React.forwardRef<PdfViewerHandle, PdfViewerProps>(
     }, [numPages, scale, shownSize, view, turns]);
 
     const fitScaleRef = useRef(fitScale);
+    const scaleRef = useRef(scale);
     useEffect(() => {
       fitScaleRef.current = fitScale;
-    }, [fitScale]);
+      scaleRef.current = scale;
+    }, [fitScale, scale]);
     const layoutMetricsRef = useRef(layoutMetrics);
     const activePageRef = useRef(activePage);
     const prevLayoutRef = useRef<{ scale: number; metrics: PageLayoutMetrics }>({
@@ -400,10 +403,12 @@ export const PdfViewer = React.forwardRef<PdfViewerHandle, PdfViewerProps>(
       /** Whatever is held down. If the window changes meanwhile, an edge is being dragged. */
       const held = new Set<number>();
       let isStretched = false;
+      let isSliding = false;
       const reportWidth = () => {
         if (rafId) cancelAnimationFrame(rafId);
         rafId = requestAnimationFrame(() => {
           rafId = 0;
+          if (isSliding) return;
           const next = fitScaleRef.current?.(el.clientWidth, el.clientHeight);
           if (held.size > 0) {
             isStretched = true;
@@ -423,6 +428,63 @@ export const PdfViewer = React.forwardRef<PdfViewerHandle, PdfViewerProps>(
       };
       const HOLDS = ['pointerdown', 'pointerup', 'pointercancel'] as const;
       for (const name of HOLDS) window.addEventListener(name, onHold, true);
+
+      // The edge of the chat: nothing is laid out between begin and end
+      let slide: { side: 'left' | 'right'; left: number; width: number; height: number; scrollLeft: number; box: DOMRect; top: number; pages: number; pageLeft: number } | null = null;
+      const holders = [el.parentElement, document.getElementById('book-room')];
+      const loosen = (side: 'left' | 'right', most: number | null) => {
+        for (const holder of holders) if (holder) holder.style.overflow = most === null ? '' : 'visible';
+        if (holders[1]) holders[1].style.isolation = most === null ? '' : 'isolate';
+        el.style[side === 'right' ? 'marginRight' : 'marginLeft'] = most === null ? '' : `${-most}px`;
+      };
+      const row = () => contentRef.current?.querySelector('[data-page-row]:not([data-row-away])')?.getBoundingClientRect();
+      setSlidingBook({
+        begin(side, most) {
+          const inner = contentRef.current;
+          const room = el.getBoundingClientRect();
+          const width = el.clientWidth;
+          const pages = row();
+          if (!inner || !pages) return width;
+          isSliding = true;
+          const before = { side, left: room.left, top: room.top, width, height: el.clientHeight, scrollLeft: el.scrollLeft, pages: pages.width, pageLeft: pages.left - room.left };
+          loosen(side, most);
+          slide = { ...before, box: inner.getBoundingClientRect() };
+          inner.style.transformOrigin = '0 0';
+          inner.style.willChange = 'transform';
+          this.to(width);
+          return width;
+        },
+        to(width) {
+          const inner = contentRef.current;
+          if (!slide || !inner) return;
+          const { side, left, top, box, pages, pageLeft } = slide;
+          const next = fitScaleRef.current?.(width, slide.height);
+          const by = next ? next / scaleRef.current : 1;
+          const roomLeft = side === 'right' ? left : left - (width - slide.width);
+          const isWider = pages * by > width - 24;
+          const middle = roomLeft + (isWider ? Math.min(12, pageLeft) + (pages * by) / 2 : width / 2);
+          inner.style.transform = `translate(${middle - box.left - (box.width / 2) * by}px, ${(top - box.top) * (1 - by)}px) scale(${by})`;
+        },
+        end() {
+          const inner = contentRef.current;
+          if (!slide || !inner) return;
+          const { side, scrollLeft } = slide;
+          slide = null;
+          isSliding = false;
+          isStretched = false;
+          inner.style.transform = '';
+          inner.style.willChange = '';
+          loosen(side, null);
+          el.scrollLeft = scrollLeft;
+          const next = fitScaleRef.current?.(el.clientWidth, el.clientHeight);
+          if (next && Math.abs(next - scaleRef.current) > 1e-6) {
+            stretchTo(next);
+            endStretch(next);
+          }
+          setViewportWidth(el.clientWidth);
+          onContainerSizeChange(el.clientWidth, el.clientHeight);
+        },
+      });
       setViewportWidth(el.clientWidth);
       onContainerSizeChange(el.clientWidth, el.clientHeight);
       const ro = new ResizeObserver(reportWidth);
@@ -430,9 +492,10 @@ export const PdfViewer = React.forwardRef<PdfViewerHandle, PdfViewerProps>(
       return () => {
         if (rafId) cancelAnimationFrame(rafId);
         for (const name of HOLDS) window.removeEventListener(name, onHold, true);
+        setSlidingBook(null);
         ro.disconnect();
       };
-    }, [scrollContainerRef, onContainerSizeChange, stretchTo, endStretch]);
+    }, [scrollContainerRef, contentRef, onContainerSizeChange, stretchTo, endStretch]);
 
     const updateActivePageFromScroll = useCallback(() => {
       if (isAdjustingScaleRef.current || turns) return;

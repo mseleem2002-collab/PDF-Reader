@@ -735,13 +735,13 @@ mark.ai-inline-highlight.ai-inline-highlight-pulse {
 }
 
 /* On touch layouts, let the PDF receive input behind floating image tools. */
-body:has([data-image-window][data-floating="true"]) [data-chat-scrim] {
+html[data-shows-floating-images] [data-chat-scrim] {
   display: none;
 }
-body:has([data-image-window][data-floating="true"]) [data-side-sheet] {
+html[data-shows-floating-images] [data-side-sheet] {
   display: contents;
 }
-body:has([data-image-window][data-floating="true"]) [data-side-sheet] > div {
+html[data-shows-floating-images] [data-side-sheet] > div {
   position: fixed;
   inset: auto 0 max(8px, var(--safe-bottom));
   z-index: 44;
@@ -749,7 +749,7 @@ body:has([data-image-window][data-floating="true"]) [data-side-sheet] > div {
   margin: auto;
 }
 @media (min-width: 640px) {
-  body:has([data-image-window][data-floating="true"]) [data-side-sheet] > div {
+  html[data-shows-floating-images] [data-side-sheet] > div {
     inset-block: 0;
   }
 }
@@ -782,15 +782,15 @@ body:has([data-image-window][data-floating="true"]) [data-side-sheet] > div {
   inset: 0 0 0 auto;
 }
 /* Toolbar menus still open over the panel. */
-body:has(.image-dock) .reading-toolbar-shell {
+html[data-shows-dock] .reading-toolbar-shell {
   z-index: 32;
 }
-body:has(.image-dock) :is([data-chat-scrim], [data-chat-layout="drawer"], [data-side-sheet]) {
+html[data-shows-dock] :is([data-chat-scrim], [data-chat-layout="drawer"], [data-side-sheet]) {
   visibility: hidden;
 }
 @media (width < 1600px) {
   /* Out of the way but not removed, so the conversation keeps its scroll position. */
-  body:has(.image-dock) [data-chat-layout="sidebar"] {
+  html[data-shows-dock] [data-chat-layout="sidebar"] {
     position: absolute;
     visibility: hidden;
   }
@@ -1048,23 +1048,23 @@ body:has(.image-dock) :is([data-chat-scrim], [data-chat-layout="drawer"], [data-
   pointer-events: none;
 }
 /* A note's own search takes the note's column while pictures are chosen. Hidden this way, the note keeps its place. */
-body:has([data-owner="note"][data-image-window="search"][data-floating="false"]) .note-dock {
+html[data-shows-note-search] .note-dock {
   position: absolute;
   inset-block: 0;
   visibility: hidden;
 }
-body:has([data-owner="note"][data-image-window="search"][data-floating="false"]) [data-image-window="search"][data-owner="thread"][data-floating="false"] {
+html[data-shows-note-search] [data-image-window="search"][data-owner="thread"][data-floating="false"] {
   display: none;
 }
 @media (width < 1600px) {
   /* Two columns beside the page would leave it no room. The search is back when the note closes. */
-  body:has(.note-dock) [data-image-window="search"][data-owner="thread"][data-floating="false"] {
+  html[data-shows-note-dock] [data-image-window="search"][data-owner="thread"][data-floating="false"] {
     display: none;
   }
 }
 @media (700px <= width < 1600px) {
   /* Leaves the page a readable width when the threads list is open too */
-  main:has(> [data-threads-sidebar]) .note-dock {
+  html[data-shows-threads-list] .note-dock {
     max-width: 38%;
   }
 }
@@ -1083,6 +1083,27 @@ body:has([data-owner="note"][data-image-window="search"][data-floating="false"])
 [data-keyboard-open] .panel-full {
   padding-bottom: 0 !important;
 }
+/* Cards of a long list that are out of sight cost nothing */
+.list-card {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 8.5rem;
+}
+/* While the edge is dragged the chat is slid as a picture. What it leaves open behind it has its own colour. */
+.chat-sliding {
+  will-change: transform;
+}
+.chat-sliding::after {
+  content: '';
+  position: absolute;
+  inset-block: 0;
+  left: 100%;
+  width: 100vw;
+  background: var(--bg-surface);
+}
+.chat-sliding.border-r::after {
+  right: 100%;
+  left: auto;
+}
 /* Lines of text stay short enough to read */
 .panel-full .full-fit {
   padding-inline: max(0.875rem, calc(50% - 27rem));
@@ -1093,7 +1114,7 @@ body:has([data-owner="note"][data-image-window="search"][data-floating="false"])
   max-width: 50rem;
 }
 /* In Safari a container holds what is fixed inside it */
-#bar-room:has(#passmed-panel.panel-full) {
+html[data-shows-book-full] #bar-room {
   container-type: normal;
 }
 .note-dock.board-full {
@@ -1108,7 +1129,7 @@ body:has([data-owner="note"][data-image-window="search"][data-floating="false"])
   border: 0;
 }
 /* Its own picture search, when that floats */
-body:has(.board-full) [data-image-window][data-floating="true"] {
+html[data-shows-note-full] [data-image-window][data-floating="true"] {
   z-index: 46 !important;
 }
 .board-full .image-dock-resize {

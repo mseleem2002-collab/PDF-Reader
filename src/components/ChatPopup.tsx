@@ -1,4 +1,5 @@
 import { FullButton, HalfButton } from './FullButton';
+import { slidingBookBeside, type SlidingBook } from '../lib/edgeSlide';
 import { useFullPanel } from '../lib/fullPanel';
 import { ImageViewerLayout } from '../lib/imageViewerLayout';
 import { ImageViewer } from './ImageViewer';
@@ -600,7 +601,21 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
   const dragRef = useRef<{ startX: number; startY: number; origX: number; origY: number } | null>(
     null
   );
-  const resizeRef = useRef<{ startX: number; origWidth: number } | null>(null);
+  const resizeRef = useRef<{ startX: number; origWidth: number; width: number; frame: number; book: (SlidingBook & { width: number }) | null } | null>(null);
+  const endSlide = (drag: NonNullable<typeof resizeRef.current>) => {
+    cancelAnimationFrame(drag.frame);
+    resizeRef.current = null;
+    const panel = popupRef.current;
+    if (!panel) return;
+    panel.classList.remove('chat-sliding');
+    panel.style.transform = '';
+  };
+  // A chat that closes during the drag gives the book its place back
+  useEffect(() => () => {
+    if (!resizeRef.current) return;
+    cancelAnimationFrame(resizeRef.current.frame);
+    resizeRef.current.book?.end();
+  }, []);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
 
   const jumpTimerRef = useRef<number | null>(null);
@@ -1298,23 +1313,42 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
     } catch {
       // ignore
     }
+    const panel = popupRef.current;
+    const side = sidebarOnLeft ? 'left' : 'right';
+    const from = clampSidebarWidth(sidebarWidth);
+    const book = panel && slidingBookBeside(panel, side);
     resizeRef.current = {
       startX: e.clientX,
-      origWidth: clampSidebarWidth(sidebarWidth),
+      origWidth: from,
+      width: from,
+      frame: 0,
+      book: book ? { ...book, width: book.begin(side, widthOnScreen(from) - widthOnScreen(0)) } : null,
     };
+    if (book) panel.classList.add('chat-sliding');
     setIsResizing(true);
   };
 
   const handleResizePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (!resizeRef.current) return;
-    const deltaX = sidebarOnLeft
-      ? e.clientX - resizeRef.current.startX
-      : resizeRef.current.startX - e.clientX;
-    onChangeSidebarWidth(clampSidebarWidth(resizeRef.current.origWidth + deltaX));
+    const drag = resizeRef.current;
+    if (!drag) return;
+    const deltaX = sidebarOnLeft ? e.clientX - drag.startX : drag.startX - e.clientX;
+    drag.width = clampSidebarWidth(drag.origWidth + deltaX);
+    // The Pencil and the finger report more often than the screen draws
+    drag.frame ||= requestAnimationFrame(() => {
+      drag.frame = 0;
+      if (!drag.book) {
+        onChangeSidebarWidth(drag.width);
+        return;
+      }
+      const wider = widthOnScreen(drag.width) - widthOnScreen(drag.origWidth);
+      if (popupRef.current) popupRef.current.style.transform = `translateX(${sidebarOnLeft ? wider : -wider}px)`;
+      drag.book.to(drag.book.width - wider);
+    });
   };
 
   const handleResizePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (!resizeRef.current) return;
+    const drag = resizeRef.current;
+    if (!drag) return;
     try {
       if (e.currentTarget.hasPointerCapture(e.pointerId)) {
         e.currentTarget.releasePointerCapture(e.pointerId);
@@ -1322,9 +1356,24 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
     } catch {
       // ignore
     }
-    resizeRef.current = null;
-    setIsResizing(false);
+    endSlide(drag);
+    flushSync(() => {
+      onChangeSidebarWidth(drag.width);
+      setIsResizing(false);
+    });
+    drag.book?.end();
   };
+
+  // The same functions every time, so a message is only drawn again when it changes
+  const messageActions = useMemo<Pick<React.ComponentProps<typeof ChatMessageBubble>, 'onSwitchVersion' | 'onKeepOnlyVersion' | 'onUpgrade' | 'onManualJump'>>(
+    () => ({
+      onSwitchVersion: onSwitchMessageVersion && ((mid, idx) => onSwitchMessageVersion(thread.id, mid, idx)),
+      onKeepOnlyVersion: onKeepOnlyActiveVersion && ((mid) => onKeepOnlyActiveVersion(thread.id, mid)),
+      onUpgrade: onUpgradeMessage && ((m, prev, rung) => onUpgradeMessage(thread.id, m, prev, rung)),
+      onManualJump: onManualJumpMessage && ((m, prev, jump) => onManualJumpMessage(thread.id, m, prev, jump)),
+    }),
+    [thread.id, onSwitchMessageVersion, onKeepOnlyActiveVersion, onUpgradeMessage, onManualJumpMessage]
+  );
 
   const handleSubmitFromComposer = useCallback(
     (promptText: string, webSearchFlag: boolean, options?: SendMessageOptions) => {
@@ -1470,9 +1519,12 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
     activeSideQuestion && sideQuestionLayout === 'docked' && isSideSplitMode && canSplitDesktop
   );
 
-  const effectiveSidebarWidth = showDockedSideSplit
-    ? Math.min(Math.round(window.innerWidth * 0.68), Math.max(760, clampSidebarWidth(sidebarWidth) + 340))
-    : clampSidebarWidth(sidebarWidth);
+  /** With a side chat beside it, the chat is wider than what was chosen */
+  const widthOnScreen = (chosen: number) =>
+    showDockedSideSplit
+      ? Math.min(Math.round(window.innerWidth * 0.68), Math.max(760, clampSidebarWidth(chosen) + 340))
+      : clampSidebarWidth(chosen);
+  const effectiveSidebarWidth = widthOnScreen(sidebarWidth);
   const wideThreshold =
     typeof window !== 'undefined' ? Math.max(540, Math.round(window.innerWidth * 0.5)) : 640;
   const isWideMode = effectiveSidebarWidth >= wideThreshold - 24;
@@ -2726,26 +2778,10 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
                           upgradeLadderEnabled={prefs.smartRouter?.upgradeLadderEnabled}
                           relayEnabled={prefs.pcRelay?.enabled}
                           agentOptions={agentOptions}
-                          onSwitchVersion={
-                            onSwitchMessageVersion
-                              ? (mid, idx) => onSwitchMessageVersion(thread.id, mid, idx)
-                              : undefined
-                          }
-                          onKeepOnlyVersion={
-                            onKeepOnlyActiveVersion
-                              ? (mid) => onKeepOnlyActiveVersion(thread.id, mid)
-                              : undefined
-                          }
-                          onUpgrade={
-                            onUpgradeMessage
-                              ? (m, prev, rung) => onUpgradeMessage(thread.id, m, prev, rung)
-                              : undefined
-                          }
-                          onManualJump={
-                            onManualJumpMessage
-                              ? (m, prev, jump) => onManualJumpMessage(thread.id, m, prev, jump)
-                              : undefined
-                          }
+                          onSwitchVersion={messageActions.onSwitchVersion}
+                          onKeepOnlyVersion={messageActions.onKeepOnlyVersion}
+                          onUpgrade={messageActions.onUpgrade}
+                          onManualJump={messageActions.onManualJump}
                         />
                         </React.Fragment>
                       );

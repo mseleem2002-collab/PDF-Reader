@@ -1,3 +1,4 @@
+import { useScreenSign } from '../lib/screenSigns';
 import { useLayoutEffect, useRef, useState, type CSSProperties, type PointerEvent, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { GripHorizontal, Maximize2, PictureInPicture2, X } from 'lucide-react';
@@ -84,6 +85,9 @@ export function ImageWindow({ kind, owner, title, floating, toggle, close, child
   useTakesOverFull('images', kind === 'search' && !floating);
   const isFull = useFullPanel() === 'images' && kind === 'search' && !floating;
   const fullscreen = kind === 'viewer' && !floating;
+  useScreenSign('floating-images', floating);
+  useScreenSign('dock', !floating && !fullscreen);
+  useScreenSign('note-search', owner === 'note' && kind === 'search' && !floating);
 
   useLayoutEffect(() => {
     blurActiveInput();

@@ -1,7 +1,7 @@
 import { useLayoutEffect, useSyncExternalStore } from 'react';
 
 /** What can fill the screen instead of standing beside the book. `note` is also a whiteboard. */
-export type FullPanel = 'chat' | 'threads' | 'images' | 'note' | 'passmed';
+export type FullPanel = 'chat' | 'threads' | 'images' | 'note' | 'passmed' | 'search';
 
 let full: FullPanel | null = null;
 const listeners = new Set<() => void>();

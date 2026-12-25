@@ -1,3 +1,6 @@
+import { useScreenSign } from '../lib/screenSigns';
+import { FullButton } from './FullButton';
+import { useFullPanel } from '../lib/fullPanel';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Bookmark, ChevronDown, ChevronUp, FileText, Heading, Highlighter, Image as ImageIcon, Loader2, MessageSquare, MessageSquareText, NotebookPen, PenLine,
@@ -131,7 +134,7 @@ const Filters: React.FC<{ search: BookSearch; currentPage: number; totalPages: n
   // One that was chosen stays in sight, so it can be switched off
   const has = FIND_HAS.filter(([id]) => choices.has.has(id) || filters.has.includes(id));
   return (
-    <div id="search-filters" className="max-h-[36vh] shrink-0 space-y-3 overflow-y-auto overscroll-contain border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 py-2.5">
+    <div id="search-filters" className="full-fit max-h-[36vh] shrink-0 space-y-3 overflow-y-auto overscroll-contain border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 py-2.5">
       <Row title="Find the words">
         {MATCHES.map(([id, label]) => <Chip key={id} id={`match-${id}`} isOn={filters.match === id} onClick={() => setFilters({ match: id })}>{label}</Chip>)}
         <Chip id="whole" isOn={filters.whole} onClick={() => setFilters({ whole: !filters.whole })}>Whole words only</Chip>
@@ -205,7 +208,10 @@ export const UnifiedSearchPanel: React.FC<{
   onClose: () => void;
 }> = ({ search, inputRef, currentPage, totalPages, outline, colorNames, onClose }) => {
   const { query, setQuery, filters, setFilters, isAsking, hits, pdfMatches, activeId, activeIndex, total, isScanning, isTruncated } = search;
-  const [isListOpen, setIsListOpen] = useState(true);
+  const isFull = useFullPanel() === 'search';
+  useScreenSign('book-full', isFull);
+  const [isListShown, setIsListOpen] = useState(true);
+  const isListOpen = isListShown || isFull;
   const [isFiltering, setIsFiltering] = useState(false);
   const [most, setMost] = useState({ of: '', hits: BATCH, pages: BATCH });
   const list = useRef<HTMLDivElement | null>(null);
@@ -249,9 +255,9 @@ export const UnifiedSearchPanel: React.FC<{
     <section
       id="unified-search-panel"
       aria-label="Search the book and what you made in it"
-      className="animate-popup-in absolute top-3 right-3 z-30 flex max-h-[calc(100%-1.5rem)] w-[min(460px,calc(100%-24px))] flex-col overflow-clip rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface)] shadow-xl"
+      className={`animate-popup-in absolute top-3 right-3 z-30 flex max-h-[calc(100%-1.5rem)] w-[min(460px,calc(100%-24px))] flex-col overflow-clip rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface)] shadow-xl ${isFull ? 'panel-full' : ''}`}
     >
-      <div className="flex shrink-0 items-center gap-1 py-1 pr-1 pl-3">
+      <div className="full-fit flex shrink-0 items-center gap-1 py-1 pr-1 pl-3">
         <Search className="h-4 w-4 shrink-0 text-[var(--text-muted)]" />
         <input
           ref={inputRef}
@@ -295,12 +301,13 @@ export const UnifiedSearchPanel: React.FC<{
         <button type="button" id="unified-search-next-btn" disabled={total === 0} onClick={() => search.step(1)} title="Next (Enter)" aria-label="Next result" className={iconButton}>
           <ChevronDown className="h-4 w-4" />
         </button>
+        <FullButton panel="search" className="max-sm:hidden" />
         <button type="button" id="unified-search-close-btn" onClick={onClose} title="Close (Esc)" aria-label="Close search" className={`${iconButton} border-l border-[var(--border-subtle)]`}>
           <X className="h-4 w-4" />
         </button>
       </div>
 
-      <div className="flex shrink-0 px-3 pb-2">
+      <div className="full-fit flex shrink-0 px-3 pb-2">
       <SideScroll>
         <Chip id="kind-all" isOn={filters.kinds.length === 0} onClick={() => setFilters({ kinds: [] })}>Everything</Chip>
         {FIND_KINDS.map(([id, label]) => {
@@ -315,7 +322,7 @@ export const UnifiedSearchPanel: React.FC<{
       </SideScroll>
       </div>
 
-      <div className="flex shrink-0 items-center gap-1 border-y border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-1.5 text-xs font-medium">
+      <div className="full-fit flex shrink-0 items-center gap-1 border-y border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-1.5 text-xs font-medium">
         <button type="button" id="search-filters-btn" aria-expanded={isFiltering} onClick={() => setIsFiltering((v) => !v)}
           className={`inline-flex min-h-9 items-center gap-1.5 rounded-lg px-2 ${filterCount > 0 || isFiltering ? 'text-[var(--accent)]' : 'text-[var(--text-secondary)]'}`}>
           <SlidersHorizontal className="h-3.5 w-3.5" />
@@ -325,7 +332,7 @@ export const UnifiedSearchPanel: React.FC<{
         {(filterCount > 0 || filters.kinds.length > 0) && (
           <button type="button" id="search-filters-clear" onClick={() => setFilters(NO_FILTERS)} className="min-h-9 rounded-lg px-2 text-[var(--text-secondary)] hover:text-[var(--text-primary)]">Clear filters</button>
         )}
-        {isAsking && (
+        {isAsking && !isFull && (
           <button type="button" onClick={() => setIsListOpen((v) => !v)} className="ml-auto min-h-9 rounded-lg px-2 text-[var(--text-secondary)] hover:text-[var(--text-primary)]">
             {isListOpen ? 'Hide list' : 'Show list'}
           </button>
@@ -335,7 +342,7 @@ export const UnifiedSearchPanel: React.FC<{
       {isFiltering && <Filters search={search} currentPage={currentPage} totalPages={totalPages} outline={outline} colorNames={colorNames} />}
 
       {isScanning && (
-        <div className="shrink-0 px-3 py-1.5 text-[11px] text-[var(--text-secondary)]">
+        <div className="full-fit shrink-0 px-3 py-1.5 text-[11px] text-[var(--text-secondary)]">
           <span className="inline-flex items-center gap-1.5">
             <Loader2 className="h-3 w-3 animate-spin text-[var(--accent)]" />
             Searching the book: {search.scannedPages} of {search.pagesToScan} pages
@@ -348,7 +355,7 @@ export const UnifiedSearchPanel: React.FC<{
 
       {isListOpen && isAsking && (
         // Once something is opened, the list gives most of the page back
-        <div ref={list} data-search-list className={`min-h-0 flex-1 space-y-1 overflow-y-auto overscroll-contain p-2 ${activeId ? 'max-h-[34vh]' : ''}`}>
+        <div ref={list} data-search-list className={`full-fit min-h-0 flex-1 space-y-1 overflow-y-auto overscroll-contain p-2 ${activeId && !isFull ? 'max-h-[34vh]' : ''}`}>
           {total === 0 && (
             <p className="px-3 py-5 text-center text-xs text-[var(--text-secondary)]">
               {isScanning ? 'Searching…' : `Nothing found${filterCount > 0 || filters.kinds.length > 0 ? ' with these filters' : ''}.`}
@@ -375,7 +382,7 @@ export const UnifiedSearchPanel: React.FC<{
         </div>
       )}
       {isListOpen && !isAsking && !isFiltering && (
-        <p className="px-3 py-3 text-xs text-[var(--text-secondary)]">Type some words, or tap a kind above to see all of it.</p>
+        <p className="full-fit px-3 py-3 text-xs text-[var(--text-secondary)]">Type some words, or tap a kind above to see all of it.</p>
       )}
     </section>
   );

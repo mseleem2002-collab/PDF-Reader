@@ -1,3 +1,4 @@
+import { useScreenSign } from '../lib/screenSigns';
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ArrowLeft, Highlighter, Loader2, RefreshCw, Sparkles, X } from 'lucide-react';
 import type { PDFDocumentProxy } from 'pdfjs-dist';
@@ -706,6 +707,7 @@ export const PassmedCompare: React.FC<PassmedCompareProps> = ({
 
   const isFull = useFullPanel() === 'passmed';
   const [open, setOpen] = useState(false);
+  useScreenSign('book-full', open && isFull);
   useTakesOverFull('passmed', open);
   const [view, setView] = useState<'page' | 'cards' | 'setup'>('page');
   const [selected, setSelected] = useState<LessonSummary | null>(null);

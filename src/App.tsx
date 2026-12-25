@@ -1,6 +1,7 @@
 import { restoreItem } from './lib/binRestore';
 import { emptyOldFromBin, putInBin, setBinDays, type BinItem } from './lib/recycleBin';
 import { fullPanel, setFullPanel, useFullPanel } from './lib/fullPanel';
+import { steady } from './lib/steady';
 import type { UpdateImages } from './lib/imageSearch';
 import { applyErase, type ThreadErase } from './lib/eraseHighlight';
 import { excerptInPageOrder, isOwnWording } from './lib/areaOrder';
@@ -56,7 +57,7 @@ import {
   WandSparkles,
   LayoutGrid,
 } from 'lucide-react';
-import { ChatPopup } from './components/ChatPopup';
+import { ChatPopup as PlainChatPopup } from './components/ChatPopup';
 import { CloudSyncModal } from './components/CloudSyncModal';
 import { LibraryModal, SavedPdfList } from './components/LibraryModal';
 import { ModesManagerModal } from './components/ModesManager';
@@ -75,7 +76,7 @@ import { PlainHighlights } from './components/plainHighlightContext';
 import { Links } from './components/linkContext';
 import { LinkedPicture, LinkPicker } from './components/LinkPicker';
 import { useLinkBook } from './components/useLinkBook';
-import { ThreadsSidebar } from './components/ThreadsSidebar';
+import { ThreadsSidebar as PlainThreadsSidebar } from './components/ThreadsSidebar';
 import { clampScale, MIN_SCALE } from './components/usePageZoom';
 import { bookmarkedPages, mergeBookmarks, readBookmarks, withBookmark } from './lib/bookmarks';
 import { PageOverview } from './components/PageOverview';
@@ -432,6 +433,10 @@ interface OcrJobState {
   currentPage: number;
   totalPages: number;
 }
+
+/** Not drawn again for every page that scrolls by */
+const ChatPopup = steady(PlainChatPopup);
+const ThreadsSidebar = steady(PlainThreadsSidebar);
 
 const CHAT_LAYOUT_STORAGE_KEY = 'marginmd_chat_layout_v1';
 const DEFAULT_CHAT_SIDEBAR_WIDTH = 460;
@@ -2820,6 +2825,8 @@ export function App() {
   const openPicture = links.open;
   const openFound = useCallback(
     (hit: FindHit, query: string) => {
+      // What was found must be seen
+      if (fullPanel() === 'search') setFullPanel(null);
       if (hit.picture && hit.holderId) {
         openPicture({ kind: 'image', id: hit.holderId, url: hit.picture.imageUrl });
         return;
@@ -3423,15 +3430,15 @@ export function App() {
   const full = useFullPanel();
   // A panel that is closed no longer fills the screen
   useEffect(() => {
-    if (!pdfState || (full === 'chat' && !activeThreadId) || (full === 'threads' && !isSidebarOpen)) setFullPanel(null);
-  }, [full, pdfState, activeThreadId, isSidebarOpen]);
+    if (!pdfState || (full === 'chat' && !activeThreadId) || (full === 'threads' && !isSidebarOpen) || (full === 'search' && !isSearchOpen)) setFullPanel(null);
+  }, [full, pdfState, activeThreadId, isSidebarOpen, isSearchOpen]);
   // A chat opened from elsewhere must be seen
   useEffect(() => {
     if (activeThreadId && fullPanel() !== 'chat') setFullPanel(null);
   }, [activeThreadId]);
   useEffect(() => {
     // Pictures, notes and boards have their own Escape
-    if (full !== 'chat' && full !== 'threads' && full !== 'passmed') return;
+    if (full !== 'chat' && full !== 'threads' && full !== 'passmed' && full !== 'search') return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key !== 'Escape' || document.querySelector('dialog:modal, [data-app-modal], [data-image-window]')) return;
       e.preventDefault();
