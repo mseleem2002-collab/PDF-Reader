@@ -108,6 +108,7 @@ Files: `src/lib/passmed.ts` (logic), `src/components/PassmedCompare.tsx` (panel,
 
 The owner wants these kept in mind but not started (December 2026). Do them only when asked:
 
+- **Zooming on whiteboards is still clunky on the owner's iPad** (December 2026), after the update that only stretches the board during a pinch (`useBoardView.ts`, `liveInk.ts`). The tests in Chrome showed a large gain that the iPad did not, so do not trust them for this: first find out on the iPad when it happens (during the pinch or after lifting, with or without pictures, how full the board is). Not yet tried: showing a picture of the ink during the pinch, and moving the board without a React render for each move.
 - **More drawing tools:** pencil, ruler, stamps, favourite pens, moving ink to another page (step 2e below).
 - **Tables in notes.** They must also be allowed in `noteHtml.ts`.
 - **PassMedicine extras in normal AI chats** (the idea at the end of PassMedicine Compare above).
