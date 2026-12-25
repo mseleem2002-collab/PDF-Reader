@@ -2114,6 +2114,17 @@
     return wrapper;
   }
 
+  /** Every written part of the answer. Gemini can split one answer around a card or a picture. */
+  function resolveAnswerBodies(wrapper, selectors) {
+    const main = resolveAnswerBodyElement(wrapper, selectors);
+    if (!main || main === wrapper || selectors?.responseContainer) return main ? [main] : [];
+    const parts = Array.from(wrapper.querySelectorAll('.markdown-main-panel, .markdown')).filter((el) =>
+      !main.contains(el) && !el.contains(main) && !inThoughts(el) && isElementVisible(el) &&
+      !el.closest('user-query, [data-message-author-role="user"]'));
+    return [main, ...parts.filter((el) => !parts.some((other) => other !== el && other.contains(el)))]
+      .sort((a, b) => (a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1));
+  }
+
   function hasPostResponseActions(wrapper) {
     if (!wrapper) return false;
     try {
@@ -2241,7 +2252,7 @@
     const own = turnElements(el).filter((node) => node === el ||
       !node.closest('a, sup, button, [role="button"], source-footnote, source-inline-chip, source-inline-chips')).flatMap((node) => Array.from(node.childNodes))
       .filter((node) => node.nodeType === Node.TEXT_NODE).map((node) => node.textContent).join(' ').trim();
-    return own.split(/\s+/).length < 6;
+    return own.split(/\s+/).length < 3;
   }
 
   function controlLabel(el) {
@@ -2444,14 +2455,18 @@
 
   async function collectSources(elements) {
     const anchors = new Set();
+    // Links in the answer's own sentences stay there, even if they are also listed as sources.
+    const chipLinks = new Set();
     const add = (root) => {
       for (const el of turnElements(root)) if (el.matches('a[href]')) anchors.add(el);
     };
     for (const el of elements) {
       if (isSourceChip(el)) {
         const link = el.closest('a[href]');
-        if (link) anchors.add(link);
-        else add(el);
+        if (link) {
+          anchors.add(link);
+          chipLinks.add(link);
+        } else add(el);
       }
       if (!el.matches(CONTROL) || !/^(?:show |view |all )?(?:\d+ )?sources\b/i.test(controlLabel(el))) continue;
       const id = el.getAttribute('aria-controls');
@@ -2481,7 +2496,9 @@
             (implicitToggle && el.isConnected && anchors.size > before)) el.click();
       }
     }
-    return { sources: sourceLinks(anchors), anchors };
+    const dropped = new Set([...anchors].filter((link) => chipLinks.has(link) ||
+      !link.closest('p, li, td, th, h1, h2, h3, h4, h5, h6')));
+    return { sources: sourceLinks(anchors), anchors: dropped };
   }
 
   function resolveTurnRoot(wrapper) {
@@ -2522,8 +2539,14 @@
     const { sources, anchors } = await collectSources(elements);
     const { visuals } = inspectTurnImages(turnRoot, diagrams);
     const result = extractResponseMarkdown(turnRoot, {
-      visuals, diagrams, anchors, answerBody: resolveAnswerBodyElement(wrapper, selectors),
+      visuals, diagrams, anchors, answerBodies: resolveAnswerBodies(wrapper, selectors),
     });
+    const bodies = resolveAnswerBodies(wrapper, selectors);
+    const missing = missingText(bodies, result.markdown, { diagrams, anchors, visuals });
+    if (missing.length) {
+      console.warn('[MarginMD Relay] Text missing from the transferred answer:', missing);
+      result.markdown += `\n\n[Relay check: Gemini's page also shows this text, which could not be put in its place: “${escapeText(missing.join(' … '))}”]`;
+    }
     result.unreadSvg = result.images.length ? [] : unread;
     if (sources.size) {
       const lines = Array.from(sources, ([url, title]) =>
@@ -2981,9 +3004,48 @@
     }
 
     const cleaned = stripOuterMathDelimiters(tex);
-    if (!cleaned) return null;
+    if (!cleaned) {
+      // No source: write the formula as text instead of losing it.
+      const plain = mathText(tag === 'math' ? el : el.querySelector('math') || el).replace(/\s+/g, ' ').trim();
+      return plain ? { plain } : null;
+    }
 
     return { tex: cleaned, isDisplay };
+  }
+
+  const SUPERSCRIPT = Object.fromEntries([...'0123456789+-−=()abcdefghijklmnoprstuvwxyz']
+    .map((char, i) => [char, [...'⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻⁻⁼⁽⁾ᵃᵇᶜᵈᵉᶠᵍʰⁱʲᵏˡᵐⁿᵒᵖʳˢᵗᵘᵛʷˣʸᶻ'][i]]));
+  const SUBSCRIPT = Object.fromEntries([...'0123456789+-−=()']
+    .map((char, i) => [char, [...'₀₁₂₃₄₅₆₇₈₉₊₋₋₌₍₎'][i]]));
+
+  /** 10<sup>9</sup> must never become 109. */
+  function raised(text) {
+    const value = text.replace(/\s+/g, ' ').trim();
+    if (!value) return '';
+    return [...value].every((char) => SUPERSCRIPT[char])
+      ? [...value].map((char) => SUPERSCRIPT[char]).join('')
+      : `^${value.length > 1 ? `(${value})` : value}`;
+  }
+
+  function lowered(text) {
+    return [...text.replace(/\s+/g, ' ').trim()].map((char) => SUBSCRIPT[char] || char).join('');
+  }
+
+  /** A formula as plain text, from the MathML that KaTeX and MathJax add for screen readers. */
+  function mathText(node) {
+    if (node.nodeType === Node.TEXT_NODE) return node.textContent || '';
+    if (node.nodeType !== Node.ELEMENT_NODE) return '';
+    const parts = Array.from(node.childNodes, mathText).filter((part) => part.trim());
+    const group = (part) => (/^[\p{L}\p{N}.]+$/u.test(part.trim()) ? part.trim() : `(${part.trim()})`);
+    switch (node.localName) {
+      case 'annotation': case 'annotation-xml': return '';
+      case 'msup': case 'mover': return `${parts[0] || ''}${raised(parts[1] || '')}`;
+      case 'msub': case 'munder': return `${parts[0] || ''}${lowered(parts[1] || '')}`;
+      case 'msubsup': case 'munderover': return `${parts[0] || ''}${lowered(parts[1] || '')}${raised(parts[2] || '')}`;
+      case 'mfrac': return `${group(parts[0] || '')}/${group(parts[1] || '')}`;
+      case 'msqrt': return `√(${parts.join('')})`;
+      default: return parts.join('');
+    }
   }
 
   function isBranding(el) {
@@ -3047,25 +3109,95 @@
     return true;
   }
 
-  function wrapInlineFormatting(rawInner, marker) {
+  // A line break in the answer. Turned into Markdown only at the end, when it is known what follows.
+  const BREAK = '\uE000';
+
+  /** Bold and italics. Markdown ignores the marks if a word touches punctuation inside them. */
+  function wrapInlineFormatting(rawInner, marker, el) {
     if (!rawInner || !rawInner.trim()) return '';
-    const leadMatch = rawInner.match(/^(\s*)/);
-    const trailMatch = rawInner.match(/(\s*)$/);
-    const lead = leadMatch ? leadMatch[1] : '';
-    const trail = trailMatch ? trailMatch[1] : '';
-    const core = rawInner.trim();
-    if (!core) return '';
-    return `${lead}${marker}${core}${marker}${trail}`;
+    const letter = /[\p{L}\p{N}]/u;
+    const before = el?.previousSibling?.textContent?.slice(-1) || '';
+    const after = el?.nextSibling?.textContent?.[0] || '';
+    return rawInner.split(/(\n{2,})/).map((part) => {
+      let [, lead, core, trail] = part.match(/^([\s\uE000]*)([\s\S]*?)([\s\uE000]*)$/);
+      if (!core) return part;
+      if (!lead && letter.test(before)) {
+        const edge = core.match(/^[^\p{L}\p{N}\\`$*_~[<&]+/u)?.[0] || '';
+        lead += edge;
+        core = core.slice(edge.length);
+      }
+      if (!trail && letter.test(after)) {
+        const edge = core.match(core.includes('](') ? /[^\p{L}\p{N}\\`$*_~\])>;]+$/u : /[^\p{L}\p{N}\\`$*_~>]+$/u)?.[0] || '';
+        trail = edge + trail;
+        core = core.slice(0, core.length - edge.length);
+      }
+      return core ? `${lead}${marker}${core}${marker}${trail}` : part;
+    }).join('');
+  }
+
+  /** Characters that Markdown would read as formatting, so that the reader sees what Gemini shows. */
+  function escapeText(text, atLineStart = false) {
+    // Formulas that Gemini left as raw TeX are drawn by the app.
+    if (/\$[^$\n]*\\[a-z]+[^$\n]*\$/i.test(text)) return text;
+    let out = text
+      .replace(/\\(?=[!-/:-@[-`{-~])/g, '\\\\')
+      .replace(/[*`]/g, '\\$&')
+      .replace(/(?<![\p{L}\p{N}])_|_(?![\p{L}\p{N}])/gu, '\\_')
+      .replace(/~~/g, '\\~\\~')
+      .replace(/\$(?=\s*\d|\s|$)/g, '\\$')
+      .replace(/<(?=[a-z/!?])/gi, '\\<')
+      .replace(/&(?=#?\w+;)/g, '\\&')
+      .replace(/\[(?=\^|[^\]]*\][(:])/g, '\\[');
+    if (atLineStart) {
+      out = out.replace(/^(\s*\d{1,9})([.)])(?=\s|$)/, '$1\\$2').replace(/^(\s*)(#{1,6}(?=\s|$)|[-+](?=\s|$)|>|-{3,}|={3,})/, '$1\\$2');
+    }
+    return out;
+  }
+
+  function serializeText(node, ctx) {
+    let text = node.textContent || '';
+    if (ctx.inPre) return text;
+    text = text.replace(/\u00a0/g, ' ');
+    const parent = node.parentElement;
+    if (/[\r\n\t]|  /.test(text)) {
+      const keepsLines = text.trim() && parent && /^(?:pre|break-spaces)/.test(getComputedStyle(parent).whiteSpace);
+      text = keepsLines
+        ? text.replace(/[ \t]+/g, ' ').replace(/\r?\n/g, ctx.inTable ? '<br>' : BREAK)
+        : text.replace(/\s+/g, ' ');
+    }
+    const previous = node.previousSibling;
+    const atLineStart = previous ? previous.localName === 'br'
+      : Boolean(parent?.matches('p, li, div, dd, dt, section, article'));
+    // A web address written out goes in < >, or the marks and brackets beside it would join it.
+    let lineStart = atLineStart;
+    return text.split(/(<br>|\uE000|https?:\/\/[^\s<>]*[\p{L}\p{N}/])/u).map((part, i) => {
+      if (!part) return part;
+      const start = lineStart;
+      lineStart = i % 2 === 1 && !part.startsWith('http');
+      if (lineStart) return part;
+      return i % 2 && !ctx.inLink ? `<${part}>` : escapeText(part, start);
+    }).join('');
   }
 
   function escapeTableCell(text) {
     return text
       .replace(/\|/g, '\\|')
-      .replace(/\r?\n+/g, '<br>')
+      .replace(/(?:\r?\n|\uE000)+/g, '<br>')
       .replace(/(?:<br>\s*)+/gi, '<br>')
       .replace(/^(?:\s*<br>)+|(?:<br>\s*)+$/gi, '')
       .replace(/\s{2,}/g, ' ')
       .trim();
+  }
+
+  /** A word of a sentence that Gemini made tappable, not one of its own buttons. */
+  function isAnswerWord(button) {
+    if (!button.closest('p, li, td, th, h1, h2, h3, h4, h5, h6') || isSourceChip(button) ||
+        button.closest('table-block .table-footer, .code-block-decoration, .buttons')) return false;
+    const copy = button.cloneNode(true);
+    copy.querySelectorAll('mat-icon, svg, .cdk-visually-hidden').forEach((icon) => icon.remove());
+    const text = (copy.textContent || '').trim();
+    return /\p{L}{2}/u.test(text) &&
+      !/^(?:copy|share|export|listen|play|pause|open|close|show|hide|view|more|less|sources?|download|edit|expand|learn more|code|preview|diagram)\b/i.test(text);
   }
 
   function shouldSkipNode(el) {
@@ -3140,41 +3272,43 @@
     if (rows.length === 0) return '';
 
     const alignments = [];
-    const matrix = rows
-      .map((tr, rIdx) => {
-        const cells = Array.from(tr.children).filter(
-          (c) => c.tagName.toLowerCase() === 'th' || c.tagName.toLowerCase() === 'td'
-        );
-        if (rIdx === 0) {
-          cells.forEach((cell, cIdx) => {
-            alignments[cIdx] = detectCellAlignment(cell);
-          });
+    const matrix = rows.map(() => []);
+    const cellsOf = (tr) => Array.from(tr.children).filter((cell) => /^t[hd]$/.test(cell.localName));
+    const span = (cell, name) => Math.min(50, Math.max(1, Number(cell.getAttribute(name)) || 1));
+    const colCount = Math.max(...rows.map((tr) => cellsOf(tr).reduce((sum, cell) => sum + span(cell, 'colspan'), 0)));
+    rows.forEach((tr, y) => {
+      let x = 0;
+      for (const cell of cellsOf(tr)) {
+        while (matrix[y][x] !== undefined) x++;
+        const text = escapeTableCell(serializeChildren(cell, { ...ctx, inTable: true }));
+        const wide = span(cell, 'colspan');
+        const tall = cell.getAttribute('rowspan') === '0' ? rows.length : span(cell, 'rowspan');
+        // Markdown has no merged cells, so the text is repeated. Leaving gaps would put values under the wrong heading.
+        for (let dy = 0; dy < tall && y + dy < rows.length; dy++) {
+          for (let dx = 0; dx < wide; dx++) {
+            matrix[y + dy][x + dx] = dx && wide >= colCount ? '' : text;
+          }
         }
-        return cells.map((cell) =>
-          escapeTableCell(serializeChildren(cell, { ...ctx, inTable: true }))
-        );
-      })
-      .filter((r) => r.length > 0);
-
-    if (matrix.length === 0) return '';
-
-    const colCount = Math.max(...matrix.map((r) => r.length));
-    const padRow = (r) => {
-      const copy = [...r];
-      while (copy.length < colCount) copy.push('');
-      return copy;
-    };
+        if (y === 0) for (let dx = 0; dx < wide; dx++) alignments[x + dx] = detectCellAlignment(cell);
+        x += wide;
+      }
+    });
+    const columns = Math.max(0, ...matrix.map((row) => row.length));
+    if (!columns) return '';
+    const padRow = (row) => Array.from({ length: columns }, (_, x) => row[x] ?? '');
+    const caption = Array.from(tableEl.children).find((child) => child.localName === 'caption');
+    const title = caption && !ctx.inTable ? serializeChildren(caption, ctx).trim() : '';
 
     const header = padRow(matrix[0]);
-    const sep = Array.from({ length: colCount }, (_, idx) => alignments[idx] || '---');
-    const body = matrix.slice(1).map(padRow);
+    const sep = Array.from({ length: columns }, (_, idx) => alignments[idx] || '---');
+    const body = matrix.slice(1).filter((row) => row.length).map(padRow);
 
     const lines = [
       `| ${header.join(' | ')} |`,
       `| ${sep.join(' | ')} |`,
       ...body.map((r) => `| ${r.join(' | ')} |`),
     ];
-    return `\n\n${lines.join('\n')}\n\n`;
+    return `\n\n${title ? `${title}\n\n` : ''}${lines.join('\n')}\n\n`;
   }
 
   function detectCodeBlockLanguage(preEl, codeEl) {
@@ -3214,42 +3348,42 @@
     return `${fence}${pad}${raw}${pad}${fence}`;
   }
 
-  function serializeListItem(li, tag, index, startNum, ctx) {
-    const depth = ctx.listDepth || 0;
-    const indent = ctx.listIndent || '';
-    const prefix = tag === 'ol' ? `${startNum + index}. ` : '- ';
-    // Markdown nests by the width of the marker: 3 spaces under "1. ", 2 under "- ".
-    const contIndent = indent + ' '.repeat(prefix.length);
-
-    const parts = [];
-    for (const child of Array.from(li.childNodes)) {
-      const serialized = serializeNode(child, { ...ctx, listDepth: depth + 1, listIndent: contIndent });
-      if (serialized) parts.push(serialized);
+  /** The points of a list with the numbers Gemini shows. A list placed between two points belongs to the first. */
+  function listItems(list) {
+    const items = [];
+    const start = Number(list.getAttribute('start') ?? 1);
+    let number = Number.isInteger(start) && start >= 0 ? start : 1;
+    for (const child of composedChildren(list)) {
+      if (child.nodeType !== Node.ELEMENT_NODE) continue;
+      if (child.localName === 'li') {
+        const value = Number(child.getAttribute('value') ?? NaN);
+        if (Number.isInteger(value) && value >= 0) number = value;
+        items.push({ li: child, number: number++, extra: [] });
+      } else if (items.length) {
+        items.at(-1).extra.push({ nodeType: Node.ELEMENT_NODE, childNodes: [child] });
+      } else {
+        items.push({ li: { nodeType: Node.ELEMENT_NODE, childNodes: [child] }, number: number++, extra: [] });
+      }
     }
+    return items;
+  }
 
-    let content = parts
-      .join('')
-      .replace(/^\n+|\n+$/g, '')
+  function serializeListItem({ li, extra }, prefix, ctx) {
+    const content = [li, ...extra].map((part) => serializeChildren(part, ctx)).join('\n')
+      .replace(/^[\s\uE000]+|[\s\uE000]+$/g, '')
+      .replace(/[ \t]+\n/g, '\n')
       .replace(/\n{3,}/g, '\n\n');
-
     if (!content) return '';
-
-    const lines = content.split('\n');
-    const formatted = lines.map((line, i) => {
-      if (i === 0) return `${indent}${prefix}${line}`;
-      if (!line.trim()) return '';
-      // Nested list items already include their own indentation
-      if (line.startsWith(contIndent) || /^\s*([-*+]|\d+\.)\s/.test(line)) return line;
-      return `${contIndent}${line}`;
-    });
-    return formatted.join('\n');
+    // Markdown nests by the width of the marker: 3 spaces under "1. ", 2 under "- ".
+    const indent = ' '.repeat(prefix.length);
+    return content.split('\n').map((line, i) =>
+      i === 0 ? `${prefix}${line}` : line.trim() ? `${indent}${line}` : '').join('\n');
   }
 
   function serializeNode(node, ctx = {}) {
     if (node.nodeType === Node.TEXT_NODE) {
       if (ctx.visualOnly) return '';
-      const text = node.textContent || '';
-      return ctx.inPre ? text : text.replace(/\u00a0/g, ' ');
+      return serializeText(node, ctx);
     }
     if (node.nodeType !== Node.ELEMENT_NODE) return '';
 
@@ -3261,7 +3395,7 @@
       return `\n\n__MARGINMD_DIAGRAM_${ctx.blocks.push(ctx.diagrams.get(el)) - 1}__\n\n`;
     }
     if (ctx.visuals) {
-      if (el === ctx.answerBody) ctx = { ...ctx, visualOnly: false };
+      if (ctx.answerBodies.includes(el)) ctx = { ...ctx, visualOnly: false };
       const visual = ctx.visuals.get(el);
       if (visual) {
         const index = ctx.images.length;
@@ -3279,40 +3413,57 @@
 
     // 1. Check Math BEFORE shouldSkipNode so KaTeX/MathJax/Gemini math nodes are extracted verbatim
     const math = detectAndExtractMath(el);
+    if (math?.plain) return ctx.visualOnly ? '' : escapeText(math.plain);
     if (math) {
       if (math.isDisplay && !ctx.inTable) {
         return `\n\n$$\n${math.tex}\n$$\n\n`;
       }
-      return `$${math.tex}$`;
+      const tex = math.tex.replace(/\s*\n\s*/g, ' ');
+      return `$${ctx.inTable ? tex.replace(/(?<!\\)\|/g, '\\vert ') : tex}$`;
     }
 
+    if (tag === 'button' && !ctx.visualOnly && isAnswerWord(el)) return serializeChildren(el, ctx);
     if (shouldSkipNode(el)) {
       return ctx.visuals ? serializeChildren(el, { ...ctx, visualOnly: true }) : '';
     }
 
-    if (ctx.inTable && ['div', 'p', 'li', 'ul', 'ol'].includes(tag)) {
+    if (ctx.inTable && (tag === 'ul' || tag === 'ol')) {
+      return `<br>${listItems(el).map(({ li, number, extra }) =>
+        `${tag === 'ol' ? `${number}. ` : '• '}${[li, ...extra].map((part) => serializeChildren(part, ctx)).join('<br>').trim()}<br>`).join('')}`;
+    }
+    if (ctx.inTable && ['div', 'p', 'li'].includes(tag)) {
       const cellText = serializeChildren(el, ctx).trim();
       return cellText ? `${cellText}<br>` : '';
     }
-    if (tag === 'br') return ctx.inTable ? '<br>' : '\n';
+    if (tag === 'br') return ctx.inTable ? '<br>' : BREAK;
+    if (tag === 'sup' || tag === 'sub') {
+      const inner = serializeChildren(el, ctx);
+      // Links and formulas keep their own form.
+      return /[[$`]/.test(inner) ? inner : tag === 'sup' ? raised(inner) : lowered(inner);
+    }
+    if (tag === 'input' && el.type === 'checkbox') return el.checked ? '[x] ' : '[ ] ';
+    // Some symbols, such as warning signs, are drawn as small pictures.
+    if (tag === 'img') return /^[^\p{L}\p{N}\s]{1,8}$/u.test(el.alt || '') && !ctx.visualOnly ? el.alt : '';
     if (tag === 'hr') return '\n\n---\n\n';
 
     if (/^h[1-6]$/.test(tag)) {
       const level = Number(tag.slice(1));
-      const inner = serializeChildren(el, ctx).trim();
+      const inner = serializeChildren(el, ctx).replace(/[\s\uE000]+/g, ' ').trim();
       return inner ? `\n\n${'#'.repeat(level)} ${inner}\n\n` : '';
     }
 
     if (tag === 'strong' || tag === 'b') {
-      return wrapInlineFormatting(serializeChildren(el, ctx), '**');
+      return ctx.bold ? serializeChildren(el, ctx)
+        : wrapInlineFormatting(serializeChildren(el, { ...ctx, bold: true }), '**', el);
     }
 
     if (tag === 'em' || tag === 'i') {
-      return wrapInlineFormatting(serializeChildren(el, ctx), '*');
+      return ctx.italic ? serializeChildren(el, ctx)
+        : wrapInlineFormatting(serializeChildren(el, { ...ctx, italic: true }), '*', el);
     }
 
     if (tag === 'del' || tag === 's' || tag === 'strike') {
-      return wrapInlineFormatting(serializeChildren(el, ctx), '~~');
+      return wrapInlineFormatting(serializeChildren(el, ctx), '~~', el);
     }
 
     if (tag === 'code') {
@@ -3329,22 +3480,23 @@
         ? 'svg' : detectCodeBlockLanguage(el, codeEl);
       const fence = trimmedCode.includes('```') ? '````' : '```';
       if (ctx.inTable) {
-        return formatInlineCode(trimmedCode.replace(/\n+/g, ' '));
+        return trimmedCode.split('\n').filter((line) => line.trim()).map(formatInlineCode).join('<br>');
       }
       return `\n\n${fence}${lang}\n${trimmedCode}\n${fence}\n\n`;
     }
 
     if (tag === 'a') {
       const href = (el.getAttribute('href') || '').trim();
-      const label = serializeChildren(el, ctx).trim() || href;
+      const label = serializeChildren(el, { ...ctx, inLink: true }).trim() || href;
       if (label.includes('__MARGINMD_IMG_')) return label;
       if (!href || href.startsWith('javascript:') || href === '#') return label;
-      const escapedLabel = label.replace(/\[/g, '\\[').replace(/\]/g, '\\]');
-      return `[${escapedLabel}](${href})`;
+      const escapedLabel = label.replace(/(?<!\\)[[\]]/g, '\\$&');
+      return `[${escapedLabel}](${href.replace(/\s/g, '%20').replace(/\(/g, '%28').replace(/\)/g, '%29')})`;
     }
 
     if (tag === 'blockquote') {
-      const inner = serializeChildren(el, ctx).trim();
+      const inner = serializeChildren(el, { ...ctx, nested: false }).trim()
+        .replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n');
       if (!inner) return '';
       if (ctx.inTable) return inner;
       const quoted = inner
@@ -3359,16 +3511,22 @@
     }
 
     if (tag === 'ul' || tag === 'ol') {
-      const depth = ctx.listDepth || 0;
-      const startAttr = Number(el.getAttribute('start'));
-      const startNum = tag === 'ol' && Number.isFinite(startAttr) && startAttr > 0 ? startAttr : 1;
-      const items = Array.from(el.children).filter((c) => c.tagName.toLowerCase() === 'li');
-      const lines = items
-        .map((li, idx) => serializeListItem(li, tag, idx, startNum, ctx))
-        .filter(Boolean);
+      const previous = el.previousElementSibling;
+      // Markdown counts on by itself. Another mark after the number starts again from the number given.
+      let mark = previous?.localName === 'ol' && previous.dataset.mmdMark === '.' ? ')' : '.';
+      let expected = null;
+      const lines = listItems(el).map((item) => {
+        if (tag === 'ul') return serializeListItem(item, '- ', { ...ctx, nested: true });
+        const jumps = expected !== null && item.number !== expected;
+        if (jumps) mark = mark === '.' ? ')' : '.';
+        expected = item.number + 1;
+        const line = serializeListItem(item, `${item.number}${mark} `, { ...ctx, nested: true });
+        return line && jumps ? `\n${line}` : line;
+      }).filter(Boolean);
+      if (tag === 'ol') el.dataset.mmdMark = mark;
       if (lines.length === 0) return '';
-      if (ctx.inTable) return lines.join('<br>');
-      return `${depth === 0 ? '\n\n' : '\n'}${lines.join('\n')}${depth === 0 ? '\n\n' : ''}`;
+      // Only a list that starts at 1 may follow a sentence without an empty line.
+      return ctx.nested && (tag === 'ul' || /^1[.)]/.test(lines[0])) ? `\n${lines.join('\n')}\n` : `\n\n${lines.join('\n')}\n\n`;
     }
 
     if (tag === 'p') {
@@ -3377,20 +3535,48 @@
       return ctx.inTable ? `${inner} ` : `\n\n${inner}\n\n`;
     }
 
-    return serializeChildren(el, ctx);
+    const inner = serializeChildren(el, ctx);
+    if (!inner.trim() || !(/^(?:div|section|article|d[ltd]|summary|details|figure|figcaption)$/.test(tag) || tag.includes('-'))) {
+      return inner;
+    }
+    // Two lines on Gemini's page must not run together into one word.
+    return /^(?:inline|contents|none)/.test(getComputedStyle(el).display) ? inner : `\n\n${inner}\n\n`;
   }
 
-  function extractResponseMarkdown(containerEl, { visuals, diagrams, anchors, answerBody = containerEl } = {}) {
+  /** Words that are on Gemini's page but not in the Markdown, in order. */
+  function missingText(bodies, markdown, { diagrams, anchors, visuals }) {
+    const plain = (text) => text.normalize('NFKD').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
+    const all = plain(markdown.replace(/<br>/g, ' ').replace(/\]\(https?:[^)\s]*\)/g, ' '));
+    const missing = [];
+    let cursor = 0;
+    const visit = (node) => {
+      if (node.nodeType === Node.TEXT_NODE) {
+        const words = plain(node.textContent || '');
+        if (!words) return;
+        const next = all.indexOf(words, cursor);
+        if (next >= 0) cursor = next + words.length;
+        else if (!all.includes(words) && isElementVisible(node.parentElement)) missing.push(node.textContent.trim());
+        return;
+      }
+      if (node.nodeType !== Node.ELEMENT_NODE || diagrams?.has(node) || anchors?.has(node) || visuals?.has(node) ||
+          isThought(node) || detectAndExtractMath(node)) return;
+      if (shouldSkipNode(node) && !(node.localName === 'button' && isAnswerWord(node))) return;
+      for (const child of composedChildren(node)) visit(child);
+    };
+    bodies.forEach(visit);
+    return missing;
+  }
+
+  function extractResponseMarkdown(containerEl, { visuals, diagrams, anchors, answerBodies = [containerEl] } = {}) {
     if (!containerEl) return { markdown: '', images: [] };
     const ctx = {
       visuals,
       diagrams,
       anchors,
       blocks: [],
-      answerBody,
-      visualOnly: containerEl !== answerBody,
+      answerBodies,
+      visualOnly: !answerBodies.includes(containerEl),
       images: [],
-      listDepth: 0,
       inPre: false,
       inTable: false,
     };
@@ -3400,7 +3586,9 @@
       .replace(/\n{3,}/g, '\n\n')
       .trim()
       .replace(/__MARGINMD_DIAGRAM_(\d+)__/g, (token, index) =>
-        ctx.blocks[index] ? '```' + ctx.blocks[index].lang + '\n' + ctx.blocks[index].source + '\n```' : token);
+        ctx.blocks[index] ? '```' + ctx.blocks[index].lang + '\n' + ctx.blocks[index].source + '\n```' : token)
+      .replace(/ *\uE000[\s\uE000]*(?=\n|$)/g, '')
+      .replace(/ *\uE000 */g, '  \n');
     return { markdown, images: ctx.images };
   }
 
@@ -4137,10 +4325,10 @@
     }
 
     const turnRoot = resolveTurnRoot(targetWrapper);
-    const bodyEl = resolveAnswerBodyElement(targetWrapper, selectors);
     const shouldCollect = Boolean(includeMarkdown && includeImages);
     let imgState = inspectTurnImages(turnRoot);
-    const previewMd = extractResponseMarkdown(bodyEl).markdown;
+    const previewMd = resolveAnswerBodies(targetWrapper, selectors)
+      .map((body) => extractResponseMarkdown(body).markdown).filter(Boolean).join('\n\n');
     const textSuggestsImage = isImageExpectedText(previewMd);
     const presetExpectsRaster = Boolean(expectsImage) && !hasFencedVisualCode(previewMd);
     const imageExpected = Boolean(

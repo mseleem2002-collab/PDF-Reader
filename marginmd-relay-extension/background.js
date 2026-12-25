@@ -56,7 +56,7 @@ const DEFAULT_THINKING_LABELS = {
 };
 
 const EXTENSION_VERSION =
-  (chrome.runtime && chrome.runtime.getManifest && chrome.runtime.getManifest().version) || '1.6.2';
+  (chrome.runtime && chrome.runtime.getManifest && chrome.runtime.getManifest().version) || '1.6.3';
 const PRESENCE_MARKER = '__marginmd_presence__';
 const IMAGE_MAX_WIDTH = 1400;
 const IMAGE_QUALITY = 0.82;
@@ -1478,6 +1478,7 @@ async function waitForGeminiCompletion({
   });
   let pollTicks = 0;
   let emptyCollects = 0;
+  let rereads = 0;
   const startedAt = Date.now();
 
   while (true) {
@@ -1511,9 +1512,18 @@ async function waitForGeminiCompletion({
     }
     if (finalPoll?.ok && !finalPoll.isTransientStatus &&
         (finalPoll.markdown || finalPoll.images?.length > 0)) {
+      // Gemini may still have been adding its last lines. Read again until nothing changes.
+      await sleep(500);
+      const after = await readPage({ includeMarkdown: false, includeImages: false }).catch(() => null);
+      if (after?.ok && rereads < 3 && (after.stopVisible || after.snapshotHash !== poll.snapshotHash)) {
+        rereads += 1;
+        continue;
+      }
+      const unfinished = verdict.why === 'stalled' || after?.stopVisible;
       return {
         ok: true,
-        markdown: finalPoll.markdown || '',
+        markdown: `${finalPoll.markdown || ''}${unfinished
+          ? '\n\n[Relay check: Gemini stopped before it showed that it had finished, so this answer may be incomplete.]' : ''}`.trim(),
         images: Array.isArray(finalPoll.images) ? finalPoll.images : [],
         imageDiagnostics: finalPoll.imageDiagnostics || null,
         timing: `answer ${Math.round((seenAt - startedAt) / 1000)}s (${verdict.why}), read ${Math.round((Date.now() - seenAt) / 1000)}s`,

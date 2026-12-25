@@ -42,6 +42,10 @@ Gemini wraps cited sentences in `<span class="citation-12">`. `isSourceChip` in 
 
 Gemini shows a diagram it wrote as Mermaid or SVG in a card with its own tabs. `readDiagramCards` in `content.js` reads the code from that card (1.6.2 added SVG). If it cannot, the answer names the card's buttons, so the labels in `CODE_TAB` and `PICTURE_TAB` can be corrected.
 
+## The answer as Gemini shows it (1.6.3)
+
+The app must show what Gemini shows, no more and no less. `serializeNode` in `content.js` therefore keeps raised and lowered numbers (10⁹, never 109), repeats merged table cells so that values stay under their heading, keeps list numbers, and escapes characters that Markdown would read as formatting. `missingText` then compares the page with the result: anything lost is quoted under the answer as "Relay check". An answer is read again if the page changed during the reading.
+
 To update an installed copy: replace the folder, press the reload arrow on `chrome://extensions`, then refresh the Gemini relay tab.
 
 ## Setup (3 Minutes)

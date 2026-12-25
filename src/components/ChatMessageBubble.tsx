@@ -1,7 +1,7 @@
 import React, { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ImageViewer } from './ImageViewer';
 import 'katex/dist/katex.min.css';
-import ReactMarkdown, { type Components } from 'react-markdown';
+import ReactMarkdown, { type Components, type Options } from 'react-markdown';
 import rehypeKatex from 'rehype-katex';
 import remarkGfm from 'remark-gfm';
 import remarkMath from 'remark-math';
@@ -95,7 +95,8 @@ interface ChatMessageBubbleProps {
   ) => void;
 }
 
-const REMARK_PLUGINS = [remarkGfm, remarkMath, remarkSafeLineBreaks];
+// "~5 mg to ~10 mg" means "about", so a single ~ must not cross words out.
+const REMARK_PLUGINS: Options['remarkPlugins'] = [[remarkGfm, { singleTilde: false }], remarkMath, remarkSafeLineBreaks];
 const REHYPE_PLUGINS = [rehypeKatex, rehypeSafeLineBreaks];
 
 const SESSION_LABELS = {

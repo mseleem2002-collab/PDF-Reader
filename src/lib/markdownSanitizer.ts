@@ -204,8 +204,10 @@ function replaceInsideProse(prose: string): string {
       // Also convert simple trailing sub/superscripts after removing commands
       replaced = replaced
         .replace(/_\{?([0-9]+)\}?/g, (_m, d: string) => toSubscript(d))
-        .replace(/\^\{?([0-9]*[+-])\}?/g, (_m, s: string) => toSuperscript(s));
-      if (!replaced.includes('\\') && !/[{}]/.test(replaced)) {
+        .replace(/\^(?:\{([0-9]*[+-]?)\}|([0-9]*[+-])(?![0-9A-Za-z])|([0-9]))/g,
+          (_m, a?: string, b?: string, c?: string) => toSuperscript(a ?? b ?? c ?? ''));
+      // Anything still raised or lowered is left to KaTeX, so an exponent is never flattened.
+      if (!/[\\{}^_]/.test(replaced)) {
         return replaced.replace(/\s+/g, ' ').trim();
       }
     }
@@ -238,7 +240,7 @@ export function sanitizeMedicalMarkdown(raw: string): string {
       if (idx % 2 === 1) return segment;
 
       // Within non-fenced text, skip inline `code` spans
-      const inlineCodeRegex = /(`[^`\n]+`)/g;
+      const inlineCodeRegex = /((?<![\\`])``[^\n]+?``(?!`)|(?<![\\`])`[^`\n]+`(?!`))/g;
       const inlineParts = segment.split(inlineCodeRegex);
       return inlineParts
         .map((part, pIdx) => (pIdx % 2 === 1 ? part : replaceInsideProse(part)))
