@@ -472,6 +472,16 @@ export async function getStoredPdf(pdfFingerprint: string): Promise<StoredPdfRec
   return record && { ...record, ...readFacts(pdfFingerprint) };
 }
 
+/** The page, zoom and name of a saved book, without reading the whole book into memory. */
+export async function getStoredPdfFacts(pdfFingerprint: string): Promise<PdfFacts | undefined> {
+  if (!pdfFingerprint) return undefined;
+  if ((await withDbRetry('getKey', 'pdfs', (db) => db.getKey('pdfs', pdfFingerprint))) === undefined) return undefined;
+  const facts = readFacts(pdfFingerprint);
+  if (isComplete(facts)) return facts;
+  const record = await getStoredPdf(pdfFingerprint);
+  return record && factsOf(record);
+}
+
 export function updatePdfReadingState(
   pdfFingerprint: string,
   updates: {
@@ -1413,15 +1423,6 @@ export async function getAllUsageRecords(): Promise<LocalUsageRecord[]> {
     return await withDbRetry('getAll', 'api_usage', (db) => db.getAll('api_usage'));
   } catch {
     return [];
-  }
-}
-
-export async function getUsageRecord(key: string): Promise<LocalUsageRecord | undefined> {
-  if (!key) return undefined;
-  try {
-    return await withDbRetry('get', 'api_usage', (db) => db.get('api_usage', key));
-  } catch {
-    return undefined;
   }
 }
 

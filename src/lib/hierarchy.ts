@@ -191,10 +191,6 @@ export function setActiveHighlightPalette(palette?: HighlightPaletteSettings): v
   activeNestedAccent = resolved.nestedAccent;
 }
 
-export function getActiveNestedAccentConfig(): NestedAccentConfig {
-  return activeNestedAccent;
-}
-
 // Keep the base color exclusive to L0. Repeat the three nested styles, never the depth.
 function paletteLevel(depth: number): number {
   return depth >= 4 ? ((Math.floor(depth) - 1) % 3) + 1 : Math.floor(depth);
@@ -299,12 +295,6 @@ export function getThreadRectsOnPage(
     ...getThreadTextRectsOnPage(thread, pageNumber),
     ...getThreadBoxRectsOnPage(thread, pageNumber),
   ];
-}
-
-export function threadTouchesPage(thread: HighlightThread, pageNumber: number): boolean {
-  if (thread.pageNumber === pageNumber) return true;
-  if (!Array.isArray(thread.extraAreas) || thread.extraAreas.length === 0) return false;
-  return thread.extraAreas.some((a) => a.page === pageNumber);
 }
 
 export function getThreadRects(thread: HighlightThread): NormalizedRect[] {

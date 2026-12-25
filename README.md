@@ -1,32 +1,19 @@
-# React + TypeScript + Vite
+# MarginMD
 
-This template provides a minimal setup to get React working in Vite with HMR and some Oxlint rules.
+A PDF reader for studying medical textbooks on an iPad with the Apple Pencil, and on a PC. Highlight a passage and an AI
+chat opens beside it, tied to that place. You can also draw, write notes and use whiteboards.
 
-Currently, two official plugins are available:
+React 19, Vite, TypeScript, Tailwind 4, PDF.js and Supabase.
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Oxc](https://oxc.rs)
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/)
-
-## React Compiler
-
-The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
-
-## Expanding the Oxlint configuration
-
-If you are developing a production application, we recommend enabling type-aware lint rules by installing `tsrs` and editing `.oxlintrc.json`:
-
-```json
-{
-  "$schema": "./node_modules/oxlint/configuration_schema.json",
-  "plugins": ["react", "typescript", "oxc"],
-  "options": {
-    "typeAware": true
-  },
-  "rules": {
-    "react/rules-of-hooks": "error",
-    "react/only-export-components": ["warn", { "allowConstantExport": true }]
-  }
-}
+```
+npm install
+npm run dev      # the app on this computer
+npm run build    # checks the types and builds
+npm run lint
 ```
 
-See the [Oxlint rules documentation](https://oxc.rs/docs/guide/usage/linter/rules) for the full list of rules and categories.
+- `CLAUDE.md`: how the project is built, its rules and its plans
+- `marginmd-relay-extension/README.md`: the Chrome extension for the PC relay
+- `supabase/migrations/`: SQL to run by hand in Supabase, in the order of the dates
+
+Never commit book text, PDFs or keys: this repository is public.

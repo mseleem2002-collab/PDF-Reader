@@ -21,15 +21,6 @@ export interface StudyMode {
   deletedAt?: number | null;
 }
 
-export interface QuoteAnchorMetadata {
-  quotedMessageId?: string;
-  quotedPrefix?: string;
-  quotedSuffix?: string;
-  /** Optional PDF highlight thread ID if quoting a PDF snippet */
-  quotedPdfThreadId?: string;
-  quotedPdfPage?: number;
-}
-
 export interface MessageTokenUsage {
   input: number;
   cached: number;

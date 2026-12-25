@@ -67,12 +67,15 @@ interface CachedPageText {
 export interface PdfTextSearchCache {
   fingerprint: string;
   pages: Map<number, CachedPageText>;
+  /** Scanned pages, with the reading each came from, because a page can be read again */
+  ocr: Map<number, CachedPageText & { from: string }>;
 }
 
 export function createPdfTextSearchCache(fingerprint: string): PdfTextSearchCache {
   return {
     fingerprint,
     pages: new Map(),
+    ocr: new Map(),
   };
 }
 
@@ -80,19 +83,8 @@ const MAX_MATCHES_PER_PAGE = 25;
 const MAX_TOTAL_PDF_MATCHES = 800;
 const PAGES_PER_BATCH = 16;
 
-function yieldToIdle(): Promise<void> {
-  return new Promise((resolve) => {
-    if (typeof window !== 'undefined' && 'requestIdleCallback' in window) {
-      (
-        window as Window & {
-          requestIdleCallback: (cb: () => void, opts?: { timeout: number }) => number;
-        }
-      ).requestIdleCallback(() => resolve(), { timeout: 60 });
-    } else {
-      setTimeout(resolve, 0);
-    }
-  });
-}
+/** Lets taps and drawing go first. Waiting for a quiet moment instead made a long book take many times longer. */
+const breathe = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
 
 function buildSnippetAround(
   sourceText: string,
@@ -115,8 +107,7 @@ function buildSnippetAround(
 
 async function extractNormalizedPageSearchText(
   pdfDoc: PDFDocumentProxy,
-  pageNumber: number,
-  ocrTextByPage?: ReadonlyMap<number, string>
+  pageNumber: number
 ): Promise<CachedPageText> {
   try {
     const page = await pdfDoc.getPage(pageNumber);
@@ -144,23 +135,15 @@ async function extractNormalizedPageSearchText(
       if (y !== null) lastY = y;
     }
 
-    let cleaned = cleanPdfExcerptPreview(chunks.join(''));
-    const ocrFallback = ocrTextByPage?.get(pageNumber);
-    if (ocrFallback) {
-      cleaned = cleanPdfExcerptPreview(ocrFallback);
-    }
-    return {
-      text: cleaned,
-      lower: cleaned.toLowerCase(),
-    };
+    return toSearchText(chunks.join(''));
   } catch {
-    const ocrFallback = ocrTextByPage?.get(pageNumber) || '';
-    const cleaned = cleanPdfExcerptPreview(ocrFallback);
-    return {
-      text: cleaned,
-      lower: cleaned.toLowerCase(),
-    };
+    return toSearchText('');
   }
+}
+
+function toSearchText(raw: string): CachedPageText {
+  const text = cleanPdfExcerptPreview(raw);
+  return { text, lower: text.toLowerCase() };
 }
 
 function findMatchesInPageText(
@@ -207,7 +190,7 @@ export interface ProgressivePdfSearchProgress {
 
 /**
  * Progressively extracts, caches, and searches all pages of `pdfDoc` in small async batches
- * (16 pages per tick via requestIdleCallback / setTimeout(0)) with full AbortSignal cancellation.
+ * (16 pages at a time, because the PDF engine works in the background) with full AbortSignal cancellation.
  */
 export async function runProgressivePdfSearch(params: {
   pdfDoc: PDFDocumentProxy;
@@ -235,49 +218,42 @@ export async function runProgressivePdfSearch(params: {
   const lowerQuery = trimmed.toLowerCase();
   const matches: PdfSearchMatch[] = [];
   let truncated = false;
-  let uncachedInBatch = 0;
+  let shownAt = 0;
 
-  for (let pageNumber = 1; pageNumber <= totalPages; pageNumber++) {
+  const textOf = async (pageNumber: number): Promise<CachedPageText> => {
+    const from = ocrTextByPage?.get(pageNumber);
+    if (from) {
+      let read = cache.ocr.get(pageNumber);
+      if (read?.from !== from) cache.ocr.set(pageNumber, (read = { ...toSearchText(from), from }));
+      return read;
+    }
+    let cached = cache.pages.get(pageNumber);
+    if (!cached) cache.pages.set(pageNumber, (cached = await extractNormalizedPageSearchText(pdfDoc, pageNumber)));
+    return cached;
+  };
+
+  for (let first = 1; first <= totalPages; first += PAGES_PER_BATCH) {
+    const last = Math.min(totalPages, first + PAGES_PER_BATCH - 1);
+    const texts = await Promise.all(Array.from({ length: last - first + 1 }, (_, i) => textOf(first + i)));
     if (signal.aborted) return;
 
-    let cached = cache.pages.get(pageNumber);
-    if (!cached) {
-      cached = await extractNormalizedPageSearchText(pdfDoc, pageNumber, ocrTextByPage);
-      if (signal.aborted) return;
-      cache.pages.set(pageNumber, cached);
-      uncachedInBatch += 1;
-    }
-
-    if (!truncated && cached.lower.includes(lowerQuery)) {
-      const pageMatches = findMatchesInPageText(pageNumber, cached, lowerQuery);
-      for (const m of pageMatches) {
+    for (let i = 0; i < texts.length && !truncated; i++) {
+      for (const match of findMatchesInPageText(first + i, texts[i], lowerQuery)) {
         if (matches.length >= MAX_TOTAL_PDF_MATCHES) {
           truncated = true;
           break;
         }
-        matches.push(m);
+        matches.push(match);
       }
     }
 
-    const isBatchBoundary =
-      uncachedInBatch >= PAGES_PER_BATCH ||
-      pageNumber % (PAGES_PER_BATCH * 3) === 0 ||
-      pageNumber === totalPages;
-
-    if (isBatchBoundary) {
-      if (signal.aborted) return;
-      onProgress({
-        scannedPages: pageNumber,
-        totalPages,
-        matches: [...matches],
-        truncated,
-        done: pageNumber === totalPages,
-      });
-      uncachedInBatch = 0;
-      if (pageNumber < totalPages) {
-        await yieldToIdle();
-      }
-    }
+    // Each report draws the list again, so not after every batch
+    const done = last === totalPages;
+    if (!done && performance.now() - shownAt < 150) continue;
+    shownAt = performance.now();
+    onProgress({ scannedPages: last, totalPages, matches: [...matches], truncated, done });
+    if (!done) await breathe();
+    if (signal.aborted) return;
   }
 }
 

@@ -105,16 +105,6 @@ export function clearPdfFromOcrIndex(pdfFingerprint: string): void {
   }
 }
 
-export async function loadCachedOcrPageIfIndexed(
-  pdfFingerprint: string,
-  pageNumber: number
-): Promise<StoredOcrPage | null> {
-  const { ocrPages } = getIndexedOcrPagesForPdf(pdfFingerprint);
-  if (!ocrPages.has(pageNumber)) return null;
-  const rec = await getStoredOcrPage(pdfFingerprint, pageNumber);
-  return rec ?? null;
-}
-
 export async function loadAllCachedOcrForPdf(
   pdfFingerprint: string
 ): Promise<Map<number, StoredOcrPage>> {

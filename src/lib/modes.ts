@@ -4,7 +4,6 @@ import { hashPrompt } from './presets';
 export const DEFAULT_MODE_ID = 'mrcp';
 
 export const BUILT_IN_MODE_IDS = ['mrcp', 'general_medical', 'google_search_ai'] as const;
-export type BuiltInModeId = (typeof BUILT_IN_MODE_IDS)[number];
 
 /*
  * A Mode sets who the answer is for, which sources lead and the manner of writing. What to cover and how to lay it out

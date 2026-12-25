@@ -16,10 +16,6 @@ import { findOcrWord } from './ocrText';
 import { readSmallCaps } from './smallCaps';
 import { getThreadBoundingBox, pdfjsLib, type PDFDocumentProxy } from './pdf';
 
-export const PREV_PAGE_HEAD_CHARS = 1000;
-export const PREV_PAGE_TAIL_CHARS = 2500;
-export const CURRENT_PAGE_MAX_CHARS = 6000;
-export const NEXT_PAGE_HEAD_CHARS = 1500;
 export const SPARSE_PAGE_TEXT_THRESHOLD = 150;
 export const FULL_PAGE_FALLBACK_MAX_WIDTH = 900;
 export const FULL_PAGE_FALLBACK_QUALITY = 0.65;
@@ -789,21 +785,6 @@ function trimTailAtBoundaryWithRange(
     start: leadOffset + start + innerLead,
     end: leadOffset + trimmed.length,
   };
-}
-
-/**
- * Trims text from the start (keeping the head) to fit cleanly within `maxChars` on a paragraph/sentence/word boundary.
- */
-export function trimHeadAtBoundary(raw: string, maxChars: number): string {
-  return trimHeadAtBoundaryWithRange(raw, maxChars).text;
-}
-
-/**
- * Trims text from the end (keeping the tail, e.g. previous page lead-in) to fit cleanly within `maxChars`
- * on a paragraph/sentence/word boundary.
- */
-export function trimTailAtBoundary(raw: string, maxChars: number): string {
-  return trimTailAtBoundaryWithRange(raw, maxChars).text;
 }
 
 function itemsToMergedContextRects(items: readonly NormalizedTextItem[]): NormalizedRect[] {

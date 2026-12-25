@@ -223,10 +223,6 @@ export async function hydrateUsageRecords(): Promise<Record<string, LocalUsageRe
   return next;
 }
 
-export function getCachedUsageRecords(): Record<string, LocalUsageRecord> {
-  return memoryCache;
-}
-
 function parseNumberHeader(headers: Headers, names: string[]): number | undefined {
   for (const name of names) {
     const val = headers.get(name);

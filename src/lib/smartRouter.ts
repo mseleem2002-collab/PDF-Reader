@@ -15,7 +15,6 @@ import type {
   UpgradeLadderRung,
 } from '../types';
 import {
-  clampThinkingForCapability,
   formatCompactModelName,
   getDefaultUpgradeLadder,
 } from './modelCapabilities';
@@ -167,19 +166,6 @@ export function getDefaultSmartRouterSettings(): SmartRouterSettings {
   };
 }
 
-export const NATIVE_RELAY_MODELS: readonly NativeRelayModel[] = [
-  'gemini_auto',
-  'hydrogen',
-  'neon',
-  'carbon',
-];
-
-export const NATIVE_RELAY_THINKING_LEVELS: readonly NativeRelayThinking[] = [
-  'low',
-  'medium',
-  'high',
-];
-
 export const RELAY_MODEL_LABELS: Record<RelayModelChoice, string> = {
   gemini_auto: 'Gemini Auto',
   hydrogen: 'Hydrogen',
@@ -310,24 +296,6 @@ export function modelSupportsXhigh(modelId: string | undefined | null): boolean 
 export function agentSupportsXhigh(agent: UnifiedAgentOption | undefined | null): boolean {
   if (!agent || agent.category !== 'api') return false;
   return modelSupportsXhigh(agent.modelId);
-}
-
-/**
- * Clamps thinking levels cleanly for Direct API models.
- * Specifically guards `gemini-4-hydrogen`: NEVER returns `minimal` (maps `minimal` -> `low`),
- * preserving `low` | `medium` | `high` | `xhigh` where supported.
- */
-export function clampThinkingLevelForDirectModel(
-  modelId: string,
-  requested: ThinkingLevel | 'minimal'
-): ThinkingLevel {
-  const clamped = clampThinkingForCapability('gemini', modelId, requested);
-  if (clamped) return clamped;
-  const normalized: ThinkingLevel = requested === 'minimal' ? 'low' : requested;
-  if (normalized === 'xhigh' && !modelSupportsXhigh(modelId)) {
-    return 'high';
-  }
-  return normalized;
 }
 
 export interface ResolvedRoutePlan {

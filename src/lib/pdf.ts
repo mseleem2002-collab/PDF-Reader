@@ -1,8 +1,8 @@
 import * as pdfjsLib from 'pdfjs-dist/legacy/build/pdf.mjs';
 import type { PDFDocumentProxy } from 'pdfjs-dist/legacy/build/pdf.mjs';
-import { WorkerMessageHandler } from './pdfEngine';
+import engineUrl from 'pdfjs-dist/legacy/build/pdf.worker.min.mjs?url';
+import { isOn } from './deviceSwitches';
 import type { HighlightThread, NormalizedRect, PdfRenderSharpness } from '../types';
-import { MAX_PAGE_CONTEXT_CHARS } from './gemini';
 
 export { pdfjsLib };
 export type { PDFDocumentProxy };
@@ -84,28 +84,49 @@ export function buildCombinedThreadExcerpt(
   return segments.join('\n\n').trim();
 }
 
-/**
- * Registers the statically bundled PDF.js legacy WorkerMessageHandler on
- * `globalThis.pdfjsWorker` before calling `getDocument(...)`.
- *
- * Zero dynamic `import()`, zero `new Worker()`, zero external `pdf.worker` URLs,
- * and zero CDN requests—works reliably inside proxied web preview iframes on PC and iPad.
- */
-function ensureInMemoryPdfEngine(): void {
-  if (!globalThis.pdfjsWorker?.WorkerMessageHandler) {
-    globalThis.pdfjsWorker = { WorkerMessageHandler };
-  }
-  if (!pdfjsLib.GlobalWorkerOptions.workerSrc) {
-    pdfjsLib.GlobalWorkerOptions.workerSrc = 'in-memory';
-  }
+const ENGINE_START_MS = 8000;
+let engine: Promise<InstanceType<typeof pdfjsLib.PDFWorker> | null> | null = null;
+
+/** Starts the PDF engine on a thread of its own. null when this browser cannot, or did not answer in time. */
+function startEngine(): Promise<InstanceType<typeof pdfjsLib.PDFWorker> | null> {
+  return new Promise((resolve) => {
+    let thread: Worker;
+    try {
+      thread = new Worker(engineUrl, { type: 'module' });
+    } catch {
+      resolve(null);
+      return;
+    }
+    const done = (ok: boolean) => {
+      window.clearTimeout(timer);
+      thread.onmessage = thread.onerror = null;
+      if (!ok) thread.terminate();
+      // The type of `port` in PDF.js is wrong
+      resolve(ok ? new pdfjsLib.PDFWorker({ port: thread as unknown as null }) : null);
+    };
+    const timer = window.setTimeout(() => done(false), ENGINE_START_MS);
+    // Its first message says that it is ready
+    thread.onmessage = () => done(true);
+    thread.onerror = () => done(false);
+  });
 }
 
+/**
+ * Takes the bytes over: `data` is empty afterwards, because a large book should not be in memory twice.
+ *
+ * PDF.js reads the book on a thread of its own, so a heavy page never holds up the Pencil, taps or scrolling.
+ * Without that thread, or when the reader has switched it off, it runs on the main one as it did before.
+ */
 export async function loadPdfDocument(data: Uint8Array): Promise<{
   doc: PDFDocumentProxy;
   loadingTask: ReturnType<typeof pdfjsLib.getDocument>;
 }> {
-  ensureInMemoryPdfEngine();
-  const loadingTask = pdfjsLib.getDocument({ data: data.slice() });
+  const worker = isOn('backgroundPdf') ? await (engine ??= startEngine()) : null;
+  if (!worker) {
+    globalThis.pdfjsWorker = await import('pdfjs-dist/legacy/build/pdf.worker.min.mjs');
+    pdfjsLib.GlobalWorkerOptions.workerSrc = engineUrl;
+  }
+  const loadingTask = pdfjsLib.getDocument(worker ? { data, worker } : { data });
   const doc = await loadingTask.promise;
   return { doc, loadingTask };
 }
@@ -115,51 +136,6 @@ export function generateId(): string {
     return crypto.randomUUID();
   }
   return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
-}
-
-/**
- * Extracts readable plain text from a single PDF page, capped at MAX_PAGE_CONTEXT_CHARS (~8,000 chars).
- */
-export async function extractPagePlainText(
-  pdfDoc: PDFDocumentProxy,
-  pageNumber: number
-): Promise<string> {
-  const page = await pdfDoc.getPage(pageNumber);
-  const textContent = await page.getTextContent();
-
-  const chunks: string[] = [];
-  let lastY: number | null = null;
-
-  for (const item of textContent.items) {
-    if (!('str' in item)) continue;
-    const str = item.str;
-    const y = Array.isArray(item.transform) ? item.transform[5] : null;
-
-    if (lastY !== null && y !== null && Math.abs(y - lastY) > 5) {
-      chunks.push('\n');
-    } else if (chunks.length > 0 && str && !str.startsWith(' ')) {
-      const prev = chunks[chunks.length - 1];
-      if (prev && !prev.endsWith('\n') && !prev.endsWith(' ')) {
-        chunks.push(' ');
-      }
-    }
-
-    chunks.push(str);
-    if ('hasEOL' in item && item.hasEOL) {
-      chunks.push('\n');
-    }
-    if (y !== null) {
-      lastY = y;
-    }
-  }
-
-  const normalized = chunks
-    .join('')
-    .replace(/[ \t]+\n/g, '\n')
-    .replace(/\n{3,}/g, '\n\n')
-    .trim();
-
-  return normalized.slice(0, MAX_PAGE_CONTEXT_CHARS);
 }
 
 /**

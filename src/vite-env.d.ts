@@ -11,3 +11,7 @@ interface ImportMeta {
 }
 
 declare var pdfjsWorker: { WorkerMessageHandler: unknown } | undefined;
+
+declare module 'pdfjs-dist/legacy/build/pdf.worker.min.mjs' {
+  export const WorkerMessageHandler: unknown;
+}

@@ -1,0 +1,44 @@
+import { useSyncExternalStore } from 'react';
+
+/** Extras the reader can switch on and off. Kept on each device, because they depend on its Pencil, speed and screen. */
+const DEFAULTS = {
+  /** Reads the PDF on a thread of its own */
+  backgroundPdf: true,
+} as const satisfies Record<string, boolean>;
+
+export type DeviceSwitch = keyof typeof DEFAULTS;
+type Switches = Record<DeviceSwitch, boolean>;
+
+const KEY = 'marginmd_device_switches_v1';
+
+function read(): Switches {
+  const next: Switches = { ...DEFAULTS };
+  try {
+    const raw = JSON.parse(localStorage.getItem(KEY) ?? '{}') as Record<string, unknown> | null;
+    for (const id of Object.keys(DEFAULTS) as DeviceSwitch[]) if (typeof raw?.[id] === 'boolean') next[id] = raw[id];
+  } catch {
+    // Unreadable: the defaults hold
+  }
+  return next;
+}
+
+let switches = read();
+const listeners = new Set<() => void>();
+
+export const isOn = (id: DeviceSwitch) => switches[id];
+
+export function setSwitch(id: DeviceSwitch, on: boolean): void {
+  switches = { ...switches, [id]: on };
+  try {
+    localStorage.setItem(KEY, JSON.stringify(switches));
+  } catch {
+    // It still holds until the app is closed
+  }
+  listeners.forEach((listener) => listener());
+}
+
+export const useSwitches = () =>
+  useSyncExternalStore((listener) => {
+    listeners.add(listener);
+    return () => listeners.delete(listener);
+  }, () => switches);

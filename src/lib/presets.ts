@@ -461,10 +461,6 @@ export function setActivePresetsRegistry(presets: QuestionPreset[]): void {
   activePresetOrderIndex = new Map(presets.map((p, idx) => [p.id, idx]));
 }
 
-export function getActivePresetsRegistry(): QuestionPreset[] {
-  return activePresetsRegistry;
-}
-
 export function getBuiltInPresetDefault(id: string): QuestionPreset | undefined {
   return BUILT_IN_PRESET_BY_ID.get(id);
 }

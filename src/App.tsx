@@ -156,6 +156,7 @@ import {
   getSideQuestionsForPdf,
   getSideQuestionsForThread,
   getStoredPdf,
+  getStoredPdfFacts,
   getThread as dbGetThread,
   getThreadsForPdf,
   importAndMergeThreads,
@@ -1664,7 +1665,7 @@ export function App() {
           file.arrayBuffer(),
         ]);
 
-        const existingRecord = await getStoredPdf(fingerprint);
+        const existingRecord = await getStoredPdfFacts(fingerprint);
         const now = Date.now();
         const restorePage = existingRecord?.lastPage ?? 1;
         const restoreZoom = existingRecord?.lastZoom ?? null;
@@ -1672,7 +1673,8 @@ export function App() {
           existingRecord?.lastModeId ?? getSavedModeForPdf(fingerprint) ?? undefined;
 
         await mountPdfDocument({
-          buffer,
+          // The PDF engine keeps what it is given, and the rest of this function still needs the bytes
+          buffer: buffer.slice(0),
           fingerprint,
           name: file.name,
           restorePage,
@@ -1685,7 +1687,7 @@ export function App() {
           pdfFingerprint: fingerprint,
           name: file.name,
           size: file.size,
-          blob: buffer.slice(0),
+          blob: buffer,
           lastPage: restorePage,
           lastZoom: restoreZoom,
           lastModeId: restoreModeId ?? settingsRef.current.activeModeId,
@@ -1741,7 +1743,7 @@ export function App() {
 
         const buffer =
           record.blob instanceof ArrayBuffer
-            ? record.blob.slice(0)
+            ? record.blob
             : await record.blob.arrayBuffer();
         await mountPdfDocument({
           buffer,
@@ -1865,7 +1867,6 @@ export function App() {
   /** Puts a page that was just read to use, unless another book was opened meanwhile. */
   const storeReadPage = useCallback((pdf: LoadedPdfState, rec: StoredOcrPage) => {
     if (pdfStateRef.current !== pdf) return;
-    pdfSearchCacheRef.current?.pages.delete(rec.pageNumber);
     setOcrPagesMap((prev) => new Map(prev).set(rec.pageNumber, rec));
     setDisabledOcrPages((prev) => {
       if (!prev.has(rec.pageNumber)) return prev;
@@ -5623,7 +5624,6 @@ export function App() {
                         next.delete(currentPage);
                         return next;
                       });
-                      pdfSearchCacheRef.current?.pages.delete(currentPage);
                     });
                   }}
                   className="flex min-h-9 w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-red-600 hover:bg-red-500/10"
