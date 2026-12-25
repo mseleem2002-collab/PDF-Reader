@@ -26,6 +26,7 @@ import { boardBlocks } from '../lib/boards';
 import { openThreadNote, useBoards, useBookNotes } from '../lib/bookNoteStore';
 import { notePictures, noteSearchWords } from '../lib/noteImages';
 import { liveNotes } from '../lib/notes';
+import { colorName, PLAIN_COLORS } from '../lib/plainHighlights';
 import { formatUserMessagePreview } from '../lib/presets';
 import { cleanPdfExcerptPreview } from '../lib/textCleanup';
 import { formatMoment } from '../lib/time';
@@ -40,6 +41,8 @@ import type { ChatMessage, HighlightThread, SideQuestionThread, ThreadNote, Thre
 
 interface ThreadsSidebarProps {
   isOpen: boolean;
+  /** What the colours of plain highlights mean to the reader */
+  colorNames: Record<string, string>;
   threads: HighlightThread[];
   /** Side chats opened from words inside an answer. Each one's thread is in `threads`. */
   sideQuestions: SideQuestionThread[];
@@ -420,6 +423,7 @@ function formatRelativeDate(ts: number): string {
 
 export const ThreadsSidebar: React.FC<ThreadsSidebarProps> = ({
   isOpen,
+  colorNames,
   threads,
   sideQuestions,
   sideRequestStates,
@@ -444,6 +448,8 @@ export const ThreadsSidebar: React.FC<ThreadsSidebarProps> = ({
   const largeNotes = useMemo(() => new Map(allNotes.map((n) => [n.id, n])), [allNotes]);
   const [pageOnly, setPageOnly] = useState(false);
   const [kind, setKind] = useState<Kind>('all');
+  /** Within Highlights: only this colour */
+  const [onlyColor, setOnlyColor] = useState<string | null>(null);
   const [holding, setHolding] = useState<Holds>('any');
   const [query, setQuery] = useState('');
 
@@ -478,6 +484,14 @@ export const ThreadsSidebar: React.FC<ThreadsSidebarProps> = ({
     return { pictures: count('pictures'), boards: count('boards') };
   }, [inScope, notesInScope, largeNotes, boards]);
   const wanted = effectiveKind === 'notes' ? holding : 'any';
+  /** The colours in use, in the order of the palette */
+  const colors = useMemo(() => {
+    const uses = new Map<string, number>();
+    for (const { plain } of inScope) if (plain) uses.set(plain.color, (uses.get(plain.color) ?? 0) + 1);
+    const place = (color: string) => PLAIN_COLORS.findIndex(([, hex]) => hex === color);
+    return [...uses].sort(([a], [b]) => place(a) - place(b));
+  }, [inScope]);
+  const wantedColor = effectiveKind === 'plain' && colors.some(([color]) => color === onlyColor) ? onlyColor : null;
 
   const orderedItems = useMemo<Row[]>(() => {
     const q = query.trim().toLowerCase();
@@ -489,7 +503,7 @@ export const ThreadsSidebar: React.FC<ThreadsSidebarProps> = ({
     const inMessages = (messages: ChatMessage[]) =>
       messages.some((m) => has(m.text) || has(stripMarkdownForSearch(m.text)));
     const visible = inScope
-      .filter((t) => isKind(t, effectiveKind))
+      .filter((t) => isKind(t, effectiveKind) && (!wantedColor || t.plain?.color === wantedColor))
       .filter((t) => !q || has(t.selectedText) || liveNotes(t).some(noteHas) || inMessages(t.messages));
     const sides =
       effectiveKind === 'all' || effectiveKind === 'chats'
@@ -580,7 +594,7 @@ export const ThreadsSidebar: React.FC<ThreadsSidebarProps> = ({
             .map((note) => ({ note, thread: row.thread }))
         : []
     );
-  }, [inScope, sidesInScope, notesInScope, threads, sideQuestions, effectiveKind, wanted, query, hierarchyMap, largeNotes, boards]);
+  }, [inScope, sidesInScope, notesInScope, threads, sideQuestions, effectiveKind, wanted, wantedColor, query, hierarchyMap, largeNotes, boards]);
 
   if (!isOpen) return null;
 
@@ -638,6 +652,21 @@ export const ThreadsSidebar: React.FC<ThreadsSidebarProps> = ({
             value={effectiveKind}
             onChange={setKind}
           />
+          {effectiveKind === 'plain' && (colors.length > 1 || wantedColor) && (
+            <div role="group" aria-label="Colour" className="flex flex-wrap gap-1">
+              {colors.map(([color, uses]) => (
+                <button key={color} type="button" data-threads-color={color} aria-pressed={wantedColor === color}
+                  onClick={() => setOnlyColor(wantedColor === color ? null : color)}
+                  className={`inline-flex min-h-9 items-center gap-1.5 rounded-lg border px-2 text-[11px] font-medium text-[var(--text-primary)] ${
+                    wantedColor === color ? 'border-[var(--accent)] ring-1 ring-[var(--accent)]' : 'border-[var(--border-subtle)]'
+                  }`}>
+                  <span className="h-3 w-3 rounded-full" style={{ backgroundColor: color }} />
+                  {colorName(color, colorNames)}
+                  <span className="font-mono-code text-[10px] opacity-75">{uses}</span>
+                </button>
+              ))}
+            </div>
+          )}
           {effectiveKind === 'notes' && (
             <Switch
               label="Notes with"

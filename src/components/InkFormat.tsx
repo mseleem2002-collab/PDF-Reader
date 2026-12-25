@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { ArrowDownToLine, ArrowUpToLine, FlipHorizontal2, FlipVertical2, Pencil, Proportions, RotateCcw, RotateCw } from 'lucide-react';
+import { ArrowDownToLine, ArrowUpToLine, Copy, FlipHorizontal2, FlipVertical2, Pencil, Proportions, RotateCcw, RotateCw } from 'lucide-react';
 import { strokePath, type InkStroke } from '../lib/ink';
 import type { InkFormat } from '../lib/inkFormat';
 import { canBecome, flipInk, frameOf, reshape, rotateInk } from '../lib/inkFrame';
@@ -159,7 +159,8 @@ export const FormatRows: React.FC<{
   format: InkFormat;
   picked: readonly InkStroke[];
   ink: InkTools;
-}> = ({ row, format, picked, ink }) => {
+  onCopy?: () => void;
+}> = ({ row, format, picked, ink, onCopy }) => {
   const { prefs, change } = ink;
   const mine: Swatches = prefs.myColors.map((c) => [`My colour ${c}`, c] as const);
   const colors = (label: string, swatches: Swatches, current: string | null, onPick: (color: string) => void) => (
@@ -274,6 +275,12 @@ export const FormatRows: React.FC<{
     ] as const;
     return (
       <BarRow id="ink-arrange" label="Arrange">
+        {onCopy && (
+          <button type="button" title="Copy, to put it on another page too" onClick={onCopy} className={`${button} bg-[var(--bg-subtle)] ${quiet}`}>
+            <Copy className="h-4 w-4" />
+            Copy to another page
+          </button>
+        )}
         {actions.map(([label, Icon, run]) => (
           <button key={label} type="button" onClick={run} className={`${button} bg-[var(--bg-subtle)] ${quiet}`}>
             <Icon className="h-4 w-4" />

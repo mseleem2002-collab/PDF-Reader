@@ -7,7 +7,7 @@ import React, {
   useRef,
   useState,
 } from 'react';
-import { ArrowLeft, ChevronLeft, ChevronRight, X } from 'lucide-react';
+import { ArrowLeft, ChevronLeft, ChevronRight, RotateCcw, X } from 'lucide-react';
 import { detectTouchDevice } from '../lib/device';
 import type { HighlightHierarchyNode } from '../lib/hierarchy';
 import { getThreadBoundingBox, type PDFDocumentProxy } from '../lib/pdf';
@@ -35,6 +35,7 @@ import type { NoteBadgePrefs } from './NotePageLayer';
 import { SelectionActionBar } from './SelectionActionBar';
 import type { HighlighterKind } from '../lib/plainHighlights';
 import { pagesInRow, rowOfPage, type PageView } from '../lib/pageView';
+import { setTurn, turnOf, turnRect, useBookTurns } from '../lib/pageTurns';
 import { usePageTurns } from './usePageTurns';
 import { usePageZoom } from './usePageZoom';
 
@@ -55,6 +56,7 @@ export interface PdfViewerHandle {
 
 interface PdfViewerProps {
   pdfDoc: PDFDocumentProxy;
+  fingerprint: string;
   scale: number;
   view: PageView;
   /** One finger is free to turn pages, because no tool uses it */
@@ -143,6 +145,7 @@ export const PdfViewer = React.forwardRef<PdfViewerHandle, PdfViewerProps>(
   (
     {
       pdfDoc,
+      fingerprint,
       scale,
       view,
       fingerTurns,
@@ -205,6 +208,17 @@ export const PdfViewer = React.forwardRef<PdfViewerHandle, PdfViewerProps>(
     const [isTouchDevice] = useState<boolean>(() => detectTouchDevice());
 
     const numPages = pdfDoc.numPages;
+    const bookTurns = useBookTurns(fingerprint);
+    /** How a page lies on the screen. On its side it is made as wide as it was upright, so it still fits. */
+    const shownSize = useCallback(
+      (page: number) => {
+        const size = pageSizes.get(page) ?? defaultPageSize;
+        if (turnOf(bookTurns, page) % 180 === 0) return { ...size, shrink: 1 };
+        const shrink = Math.min(1, size.width / size.height);
+        return { width: size.height * shrink, height: size.width * shrink, shrink };
+      },
+      [pageSizes, defaultPageSize, bookTurns]
+    );
     const turns = view.flow === 'turn';
     const windowRadius = isTouchDevice || turns ? 1 : 2;
 
@@ -212,14 +226,11 @@ export const PdfViewer = React.forwardRef<PdfViewerHandle, PdfViewerProps>(
       const tops = new Float64Array(numPages);
       const heights = new Float64Array(numPages);
       let cursor = SCROLL_TOP_PADDING;
-      const defaultH = Math.max(1, Math.floor(defaultPageSize.height * scale));
-
       for (let row = rowOfPage(1, view); row <= rowOfPage(numPages, view); row++) {
         const [first, last] = pagesInRow(row, view, numPages);
         let tallest = 0;
         for (let page = first; page <= last; page++) {
-          const measured = pageSizes.get(page);
-          const h = measured ? Math.max(1, Math.floor(measured.height * scale)) : defaultH;
+          const h = Math.max(1, Math.floor(shownSize(page).height * scale));
           tops[page - 1] = cursor;
           heights[page - 1] = h;
           tallest = Math.max(tallest, h);
@@ -233,7 +244,7 @@ export const PdfViewer = React.forwardRef<PdfViewerHandle, PdfViewerProps>(
         heights,
         totalHeight: Math.max(cursor + SCROLL_TOP_PADDING, 100),
       };
-    }, [numPages, scale, defaultPageSize.height, pageSizes, view, turns]);
+    }, [numPages, scale, shownSize, view, turns]);
 
     const layoutMetricsRef = useRef(layoutMetrics);
     const activePageRef = useRef(activePage);
@@ -543,7 +554,8 @@ export const PdfViewer = React.forwardRef<PdfViewerHandle, PdfViewerProps>(
         turn,
         scrollToSpot,
         scrollToHighlight(thread: HighlightThread) {
-          scrollToSpot(thread.pageNumber, getThreadBoundingBox(thread.rects, thread.box)?.y ?? 0);
+          const box = getThreadBoundingBox(thread.rects, thread.box);
+          scrollToSpot(thread.pageNumber, box ? turnRect(box, turnOf(bookTurns, thread.pageNumber)).y : 0);
           setPulsingThreadId(thread.id);
           if (pulseTimerRef.current !== null) window.clearTimeout(pulseTimerRef.current);
           pulseTimerRef.current = window.setTimeout(() => {
@@ -552,8 +564,9 @@ export const PdfViewer = React.forwardRef<PdfViewerHandle, PdfViewerProps>(
         },
         getAnchorForThread(thread: HighlightThread): AnchorBox | null {
           const pageEl = pageElementsRef.current.get(thread.pageNumber);
-          const bbox = getThreadBoundingBox(thread.rects, thread.box);
-          if (!pageEl || !bbox) return null;
+          const printed = getThreadBoundingBox(thread.rects, thread.box);
+          if (!pageEl || !printed) return null;
+          const bbox = turnRect(printed, turnOf(bookTurns, thread.pageNumber));
           const pr = pageEl.getBoundingClientRect();
           const left = pr.left + bbox.x * pr.width;
           const top = pr.top + bbox.y * pr.height;
@@ -579,7 +592,7 @@ export const PdfViewer = React.forwardRef<PdfViewerHandle, PdfViewerProps>(
           scrollContainerRef.current?.scrollTo({ top: Math.max(0, top), behavior: 'smooth' });
         },
       }),
-      [scrollContainerRef, navigateToPage, scrollToSpot, zoomTo, turn]
+      [scrollContainerRef, navigateToPage, scrollToSpot, zoomTo, turn, bookTurns]
     );
 
     const activeRow = rowOfPage(activePage, view);
@@ -635,12 +648,14 @@ export const PdfViewer = React.forwardRef<PdfViewerHandle, PdfViewerProps>(
               >
             {pagesOf(row).map((pageNumber, side, pair) => {
               const measured = sizeOf(pageNumber);
-              return (
+              const turned = turnOf(bookTurns, pageNumber);
+              const { width, height, shrink } = shownSize(pageNumber);
+              const pageElement = (
                 <PdfPage
                   key={pageNumber}
                   pdfDoc={pdfDoc}
                   pageNumber={pageNumber}
-                  scale={scale}
+                  scale={scale * shrink}
                   baseWidth={measured.width}
                   baseHeight={measured.height}
                   isVisible={true}
@@ -659,7 +674,7 @@ export const PdfViewer = React.forwardRef<PdfViewerHandle, PdfViewerProps>(
                   unreadThreadIds={unreadThreadIds}
                   erasableThreadIds={erasableThreadIds}
                   onEraseWords={onEraseWords}
-                  inkInput={inkInput}
+                  inkInput={turned ? null : inkInput}
                   showInk={showInk}
                   notePrefs={notePrefs}
                   ocrPage={ocrPagesByPage?.get(pageNumber) ?? null}
@@ -667,7 +682,7 @@ export const PdfViewer = React.forwardRef<PdfViewerHandle, PdfViewerProps>(
                   badgePrefs={badgePrefs}
                   selectionPrefs={selectionPrefs}
                   // Decides if badges fit beside the page. Beside the left one is the right one.
-                  viewportWidth={pair.length === 1 ? viewportWidth : side === 0 ? 1 : viewportWidth - Math.floor(sizeOf(pair[0]).width * scale) - PAGE_GAP}
+                  viewportWidth={pair.length === 1 ? viewportWidth : side === 0 ? 1 : viewportWidth - Math.floor(shownSize(pair[0]).width * scale) - PAGE_GAP}
                   searchHighlightQuery={searchHighlightQuery}
                   activeSearchMatchIndexOnPage={
                     activeSearchMatch && activeSearchMatch.pageNumber === pageNumber
@@ -683,6 +698,21 @@ export const PdfViewer = React.forwardRef<PdfViewerHandle, PdfViewerProps>(
                   onNavigateInternalLink={handleNavigateInternalLink}
                   registerPageElement={registerPageElement}
                 />
+              );
+              if (!turned) return pageElement;
+              return (
+                <div key={pageNumber} data-page-turned={turned} className="relative mb-5" style={{ width: Math.floor(width * scale), height: Math.floor(height * scale) }}>
+                  {/* Everything on the page is measured from it as printed, so it is not touched until it is turned back */}
+                  <div className="pointer-events-none absolute top-1/2 left-1/2 [&>.pdf-page-container]:mb-0" inert
+                    style={{ transform: `translate(-50%, -50%) rotate(${turned}deg)` }}>
+                    {pageElement}
+                  </div>
+                  <button type="button" onClick={() => setTurn(fingerprint, pageNumber, 0)}
+                    className="absolute top-2 right-2 z-[28] inline-flex min-h-9 items-center gap-1.5 rounded-full bg-neutral-900/80 px-3 text-xs font-medium text-white shadow">
+                    <RotateCcw className="h-3.5 w-3.5" />
+                    Turn back to mark or draw
+                  </button>
+                </div>
               );
             })}
               </div>

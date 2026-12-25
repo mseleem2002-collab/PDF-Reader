@@ -10,6 +10,9 @@ export const PLAIN_COLORS = [
   ['Purple', '#a78bfa'],
 ] as const;
 
+export const colorName = (color: string, names: Record<string, string>): string =>
+  names[color] ?? PLAIN_COLORS.find(([, hex]) => hex === color)?.[0] ?? 'Other colour';
+
 export type HighlighterKind = 'ai' | 'plain';
 
 export interface Highlighter {
@@ -43,6 +46,8 @@ export function writeHighlighter(next: Highlighter): void {
 
 /** The part of a line that is coloured, as fractions of its height. */
 export function lookBand(look: HighlightLook): { top: number; height: number } {
+  // Under the letters, never through them
+  if (look === 'underline') return { top: 0.93, height: 0.1 };
   return look === 'band' ? { top: 0.52, height: 0.48 } : { top: 0, height: 1 };
 }
 

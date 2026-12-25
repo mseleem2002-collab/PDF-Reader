@@ -8,7 +8,7 @@ import { detectTouchDevice, isIPhone } from './device';
 
 export const BAR_ITEMS = [
   'library', 'threads', 'topic', 'pages', 'zoom', 'highlight', 'draw', 'note', 'search', 'eye', 'more',
-  'relay', 'open', 'export', 'import', 'theme', 'sync', 'settings', 'view', 'input', 'ocr', 'modes', 'presets',
+  'relay', 'open', 'export', 'import', 'theme', 'sync', 'settings', 'view', 'input', 'ocr', 'modes', 'presets', 'overview', 'turn',
 ] as const;
 export type BarItem = (typeof BAR_ITEMS)[number];
 
@@ -17,7 +17,7 @@ export const ZONES = [
 ] as const;
 export type ZoneId = (typeof ZONES)[number];
 
-export const INK_TOOL_IDS = ['pen', 'fountain', 'marker', 'tape', 'text', 'shape', 'lasso', 'eraser'] as const;
+export const INK_TOOL_IDS = ['pen', 'fountain', 'pencil', 'marker', 'tape', 'text', 'stamp', 'shape', 'lasso', 'eraser'] as const;
 export type InkToolId = (typeof INK_TOOL_IDS)[number];
 export const INK_PARTS = ['mode', 'tools', 'colors', 'size', 'undo', 'more'] as const;
 export type InkPart = (typeof INK_PARTS)[number];
@@ -80,10 +80,10 @@ export function standardLayout(shown?: ToolbarVisibilitySettings): BarLayout {
   const layout: BarLayout = {
     zones: {
       ...emptyZones(),
-      topLeft: ['library', 'threads', 'topic'],
+      topLeft: ['library', 'overview', 'threads', 'topic'],
       topMiddle: ['pages', 'zoom', 'highlight', 'draw', 'note', 'search', 'eye', 'more'],
       topRight: ['relay', 'open', 'export', 'import', 'theme', 'sync', 'settings'],
-      menu: ['input', 'ocr'],
+      menu: ['input', 'ocr', 'turn'],
       hidden: ['view', 'modes', 'presets'],
     },
     float: { x: 0.5, y: 1, vertical: false },
@@ -151,7 +151,7 @@ export const READY_LAYOUTS: ReadonlyArray<{ id: string; name: string; help: stri
       l.zones = {
         ...emptyZones(),
         float: ['threads', 'pages', 'highlight', 'draw', 'more'],
-        menu: ['library', 'zoom', 'note', 'search', 'eye', 'topic', 'open', 'theme', 'sync', 'settings', 'input', 'ocr'],
+        menu: ['library', 'overview', 'zoom', 'note', 'search', 'eye', 'topic', 'open', 'theme', 'sync', 'settings', 'input', 'ocr', 'turn'],
         hidden: ['view', 'relay', 'export', 'import', 'modes', 'presets'],
       };
       l.ink.dock = 'float';
@@ -304,6 +304,7 @@ export function fitZones(layout: BarLayout, width: number): Record<ZoneId, BarIt
     send(['zoom'], 'page');
     send(['view', 'modes', 'presets', 'input', 'ocr'], 'menu');
   }
+  if (width < 640) send(['overview'], 'menu', true);
   if (width < 640) send(['highlight', 'draw', 'note'], 'row');
   return zones;
 }

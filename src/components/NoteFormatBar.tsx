@@ -1,8 +1,10 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   AlignCenter, AlignLeft, AlignRight, Baseline, Bold, ChevronDown, Ellipsis, Highlighter, IndentDecrease, IndentIncrease, Italic, List,
-  ListChecks, ListOrdered, Minus, Redo2, RemoveFormatting, Strikethrough, Subscript, Superscript, Underline, Undo2,
+  ListChecks, ListOrdered, Minus, Redo2, RemoveFormatting, Strikethrough, Subscript, Superscript, Table, Trash2, Underline, Undo2,
 } from 'lucide-react';
+import { useSwitches } from '../lib/deviceSwitches';
+import { cellAtCursor, changeTable, newTable, type TableStep } from '../lib/noteTable';
 import { CURSOR_HOLD, HILITES, TEXT_COLORS, TEXT_SIZES } from '../lib/noteHtml';
 
 const STYLES = [
@@ -12,7 +14,7 @@ const STYLES = [
 ] as const;
 type Style = (typeof STYLES)[number][0];
 type ListKind = 'bullets' | 'numbers' | 'checklist';
-type Row = 'style' | 'color' | 'hilite' | 'list' | 'more';
+type Row = 'style' | 'color' | 'hilite' | 'list' | 'more' | 'table';
 
 const toolClass = (on: boolean) =>
   `inline-flex h-10 min-w-9 touch-manipulation items-center justify-center gap-0.5 rounded-lg px-1.5 text-xs font-medium disabled:opacity-35 ${
@@ -65,7 +67,14 @@ function listAt(el: Element | null): ListKind | null {
   return list.nodeName === 'OL' ? 'numbers' : list.hasAttribute('data-check') ? 'checklist' : 'bullets';
 }
 
-const NOTHING = { bold: false, italic: false, underline: false, strike: false, sub: false, sup: false, style: 'div' as Style, list: null as ListKind | null };
+const NOTHING = { bold: false, italic: false, underline: false, strike: false, sub: false, sup: false, style: 'div' as Style, list: null as ListKind | null, table: false };
+const TABLE_STEPS: ReadonlyArray<readonly [id: TableStep, label: string, help: string]> = [
+  ['add-row', '+ Row', 'Add a row below'],
+  ['add-column', '+ Column', 'Add a column to the right'],
+  ['remove-row', '− Row', 'Remove this row and its words'],
+  ['remove-column', '− Column', 'Remove this column and its words'],
+  ['header', 'Header row', 'The first row stands out, or not'],
+];
 const LISTS = [['bullets', 'Bullets', List], ['numbers', 'Numbers', ListOrdered], ['checklist', 'Checklist', ListChecks]] as const;
 
 export const NoteFormatBar: React.FC = () => {
@@ -88,6 +97,7 @@ export const NoteFormatBar: React.FC = () => {
         italic: is('italic'), underline: is('underline'), strike: is('strikeThrough'), sub: is('subscript'), sup: is('superscript'),
         style: heading ?? 'div',
         list: listAt(el),
+        table: cellAtCursor() !== null,
       });
     };
     document.addEventListener('selectionchange', read);
@@ -174,6 +184,33 @@ export const NoteFormatBar: React.FC = () => {
   };
   const plainColor = () => run('foreColor', getComputedStyle(document.documentElement).getPropertyValue('--text-primary').trim(), true);
 
+  const { noteTables } = useSwitches();
+  const insertTable = (columns: number) => {
+    goBackToText();
+    // Lists and headings cannot hold a table, so it goes after them
+    const before = cursorElement()?.closest('[data-note-block] > :is(ul, ol, h3, h4, blockquote, table)');
+    if (before) {
+      const line = document.createElement('div');
+      line.append(document.createElement('br'));
+      before.after(line);
+      window.getSelection()?.collapse(line, 0);
+    }
+    exec('insertHTML', newTable(columns).replace('<table>', '<table data-new="">'));
+    const field = cursorElement()?.closest('[data-note-block]');
+    const made = field?.querySelector('table[data-new]');
+    made?.removeAttribute('data-new');
+    const first = made?.querySelector('th');
+    if (first) window.getSelection()?.collapse(first, 0);
+    changed();
+  };
+  const stepTable = (step: TableStep) => {
+    goBackToText();
+    const cell = cellAtCursor();
+    if (!cell) return;
+    changeTable(cell, step);
+    changed();
+  };
+
   const toggle = (next: Row) => setRow(row === next ? null : next);
   const more = <ChevronDown className="h-3 w-3 opacity-70" />;
   const ListIcon = LISTS.find(([id]) => id === on.list)?.[2] ?? List;
@@ -197,6 +234,9 @@ export const NoteFormatBar: React.FC = () => {
         <Tool id="color" label="Text colour" expanded={row === 'color'} onClick={() => toggle('color')}><Baseline className="h-4 w-4" />{more}</Tool>
         <Tool id="hilite" label="Highlighter" expanded={row === 'hilite'} onClick={() => toggle('hilite')}><Highlighter className="h-4 w-4" />{more}</Tool>
         <Tool id="list" label="Lists" on={on.list !== null} expanded={row === 'list'} onClick={() => toggle('list')}><ListIcon className="h-4 w-4" />{more}</Tool>
+        {on.table && noteTables && (
+          <Tool id="table" label="Table" expanded={row === 'table'} onClick={() => toggle('table')}><Table className="h-4 w-4" />{more}</Tool>
+        )}
         <Tool id="more" label="More formatting" expanded={row === 'more'} onClick={() => toggle('more')}><Ellipsis className="h-4 w-4" /></Tool>
         {divider}
         <Tool id="undo" label="Undo typing" onClick={() => run('undo')}><Undo2 className="h-4 w-4" /></Tool>
@@ -252,6 +292,22 @@ export const NoteFormatBar: React.FC = () => {
               <Tool id="indent" label="Move right" onClick={() => indent('indent')}><IndentIncrease className="h-4 w-4" /></Tool>
             </>
           )}
+          {row === 'table' && !on.table && (
+            <>
+              <span className="px-1.5 text-xs text-[var(--text-secondary)]">New table with</span>
+              {[2, 3, 4, 5].map((columns) => (
+                <Tool key={columns} id={`table-${columns}`} label={`${columns} columns`} onClick={() => insertTable(columns)}>{columns} columns</Tool>
+              ))}
+            </>
+          )}
+          {row === 'table' && on.table && (
+            <>
+              {TABLE_STEPS.map(([id, label, help]) => (
+                <Tool key={id} id={id} label={help} onClick={() => stepTable(id)}>{label}</Tool>
+              ))}
+              <Tool id="remove-table" label="Remove the whole table" onClick={() => stepTable('remove-table')}><Trash2 className="h-4 w-4" />Table</Tool>
+            </>
+          )}
           {row === 'more' && (
             <>
               <Tool id="strike" label="Strike through" on={on.strike} onClick={() => run('strikeThrough')}><Strikethrough className="h-4 w-4" /></Tool>
@@ -263,6 +319,7 @@ export const NoteFormatBar: React.FC = () => {
               <Tool id="right" label="Right" onClick={() => run('justifyRight', undefined, true)}><AlignRight className="h-4 w-4" /></Tool>
               {divider}
               <Tool id="line" label="Dividing line" onClick={() => run('insertHTML', '<hr><div><br></div>')}><Minus className="h-4 w-4" />Line</Tool>
+              {noteTables && <Tool id="new-table" label="Table" onClick={() => setRow('table')}><Table className="h-4 w-4" />Table</Tool>}
               <Tool id="clear" label="Clear formatting" title="Clear formatting: select words first" onClick={clearAll}><RemoveFormatting className="h-4 w-4" />Clear</Tool>
             </>
           )}

@@ -4,6 +4,15 @@ import { useSyncExternalStore } from 'react';
 const DEFAULTS = {
   /** Reads the PDF on a thread of its own */
   backgroundPdf: true,
+  pencil: true,
+  stamps: true,
+  /** Straight lines and the row of saved pens */
+  penHelpers: true,
+  /** Cut, copy and paste for ink */
+  moveInk: true,
+  noteTables: true,
+  pageOverview: true,
+  pageTurn: true,
 } as const satisfies Record<string, boolean>;
 
 export type DeviceSwitch = keyof typeof DEFAULTS;

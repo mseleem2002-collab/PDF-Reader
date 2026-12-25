@@ -1,8 +1,9 @@
 import type { ReadyShape } from './inkShapes';
+import { pencilFill } from './pencilGrain';
 
 export type InkPen = 'pen' | 'marker';
 /** The tools that leave something on the page. Each keeps its own colour and thickness. */
-export type PenTool = InkPen | 'fountain' | 'tape' | 'text' | 'shape';
+export type PenTool = InkPen | 'fountain' | 'pencil' | 'tape' | 'text' | 'stamp' | 'shape';
 export type InkTool = PenTool | 'eraser' | 'lasso';
 /** A colour such as '#fef3c7'. Older ink has 'paper' for white and 'tint' for a light wash of its line's colour. */
 export type InkFill = string;
@@ -23,9 +24,10 @@ export interface InkStroke {
    * because a device with an older version of the app drops strokes whose tool it does not know.
    * Tape is a 'marker' stroke for the same reason: a level line of two points, `width` tall, that hides what is
    * under it until it is tapped.
-   * A text box is a 'pen' stroke whose two points are the corners of its box.
+   * A text box is a 'pen' stroke whose two points are the corners of its box. A stamp is a text box too.
+   * A pencil stroke is like a fountain one, but its tilt adds to the pressure, which can then pass 100.
    */
-  nib?: 'fountain' | 'tape' | 'text';
+  nib?: 'fountain' | 'pencil' | 'tape' | 'text';
   /** Typed text: a text box's own, or centred inside a closed shape */
   text?: string;
   /** The height of its letters */
@@ -81,6 +83,10 @@ export interface InkInput {
   keepRatio: boolean;
   /** Keeping the pen still at the end of a stroke turns it into a real shape */
   holdForShape: boolean;
+  /** Pen, pencil and marker lines run straight from where they begin to where they end */
+  straight: boolean;
+  /** What a tap with the stamp tool puts on the page */
+  stamp: string;
   /** Draw only: highlights cannot be opened or changed. Otherwise a finger tap or a click opens one. */
   locked: boolean;
   /** Called when a stroke begins, so hidden ink is shown again */
@@ -256,6 +262,17 @@ export function nibPath(points: readonly number[], width: number, isEven = false
   return d;
 }
 
+/** Lines whose thickness follows the pressure */
+export const isPressed = (nib: InkStroke['nib']) => nib === 'fountain' || nib === 'pencil';
+
+/** The end of a straight line. Almost level, upright or halfway between them becomes exactly so. */
+export function straightEnd(x0: number, y0: number, x1: number, y1: number): readonly [number, number] {
+  const [length, angle] = [Math.hypot(x1 - x0, y1 - y0), Math.atan2(y1 - y0, x1 - x0)];
+  const nearest = Math.round(angle / (Math.PI / 4)) * (Math.PI / 4);
+  if (Math.abs(angle - nearest) > 0.07) return [x1, y1];
+  return [tenth(x0 + Math.cos(nearest) * length), tenth(y0 + Math.sin(nearest) * length)];
+}
+
 /** The path of any stroke, with the attributes that paint it */
 export function strokeLook(
   stroke: Pick<InkStroke, 'nib' | 'color' | 'width' | 'angle'> & InkLook & { points: readonly number[] }
@@ -270,8 +287,8 @@ export function strokeLook(
   }
   // Safari leaves half-round holes in a thick `stroke` where the points of a curve are close together, so a plain
   // line is filled as an outline of its own. Dashes and filled shapes still need a real stroke.
-  return stroke.nib === 'fountain' || (!dash && !(inside && isClosed(points)))
-    ? { d: nibPath(points, width, stroke.nib !== 'fountain'), fill: stroke.color, stroke: 'none', strokeWidth: 0 }
+  return isPressed(stroke.nib) || (!dash && !(inside && isClosed(points)))
+    ? { d: nibPath(points, width, !isPressed(stroke.nib)), fill: stroke.nib === 'pencil' ? pencilFill(stroke.color) : stroke.color, stroke: 'none', strokeWidth: 0 }
     : {
         d: strokePath(points),
         fill: 'none',

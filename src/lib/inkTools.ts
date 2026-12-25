@@ -1,10 +1,17 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { isOn } from './deviceSwitches';
 import type { InkFill, InkInput, InkLook, InkTool, PenTool } from './ink';
-import { clearInkSelection, stopTyping } from './inkStore';
+import { clearInkSelection, stopPlacing, stopTyping } from './inkStore';
 
 interface PenChoice {
   color: string;
   width: number;
+}
+
+/** The tools worth keeping with a colour and a size */
+export const KEPT_PENS = ['pen', 'fountain', 'pencil', 'marker'] as const;
+export interface SavedPen extends PenChoice {
+  tool: (typeof KEPT_PENS)[number];
 }
 
 interface InkPrefs {
@@ -13,6 +20,16 @@ interface InkPrefs {
   pen: PenChoice;
   fountain: PenChoice;
   marker: PenChoice;
+  pencil: PenChoice;
+  /** `width` is the height of its letters */
+  stamp: PenChoice;
+  stampText: string;
+  /** Stamps with the reader's own words, newest first */
+  myStamps: string[];
+  /** Pens kept ready, in the row under the bar */
+  myPens: SavedPen[];
+  showMyPens: boolean;
+  straight: boolean;
   /** Its height comes from the text it covers, so `width` is not used */
   tape: PenChoice;
   /** `width` is the height of the letters */
@@ -33,6 +50,24 @@ interface InkPrefs {
   fingerDraws: boolean | null;
 }
 
+/** The mark after some signs keeps the iPad from drawing them as coloured emoji */
+export const STAMPS = [
+  ['Star', '\u2605'],
+  ['Tick', '\u2714\uFE0E'],
+  ['Cross', '\u2718\uFE0E'],
+  ['Warning', '\u26A0\uFE0E'],
+  ['Heart', '\u2665\uFE0E'],
+  ['Question', '?'],
+  ['Exclamation', '!'],
+  ['Up', '\u2191'],
+  ['Down', '\u2193'],
+  ['Must know', 'Must know'],
+  ['Exam favourite', 'Exam favourite'],
+  ['Revise again', 'Revise again'],
+  ['Look up', 'Look up'],
+  ['Learned', 'Learned'],
+] as const;
+
 const PREFS_KEY = 'marginmd_ink_tools_v1';
 
 const INKS = [
@@ -46,6 +81,8 @@ const INKS = [
 export const COLORS: Record<PenTool, ReadonlyArray<readonly [name: string, hex: string]>> = {
   pen: INKS,
   fountain: INKS,
+  pencil: [['Graphite', '#374151'], ...INKS.slice(1)],
+  stamp: [INKS[2], INKS[1], INKS[3], INKS[4], INKS[0]],
   text: INKS,
   shape: INKS,
   marker: [
@@ -81,6 +118,8 @@ const MORE_INKS = [
 export const MORE_COLORS: Record<PenTool, ReadonlyArray<readonly [name: string, hex: string]>> = {
   pen: MORE_INKS,
   fountain: MORE_INKS,
+  pencil: MORE_INKS,
+  stamp: MORE_INKS,
   text: MORE_INKS,
   shape: MORE_INKS,
   marker: [
@@ -133,6 +172,8 @@ export const LINES = [...INKS, ['White', '#ffffff'], ...MORE_INKS.filter(([name]
 export const SIZES: Record<Exclude<PenTool, 'tape'> | 'eraser', readonly [min: number, max: number]> = {
   pen: [6, 130],
   fountain: [10, 180],
+  pencil: [10, 260],
+  stamp: [120, 1400],
   marker: [50, 650],
   shape: [6, 130],
   text: [100, 900],
@@ -143,6 +184,13 @@ const DEFAULTS: InkPrefs = {
   mode: 'draw',
   pen: { color: COLORS.pen[1][1], width: 25 },
   fountain: { color: COLORS.fountain[0][1], width: 38 },
+  pencil: { color: COLORS.pencil[0][1], width: 34 },
+  stamp: { color: COLORS.stamp[0][1], width: 260 },
+  stampText: STAMPS[0][1],
+  myStamps: [],
+  myPens: [],
+  showMyPens: false,
+  straight: false,
   marker: { color: COLORS.marker[0][1], width: 190 },
   tape: { color: COLORS.tape[0][1], width: 0 },
   text: { color: COLORS.text[1][1], width: 200 },
@@ -185,6 +233,8 @@ export function useInkTools(fingerDrawsByDefault: boolean) {
     return {
       tool, color, width, fingerDraws, eraserCuts, eraserReach, locked,
       holdForShape: prefs.holdForShape,
+      straight: prefs.straight && isOn('penHelpers'),
+      stamp: prefs.stampText,
       shape: prefs.shapeKind,
       textSize: prefs.text.width,
       look: tool === 'text' || tool === 'shape' ? lookFor(prefs, tool) : {},
@@ -202,6 +252,8 @@ export function useInkTools(fingerDrawsByDefault: boolean) {
     },
     [open, tool, shapeKind]
   );
+
+  useEffect(() => stopPlacing, [open]);
 
   const change = (patch: Partial<InkPrefs>) => {
     // Two changes can follow each other before the screen is drawn again

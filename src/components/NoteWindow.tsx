@@ -8,6 +8,7 @@ import { INK_UNITS, boxAround } from '../lib/ink';
 import { BOARD_PAGE, closeInkBoard, openInkBoard, picturePage, rehomeInk, usePageInk } from '../lib/inkStore';
 import type { InkTools } from '../lib/inkTools';
 import { cleanNoteHtml } from '../lib/noteHtml';
+import { tabInTable } from '../lib/noteTable';
 import { freePlace, heightOf, newBoardBlock, noteLibrary, notePictures, removed, searchOf, sheetBlocks, sheetOf, type SheetBlock, type SheetItem } from '../lib/noteImages';
 import { ImageViewerLayout } from '../lib/imageViewerLayout';
 import type { PreferencesConfig, RelayPresenceStatus } from '../types';
@@ -73,6 +74,12 @@ const SheetWords: React.FC<{ html: string; field: React.RefObject<HTMLDivElement
         // A new line of a checklist starts unticked
         if (made) at?.closest('li')?.removeAttribute('data-done');
         save();
+      }}
+      onKeyDown={(e) => {
+        if (e.key !== 'Tab' || e.ctrlKey || e.metaKey || e.altKey) return;
+        const done = tabInTable(e.shiftKey);
+        if (done) e.preventDefault();
+        if (done === 'added') save();
       }}
       onMouseDown={(e) => boxAt(e) && e.preventDefault()}
       onClick={(e) => {

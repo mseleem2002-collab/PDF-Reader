@@ -1,3 +1,4 @@
+import type { Bookmarks } from './lib/bookmarks';
 import type { InterfaceSettings } from './lib/layout';
 export interface NormalizedRect {
   x: number;
@@ -211,8 +212,8 @@ export interface ReplyAnchor {
   excerpt: string;
 }
 
-/** 'block' colours the whole height of the words, 'band' only their lower half. */
-export type HighlightLook = 'block' | 'band';
+/** 'block' colours the whole height of the words, 'band' only their lower half, 'underline' draws a line under them. */
+export type HighlightLook = 'block' | 'band' | 'underline';
 
 /** The reader's own note on a highlight. Never sent to the AI unless the reader puts it in a question. */
 export interface ThreadNote {
@@ -815,6 +816,10 @@ export interface PreferencesConfig {
   /** Section 9: PDF, Reading Comfort, Highlights & Layout */
   palette: HighlightPaletteSettings;
   highlightLooks: { ai: HighlightLook; plain: HighlightLook };
+  /** What each colour of plain highlight means to the reader, by its hex */
+  plainColorNames: Record<string, string>;
+  /** By the book's fingerprint. See `bookmarks.ts`. */
+  bookmarks: Bookmarks;
   pdfRenderSharpness: PdfRenderSharpness;
   showAiContextOnPage: boolean;
   pencilOnlyModes: PencilOnlyModes;

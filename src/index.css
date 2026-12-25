@@ -489,6 +489,16 @@ mark.ai-inline-highlight[data-plain]:hover {
   background: linear-gradient(transparent 52%, rgba(45, 212, 191, 0.36) 52%);
 }
 
+:root[data-plain-look='underline'] mark.ai-inline-highlight[data-plain] {
+  background: none;
+  border-bottom: 2.5px solid var(--mark);
+}
+
+:root[data-ai-look='underline'] mark.ai-inline-highlight:not([data-plain]) {
+  background: none;
+  border-bottom-width: 2.5px;
+}
+
 @keyframes aiInlineHighlightPulse {
   0%,
   100% {
@@ -968,6 +978,27 @@ body:has(.image-dock) :is([data-chat-scrim], [data-chat-layout="drawer"], [data-
   margin: 0.2em 0;
   padding-left: 1.6em;
 }
+.note-rich table {
+  max-width: 100%;
+  margin: 0.5em 0;
+  border-collapse: collapse;
+}
+.note-rich :is(td, th) {
+  min-width: 3.5em;
+  border: 1px solid var(--border-strong);
+  padding: 0.25em 0.55em;
+  vertical-align: top;
+}
+.note-rich th {
+  background: var(--bg-subtle);
+  font-weight: 700;
+}
+.note-rich :is(td, th):not([style*="text-align"]) {
+  text-align: left;
+}
+.note-rich caption {
+  text-align: left;
+}
 /* Beside a picture a list moves over as a whole, with its bullets and boxes */
 .note-wraps :is(ul, ol) {
   display: flow-root;
@@ -1284,7 +1315,7 @@ body:has(.board-full) [data-image-window][data-floating="true"] {
 .ink-parts {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   margin: auto;
 }
 /* What the chosen tool or selection needs, all in one place of the order */

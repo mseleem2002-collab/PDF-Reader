@@ -1,6 +1,8 @@
 import { readInterface } from './layout';
+import { readBookmarks } from './bookmarks';
 import { IMAGE_RESULT_COUNTS } from '../types';
 import type {
+  HighlightLook,
   AppSettings,
   BridgeJobRetentionHours,
   ExternalBridgeTarget,
@@ -477,6 +479,8 @@ export function getDefaultPreferences(
     completionChime: false,
     palette: getDefaultHighlightPalette(),
     highlightLooks: { ai: 'block', plain: 'band' },
+    plainColorNames: {},
+    bookmarks: {},
     pdfRenderSharpness: 'sharp',
     showAiContextOnPage: false,
     pencilOnlyModes: getDefaultPencilOnlyModes(legacySwipeInputMode),
@@ -754,6 +758,9 @@ export function sanitizeLegacyGeminiIds(text: string): string {
     .replace(/gemini-3\.5-flash(?!-lite)/g, 'gemini-3.6-flash')
     .replace(/gemini-4-argon/g, 'gemini-4-carbon');
 }
+
+const readLook = (raw: unknown, otherwise: HighlightLook): HighlightLook =>
+  raw === 'block' || raw === 'band' || raw === 'underline' ? raw : otherwise;
 
 export function mergePreferencesWithDefaults(
   rawInput: Partial<PreferencesConfig> | undefined,
@@ -1218,9 +1225,13 @@ export function mergePreferencesWithDefaults(
     externalBridge,
     palette,
     highlightLooks: {
-      ai: raw.highlightLooks?.ai === 'band' ? 'band' : 'block',
-      plain: raw.highlightLooks?.plain === 'block' ? 'block' : 'band',
+      ai: readLook(raw.highlightLooks?.ai, 'block'),
+      plain: readLook(raw.highlightLooks?.plain, 'band'),
     },
+    plainColorNames: Object.fromEntries(
+      Object.entries(raw.plainColorNames ?? {}).filter(([color, name]) => /^#[0-9a-f]{6}$/i.test(color) && typeof name === 'string' && name.trim())
+    ),
+    bookmarks: readBookmarks(raw.bookmarks),
     pdfRenderSharpness,
     showAiContextOnPage,
     pencilOnlyModes,

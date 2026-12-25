@@ -2,7 +2,7 @@ import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { MessageSquare, NotebookPen, Sparkles, Trash2 } from 'lucide-react';
 import { generateId } from '../lib/pdf';
 import { liveNotes, readNoteDraft } from '../lib/notes';
-import { PLAIN_COLORS } from '../lib/plainHighlights';
+import { colorName, PLAIN_COLORS } from '../lib/plainHighlights';
 import type { HighlightThread, ThreadNote } from '../types';
 import type { AnchorBox } from './PdfPage';
 import { NewNote, NoteCard } from './ThreadNotes';
@@ -15,6 +15,8 @@ const actionClass =
 
 interface PlainHighlightBarProps {
   thread: HighlightThread;
+  /** What the colours mean to the reader */
+  names: Record<string, string>;
   /** The note to show first, when the reader tapped one in the list */
   focusNoteId?: string;
   /** Where the highlight is on the screen now, or null while it is still being scrolled to */
@@ -33,6 +35,7 @@ interface PlainHighlightBarProps {
 /** Opens when a plain highlight is tapped. It stays beside the words and never covers them. */
 export const PlainHighlightBar: React.FC<PlainHighlightBarProps> = ({
   thread,
+  names,
   focusNoteId,
   locate,
   onClose,
@@ -150,9 +153,12 @@ export const PlainHighlightBar: React.FC<PlainHighlightBarProps> = ({
           onClose={() => setIsWriting(false)}
         />
       )}
+      {thread.plain && names[thread.plain.color] && (
+        <p className="px-3 pt-2 text-center text-xs font-semibold text-[var(--text-secondary)]">{names[thread.plain.color]}</p>
+      )}
       <div className="flex flex-wrap items-center justify-center gap-x-1 p-1">
         <div role="group" aria-label="Colour" className="flex">
-          {PLAIN_COLORS.map(([name, color]) => (
+          {PLAIN_COLORS.map(([, color]) => ({ color, name: colorName(color, names) })).map(({ color, name }) => (
             <button
               key={color}
               type="button"

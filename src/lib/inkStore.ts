@@ -2,7 +2,7 @@ import { openDB, type DBSchema } from 'idb';
 import { useEffect, useSyncExternalStore } from 'react';
 import { flushSync } from 'react-dom';
 import { change, deviceDb, keepUntilSaved } from './deviceDb';
-import { boxAround, INK_UNITS, isInkStroke, shiftStroke, type InkStroke } from './ink';
+import { boxAround, INK_UNITS, isInkStroke, shiftStroke, type InkBox, type InkStroke } from './ink';
 import type { ShapeEdit } from './inkShapes';
 import { getSupabaseClient } from './supabase';
 
@@ -533,6 +533,49 @@ export function nudgeSelectedInk(dx: number, dy: number): void {
   const edges = isBoard(strokes[0].page) ? boardEdges : PAGE_EDGES;
   const across = dx < 0 ? Math.max(dx, Math.min(0, edges.left - left)) : Math.min(dx, Math.max(0, edges.right - right));
   changeStrokes(strokes, (s) => shiftStroke(s, { dx: across, dy: Math.max(dy, Math.min(0, edges.top - top)) }));
+}
+
+// --- Moving ink to another page ---
+
+let clipboard: readonly InkStroke[] = [];
+/** The next tap on a page, note or whiteboard puts the clipboard there */
+let placing = false;
+
+export const useClipboard = () => useSyncExternalStore(subscribe, () => clipboard);
+export const usePlacing = () => useSyncExternalStore(subscribe, () => placing);
+export const isPlacingInk = () => placing;
+
+export function copySelectedInk(): void {
+  const strokes = selectedInk();
+  if (strokes.length > 0) clipboard = strokes;
+  emit();
+}
+
+export function startPlacing(): void {
+  if (clipboard.length === 0) return;
+  selection = null;
+  placing = true;
+  emit();
+}
+
+export function stopPlacing(): void {
+  if (!placing) return;
+  placing = false;
+  emit();
+}
+
+/** Puts the clipboard with its middle at this point, or as near as the edges allow, and selects it */
+export function placeInk(page: number, x: number, y: number, edges: InkBox): void {
+  placing = false;
+  const { left, top, right, bottom } = boxAround(clipboard);
+  const within = (v: number, low: number, high: number) => Math.max(low, Math.min(v, high));
+  const dx = within(x - (left + right) / 2, edges.left - left, edges.right - right);
+  const dy = within(y - (top + bottom) / 2, edges.top - top, edges.bottom - bottom);
+  const added = addStrokes(clipboard.map((stroke) => {
+    const { id: _id, pdf: _pdf, createdAt: _createdAt, updatedAt: _updatedAt, on: _on, ...rest } = shiftStroke(stroke, { dx, dy });
+    return { ...rest, page };
+  }));
+  selectInk(page, added);
 }
 
 /** In front of the rest of the page's ink, or behind it. Ink is drawn in the order it was made. */

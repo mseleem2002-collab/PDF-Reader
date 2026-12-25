@@ -2,8 +2,8 @@ import React, { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   Bandage, BookMarked, Brush, ChevronLeft, ChevronRight, Cloud, Columns2, Download, Ellipsis, Eraser, Eye, EyeOff, FileUp, GraduationCap, Hand, Highlighter,
-  Lasso, LayoutDashboard, MessageSquareText, Moon, NotebookPen, Palette, PenLine, PenTool, Pin, Radio, Save, ScanText, Search, Settings, Shapes, SlidersHorizontal,
-  SquareDashedMousePointer, TextCursor, TextSelect, Trash2, Type, Undo2, Upload, WandSparkles, X, ZoomIn, type LucideIcon,
+  Lasso, LayoutDashboard, LayoutGrid, MessageSquareText, Moon, NotebookPen, Palette, Pencil, PenLine, PenTool, Pin, Radio, RotateCwSquare, Save, ScanText, Search, Settings, Shapes, SlidersHorizontal,
+  SquareDashedMousePointer, Stamp, TextCursor, TextSelect, Trash2, Type, Undo2, Upload, WandSparkles, X, ZoomIn, type LucideIcon,
 } from 'lucide-react';
 import { generateId } from '../lib/pdf';
 import {
@@ -38,6 +38,8 @@ const ITEMS: Named<BarItem> = {
   ocr: ['Scanned page', ScanText],
   modes: ['Modes', GraduationCap],
   presets: ['Presets', WandSparkles],
+  overview: ['All pages', LayoutGrid],
+  turn: ['Turn page', RotateCwSquare],
 };
 const INK_PART_NAMES: Named<InkPart> = {
   mode: ['Draw only / Both', Highlighter],
@@ -50,9 +52,11 @@ const INK_PART_NAMES: Named<InkPart> = {
 const INK_TOOL_NAMES: Named<InkToolId> = {
   pen: ['Pen', PenLine],
   fountain: ['Fountain pen', PenTool],
+  pencil: ['Pencil', Pencil],
   marker: ['Marker', Brush],
   tape: ['Tape', Bandage],
   text: ['Text', Type],
+  stamp: ['Stamps', Stamp],
   shape: ['Shapes', Shapes],
   lasso: ['Lasso', Lasso],
   eraser: ['Eraser', Eraser],

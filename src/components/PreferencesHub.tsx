@@ -95,6 +95,7 @@ import type {
   BridgeJobRetentionHours,
 } from '../types';
 import { CloudSyncPanel, type CloudSyncPanelProps } from './CloudSyncModal';
+import { DeviceSwitches } from './DeviceSwitches';
 import { HighlightLooks } from './HighlightLooks';
 import { NoteOptions } from './NoteOptions';
 import { HighlightPaletteEditor } from './HighlightPaletteEditor';
@@ -508,6 +509,8 @@ export const PreferencesHub: React.FC<PreferencesHubProps> = ({
         providers: prefs.providers,
         // Layouts the reader made and named are work, not settings
         interface: { saved: prefs.interface.saved },
+        bookmarks: prefs.bookmarks,
+        plainColorNames: prefs.plainColorNames,
         updatedAt: Date.now(),
       },
     });
@@ -688,7 +691,8 @@ export const PreferencesHub: React.FC<PreferencesHubProps> = ({
         </nav>
 
         {/* Active Section Body */}
-        <div className="min-h-0 flex-1 space-y-5 overflow-y-auto p-4 sm:p-5">
+        {/* The key makes each page begin at its top */}
+        <div key={effectiveSection} className="min-h-0 flex-1 space-y-5 overflow-y-auto p-4 sm:p-5">
           {/* 1. APIs, Pipeline & Prompts */}
           {effectiveSection === 'apis' && (
             <div className="space-y-4">
@@ -2514,6 +2518,8 @@ export const PreferencesHub: React.FC<PreferencesHubProps> = ({
                 <PageViewPicker />
               </div>
 
+              <DeviceSwitches title="Pages" ids={['pageOverview', 'pageTurn', 'backgroundPdf']} />
+
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <label className="space-y-1 text-xs">
                   <span className="block font-medium text-[var(--text-secondary)]">
@@ -2659,7 +2665,8 @@ export const PreferencesHub: React.FC<PreferencesHubProps> = ({
                 onChange={(palette) => updatePrefs({ palette })}
               />
 
-              <HighlightLooks prefs={prefs} onChange={(highlightLooks) => updatePrefs({ highlightLooks })} />
+              <HighlightLooks prefs={prefs} onChange={(highlightLooks) => updatePrefs({ highlightLooks })}
+                onNames={(plainColorNames) => updatePrefs({ plainColorNames })} />
 
               {/* Margin Badges */}
               <div className="space-y-2.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)] p-3 text-xs">
@@ -2735,6 +2742,8 @@ export const PreferencesHub: React.FC<PreferencesHubProps> = ({
           {effectiveSection === 'selection' && (
             <div className="space-y-4">
               {renderSectionHeader('Selecting & Pencil', 'What the finger and the Pencil do when you mark words.', 'selection')}
+
+              <DeviceSwitches title="Drawing and note extras" ids={['pencil', 'stamps', 'penHelpers', 'moveInk', 'noteTables']} />
 
               {/* Selection, Swipe & Highlight Workflow Automation */}
               <div className="space-y-2.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)] p-3 text-xs">

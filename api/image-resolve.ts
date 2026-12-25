@@ -59,6 +59,8 @@ export default async function handler(req: IncomingMessage & { body?: unknown },
     res.end(JSON.stringify({ code }));
   };
   if (req.method !== 'GET' && req.method !== 'POST') return fail(405, 'METHOD_NOT_ALLOWED');
+  // Pictures are loaded by <img>, which cannot sign in. At least other websites cannot use it.
+  if (req.headers['sec-fetch-site'] === 'cross-site') return fail(403, 'NOT_THIS_APP');
   let url: URL;
   try {
     let value = new URL(req.url || '/', 'https://localhost').searchParams.get('url');

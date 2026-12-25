@@ -47,6 +47,7 @@ import {
   GraduationCap,
   LayoutDashboard,
   WandSparkles,
+  LayoutGrid,
 } from 'lucide-react';
 import { ChatPopup } from './components/ChatPopup';
 import { CloudSyncModal } from './components/CloudSyncModal';
@@ -66,6 +67,9 @@ import { PlainHighlightBar } from './components/PlainHighlightBar';
 import { PlainHighlights } from './components/plainHighlightContext';
 import { ThreadsSidebar } from './components/ThreadsSidebar';
 import { clampScale, MIN_SCALE } from './components/usePageZoom';
+import { bookmarkedPages, mergeBookmarks, readBookmarks, withBookmark } from './lib/bookmarks';
+import { PageOverview } from './components/PageOverview';
+import { PageTurnButton } from './components/PageTurnButton';
 import { getPageView, usePageView } from './lib/pageView';
 import { PageViewButton, ZoomBar } from './components/ZoomBar';
 import { BarZone, FloatBar, PageCorner } from './components/BarZone';
@@ -180,9 +184,11 @@ import {
   playSoftCompletionChime,
 } from './lib/externalBridge';
 import { computePdfFingerprint } from './lib/fingerprint';
+import { isOn, useSwitches } from './lib/deviceSwitches';
 import {
   BOARD_PAGE,
   clearInkSelection,
+  copySelectedInk,
   coverAllTape,
   deleteInkForPdf,
   deleteSelectedInk,
@@ -190,6 +196,7 @@ import {
   openInk,
   redoInk,
   selectedInk,
+  startPlacing,
   syncInk,
   undoInk,
   useLiftedTape,
@@ -376,7 +383,7 @@ function locateHighlight(id: string): AnchorBox | null {
 /** A button of the bar without a frame */
 const PLAIN_BUTTON = 'inline-flex shrink-0 items-center gap-1.5 rounded-lg p-1.5 text-xs font-medium whitespace-nowrap text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)]';
 /** Buttons that mean nothing until a book is open */
-const NEEDS_BOOK: ReadonlySet<BarItem> = new Set(['threads', 'topic', 'pages', 'zoom', 'highlight', 'draw', 'note', 'search', 'eye', 'more', 'open', 'view', 'input', 'ocr'] as const);
+const NEEDS_BOOK: ReadonlySet<BarItem> = new Set(['threads', 'topic', 'pages', 'zoom', 'highlight', 'draw', 'note', 'search', 'eye', 'more', 'open', 'view', 'input', 'ocr', 'overview', 'turn'] as const);
 const NO_PENCIL_LOCKS: PencilOnlyModes = { text: false, swipe: false, textbox: false, box: false };
 const HIGHLIGHT_TOOLS = [
   { id: 'text', Icon: TextCursor, title: 'Text selection mode' },
@@ -393,6 +400,7 @@ interface LoadedPdfState {
   numPages: number;
   initialPage: number;
   defaultPageSize: { width: number; height: number };
+  outline: OutlineEntry[];
 }
 
 interface AppToast {
@@ -502,6 +510,8 @@ export function App() {
   const [hideAllHighlights, setHideAllHighlights] = useState(false);
   const [isEyeMenuOpen, setIsEyeMenuOpen] = useState(false);
   const [isToolsMenuOpen, setIsToolsMenuOpen] = useState(false);
+  const [isOverviewOpen, setIsOverviewOpen] = useState(false);
+  const switches = useSwitches();
 
   // Unified Search (PDF / Annotations / Both)
   const [isSearchOpen, setIsSearchOpen] = useState(false);
@@ -605,6 +615,15 @@ export function App() {
   }, [storedPresets]);
 
   const agentOptions = useMemo(() => buildUnifiedAgentOptions(settings), [settings]);
+
+  const handleBookmark = (page: number, on: boolean) => {
+    if (!pdfState) return;
+    const { fingerprint } = pdfState;
+    setSettings((prev) => ({
+      ...prev,
+      preferences: { ...prev.preferences, bookmarks: withBookmark(prev.preferences.bookmarks, fingerprint, page, on), updatedAt: Date.now() },
+    }));
+  };
 
   const handleConfigurePassmedBook = useCallback(
     (fingerprint: string, config: PassmedBookConfig | null) => {
@@ -716,6 +735,15 @@ export function App() {
         e.preventDefault();
         deleteSelectedInk();
       }
+      else if ((e.ctrlKey || e.metaKey) && isOn('moveInk') && (key === 'v' || (hasSelection && (key === 'c' || key === 'x')))) {
+        e.preventDefault();
+        if (key === 'v') {
+          setInkTool('lasso');
+          startPlacing();
+        }
+        else copySelectedInk();
+        if (key === 'x') deleteSelectedInk();
+      }
       else if ((e.ctrlKey || e.metaKey) && (key === 'z' || key === 'y')) {
         e.preventDefault();
         stepInk(key === 'y' || e.shiftKey ? redoInk : undoInk);
@@ -723,7 +751,7 @@ export function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [isDrawing, setIsDrawing, stepInk]);
+  }, [isDrawing, setIsDrawing, setInkTool, stepInk]);
 
   /** One tool at a time: an ink tool puts the highlight tools away */
   const pickInkTool = (tool: InkTool) => {
@@ -1338,11 +1366,23 @@ export function App() {
             return {
               ...prev,
               swipeInputMode: mergedPrefs.pencilOnlyModes.swipe ? 'pen-only' : 'touch-and-pen',
-              preferences: { ...mergedPrefs, providers: restoredProviders },
+              preferences: {
+                ...mergedPrefs,
+                providers: restoredProviders,
+                bookmarks: mergeBookmarks(prev.preferences.bookmarks, mergedPrefs.bookmarks),
+              },
             };
           });
         } else {
-          void pushPreferencesToCloud(settingsRef.current.preferences);
+          const mine = settingsRef.current.preferences;
+          // Settings are newer here, but the other device may have bookmarks this one has not
+          const bookmarks = mergeBookmarks(mine.bookmarks, readBookmarks(summary.pulledPreferences?.bookmarks));
+          if (JSON.stringify(readBookmarks(summary.pulledPreferences?.bookmarks)) !== JSON.stringify(bookmarks)) {
+            setSettings((prev) => ({
+              ...prev, preferences: { ...prev.preferences, bookmarks: mergeBookmarks(prev.preferences.bookmarks, bookmarks) },
+            }));
+          }
+          void pushPreferencesToCloud({ ...mine, bookmarks });
         }
 
         // Auto-pair: adopt the cloud-synced PC Relay token when this device has none yet.
@@ -1583,6 +1623,7 @@ export function App() {
         numPages: doc.numPages,
         initialPage: clampedPage,
         defaultPageSize: { width: vp.width, height: vp.height },
+        outline,
       });
 
       // Zero-impact OCR index check: untouched readable PDFs skip IndexedDB OCR reads completely!
@@ -5212,7 +5253,12 @@ export function App() {
           });
           return {
             ...prev,
-            preferences: { ...merged, providers: restoredProviders, updatedAt: Date.now() },
+            preferences: {
+              ...merged,
+              providers: restoredProviders,
+              bookmarks: mergeBookmarks(prev.preferences.bookmarks, merged.bookmarks),
+              updatedAt: Date.now(),
+            },
           };
         });
       }
@@ -6286,6 +6332,14 @@ export function App() {
 
   const viewButton = <PageViewButton onFit={setFit} />;
 
+  const overviewButton = switches.pageOverview && (
+    <button type="button" id="toolbar-overview-btn" title="All pages, contents and bookmarks" onClick={() => { setIsToolsMenuOpen(false); setIsOverviewOpen(true); }}
+      className={PLAIN_BUTTON}>
+      <LayoutGrid className="h-4 w-4" />
+      <span className="bar-label hidden">All pages</span>
+    </button>
+  );
+
   /** One button of the bars, wherever the reader has put it */
   const barItem = (id: BarItem): React.ReactNode => {
     if (!pdfState && NEEDS_BOOK.has(id)) return null;
@@ -6309,6 +6363,8 @@ export function App() {
       case 'sync': return syncButton;
       case 'settings': return settingsButton;
       case 'view': return viewButton;
+      case 'overview': return overviewButton;
+      case 'turn': return switches.pageTurn && pdfState && <PageTurnButton book={pdfState.fingerprint} page={currentPage} />;
       case 'input': return renderInputToggle();
       case 'ocr': return renderOcrToolbarPill();
       case 'modes': return (
@@ -6602,6 +6658,7 @@ export function App() {
         {showsInkBar && layout.ink.dock === 'left' && inkToolbar}
         {pdfState && (
           <ThreadsSidebar
+            colorNames={settings.preferences.plainColorNames}
             isOpen={isSidebarOpen}
             threads={threads}
             hierarchyMap={hierarchyMap}
@@ -6668,6 +6725,7 @@ export function App() {
               ref={viewerRef}
               pdfDoc={pdfState.doc}
               scale={scale}
+              fingerprint={pdfState.fingerprint}
               view={pageView}
               fingerTurns={ink.input ? !ink.fingerDraws : (selectionMode === 'text' && !isErasing) || pencilOnlyModes[selectionMode]}
               initialPage={pdfState.initialPage}
@@ -7004,10 +7062,30 @@ export function App() {
       {noteSettings.badgeTap === 'preview' && <NotePreview onDelete={handleDeleteBookNote} />}
 
       {/* Interactive Toast Notification */}
+      {isOverviewOpen && pdfState && (
+        <PageOverview
+          key={pdfState.fingerprint}
+          doc={pdfState.doc}
+          book={pdfState.fingerprint}
+          name={pdfState.name}
+          pageSize={pdfState.defaultPageSize}
+          outline={pdfState.outline}
+          currentPage={currentPage}
+          bookmarks={bookmarkedPages(settings.preferences.bookmarks, pdfState.fingerprint)}
+          onBookmark={handleBookmark}
+          onOpenPage={(page) => {
+            setIsOverviewOpen(false);
+            viewerRef.current?.scrollToPage(page);
+          }}
+          onClose={() => setIsOverviewOpen(false)}
+        />
+      )}
+
       {plainThread && (
         <PlainHighlightBar
           key={plainThread.id}
           thread={plainThread}
+          names={settings.preferences.plainColorNames}
           focusNoteId={plainBar?.noteId}
           locate={() => locateHighlight(plainThread.id) ?? viewerRef.current?.getAnchorForThread(plainThread) ?? null}
           onClose={() => setPlainBar(null)}

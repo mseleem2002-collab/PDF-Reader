@@ -1,0 +1,34 @@
+import React from 'react';
+import { setSwitch, useSwitches, type DeviceSwitch } from '../lib/deviceSwitches';
+
+const TEXTS: Record<DeviceSwitch, readonly [name: string, help: string]> = {
+  backgroundPdf: ['Read the book in the background', 'Keeps the app smooth while a book opens or is searched. Turn it off only if a book will not open. Works from the next time the app starts.'],
+  pageOverview: ['Page overview', 'Small pictures of all pages, the contents and your bookmarks, on the full screen.'],
+  pageTurn: ['Turn pages on their side', 'For tables and figures printed sideways. The button is Turn page, in the More menu (the three dots).'],
+  pencil: ['Pencil', 'A grey pencil with grain. Press for a darker line, or hold it at a slant to shade.'],
+  stamps: ['Stamps', 'Tap to place a star, a tick, “Must know” or your own words.'],
+  penHelpers: ['Straight lines and My pens', 'Both are under More in the drawing bar. My pens keeps your favourites one tap away.'],
+  moveInk: ['Move ink to another page', 'Cut and copy for ink picked with the lasso, then tap where it should go.'],
+  noteTables: ['Tables in notes', 'Under More formatting (the three dots) in a note. Turning this off never removes a table.'],
+};
+
+/** Extras that can be switched off, for this device only */
+export const DeviceSwitches: React.FC<{ title: string; ids: readonly DeviceSwitch[] }> = ({ title, ids }) => {
+  const switches = useSwitches();
+  return (
+    <div className="space-y-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)] p-3 text-xs">
+      <p className="font-semibold text-[var(--text-primary)]">{title}</p>
+      <p className="text-[11px] text-[var(--text-muted)]">For this device only.</p>
+      {ids.map((id) => (
+        <label key={id} className="flex min-h-11 cursor-pointer items-center justify-between gap-3">
+          <span>
+            <span className="block font-medium text-[var(--text-primary)]">{TEXTS[id][0]}</span>
+            <span className="block text-[11px] text-[var(--text-muted)]">{TEXTS[id][1]}</span>
+          </span>
+          <input type="checkbox" role="switch" data-device-switch={id} checked={switches[id]} onChange={(e) => setSwitch(id, e.target.checked)}
+            className="h-5 w-5 shrink-0 accent-[var(--accent)]" />
+        </label>
+      ))}
+    </div>
+  );
+};

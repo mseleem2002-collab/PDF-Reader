@@ -17,9 +17,10 @@ const Sample: React.FC<{ look: HighlightLook; color: string }> = ({ look, color 
 );
 
 /** How each kind of highlight is drawn: over the whole words, or only along their lower half. */
-export const HighlightLooks: React.FC<{ prefs: PreferencesConfig; onChange: (looks: Looks) => void }> = ({
+export const HighlightLooks: React.FC<{ prefs: PreferencesConfig; onChange: (looks: Looks) => void; onNames: (names: Record<string, string>) => void }> = ({
   prefs,
   onChange,
+  onNames,
 }) => {
   const looks = prefs.highlightLooks;
   const kinds = [
@@ -44,7 +45,7 @@ export const HighlightLooks: React.FC<{ prefs: PreferencesConfig; onChange: (loo
             <p className="text-[11px] text-[var(--text-muted)]">{kind.hint}</p>
           </div>
           <div role="group" aria-label={kind.title} className="flex gap-2">
-            {(['block', 'band'] as const).map((look) => (
+            {(['block', 'band', 'underline'] as const).map((look) => (
               <button
                 key={look}
                 type="button"
@@ -56,12 +57,39 @@ export const HighlightLooks: React.FC<{ prefs: PreferencesConfig; onChange: (loo
                 }`}
               >
                 <Sample look={look} color={kind.color} />
-                <span className="block text-[10.5px]">{look === 'block' ? 'Full' : 'Lower half'}</span>
+                <span className="block text-[10.5px]">{look === 'block' ? 'Full' : look === 'band' ? 'Lower half' : 'Underline'}</span>
               </button>
             ))}
           </div>
         </div>
       ))}
+      <div className="space-y-2 border-t border-[var(--border-subtle)] pt-3">
+        <div>
+          <p className="font-medium text-[var(--text-primary)]">What your colours mean</p>
+          <p className="text-[11px] text-[var(--text-muted)]">
+            For example Treatment, or Exam trap. The names show when you pick a colour, and in the Highlights list, where you can choose one colour.
+          </p>
+        </div>
+        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+          {PLAIN_COLORS.map(([name, color]) => (
+            <label key={color} className="flex items-center gap-2">
+              <span className="h-5 w-5 shrink-0 rounded-full ring-1 ring-black/20 dark:ring-white/30" style={{ backgroundColor: color }} />
+              <input
+                aria-label={`Meaning of ${name.toLowerCase()}`}
+                defaultValue={prefs.plainColorNames[color] ?? ''}
+                maxLength={30}
+                placeholder={name}
+                onBlur={(e) => {
+                  const { [color]: before, ...others } = prefs.plainColorNames;
+                  const next = e.target.value.trim();
+                  if (next !== (before ?? '')) onNames(next ? { ...others, [color]: next } : others);
+                }}
+                className="h-9 min-w-0 flex-1 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2 text-base text-[var(--text-primary)]"
+              />
+            </label>
+          ))}
+        </div>
+      </div>
     </div>
   );
 };

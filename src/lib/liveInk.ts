@@ -114,7 +114,7 @@ export class LiveInk {
 
   /** What is not on the large canvas yet */
   private around(points: readonly number[], ahead: readonly number[]): InkBox {
-    const r = this.line!.isEven ? this.line!.thickness / 2 : this.line!.thickness;
+    const r = this.line!.isEven ? this.line!.thickness / 2 : this.line!.thickness * 1.3;
     let box = NOTHING;
     for (let i = Math.max(0, this.next - 2) * 3; i < points.length; i += 3) box = grown(box, points[i], points[i + 1], r);
     for (let i = 0; i < ahead.length; i += 3) box = grown(box, ahead[i], ahead[i + 1], r);

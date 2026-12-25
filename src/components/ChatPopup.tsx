@@ -995,7 +995,7 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
       setActiveSideQuestionId(sq.id);
       setSideQuestionFocusNonce((n) => n + 1);
     },
-    [prefs.defaultSideQuestionLayout, setActiveSideQuestionId]
+    [prefs.defaultSideQuestionLayout, setActiveSideQuestionId, setSideQuestionLayout]
   );
 
   const handleBackFromDockedSideQuestion = useCallback(() => {
@@ -1007,7 +1007,7 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
         messagesContainerRef.current.scrollTop = restoreTop;
       }
     });
-  }, [setActiveSideQuestionId]);
+  }, [setActiveSideQuestionId, setIsSideSplitMode]);
 
   const dismissReplySelection = useCallback(() => {
     interactingWithQuoteRef.current = false;

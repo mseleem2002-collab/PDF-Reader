@@ -479,10 +479,12 @@ const HighlightOverlaysLayer: React.FC<HighlightOverlaysLayerProps> = React.memo
           // On the same words as an AI highlight, a plain one is a bold strip under them, so both colours can be seen
           const isStrip = Boolean(thread.plain) && lines.some((r) => aiLines.some((ai) => shareWords(r, ai)));
           const baseStyle = styleOf(thread, depth, highlightPalette);
-          const style = isStrip
+          const look = thread.plain ? badgePrefs.plainLook : badgePrefs.aiLook;
+          // So thin that it must be strong
+          const style = isStrip || look === 'underline'
             ? { ...baseStyle, color: { ...baseStyle.color, groupOpacity: 0.85, activeGroupOpacity: 1 } }
             : baseStyle;
-          const band = isStrip ? STRIP : lookBand(thread.plain ? badgePrefs.plainLook : badgePrefs.aiLook);
+          const band = isStrip ? STRIP : lookBand(look);
           const mergedRects = lines.map((r) => ({
             ...r,
             y: r.y + r.height * band.top,

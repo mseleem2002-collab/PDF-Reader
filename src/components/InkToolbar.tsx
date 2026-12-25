@@ -1,16 +1,17 @@
 import React, { useLayoutEffect, useRef, useState } from 'react';
 import {
-  Bandage, Brush, Check, ChevronDown, Copy, Ellipsis, Eraser, Eye, EyeOff, Hand, Lasso, PenLine, PenTool, Plus, Pointer, Redo2, Shapes, SendToBack, SquarePen, Trash2, Type, Undo2, WandSparkles,
+  Bandage, Brush, Check, ChevronDown, ClipboardPaste, CopyPlus, Ellipsis, Eraser, Eye, EyeOff, Hand, Lasso, Pencil, PenLine, PenTool, Plus, Pointer, Redo2, Shapes, Ruler, Scissors, SendToBack, SquarePen, Stamp, Star, StarOff, Trash2, Type, Undo2, WandSparkles,
 } from 'lucide-react';
 import {
-  changeStrokes, coverAllTape, deleteSelectedInk, duplicateSelectedInk, liftAllTape, selectedInk, useInkSelection, useInkState, usePageInk,
-  useInkTyping, type InkSync,
+  changeStrokes, copySelectedInk, coverAllTape, deleteSelectedInk, duplicateSelectedInk, liftAllTape, selectedInk, startPlacing, stopPlacing, useClipboard, useInkSelection, useInkState, usePageInk,
+  useInkTyping, usePlacing, type InkSync,
 } from '../lib/inkStore';
 import type { InkTool } from '../lib/ink';
 import { READY_SHAPES } from '../lib/inkShapes';
 import { AnyColor, BarRow, button, chosen, Colors, FormatButton, FormatRows, group, quiet, RAINBOW, ShapeIcon, SizeSlider, type FormatRow } from './InkFormat';
 import { inkFormat } from '../lib/inkFormat';
-import { COLORS, MORE_COLORS, SIZES, type InkTools } from '../lib/inkTools';
+import { useSwitches } from '../lib/deviceSwitches';
+import { COLORS, KEPT_PENS, MORE_COLORS, SIZES, STAMPS, type InkTools, type SavedPen } from '../lib/inkTools';
 import { shownIn, type BarLayout, type InkPart } from '../lib/layout';
 import { BarGrip, FloatRoom, TurnBar } from './BarZone';
 
@@ -24,9 +25,11 @@ const SYNC_NOTES: Partial<Record<InkSync, readonly [label: string, help: string]
 const TOOLS: ReadonlyArray<readonly [id: InkTool, label: string, icon: typeof PenLine]> = [
   ['pen', 'Pen', PenLine],
   ['fountain', 'Fountain', PenTool],
+  ['pencil', 'Pencil', Pencil],
   ['marker', 'Marker', Brush],
   ['tape', 'Tape', Bandage],
   ['text', 'Text', Type],
+  ['stamp', 'Stamps', Stamp],
   ['shape', 'Shapes', Shapes],
   ['lasso', 'Lasso', Lasso],
   ['eraser', 'Erase ink', Eraser],
@@ -69,7 +72,7 @@ export const InkToolbar: React.FC<{
   const note = SYNC_NOTES[sync];
 
   /** What the row under the tools shows, if anything */
-  const [row, setRow] = useState<'colors' | 'more' | 'size' | 'shapes' | FormatRow | null>(null);
+  const [row, setRow] = useState<'colors' | 'more' | 'size' | 'shapes' | 'stamps' | FormatRow | null>(null);
   const toggleRow = (next: NonNullable<typeof row>) => setRow(row === next ? null : next);
   const moreColors = row === 'colors';
   const palette = pen ?? (picked.length > 0 ? (pickedPens.length > 0 ? 'pen' : 'marker') : null);
@@ -150,7 +153,30 @@ export const InkToolbar: React.FC<{
   const vertical = dock === 'left' || dock === 'right' || (dock === 'float' && layout.place.vertical);
   const at = (id: InkPart) => ({ order: layout.parts.order.indexOf(id) });
   const shows = (id: InkPart) => !layout.parts.hidden.includes(id);
-  const tools = shownIn(layout.tools, tool).flatMap((id) => TOOLS.filter((t) => t[0] === id));
+  const switches = useSwitches();
+  const tools = shownIn(layout.tools, tool).flatMap((id) =>
+    (id === 'pencil' && !switches.pencil) || (id === 'stamp' && !switches.stamps) ? [] : TOOLS.filter((t) => t[0] === id));
+  const clipboard = useClipboard();
+  const isPlacing = usePlacing();
+  const moveInk = (cut: boolean) => {
+    copySelectedInk();
+    if (cut) deleteSelectedInk();
+    onPickTool('lasso');
+    setRow(null);
+    startPlacing();
+  };
+  const [myWords, setMyWords] = useState('');
+  const pickStamp = (stampText: string) => change({ stampText });
+  const addStamp = () => {
+    const words = myWords.trim();
+    if (!words) return;
+    change({ stampText: words, myStamps: [words, ...prefs.myStamps.filter((s) => s !== words)].slice(0, 12) });
+    setMyWords('');
+  };
+  const keptTool = KEPT_PENS.find((id) => id === tool);
+  const present: SavedPen | null = keptTool ? { tool: keptTool, ...prefs[keptTool] } : null;
+  const isPresent = (p: SavedPen) => p.tool === present?.tool && p.color === present.color && p.width === present.width;
+  const isKept = prefs.myPens.some(isPresent);
 
   const bar = (
     <div ref={barRef} className="ink-bar" data-moves data-dock={dock} data-vertical={vertical || undefined}
@@ -185,10 +211,11 @@ export const InkToolbar: React.FC<{
           <button key={id} type="button" data-ink-tool={id} aria-label={label} title={label} aria-pressed={tool === id}
             onClick={() => {
               onPickTool(id);
-              setRow(id === 'shape' ? 'shapes' : row === 'shapes' ? null : row);
+              stopPlacing();
+              setRow(id === 'shape' ? 'shapes' : id === 'stamp' ? 'stamps' : row === 'shapes' || row === 'stamps' ? null : row);
             }} className={`${button} ${tool === id ? chosen : quiet}`}>
             <Icon className="h-4 w-4" />
-            {tool === id && <span className="bar-label">{label}</span>}
+            {tool === id && picked.length === 0 && <span className="bar-label">{label}</span>}
           </button>
         ))}
       </div>
@@ -251,9 +278,14 @@ export const InkToolbar: React.FC<{
                 onClick={() => toggleRow('arrange')} className={`${button} ${row === 'arrange' ? chosen : quiet}`}>
                 <SendToBack className="h-4 w-4" />
               </button>
+              {switches.moveInk && (
+                  <button type="button" aria-label="Cut" title="Cut, to put it on another page" onClick={() => moveInk(true)} className={`${button} ${quiet}`}>
+                    <Scissors className="h-4 w-4" />
+                  </button>
+              )}
               <button type="button" aria-label="Duplicate" title="Duplicate" onClick={duplicateSelectedInk}
                 className={`${button} ${quiet}`}>
-                <Copy className="h-4 w-4" />
+                <CopyPlus className="h-4 w-4" />
               </button>
               <button type="button" aria-label="Delete" title="Delete" onClick={deleteSelectedInk}
                 className={`${button} text-red-600 dark:text-red-400`}>
@@ -272,6 +304,26 @@ export const InkToolbar: React.FC<{
         </button>
       )}
 
+      {tool === 'stamp' && picked.length === 0 && (
+        <button type="button" aria-label="Choose a stamp" title="Choose a stamp" aria-expanded={row === 'stamps'}
+          onClick={() => toggleRow('stamps')} className={`${button} bg-[var(--bg-subtle)] ${row === 'stamps' ? chosen : quiet}`}>
+          <span className="max-w-24 truncate" style={{ color: prefs.stamp.color }}>{prefs.stampText}</span>
+          <ChevronDown className="h-3 w-3" />
+        </button>
+      )}
+
+      {isPlacing && (
+        <span role="status" className="flex shrink-0 items-center gap-2 text-xs font-semibold whitespace-nowrap text-[var(--accent)]">
+          Go to any page and tap where it should go
+          <button type="button" onClick={stopPlacing} className={`${button} bg-[var(--bg-subtle)] ${quiet}`}>Cancel</button>
+        </span>
+      )}
+      {!isPlacing && switches.moveInk && tool === 'lasso' && picked.length === 0 && clipboard.length > 0 && (
+        <button type="button" title="Tap where it should go" onClick={startPlacing} className={`${button} bg-[var(--bg-subtle)] ${quiet}`}>
+          <ClipboardPaste className="h-4 w-4" />
+          Paste
+        </button>
+      )}
       </div>
 
       {shows('size') && size !== null && (
@@ -286,11 +338,11 @@ export const InkToolbar: React.FC<{
                 : { width: 18, height: Math.max(1.5, Math.min(14, size * (sizeKind === 'marker' ? 0.035 : 0.12))) }
             }
           />
-          Size
+          {picked.length === 0 && 'Size'}
         </button>
       )}
 
-      {tool === 'lasso' && picked.length === 0 && (
+      {tool === 'lasso' && !isPlacing && picked.length === 0 && (
         <span className="shrink-0 text-xs whitespace-nowrap text-[var(--text-secondary)]">
           Draw a loop around your ink, or tap one stroke
         </span>
@@ -321,11 +373,8 @@ export const InkToolbar: React.FC<{
         {(!ink.showInk || !showHighlights) && <EyeOff className="h-3.5 w-3.5 text-amber-700 dark:text-amber-300" />}
       </button>}
 
-      {note && (
-        <span role="status" title={note[1]} style={{ order: 20 }}
-          className={`shrink-0 text-[11px] whitespace-nowrap ${
-            sync === 'not_saved' ? 'font-semibold text-red-600 dark:text-red-400' : 'text-[var(--text-muted)]'
-          }`}>
+      {note && sync === 'not_saved' && (
+        <span role="status" title={note[1]} style={{ order: -1 }} className="shrink-0 text-[11px] font-semibold whitespace-nowrap text-red-600 dark:text-red-400">
           {note[0]}
         </span>
       )}
@@ -369,6 +418,33 @@ export const InkToolbar: React.FC<{
         )}
       </BarRow>
     )}
+    {row === 'stamps' && tool === 'stamp' && (
+      <BarRow id="ink-stamps" label="Stamps">
+        <div className="flex shrink-0 items-center">
+          {[...STAMPS, ...prefs.myStamps.map((s) => [s, s] as const)].map(([name, text]) => (
+            <button key={text} type="button" aria-label={name} title={name} aria-pressed={prefs.stampText === text} onClick={() => pickStamp(text)}
+              className={`${button} ${prefs.stampText === text ? chosen : quiet} ${text.length <= 2 ? 'text-lg!' : ''}`}>
+              {text}
+            </button>
+          ))}
+        </div>
+        {prefs.myStamps.includes(prefs.stampText) && (
+          <button type="button" onClick={() => change({ myStamps: prefs.myStamps.filter((s) => s !== prefs.stampText), stampText: STAMPS[0][1] })}
+            className={`${button} text-red-600 dark:text-red-400`}>
+            <Trash2 className="h-4 w-4" />
+            Remove this one
+          </button>
+        )}
+        <form className="flex shrink-0 items-center gap-1" onSubmit={(e) => {
+          e.preventDefault();
+          addStamp();
+        }}>
+          <input value={myWords} onChange={(e) => setMyWords(e.target.value)} maxLength={40} placeholder="Your own words" aria-label="Your own stamp"
+            className="h-9 w-40 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2 text-base" />
+          <button type="submit" disabled={!myWords.trim()} className={`${button} bg-[var(--bg-subtle)] ${quiet}`}>Add</button>
+        </form>
+      </BarRow>
+    )}
     {row === 'size' && size !== null && (
       <BarRow id="ink-size">
         <SizeSlider
@@ -381,7 +457,7 @@ export const InkToolbar: React.FC<{
         />
       </BarRow>
     )}
-    {row && FORMAT_ROWS.has(row) && <FormatRows row={row as FormatRow} format={format} picked={picked} ink={ink} />}
+    {row && FORMAT_ROWS.has(row) && <FormatRows row={row as FormatRow} format={format} picked={picked} ink={ink} onCopy={switches.moveInk && typedIn.length === 0 ? () => moveInk(false) : undefined} />}
     {row === 'more' && (
       <BarRow id="ink-more-options">
         <button type="button" aria-pressed={prefs.holdForShape}
@@ -397,6 +473,22 @@ export const InkToolbar: React.FC<{
           <Shapes className="h-3.5 w-3.5" />
           Hold for shape: {prefs.holdForShape ? 'on' : 'off'}
         </button>
+        {switches.penHelpers && (
+          <>
+            <button type="button" aria-pressed={prefs.straight} title="The pen, pencil and marker draw straight lines, level or upright when nearly so"
+              onClick={() => change({ straight: !prefs.straight })}
+              className={`${button} bg-[var(--bg-subtle)] ${prefs.straight ? 'text-[var(--accent)]' : quiet}`}>
+              <Ruler className="h-3.5 w-3.5" />
+              Straight lines: {prefs.straight ? 'on' : 'off'}
+            </button>
+            <button type="button" aria-pressed={prefs.showMyPens} title="A row of pens you saved, each with its colour and size"
+              onClick={() => change({ showMyPens: !prefs.showMyPens })}
+              className={`${button} bg-[var(--bg-subtle)] ${prefs.showMyPens ? 'text-[var(--accent)]' : quiet}`}>
+              <Star className="h-3.5 w-3.5" />
+              My pens: {prefs.showMyPens ? 'on' : 'off'}
+            </button>
+          </>
+        )}
         {touch && (
           <button type="button" aria-pressed={ink.fingerDraws}
             title={ink.fingerDraws ? 'One finger draws, two fingers scroll' : 'A finger scrolls, only the Pencil draws'}
@@ -410,6 +502,40 @@ export const InkToolbar: React.FC<{
           {eye('drawings', ink.showInk, () => ink.setShowInk(!ink.showInk))}
           {eye('highlights', showHighlights, () => onShowHighlights(!showHighlights))}
         </div>
+        {note && sync !== 'not_saved' && (
+          <span role="status" title={note[1]} className="shrink-0 text-xs whitespace-nowrap text-[var(--text-secondary)]">{note[0]}: {note[1]}</span>
+        )}
+      </BarRow>
+    )}
+    {switches.penHelpers && prefs.showMyPens && (
+      <BarRow id="ink-my-pens" label="My pens">
+        {prefs.myPens.map((p) => {
+          const [, name, Icon] = TOOLS.find((t) => t[0] === p.tool)!;
+          return (
+            <button key={`${p.tool}${p.color}${p.width}`} type="button" aria-label={`My ${name.toLowerCase()}, size ${Math.round(p.width)}`} title={name}
+              aria-pressed={isPresent(p)}
+              onClick={() => {
+                stopPlacing();
+                change({ [p.tool]: { color: p.color, width: p.width } });
+                onPickTool(p.tool);
+              }}
+              className={`${button} w-14 flex-col gap-1! ${isPresent(p) ? chosen : `bg-[var(--bg-subtle)] ${quiet}`}`}>
+              <Icon className="h-4 w-4" />
+              <span className="w-8 rounded-full ring-1 ring-black/15 dark:ring-white/30"
+                style={{ backgroundColor: p.color, height: Math.max(2, Math.min(9, p.width * (p.tool === 'marker' ? 0.025 : 0.08))) }} />
+            </button>
+          );
+        })}
+        {present ? (
+          <button type="button" disabled={!isKept && prefs.myPens.length >= 12}
+            onClick={() => change({ myPens: isKept ? prefs.myPens.filter((p) => !isPresent(p)) : [...prefs.myPens, present] })}
+            className={`${button} bg-[var(--bg-subtle)] ${quiet}`}>
+            {isKept ? <StarOff className="h-4 w-4" /> : <Star className="h-4 w-4" />}
+            {isKept ? 'Remove this pen' : 'Save this pen'}
+          </button>
+        ) : prefs.myPens.length === 0 && (
+          <span className="shrink-0 text-xs text-[var(--text-secondary)]">Choose a pen, pencil or marker to save it here</span>
+        )}
       </BarRow>
     )}
     </div>

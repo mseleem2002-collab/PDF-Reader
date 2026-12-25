@@ -36,14 +36,15 @@ export const TEXT_SIZES = [
 
 const KEPT: Record<string, string> = {
   B: 'b', STRONG: 'b', I: 'i', EM: 'i', U: 'u', S: 's', STRIKE: 's', DEL: 's', SUB: 'sub', SUP: 'sup',
-  UL: 'ul', OL: 'ol', LI: 'li', BR: 'br', HR: 'hr', P: 'div', DIV: 'div', TR: 'div',
+  UL: 'ul', OL: 'ol', LI: 'li', BR: 'br', HR: 'hr', P: 'div', DIV: 'div',
+  TABLE: 'table', THEAD: 'tbody', TBODY: 'tbody', TFOOT: 'tbody', TR: 'tr', TD: 'td', TH: 'th', CAPTION: 'caption',
   H1: 'h3', H2: 'h3', H3: 'h3', H4: 'h4', H5: 'h4', H6: 'h4',
   // Set in from the left
   BLOCKQUOTE: 'blockquote',
 };
 const DROPPED = new Set(['SCRIPT', 'STYLE', 'TEMPLATE', 'IFRAME', 'OBJECT', 'NOSCRIPT', 'TITLE', 'HEAD', 'META', 'LINK', 'SVG', 'MATH']);
-const BLOCKS = new Set(['DIV', 'H3', 'H4', 'LI', 'UL', 'OL', 'BLOCKQUOTE', 'HR']);
-const ALIGNED = new Set(['div', 'h3', 'h4', 'li']);
+const BLOCKS = new Set(['DIV', 'H3', 'H4', 'LI', 'UL', 'OL', 'BLOCKQUOTE', 'HR', 'TABLE', 'TR', 'CAPTION']);
+const ALIGNED = new Set(['div', 'h3', 'h4', 'li', 'td', 'th']);
 
 const parse = (html: string) => new DOMParser().parseFromString(`<body>${html}</body>`, 'text/html');
 const rgb = (color: string) => (color.match(/[\d.]+/g) ?? []).slice(0, 3).join();
@@ -71,6 +72,12 @@ function copyInto(target: HTMLElement, source: Node, doc: Document): void {
       const made = wrap(tag);
       const align = el.style?.textAlign || el.getAttribute('align');
       if (ALIGNED.has(tag) && (align === 'center' || align === 'right')) made.style.textAlign = align;
+      if (tag === 'td' || tag === 'th') {
+        for (const span of ['colspan', 'rowspan']) {
+          const cells = Number(el.getAttribute(span));
+          if (cells > 1 && cells <= 30) made.setAttribute(span, String(Math.floor(cells)));
+        }
+      }
       if (tag === 'ul' && el.hasAttribute('data-check')) made.setAttribute('data-check', '');
       if (tag === 'li' && el.hasAttribute('data-done')) made.setAttribute('data-done', '');
     }
@@ -116,6 +123,7 @@ export function noteHtmlToText(html: string): string {
         continue;
       }
       const isBlock = BLOCKS.has(name);
+      if ((name === 'TD' || name === 'TH') && child.previousSibling) text = `${text.trimEnd()} | `;
       if (isBlock) newLine();
       if (name === 'LI') text += signOf(child as HTMLElement);
       read(child);
