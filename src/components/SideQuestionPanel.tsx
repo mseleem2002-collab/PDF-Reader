@@ -24,7 +24,7 @@ import {
 } from 'lucide-react';
 import { useLinkedItems } from './linkContext';
 import { LinkButton, LinkedChips } from './LinkedThings';
-import { ThreadImages, toolButton, toolName } from './ThreadImages';
+import { ThreadImages, toolButton } from './ThreadImages';
 import type { UpdateImages } from '../lib/imageSearch';
 import { ContextPreview, ContextToggle } from './ContextPreview';
 import {
@@ -708,7 +708,7 @@ export const SideQuestionPanel: React.FC<SideQuestionPanelProps> = ({
       </div>
       <ThreadImages side key={sideQuestion.id} id={sideQuestion.id} excerpt={effectiveQuote}
         library={sideQuestion.imageLibrary} preferences={prefs} presence={relayPresence} onUpdate={onUpdateImages}
-        tools={<LinkButton end={linkEnd} className={toolButton} labelClass={toolName} />}
+        tools={<LinkButton end={linkEnd} className={toolButton} />}
         holdsMore={linkedItems.length > 0}
         last={<LinkedChips end={linkEnd} />} />
       {contextOpen && (
@@ -769,6 +769,8 @@ export const SideQuestionPanel: React.FC<SideQuestionPanelProps> = ({
               return (
                 <ChatMessageBubble
                   key={msg.id}
+                  linkChat="side"
+                  linkChatId={sideQuestion.id}
                   upgradeLadder={prefs.smartRouter?.upgradeLadder}
                   upgradeLadderEnabled={prefs.smartRouter?.upgradeLadderEnabled}
                   relayEnabled={prefs.pcRelay?.enabled}

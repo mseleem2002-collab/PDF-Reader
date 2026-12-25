@@ -10,7 +10,7 @@ import { openThreadNote, useBookNote } from '../lib/bookNoteStore';
 import type { HighlightThread, ThreadNote } from '../types';
 import { usePlainHighlights } from './plainHighlightContext';
 import { LinkButton, LinkedRow } from './LinkedThings';
-import { toolButton, toolName } from './ThreadImages';
+import { toolButton } from './ThreadImages';
 
 export type ThreadView = 'all' | 'chat' | 'notes';
 
@@ -58,7 +58,7 @@ const SaveButton: React.FC<{ disabled: boolean; onClick: () => void }> = ({ disa
 /** Beside Images and Whiteboard, and shaped like them. Opens a new note large, ready to write. */
 export const AddNoteButton: React.FC<{ onClick: () => void }> = ({ onClick }) => (
   <button type="button" data-add-note title="Write a note. The AI does not see it." onClick={onClick} className={toolButton}>
-    <NotebookPen size={14} className="shrink-0 text-amber-700 dark:text-amber-300" /> <span className={toolName}>Note</span>
+    <NotebookPen size={14} className="shrink-0 text-amber-700 dark:text-amber-300" /> Note
   </button>
 );
 

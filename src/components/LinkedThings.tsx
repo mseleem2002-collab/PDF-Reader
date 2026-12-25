@@ -1,5 +1,5 @@
 import React from 'react';
-import { Highlighter, Image as ImageIcon, Link2, MessageSquare, NotebookPen, SquarePen, type LucideIcon } from 'lucide-react';
+import { Highlighter, Image as ImageIcon, Link2, MessageSquare, MessageSquareText, NotebookPen, SquarePen, type LucideIcon } from 'lucide-react';
 import { useSwitches } from '../lib/deviceSwitches';
 import { endKey, type LinkEnd } from '../lib/links';
 import { BoardPreview } from './BoardPreview';
@@ -13,7 +13,7 @@ const ICONS: Record<LinkEnd['kind'], LucideIcon> = {
 };
 
 export const LinkIcon: React.FC<{ item: LinkItem; className?: string }> = ({ item, className = 'h-3.5 w-3.5' }) => {
-  const Icon = item.color ? Highlighter : ICONS[item.end.kind];
+  const Icon = item.color ? Highlighter : item.end.message ? MessageSquareText : ICONS[item.end.kind];
   return <Icon className={`${className} shrink-0 ${item.end.kind === 'note' ? 'text-amber-700 dark:text-amber-300' : 'text-[var(--accent)]'}`} />;
 };
 
@@ -31,6 +31,11 @@ export const LinkButton: React.FC<{ end: LinkEnd; className: string; labelClass?
     </button>
   );
 };
+
+/** On every question and answer, only the icon, so the chat stays calm */
+export const LinkMessageButton: React.FC<{ end: LinkEnd }> = ({ end }) => (
+  <LinkButton end={end} labelClass="sr-only" className="inline-flex size-9 shrink-0 touch-manipulation items-center justify-center rounded-lg opacity-80 hover:bg-[var(--accent-soft)] hover:opacity-100" />
+);
 
 /** One small button for each linked thing. The chain tells it from what lies here itself. */
 export const LinkedChips: React.FC<{ end: LinkEnd; onOpen?: () => void }> = ({ end, onOpen }) => {
@@ -81,7 +86,7 @@ export const LinkedRow: React.FC<{ end: LinkEnd; className?: string; onOpen?: ()
 
 /** On the cards of the threads list */
 export const LinkCount: React.FC<{ end: LinkEnd }> = ({ end }) => {
-  const { length } = useLinkedItems(end);
+  const { length } = useLinkedItems(end, true);
   if (length === 0) return null;
   return (
     <span data-link-count title={`Linked to ${length} other ${length === 1 ? 'thing' : 'things'}`} className="inline-flex shrink-0 items-center gap-0.5 text-[10px] font-semibold text-[var(--accent)]">

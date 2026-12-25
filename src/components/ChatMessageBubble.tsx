@@ -33,6 +33,7 @@ import {
 import { rehypeSafeLineBreaks, remarkSafeLineBreaks } from '../lib/rehypeSafeBreaks';
 import { getActiveMessageVersion, getActiveVersionIndex } from '../lib/smartRouter';
 import { formatMoment } from '../lib/time';
+import type { LinkEnd } from '../lib/links';
 import type {
   ChatMessage,
   PreferencesConfig,
@@ -41,6 +42,7 @@ import type {
   UnifiedAgentOption,
   UpgradeLadderRung,
 } from '../types';
+import { LinkedRow, LinkMessageButton } from './LinkedThings';
 import { MessageVersionControls, type ManualJumpChoice } from './MessageVersionControls';
 import { usePlainHighlights } from './plainHighlightContext';
 import { MermaidDiagram } from './MermaidDiagram';
@@ -58,6 +60,9 @@ export interface QuoteJumpPayload {
 
 interface ChatMessageBubbleProps {
   msg: ChatMessage;
+  /** The chat it is in, so it can be linked. Not given while an answer is still being written. */
+  linkChat?: 'thread' | 'side';
+  linkChatId?: string;
   previousUserMsg?: ChatMessage;
   activeModel: string;
   theme: ThemeMode;
@@ -362,6 +367,8 @@ MemoizedMarkdownBody.displayName = 'MemoizedMarkdownBody';
 export const ChatMessageBubble: React.FC<ChatMessageBubbleProps> = React.memo(
   ({
     msg,
+    linkChat,
+    linkChatId,
     previousUserMsg,
     activeModel,
     theme,
@@ -397,6 +404,7 @@ export const ChatMessageBubble: React.FC<ChatMessageBubbleProps> = React.memo(
         }),
       [allSideQuestions, activeVersionId, activeVersionIdx]
     );
+    const linkEnd: LinkEnd | undefined = linkChat && linkChatId ? { kind: linkChat, id: linkChatId, message: msg.id } : undefined;
     const [isAddressExpanded, setIsAddressExpanded] = useState(false);
     const markdownRef = useRef<HTMLDivElement | null>(null);
     const hoveredMarkIdRef = useRef<string | null>(null);
@@ -611,8 +619,10 @@ export const ChatMessageBubble: React.FC<ChatMessageBubbleProps> = React.memo(
           >
             <Trash2 className="h-3.5 w-3.5" />
           </button>
+          {linkEnd && <LinkMessageButton end={linkEnd} />}
 
-          <div className="max-w-[85%] rounded-2xl rounded-br-sm bg-[#0f766e] px-3.5 py-2 text-[13.5px] leading-relaxed text-white">
+          <div className="flex max-w-[85%] min-w-0 flex-col items-end gap-1">
+          <div className="max-w-full rounded-2xl rounded-br-sm bg-[#0f766e] px-3.5 py-2 text-[13.5px] leading-relaxed text-white">
             {msg.quotedText && (
               <button
                 type="button"
@@ -652,6 +662,8 @@ export const ChatMessageBubble: React.FC<ChatMessageBubbleProps> = React.memo(
             {showTimestamp && (
               <div data-user-msg-time className="mt-0.5 text-right text-[10px] text-white/75">{formatMoment(msg.timestamp)}</div>
             )}
+          </div>
+          {linkEnd && <LinkedRow end={linkEnd} className="max-w-full" />}
           </div>
         </div>
       );
@@ -845,6 +857,8 @@ export const ChatMessageBubble: React.FC<ChatMessageBubbleProps> = React.memo(
             </div>
           )}
 
+          {linkEnd && <LinkedRow end={linkEnd} className="mt-2 border-t border-[var(--border-subtle)]/60 pt-2" />}
+
           {!isStreaming && msg.role === 'model' && (
             <MessageVersionControls
               msg={msg}
@@ -936,6 +950,8 @@ export const ChatMessageBubble: React.FC<ChatMessageBubbleProps> = React.memo(
                   <Sparkles className="h-2.5 w-2.5" />
                   <span>Simpler</span>
                 </button>
+
+                {linkEnd && <LinkMessageButton end={linkEnd} />}
 
                 <button
                   type="button"

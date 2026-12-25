@@ -80,13 +80,12 @@ function alertMessage(message: string) {
   return message && <p role="alert" className="mx-3 mt-2 rounded-lg bg-red-500/10 p-2 text-xs text-red-600 dark:text-red-300">{message}</p>;
 }
 
-/** A button that starts something new in a chat. Its name gives way once there is something to show beside it. */
+/** A button that starts something new in a chat */
 export const toolButton = 'inline-flex min-h-9 min-w-9 shrink-0 touch-manipulation items-center justify-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 font-medium hover:border-[var(--accent)]';
-export const toolName = 'group-data-compact/tools:sr-only';
 
 /**
- * One line above the messages. The buttons (`tools`) stay in place on the left, and everything the chat holds scrolls
- * beside them: `children` first, then the pictures and kept searches, and `last`.
+ * Above the messages: a row of buttons (`tools`), and below it everything the chat holds in one row that scrolls
+ * sideways: `children` first, then the pictures and kept searches, and `last`. The second row is there only when needed.
  */
 export function ThreadImages({ tools: buttons, children, last, holdsMore = false, ...props }: Props & {
   tools?: ReactNode;
@@ -99,15 +98,15 @@ export function ThreadImages({ tools: buttons, children, last, holdsMore = false
   const tools = useRef<ImageToolsHandle>(null);
   const holds = holdsMore || attachments.length + grids.length > 0;
   return (
-    <div data-thread-tools className="flex min-w-0 shrink-0 items-center gap-2 border-b border-[var(--border-subtle)] px-2.5 py-1 text-[11px] text-[var(--text-secondary)]">
-      <div data-compact={holds || undefined} className="group/tools flex shrink-0 items-center gap-1">
+    <div data-thread-tools className="flex min-w-0 shrink-0 flex-col gap-1 border-b border-[var(--border-subtle)] px-2.5 py-1 text-[11px] text-[var(--text-secondary)]">
+      <SideScroll className="flex-none!">
         <button className={toolButton} type="button" title="Search Google Images" onClick={() => tools.current?.search()}>
-          <Images size={14} className="shrink-0 text-[var(--accent)]" /> <span className={toolName}>Images</span>
+          <Images size={14} className="shrink-0 text-[var(--accent)]" /> Images
         </button>
         {buttons}
-      </div>
+      </SideScroll>
       {holds && (
-        <SideScroll>
+        <SideScroll className="flex-none!">
           {children}
           {attachments.map((image, index) => (
             <button type="button" key={image.imageUrl} title={image.title} aria-label={`Open ${image.title || 'picture'}`} onClick={() => tools.current?.show(attachments, index)}

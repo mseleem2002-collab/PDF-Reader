@@ -114,7 +114,7 @@ import { useLinkedItems } from './linkContext';
 import { LinkButton, LinkedChips } from './LinkedThings';
 import { NewBoardButton, ThreadBoards } from './ThreadBoards';
 import { ExcerptFixer, type FixExcerpt } from './ExcerptFixer';
-import { ThreadImages, toolButton, toolName } from './ThreadImages';
+import { ThreadImages, toolButton } from './ThreadImages';
 import { AddNoteButton, NewNoteBar, NoteCard, NotesChip, ThreadViewBar, type ThreadView } from './ThreadNotes';
 import type { UpdateImages } from '../lib/imageSearch';
 import { ContextPreview, ContextToggle } from './ContextPreview';
@@ -2063,15 +2063,15 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
               <ThreadImages key={thread.id} id={thread.id} excerpt={effectiveExcerpt || thread.contextSnapshot?.topic || ''}
                 library={thread.imageLibrary} preferences={prefs} presence={relayPresence} onUpdate={onUpdateImages}
                 last={<LinkedChips end={linkEnd} />}
-                holdsMore={notes.length + myBoards.length + linkedItems.length > 0}
+                holdsMore={myBoards.length + linkedItems.length > 0}
                 tools={
                   <>
                     <NewBoardButton threadId={thread.id} page={thread.pageNumber} start={prefs.notes.boardPaper} />
                     <AddNoteButton onClick={startNote} />
-                    <LinkButton end={linkEnd} className={toolButton} labelClass={toolName} />
+                    <LinkButton end={linkEnd} className={toolButton} />
+                    {notes.length > 0 && <NotesChip count={notes.length} isOn={view === 'notes'} onClick={() => setView(view === 'notes' ? 'all' : 'notes')} />}
                   </>
                 }>
-                {notes.length > 0 && <NotesChip count={notes.length} isOn={view === 'notes'} onClick={() => setView(view === 'notes' ? 'all' : 'notes')} />}
                 <ThreadBoards boards={myBoards} />
               </ThreadImages>
 
@@ -2696,6 +2696,8 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
                         {notesBefore.get(msg.id)?.map(renderNote)}
                         <ChatMessageBubble
                           msg={msg}
+                          linkChat="thread"
+                          linkChatId={thread.id}
                           previousUserMsg={previousUserMsg}
                           activeModel={activeModel}
                           theme={settings.theme}

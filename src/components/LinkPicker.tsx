@@ -8,10 +8,11 @@ import { useLinks, type LinkItem } from './linkContext';
 import { ImageViewer } from './ImageViewer';
 import { PreviewImage } from './ThreadImages';
 
-type Kind = 'all' | 'highlights' | 'notes' | 'boards' | 'pictures';
+type Kind = 'all' | 'highlights' | 'messages' | 'notes' | 'boards' | 'pictures';
 const KINDS: ReadonlyArray<{ id: Kind; label: string; ends: readonly LinkEnd['kind'][] }> = [
   { id: 'all', label: 'All', ends: ['thread', 'side', 'note', 'board', 'image'] },
   { id: 'highlights', label: 'Highlights', ends: ['thread', 'side'] },
+  { id: 'messages', label: 'Messages', ends: ['thread', 'side'] },
   { id: 'notes', label: 'Notes', ends: ['note'] },
   { id: 'pictures', label: 'Pictures', ends: ['image'] },
   { id: 'boards', label: 'Whiteboards', ends: ['board'] },
@@ -55,7 +56,9 @@ export const LinkPicker: React.FC<{ end: LinkEnd; onClose: () => void }> = ({ en
     const mine = endKey(end);
     const rank = (item: LinkItem) => (first.has(endKey(item.end)) ? -1 : Math.abs(item.page - page));
     return all()
-      .filter((item) => ends.includes(item.end.kind) && endKey(item.end) !== mine)
+      .filter((item) => ends.includes(item.end.kind) && (kind === 'all' || Boolean(item.end.message) === (kind === 'messages')))
+      // Neither itself, nor the chat this message is in
+      .filter((item) => endKey(item.end) !== mine && endKey(item.end) !== endKey({ ...end, message: undefined }))
       .filter((item) => {
         const text = `${item.title} ${item.words}`.toLowerCase();
         return words.every((word) => text.includes(word));
@@ -122,7 +125,7 @@ export const LinkPicker: React.FC<{ end: LinkEnd; onClose: () => void }> = ({ en
                 <Thumb item={item} />
                 <span className="min-w-0 flex-1">
                   <span className="line-clamp-2 text-[13px] leading-snug break-words"><LinkName item={item} /></span>
-                  <span className="block text-[11px] text-[var(--text-secondary)]">{item.kind} · p. {item.page}</span>
+                  <span className="block truncate text-[11px] text-[var(--text-secondary)]">{item.kind} · p. {item.page}{item.about && ` · on “${item.about}”`}</span>
                 </span>
                 <span className={`grid size-6 shrink-0 place-items-center rounded-full border ${isOn ? 'border-[#0f766e] bg-[#0f766e] text-white' : 'border-[var(--border-strong)]'}`}>
                   {isOn && <Check className="h-4 w-4" />}

@@ -5,9 +5,10 @@ import type { LinkEnd } from '../lib/links';
 import { noteLibrary, noteSearchWords } from '../lib/noteImages';
 import { liveNotes } from '../lib/notes';
 import { getEffectiveSideQuestionExcerpt } from '../lib/pdfTextOrganizer';
+import { stripMarkdownForSearch } from '../lib/pdfSearch';
 import { putInBin } from '../lib/recycleBin';
 import { cleanPdfExcerptPreview } from '../lib/textCleanup';
-import type { HighlightThread, SideQuestionThread } from '../types';
+import type { ChatMessage, HighlightThread, SideQuestionThread } from '../types';
 import type { LinkContext, LinkItem } from './linkContext';
 
 interface Book {
@@ -16,8 +17,8 @@ interface Book {
   sides: readonly SideQuestionThread[];
   notes: readonly BookNote[];
   boards: readonly BookNote[];
-  openThread: (thread: HighlightThread) => void;
-  openSide: (question: SideQuestionThread) => void;
+  openThread: (thread: HighlightThread, target?: { messageId?: string }) => void;
+  openSide: (question: SideQuestionThread, messageId?: string) => void;
   openNote: (note: BookNote) => void;
 }
 
@@ -34,6 +35,15 @@ const sideItem = (sq: SideQuestionThread): LinkItem => {
   const words = getEffectiveSideQuestionExcerpt(sq);
   return { end: { kind: 'side', id: sq.id }, page: sq.pageNumber, kind: 'Chat in an answer', title: cleanPdfExcerptPreview(words) || 'Side question', words };
 };
+
+const messageItem = (kind: 'thread' | 'side', chat: HighlightThread | SideQuestionThread, msg: ChatMessage): LinkItem => ({
+  end: { kind, id: chat.id, message: msg.id },
+  page: chat.pageNumber,
+  kind: msg.role === 'user' ? 'Question' : 'Answer',
+  title: stripMarkdownForSearch(msg.text.slice(0, 400)).replace(/\s+/g, ' ').trim().slice(0, 160) || (msg.role === 'user' ? 'My question' : 'Answer'),
+  words: msg.text,
+  about: cleanPdfExcerptPreview('quotedText' in chat ? getEffectiveSideQuestionExcerpt(chat) : chat.selectedText),
+});
 
 const noteItem = (note: BookNote): LinkItem => ({
   end: { kind: note.board ? 'board' : 'note', id: note.id },
@@ -76,8 +86,15 @@ export function useLinkBook(book: Book) {
       const kept = chat ? (chat.imageLibrary?.attachments ?? []) : note ? noteLibrary(note).attachments : [];
       return kept.map((p) => pictureItem(p, id, page));
     };
-    const findNow = ({ kind, id, url }: LinkEnd): LinkItem | null => {
+    const messages = (kind: 'thread' | 'side') =>
+      (kind === 'thread' ? book.threads : book.sides).flatMap((chat) => chat.messages.map((msg) => messageItem(kind, chat, msg)));
+    const findNow = ({ kind, id, url, message }: LinkEnd): LinkItem | null => {
       if (kind === 'image') return pictures(id).find((p) => p.end.url === url) ?? null;
+      if (message && (kind === 'thread' || kind === 'side')) {
+        const chat = (kind === 'thread' ? threads : sides).get(id);
+        const msg = chat?.messages.find((m) => m.id === message);
+        return chat && msg ? messageItem(kind, chat, msg) : null;
+      }
       if (kind === 'thread') return threads.has(id) ? threadItem(threads.get(id)!) : null;
       if (kind === 'side') return sides.has(id) ? sideItem(sides.get(id)!) : null;
       return notes.has(id) ? noteItem(notes.get(id)!) : (smallNotes().get(id) ?? null);
@@ -90,6 +107,9 @@ export function useLinkBook(book: Book) {
         ...[...notes.values()].map(noteItem),
         ...smallNotes().values(),
         ...[...threads.keys(), ...sides.keys(), ...notes.keys()].flatMap(pictures),
+        // Last, because there are so many
+        ...messages('thread'),
+        ...messages('side'),
       ],
     };
   }, [book]);
@@ -107,10 +127,10 @@ export function useLinkBook(book: Book) {
     if (end.kind === 'thread' && thread) {
       // It may be the chat that already waits behind the note
       if (window.innerWidth < 1600) closeNote();
-      book.openThread(thread);
+      book.openThread(thread, end.message ? { messageId: end.message } : undefined);
     } else if (end.kind === 'side' && side) {
       if (window.innerWidth < 1600) closeNote();
-      book.openSide(side);
+      book.openSide(side, end.message);
     } else if (note) book.openNote(note);
     else {
       const holder = book.threads.find((t) => liveNotes(t).some((n) => n.id === end.id));

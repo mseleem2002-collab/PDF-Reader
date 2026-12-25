@@ -14,6 +14,8 @@ export interface LinkItem {
   title: string;
   /** For finding it in the list */
   words: string;
+  /** For a message: the passage its chat is about */
+  about?: string;
   color?: string;
   note?: BookNote;
   picture?: NotePicture;
@@ -41,10 +43,18 @@ export const Links = createContext<LinkContext>({
 
 export const useLinks = () => useContext(Links);
 
-/** What this is linked to, without what was deleted since */
-export function useLinkedItems(end: LinkEnd): LinkItem[] {
+/** What this is linked to, without what was deleted since. `withMessages` adds the links of a chat's messages. */
+export function useLinkedItems(end: LinkEnd, withMessages = false): LinkItem[] {
   const { links: isOn } = useSwitches();
   const linked = useLinked();
   const { find } = useLinks();
-  return isOn ? (linked.get(endKey(end)) ?? []).flatMap((other) => find(other.end) ?? []) : [];
+  if (!isOn) return [];
+  const key = endKey(end);
+  const others = new Map((linked.get(key) ?? []).map((other) => [endKey(other.end), other.end]));
+  if (withMessages) {
+    for (const [from, more] of linked) {
+      if (from.startsWith(`${key}#`)) more.forEach((other) => others.set(endKey(other.end), other.end));
+    }
+  }
+  return [...others.values()].flatMap((other) => find(other) ?? []);
 }
