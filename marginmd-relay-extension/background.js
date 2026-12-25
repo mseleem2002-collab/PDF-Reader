@@ -1327,6 +1327,43 @@ async function uploadRelayImageToSupabase({ bytes, mimeType, jobId, index }) {
   }
 }
 
+/** Runs inside each frame of the Gemini tab: its drawings and its words. */
+function readFrameContent() {
+  if (window === window.top || !document.body || innerWidth < 180 || innerHeight < 100) return null;
+  const STYLES = ['fill', 'stroke', 'stroke-width', 'stroke-dasharray', 'opacity', 'fill-opacity', 'font-size', 'font-family', 'font-weight', 'text-anchor', 'dominant-baseline', 'color', 'display', 'visibility'];
+  const pictures = [];
+  const drawn = [];
+  for (const el of document.querySelectorAll('svg, canvas, img')) {
+    const rect = el.getBoundingClientRect();
+    if (rect.width < 80 || rect.height < 80 || pictures.length >= 6 || drawn.some((other) => other.contains(el))) continue;
+    try {
+      if (el.localName === 'svg') {
+        const copy = el.cloneNode(true);
+        const originals = [el, ...el.querySelectorAll('*')];
+        [copy, ...copy.querySelectorAll('*')].forEach((node, i) => {
+          const style = getComputedStyle(originals[i]);
+          for (const name of STYLES) node.style?.setProperty(name, style.getPropertyValue(name));
+        });
+        copy.querySelectorAll('script').forEach((node) => node.remove());
+        copy.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
+        if (!copy.getAttribute('viewBox')) copy.setAttribute('viewBox', `0 0 ${rect.width} ${rect.height}`);
+        copy.setAttribute('width', rect.width * 2);
+        copy.setAttribute('height', rect.height * 2);
+        pictures.push(`data:image/svg+xml;charset=utf-8,${encodeURIComponent(new XMLSerializer().serializeToString(copy))}`);
+      } else {
+        const canvas = document.createElement('canvas');
+        const scale = Math.min(1, 1400 / Math.max(el.naturalWidth || el.width, el.naturalHeight || el.height));
+        canvas.width = (el.naturalWidth || el.width) * scale;
+        canvas.height = (el.naturalHeight || el.height) * scale;
+        canvas.getContext('2d').drawImage(el, 0, 0, canvas.width, canvas.height);
+        pictures.push(canvas.toDataURL('image/png'));
+      }
+      drawn.push(el);
+    } catch { /* A picture from another site. */ }
+  }
+  return { width: innerWidth, height: innerHeight, pictures, text: (document.body.innerText || '').trim().slice(0, 40000) };
+}
+
 async function prepareInlineImage(entry) {
   if (!entry.base64 || !/^image\/(?:png|jpe?g|gif|webp|svg\+xml)$/i.test(entry.mimeType)) return null;
   const rawBytes = base64ToUint8Array(entry.base64);
@@ -1425,7 +1462,8 @@ async function processAndEmbedResponseImages({ markdown, images, jobId, imageDia
       ? ''
       : resolvedUrl
         ? `![${alt}](${resolvedUrl})`
-        : `*[Image capture warning: ${itemFailure || 'image could not be extracted'}]*`;
+        : `*[Image capture warning: ${itemFailure || 'image could not be extracted'}]*${
+          src ? ` [Open the picture](${src.replace(/\(/g, '%28').replace(/\)/g, '%29')})` : ''}`;
 
     if (output.includes(placeholder)) output = output.split(placeholder).join(replacement);
     else if (output.includes(token)) output = output.split(token).join(duplicate ? '' : resolvedUrl);
@@ -1943,6 +1981,15 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     return true;
   }
 
+  if (msg.type === 'READ_FRAMES') {
+    const tabId = sender?.tab?.id;
+    if (typeof tabId !== 'number') return false;
+    chrome.scripting.executeScript({ target: { tabId, allFrames: true }, func: readFrameContent })
+      .then((results) => sendResponse({ ok: true, frames: results.map((entry) => entry.result).filter(Boolean) }))
+      .catch((err) => sendResponse({ ok: false, error: err instanceof Error ? err.message : 'Frames could not be read' }));
+    return true;
+  }
+
   if (msg.type === 'CAPTURE_VISIBLE_TAB') {
     void (async () => {
       const tab = sender && sender.tab;
@@ -1952,6 +1999,11 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       }
       let prevActiveTabId = null;
       let temporarilyActivated = false;
+      // Chrome allows this only with access to every website, which this extension does not ask for.
+      if (!(await chrome.permissions.contains({ origins: ['<all_urls>'] }))) {
+        sendResponse({ ok: false, error: 'No permission for screenshots.' });
+        return;
+      }
       try {
         // Ensure the relay tab is active in its window before captureVisibleTab so we never capture a different tab
         if (!tab.active && typeof tab.id === 'number') {

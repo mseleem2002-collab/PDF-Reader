@@ -185,6 +185,7 @@
     '[data-test-id*="generated-image"]',
     '[data-test-id*="image-gen"]',
     '[data-test-id*="image-loader"]',
+    '[data-testid="image-generation-shimmer"]',
     '.shimmer',
     '[class*="shimmer"]',
     '[class*="skeleton"]',
@@ -2183,8 +2184,9 @@
   const VISUAL_EXCLUDE_ANCESTORS =
     'user-query, [data-message-author-role="user"], message-actions, model-thoughts, .thoughts-container, .response-footer, .avatar, .user-avatar, .model-avatar, bard-avatar, mat-icon, .source-favicon, .citation-favicon, .favicon, [role="tooltip"], .katex, mjx-container';
 
+  const FRAME = 'iframe, object, embed, video, model-viewer';
   const VISUAL_CARD_SELECTOR = [
-    'iframe',
+    FRAME,
     '[class*="visual"]',
     '[class*="diagram"]',
     '[class*="immersive"]',
@@ -2755,8 +2757,168 @@
     return IMAGE_READY_TEXT_REGEX.test(clean);
   }
 
+  const CODE_CARD = 'code-block, .code-block, [data-testid$="-code-block"], [data-testid="code-block-header-shell"], [data-testid="json-yaml-tree-view"]';
+  const CANVAS_CHIP = 'immersive-entry-chip, artifact-entry-chip, deep-research-entry-chip-content, [data-test-id="immersive-entry-chip"], [data-testid="artifact-entry-chip"]';
+  const CANVAS_PANEL = 'immersive-panel, deep-research-immersive-panel, code-immersive-panel, [data-test-id="immersive-panel"], [data-testid="immersive-panel"]';
+
+  async function until(find, ms) {
+    for (const end = Date.now() + ms; Date.now() < end; await sleep(50)) {
+      const found = find();
+      if (found) return found;
+    }
+    return find();
+  }
+
+  /** Opens "Show more" and folded sections, because their words may not be on the page until then. */
+  async function openFolded(turnRoot, folded) {
+    const usable = (el) => !inThoughts(el) && !isSourceChip(el) && !el.closest(`${SOURCES}, ${CODE_CARD}, message-actions, [role="toolbar"], [role="menu"], [role="tree"], [role="treegrid"], a`);
+    for (const details of turnRoot.querySelectorAll('details:not([open])')) {
+      if (!inThoughts(details)) details.open = true;
+    }
+    const opened = [];
+    for (const button of turnElements(turnRoot).filter((el) => el.matches(CONTROL))) {
+      if (!button.isConnected || !usable(button) || /^(?:true|menu|listbox|dialog)$/.test(button.getAttribute('aria-haspopup') || '')) continue;
+      const label = controlLabel(button);
+      if (/\b(?:thinking|sources?|menu|options|settings|feedback|share|export|full ?screen)\b/i.test(label) && label.length < 40) continue;
+      const more = /^(?:show|see|view|read) (?:more|all|full)\b/i.test(label) && !button.closest('a');
+      if (button.getAttribute('aria-expanded') !== 'false' && !more) continue;
+      if (opened.length >= 40) break;
+      try { button.click(); } catch { continue; }
+      await sleep(120);
+      const panel = document.getElementById(button.getAttribute('aria-controls') || '');
+      opened.push({ button, more, text: panel && !inThoughts(panel) ? extractResponseMarkdown(panel).markdown : '' });
+    }
+    if (opened.length) await sleep(250);
+    // The title of a section is a button, and buttons are otherwise left out.
+    for (const button of turnElements(turnRoot).filter((el) => el.matches('button, [role="button"]') && el.hasAttribute('aria-expanded'))) {
+      if (!usable(button) || button.closest('p, li, td, th, h1, h2, h3, h4, h5, h6') || /^(?:true|menu|listbox|dialog)$/.test(button.getAttribute('aria-haspopup') || '')) continue;
+      const title = extractVisibleTextWithoutIcons(button).replace(/\s+/g, ' ').trim();
+      if (/\p{L}{2}/u.test(title) && !/^(?:copy|share|export|show|hide|view|see|more|less|sources?|expand|collapse|open|close)\b/i.test(title)) {
+        folded.set(button, `**${escapeText(title)}**`);
+      }
+    }
+    // In some lists, opening one section closes the one before it.
+    for (const { button, more, text } of opened) {
+      const panel = document.getElementById(button.getAttribute('aria-controls') || '');
+      if (!more && text && button.isConnected && button.getAttribute('aria-expanded') === 'false' && !panel?.textContent.trim()) {
+        folded.set(panel || button, panel ? text : `${escapeText(controlLabel(button))}\n\n${text}`);
+      }
+    }
+  }
+
+  /** Reads every tab of a set of tabs, since only the chosen one is on the page. */
+  async function readTabs(turnRoot, folded) {
+    for (const list of turnElements(turnRoot).filter((el) => el.matches('[role="tablist"]'))) {
+      const tabs = Array.from(list.querySelectorAll('[role="tab"]'));
+      if (list.closest(CODE_CARD) || tabs.length < 2 || tabs.length > 12 ||
+          tabs.some((tab) => isControl(tab, CODE_TAB) || isControl(tab, PICTURE_TAB))) continue;
+      const chosen = tabs.find((tab) => tab.getAttribute('aria-selected') === 'true');
+      const panelOf = (tab) => {
+        const named = document.getElementById(tab.getAttribute('aria-controls') || '');
+        if (named) return named;
+        for (let box = list.parentElement; box && turnRoot.contains(box); box = box.parentElement) {
+          const panel = Array.from(box.querySelectorAll('[role="tabpanel"]')).find(isElementVisible);
+          if (panel) return panel;
+        }
+        return null;
+      };
+      const parts = [];
+      const panels = new Set();
+      for (const tab of tabs) {
+        tab.click();
+        await until(() => tab.getAttribute('aria-selected') === 'true', 500);
+        await sleep(100);
+        const panel = panelOf(tab);
+        if (!panel) continue;
+        panels.add(panel);
+        const body = extractResponseMarkdown(panel, { visuals: undefined }).markdown;
+        const pictures = Array.from(panel.querySelectorAll('img')).filter((img) => tab !== chosen && isMeaningfulContentImage(img, rasterSources(img)[0]))
+          .map((img) => rasterSources(img).find((src) => src.startsWith('https:'))).filter(Boolean)
+          .map((src) => `![Picture](${src.replace(/\(/g, '%28').replace(/\)/g, '%29')})`);
+        parts.push({ tab, panel, text: [`**${escapeText(extractVisibleTextWithoutIcons(tab) || controlLabel(tab))}**`, body, ...pictures].filter(Boolean).join('\n\n') });
+      }
+      if (chosen) {
+        chosen.click();
+        await sleep(120);
+      }
+      if (!parts.length) continue;
+      // The chosen tab is read from the page itself, so that its pictures and diagrams come along.
+      const at = parts.findIndex((part) => part.tab === chosen);
+      const title = (part) => part.text.split('\n\n')[0];
+      folded.set(list, at < 0 ? parts.map((part) => part.text).join('\n\n')
+        : [...parts.slice(0, at).map((part) => part.text), title(parts[at])].join('\n\n'));
+      const shown = at < 0 ? null : panelOf(chosen);
+      for (const panel of panels) if (panel !== shown) folded.set(panel, '');
+      if (shown && at < parts.length - 1) folded.after.set(shown, parts.slice(at + 1).map((part) => part.text).join('\n\n'));
+    }
+  }
+
+  /** A Canvas document lies beside the chat, which shows only its title. */
+  async function readCanvases(turnRoot, folded) {
+    const chips = turnElements(turnRoot).filter((el) => el.matches(CANVAS_CHIP) && !el.parentElement?.closest(CANVAS_CHIP));
+    for (const chip of chips.slice(0, 6)) {
+      const title = extractVisibleTextWithoutIcons(chip).replace(/\s+/g, ' ').trim().slice(0, 160);
+      const before = Array.from(document.querySelectorAll(CANVAS_PANEL)).filter(isElementVisible).map((el) => plainOf(el.textContent)).join('');
+      const alone = chips.length === 1 && before.length > 80;
+      if (!alone) (chip.querySelector('button, [role="button"], [tabindex="0"]') || chip.firstElementChild || chip).click();
+      const bodyOf = (panel) => {
+        const parts = Array.from(panel.querySelectorAll('.markdown, .ProseMirror, [contenteditable="true"], #extended-response-markdown-content, .view-lines, .cm-content, pre'))
+          .filter((el) => !inThoughts(el) && el.textContent.trim());
+        return parts.filter((el) => !parts.some((other) => other !== el && other.contains(el)))
+          .sort((a, b) => b.textContent.length - a.textContent.length)[0];
+      };
+      const find = () => {
+        const panel = Array.from(document.querySelectorAll(CANVAS_PANEL)).filter(isElementVisible).at(-1);
+        const body = panel && bodyOf(panel);
+        return body && (alone || plainOf(panel.textContent) !== before) ? body : null;
+      };
+      const body = await until(find, 4000);
+      let text = '';
+      if (body) {
+        await sleep(300);
+        const isCode = body.matches('.view-lines, .cm-content, pre');
+        const shown = isCode ? Array.from(body.children).map((line) => line.textContent.replace(/\u00a0/g, ' ')).join('\n') || body.textContent
+          : extractResponseMarkdown(body).markdown;
+        // An editor holds only the lines in view. The page's own data has the whole document.
+        const whole = matchingSource(askPage('requests') || [], shown);
+        text = isCode ? `\`\`\`\`\n${(whole || shown).trim()}\n\`\`\`\`` : fillFromSource(shown, whole);
+      }
+      folded.set(chip, text ? `### ${escapeText(title)}\n\n${text}`
+        : `**${escapeText(title)}**\n\n[Relay: Gemini wrote this part in its Canvas, and it could not be read there. It is still in the Gemini tab.]`);
+    }
+  }
+
+  /** Interactive pages lie in frames of Google's own, which only the background script can look into. */
+  async function readFrames(turnRoot, folded) {
+    const frames = turnElements(turnRoot).filter((el) => el.localName === 'iframe' && isMeaningfulVisualCard(el) &&
+      !el.closest(CODE_CARD) && !mediaNote(el));
+    if (!frames.length) return;
+    const reply = await chrome.runtime.sendMessage({ type: 'READ_FRAMES' });
+    const parts = (reply?.frames || []).filter((part) => part.text || part.pictures.length);
+    for (const frame of frames) {
+      const own = parts.filter((part) => frames.length === 1 ||
+        (Math.abs(part.width - frame.clientWidth) <= 20 && Math.abs(part.height - frame.clientHeight) <= 20));
+      if (!own.length) continue;
+      own.forEach((part) => parts.splice(parts.indexOf(part), 1));
+      folded.frames.set(frame, {
+        pictures: own.flatMap((part) => part.pictures),
+        text: own.map((part) => part.text).filter(Boolean).join('\n'),
+      });
+    }
+  }
+
   async function extractFinalTurn(wrapper, selectors, jobId) {
     const turnRoot = resolveTurnRoot(wrapper);
+    const folded = new Map();
+    folded.frames = new Map();
+    folded.after = new Map();
+    for (const step of [openFolded, readTabs, readCanvases, readFrames]) {
+      try {
+        await step(turnRoot, folded);
+      } catch (err) {
+        console.warn('[MarginMD Relay] A folded part could not be opened:', err);
+      }
+    }
     const elements = turnElements(turnRoot);
     rememberSvg(jobId, elements);
     const shown = resolveAnswerBodies(wrapper, selectors)
@@ -2766,11 +2928,11 @@
     const { sources, anchors } = await collectSources(elements);
     const { visuals } = inspectTurnImages(turnRoot, diagrams);
     const result = extractResponseMarkdown(turnRoot, {
-      visuals, diagrams, anchors, answerBodies: resolveAnswerBodies(wrapper, selectors),
+      visuals, diagrams, anchors, folded, answerBodies: resolveAnswerBodies(wrapper, selectors),
     });
     result.markdown = fillFromSource(result.markdown, original);
     const bodies = resolveAnswerBodies(wrapper, selectors);
-    const missing = missingText(bodies, result.markdown, { diagrams, anchors, visuals });
+    const missing = missingText(bodies, result.markdown, { diagrams, anchors, visuals, folded });
     if (missing.length) {
       console.warn('[MarginMD Relay] Text missing from the transferred answer:', missing);
       result.markdown += `\n\n[Relay check: Gemini's page also shows this text, which could not be put in its place: “${escapeText(missing.join(' … '))}”]`;
@@ -2822,6 +2984,15 @@
       return true;
     }
     return text.length === 0 && el.getBoundingClientRect().height >= 80;
+  }
+
+  /** A picture that the page paints as the background of an empty box. */
+  function backgroundPicture(el) {
+    if (el.childElementCount > 3 || el.textContent.trim() || el.matches('button, [role="button"]') || isBranding(el)) return '';
+    const rect = el.getBoundingClientRect();
+    if (rect.width < MIN_GENERATED_IMAGE_WIDTH || rect.height < 80 || !isElementVisible(el)) return '';
+    const url = /url\("?((?:https|blob|data:image)[^")]+)"?\)/.exec(getComputedStyle(el).backgroundImage)?.[1] || '';
+    return /gstatic\.com\/(?:lamda|images\/branding)/.test(url) ? '' : url;
   }
 
   function inspectTurnImages(wrapper, diagrams) {
@@ -2888,8 +3059,17 @@
           hasEmptyPlaceholder = true;
           hasVisibleLoader ||= el.matches(IMAGE_LOADER_SELECTOR) && isElementVisible(el);
         }
-        if (!el.matches(VISUAL_CARD_SELECTOR) || !isMeaningfulVisualCard(el)) return;
-        kind = 'card';
+        const background = backgroundPicture(el);
+        if (background) {
+          kind = 'img';
+          sources = [background];
+          hasReadyImages = true;
+        } else {
+          if (!el.matches(VISUAL_CARD_SELECTOR) || !isMeaningfulVisualCard(el)) return;
+          // Words can be transferred as words. Only what has none needs a picture.
+          if (!el.matches(FRAME) && el.textContent.trim()) return;
+          kind = el.localName === 'video' ? 'video' : 'card';
+        }
       }
       if (kind !== 'img') hasLoadedImages = true;
       const label = el.getAttribute('alt') || el.getAttribute('aria-label') ||
@@ -3322,7 +3502,7 @@
     const rect = el.getBoundingClientRect();
     if (rect.width < 180 || rect.height < 100) return false;
 
-    if (tag === 'iframe') {
+    if (el.matches(FRAME)) {
       return true;
     }
 
@@ -3475,7 +3655,7 @@
       return true;
     }
     if (el.getAttribute('aria-hidden') === 'true') return true;
-    if (el.matches('[data-hide-from-message-actions], [data-testid="code-block-header-label"], [role="status"]')) return true;
+    if (el.matches('[data-hide-from-message-actions], [data-testid="code-block-header-label"]')) return true;
     if (
       el.classList.contains('code-block-decoration') ||
       el.classList.contains('code-block-header') ||
@@ -3631,6 +3811,30 @@
       i === 0 ? `${prefix}${line}` : line.trim() ? `${indent}${line}` : '').join('\n');
   }
 
+  /** Rows and cells that are drawn with other elements than a table. */
+  function serializeGrid(el, ctx) {
+    const rows = turnElements(el).filter((row) => row.matches('[role="row"]')).map((row) => turnElements(row)
+      .filter((cell) => cell.matches('[role="cell"], [role="gridcell"], [role="columnheader"], [role="rowheader"]'))
+      .map((cell) => serializeChildren(cell, { ...ctx, inTable: true }).replace(/\s*\n\s*/g, ' ').replace(/(?:<br>)+$/, '').trim().replace(/(?<!\\)\|/g, '\\|')))
+      .filter((cells) => cells.length);
+    const width = Math.max(0, ...rows.map((cells) => cells.length));
+    if (rows.length < 2 || width < 2) return '';
+    const line = (cells) => `| ${Array.from({ length: width }, (_, i) => cells[i] || '').join(' | ')} |`;
+    return `\n\n${[line(rows[0]), line(Array(width).fill('---')), ...rows.slice(1).map(line)].join('\n')}\n\n`;
+  }
+
+  /** Films, sound and embedded pages cannot travel, so the answer says what is there and links to it. */
+  function mediaNote(el) {
+    const src = [el.currentSrc, el.getAttribute('src'), el.getAttribute('data'), el.querySelector('source')?.src]
+      .find((url) => /^https:/.test(url || '')) || '';
+    const tube = /youtube(?:-nocookie)?\.com\/embed\/([\w-]{6,})/.exec(src)?.[1];
+    const link = (name, url) => `\n\n[${name}](${url.replace(/\(/g, '%28').replace(/\)/g, '%29')})\n\n`;
+    if (tube) return link('▶ Open the video', `https://www.youtube.com/watch?v=${tube}`);
+    if (el.localName === 'iframe') return /google\.[a-z.]+\/maps/.test(src) ? link('Open the map', src) : '';
+    const name = el.localName === 'audio' ? 'recording' : 'video';
+    return src ? link(`▶ Open the ${name}`, src) : `\n\n*[Gemini made a ${name} here. It can be played in the Gemini tab.]*\n\n`;
+  }
+
   function serializeNode(node, ctx = {}) {
     if (node.nodeType === Node.TEXT_NODE) {
       if (ctx.visualOnly) return '';
@@ -3642,21 +3846,41 @@
     const tag = el.tagName.toLowerCase();
 
     if (isThought(el) || ctx.anchors?.has(el)) return '';
+    if (ctx.folded?.has(el)) return `\n\n${ctx.folded.get(el)}\n\n`;
+    if (ctx.folded?.after.has(el)) {
+      const after = ctx.folded.after.get(el);
+      return `${serializeNode(el, { ...ctx, folded: Object.assign(new Map(ctx.folded), { frames: ctx.folded.frames, after: new Map([...ctx.folded.after].filter(([key]) => key !== el)) }) })}\n\n${after}\n\n`;
+    }
     if (ctx.diagrams?.has(el)) {
       return `\n\n__MARGINMD_DIAGRAM_${ctx.blocks.push(ctx.diagrams.get(el)) - 1}__\n\n`;
     }
     if (ctx.visuals) {
       if (ctx.answerBodies.includes(el)) ctx = { ...ctx, visualOnly: false };
       const visual = ctx.visuals.get(el);
+      const frame = ctx.folded?.frames.get(el);
+      if (visual && frame) {
+        const tokens = frame.pictures.map((picture) => {
+          const index = ctx.images.length;
+          ctx.images.push({ ...visual, kind: 'frame', src: '', sources: [], picture, index });
+          return `![${visual.alt}](__MARGINMD_IMG_${index}__)`;
+        });
+        const words = frame.text.split('\n').map((line) => escapeText(line.trim(), true)).filter(Boolean).join(BREAK);
+        return `\n\n${[...tokens, words].filter(Boolean).join('\n\n')}\n\n`;
+      }
+      if (visual && tag === 'iframe' && mediaNote(el)) return mediaNote(el);
       if (visual) {
         const index = ctx.images.length;
         ctx.images.push({ ...visual, index });
         const token = `![${visual.alt}](__MARGINMD_IMG_${index}__)`;
+        if (tag === 'video' && !ctx.inTable) return `\n\n${token}\n\n${mediaNote(el)}`;
         return ctx.inTable ? token : `\n\n${token}\n\n`;
+      }
+      if (tag === 'video' || tag === 'audio' || (tag === 'iframe' && isElementVisible(el))) {
+        return `${mediaNote(el)}${tag === 'iframe' ? serializeChildren(el, { ...ctx, visualOnly: true }) : ''}`;
       }
       if (ctx.visualOnly || tag === 'iframe') return serializeChildren(el, { ...ctx, visualOnly: true });
     }
-    if (tag === 'iframe') return '';
+    if (tag === 'iframe' || tag === 'video' || tag === 'audio') return '';
     if (tag === 'table-block') {
       const tables = turnElements(el).filter((node) => node.localName === 'table' && !node.parentElement?.closest('table'));
       if (tables.length) return tables.map((table) => serializeTable(table, ctx)).join('');
@@ -3691,6 +3915,19 @@
       const inner = serializeChildren(el, ctx);
       // Links and formulas keep their own form.
       return /[[$`]/.test(inner) ? inner : tag === 'sup' ? raised(inner) : lowered(inner);
+    }
+    if (el.matches('[role="table"], [role="grid"]') && tag !== 'table' && !el.querySelector('table')) {
+      const grid = serializeGrid(el, ctx);
+      if (grid) return grid;
+    }
+    if (el.matches('[role="heading"]') && !/^h[1-6]$/.test(tag) && !ctx.inTable && !ctx.nested) {
+      const title = serializeChildren(el, ctx).replace(/[\s\uE000]+/g, ' ').trim();
+      return title ? `\n\n${'#'.repeat(Math.min(6, Math.max(1, Number(el.getAttribute('aria-level')) || 3)))} ${title}\n\n` : '';
+    }
+    // Words in a box that can be edited are not part of the page's text.
+    if (tag === 'textarea' || (tag === 'input' && /^(?:text|search|url|number|email)$/.test(el.type))) {
+      const value = escapeText(el.value || '').trim();
+      return value ? (tag === 'textarea' && !ctx.inTable ? `\n\n${value.replace(/\n/g, BREAK)}\n\n` : value.replace(/\s*\n\s*/g, ' ')) : '';
     }
     if (tag === 'input' && el.type === 'checkbox') return el.checked ? '[x] ' : '[ ] ';
     // Some symbols, such as warning signs, are drawn as small pictures.
@@ -3796,7 +4033,7 @@
   }
 
   /** Words that are on Gemini's page but not in the Markdown, in order. */
-  function missingText(bodies, markdown, { diagrams, anchors, visuals }) {
+  function missingText(bodies, markdown, { diagrams, anchors, visuals, folded }) {
     const plain = plainOf;
     const all = plain(markdown.replace(/<br>/g, ' ').replace(/\]\(https?:[^)\s]*\)/g, ' '));
     const missing = [];
@@ -3811,7 +4048,7 @@
         return;
       }
       if (node.nodeType !== Node.ELEMENT_NODE || diagrams?.has(node) || anchors?.has(node) || visuals?.has(node) ||
-          isThought(node) || detectAndExtractMath(node)) return;
+          folded?.has(node) || isThought(node) || detectAndExtractMath(node)) return;
       if (shouldSkipNode(node) && !(node.localName === 'button' && isAnswerWord(node))) return;
       for (const child of composedChildren(node)) visit(child);
     };
@@ -3819,12 +4056,13 @@
     return missing;
   }
 
-  function extractResponseMarkdown(containerEl, { visuals, diagrams, anchors, answerBodies = [containerEl] } = {}) {
+  function extractResponseMarkdown(containerEl, { visuals, diagrams, anchors, folded, answerBodies = [containerEl] } = {}) {
     if (!containerEl) return { markdown: '', images: [] };
     const ctx = {
       visuals,
       diagrams,
       anchors,
+      folded,
       blocks: [],
       answerBodies,
       visualOnly: !answerBodies.includes(containerEl),
@@ -4045,7 +4283,41 @@
     }
   }
 
+  async function captureFilmStill(video) {
+    try {
+      if (video.readyState >= 2 && video.videoWidth) {
+        const canvas = document.createElement('canvas');
+        canvas.width = video.videoWidth;
+        canvas.height = video.videoHeight;
+        canvas.getContext('2d').drawImage(video, 0, 0);
+        const still = await compressSourceToTargetBudget(canvas, { fillLightBg: true });
+        if (still?.base64) return still;
+      }
+    } catch {
+      // The film comes from another site.
+    }
+    if (!/^https:/.test(video.poster || '')) return null;
+    const res = await chrome.runtime.sendMessage({ type: 'FETCH_IMAGE_AS_DATA_URL', url: video.poster }).catch(() => null);
+    return res?.ok && res.base64 ? { base64: res.base64, mimeType: res.mimeType, byteLength: res.byteLength } : null;
+  }
+
   async function captureCanvasVisualElement(canvasEl) {
+    // Maps and 3D views are cleared after each drawing, so only the screen shows them.
+    if (!canvasEl.getContext('2d')) {
+      const card = await captureVisualCardElement(canvasEl);
+      if (card?.base64) return card;
+      const small = document.createElement('canvas');
+      small.width = small.height = 32;
+      const ctx = small.getContext('2d');
+      try {
+        ctx.drawImage(canvasEl, 0, 0, 32, 32);
+        if (!ctx.getImageData(0, 0, 32, 32).data.some(Boolean)) {
+          return { captureError: 'Gemini shows a map or 3D view here. It can only be seen in the Gemini tab' };
+        }
+      } catch {
+        return null;
+      }
+    }
     try {
       if (Math.max(canvasEl.width, canvasEl.height) > 1400) {
         return await compressSourceToTargetBudget(canvasEl, { fillLightBg: true });
@@ -4215,6 +4487,16 @@
       try {
         if (kind === 'svg') Object.assign(item, await captureSvgDiagramElement(el));
         else if (kind === 'canvas') Object.assign(item, await captureCanvasVisualElement(el));
+        else if (kind === 'frame') Object.assign(item, await compressSourceToTargetBudget(await loadImageFromSrc(entry.picture), { fillLightBg: true }));
+        else if (kind === 'video') {
+          const still = await captureFilmStill(el);
+          // Without a still, the line that links to the film is enough.
+          if (!still) {
+            out.push({ ...item, duplicate: true });
+            continue;
+          }
+          Object.assign(item, still);
+        }
         else if (kind === 'card') Object.assign(item, await captureVisualCardElement(el));
         else Object.assign(item, await captureRaster(entry));
       } catch (err) {
@@ -4232,6 +4514,9 @@
         if (!item.base64) {
           console.warn('[MarginMD Relay] Visual capture warning:', { kind, alt, src, error: item.captureError || errMsg });
         }
+      }
+      if (!item.base64 && !item.captureError && kind === 'card') {
+        item.captureError = 'Gemini shows an interactive view here. It can only be seen in the Gemini tab';
       }
       if (!item.base64 && !item.captureError) {
         item.captureError = `Could not extract ${kind} bytes`;

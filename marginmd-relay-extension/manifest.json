@@ -16,6 +16,7 @@
     "https://*.googleusercontent.com/*",
     "https://*.ggpht.com/*",
     "https://*.usercontent.google.com/*",
+    "https://*.usercontent.goog/*",
     "https://*.gstatic.com/*",
     "https://*.googleapis.com/*",
     "https://*.supabase.co/*",

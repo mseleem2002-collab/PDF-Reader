@@ -42,6 +42,10 @@ Gemini wraps cited sentences in `<span class="citation-12">`. `isSourceChip` in 
 
 Gemini shows a diagram it wrote as Mermaid or SVG in a card whose code often cannot be read from the page. `pageSource.js` (1.6.4) runs inside the page and supplies the answer's original text, from the data the page received or from the Copy button (the PC's clipboard is not changed). `readDiagramCards` takes the code from there, and `fillFromSource` puts back anything else the page did not show: code, tables or lines. If a card still has no code, the answer names the card and its buttons.
 
+Google serves two versions of the page (1.6.5). The older one uses `<model-response>` and sends answers through `StreamGenerate`. The newer one uses `[data-test-id="model-response"]` with `data-turn-status`, `data-testid` names, a Lexical question box (change its text only through paste or `insertText` events) and sends answers through `/graphql/`. Keep both working.
+
+Before reading an answer, `extractFinalTurn` opens folded sections (`openFolded`), reads every tab (`readTabs`), opens Canvas documents (`readCanvases`) and looks into embedded pages (`readFrames`, through `chrome.scripting`, for `*.usercontent.goog`). Films and recordings become links or a line that says where to play them. `chrome.tabs.captureVisibleTab` needs access to every website, which the extension does not ask for, so nothing may depend on screenshots.
+
 ## The answer as Gemini shows it (1.6.3)
 
 The app must show what Gemini shows, no more and no less. `serializeNode` in `content.js` therefore keeps raised and lowered numbers (10⁹, never 109), repeats merged table cells so that values stay under their heading, keeps list numbers, and escapes characters that Markdown would read as formatting. `missingText` then compares the page with the result: anything lost is quoted under the answer as "Relay check". An answer is read again if the page changed during the reading.
