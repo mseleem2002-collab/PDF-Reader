@@ -41,9 +41,8 @@ export async function buildRelaySession(turn: RelayTurn, settings: PcRelaySettin
   const receipt = parent?.relaySession;
   const previousWasRelay = parent?.providerId === 'pc_relay' ||
     (!parent?.providerId && Boolean(receipt || parent?.agentId === 'relay:gemini_web' || parent?.costTier === 'relay'));
-  const expectsImage = Boolean(
-    turn.question?.presets?.some((preset) => preset === 'illustration' || preset === 'summary_figure')
-  );
+  // Summary figure is written as SVG code, so only Illustration waits for a real picture.
+  const expectsImage = Boolean(turn.question?.presets?.includes('illustration'));
   return {
     // Only the worker knows if the live tab still matches at submission time.
     // Keep job.prompt self-contained for a late rollover or a legacy worker.

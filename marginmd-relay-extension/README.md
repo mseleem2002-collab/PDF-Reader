@@ -40,6 +40,8 @@ The timeout in the popup is only how long Gemini may show no sign of working. Pi
 
 Gemini wraps cited sentences in `<span class="citation-12">`. `isSourceChip` in `content.js` keeps those sentences and drops only the source buttons.
 
+Gemini shows a diagram it wrote as Mermaid or SVG in a card with its own tabs. `readDiagramCards` in `content.js` reads the code from that card (1.6.2 added SVG). If it cannot, the answer names the card's buttons, so the labels in `CODE_TAB` and `PICTURE_TAB` can be corrected.
+
 To update an installed copy: replace the folder, press the reload arrow on `chrome://extensions`, then refresh the Gemini relay tab.
 
 ## Setup (3 Minutes)

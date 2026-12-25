@@ -2180,6 +2180,16 @@
     'visual-card',
   ].join(', ');
 
+  /** Also opens closed shadow roots, which only an extension may look into. */
+  function shadowOf(el) {
+    if (el.shadowRoot) return el.shadowRoot;
+    try {
+      return (el instanceof HTMLElement && chrome.dom?.openOrClosedShadowRoot?.(el)) || null;
+    } catch {
+      return null;
+    }
+  }
+
   // Walk the composed tree in reading order. The exact same traversal locates
   // placeholders while serializing, including slots and accessible iframe bodies.
   function composedChildren(node) {
@@ -2195,11 +2205,10 @@
       const assigned = node.assignedNodes({ flatten: true });
       if (assigned.length) return assigned;
     }
-    if (node.shadowRoot) {
-      if (node.shadowRoot.querySelector('slot')) {
-        return node.shadowRoot.childNodes;
-      }
-      return [...node.shadowRoot.childNodes, ...node.childNodes];
+    const shadow = shadowOf(node);
+    if (shadow) {
+      if (shadow.querySelector('slot')) return shadow.childNodes;
+      return [...shadow.childNodes, ...node.childNodes];
     }
     return node.childNodes;
   }
@@ -2301,46 +2310,120 @@
     return '';
   }
 
-  async function readMermaidCards(wrapper, elements) {
+  /** The title of the card Gemini puts around an SVG it wrote, not the word SVG in a sentence. */
+  function svgHeader(el) {
+    if (el.localName === 'svg' || el.closest(CONTROL) ||
+        el.matches('strong, b, em, i, a, code, pre, li, td, th, h1, h2, h3, h4, h5, h6')) return false;
+    return /^svg(?: (?:diagram|image|preview|code))?$/i.test(el.getAttribute('aria-label') || '') ||
+      Array.prototype.some.call(el.childNodes, (child) =>
+        child.nodeType === Node.TEXT_NODE && /^svg$/i.test(child.textContent.trim()));
+  }
+
+  /** Every complete SVG written as code in these elements, in reading order. */
+  function svgSources(elements) {
+    const found = new Set();
+    for (const el of elements) {
+      let raw = '';
+      if (el.localName === 'iframe') raw = el.getAttribute('srcdoc') || '';
+      else if (el.matches('pre, code, .cm-content, .view-lines, textarea')) {
+        const lines = el.querySelectorAll('.cm-line, .view-line');
+        raw = lines.length ? Array.from(lines, (line) => line.textContent).join('\n') : el.value || el.textContent || '';
+      }
+      const source = raw.match(/<svg[\s>][\s\S]*?<\/svg>/i)?.[0];
+      if (source) found.add(source.replace(/\u00a0/g, ' '));
+    }
+    return [...found];
+  }
+
+  // Gemini can show the code while it writes and then swap it for a preview that cannot be read.
+  const svgSeenByJobId = new Map();
+  function rememberSvg(jobId, elements) {
+    if (!jobId) return;
+    const sources = svgSources(elements);
+    if (!sources.length) return;
+    svgSeenByJobId.set(jobId, [...new Set([...(svgSeenByJobId.get(jobId) || []), ...sources])]);
+    if (svgSeenByJobId.size > 10) svgSeenByJobId.delete(svgSeenByJobId.keys().next().value);
+  }
+
+  const CARD_KINDS = [
+    { lang: 'mermaid', isHeader: mermaidHeader, read: mermaidSource },
+    { lang: 'svg', isHeader: svgHeader, read: (elements) => svgSources(elements)[0] || '' },
+  ];
+  const CODE_TAB = /^(?:view |show )?(?:svg |source )?code$/i;
+  const PICTURE_TAB = /^(?:view |show )?(?:diagram|preview|image|svg|visual)$/i;
+
+  /** A button's name, with and without the icon names that Google's icon font adds as text. */
+  function isControl(el, name) {
+    if (!el.matches(CONTROL)) return false;
+    if (name.test(controlLabel(el))) return true;
+    const copy = el.cloneNode(true);
+    copy.querySelectorAll('mat-icon, .google-symbols, .material-icons').forEach((icon) => icon.remove());
+    return name.test((copy.textContent || '').replace(/\s+/g, ' ').trim());
+  }
+
+  /**
+   * Finds Gemini's Mermaid and SVG cards and reads their code, opening the Code tab if needed.
+   * An SVG card that cannot be read is listed in `unread`, with the names of its buttons.
+   */
+  async function readDiagramCards(wrapper, elements, seenSvg = []) {
     const cards = new Map();
+    const unread = [];
     const parentOf = (el) => el.assignedSlot || el.parentElement || el.getRootNode().host;
     const boundary = (el) => !el || el === wrapper || el.matches('.markdown, .markdown-main-panel, message-content');
-    for (const header of elements.filter(mermaidHeader)) {
-      // Use the smallest ancestor containing the widget, never a surrounding
-      // prose container that happens to mention Mermaid.
-      for (let card = header; !boundary(card); card = parentOf(card)) {
-        if (cards.has(card)) break;
-        const parts = turnElements(card);
-        const tab = (name) => parts.find((el) => el.matches(CONTROL) && name.test(controlLabel(el)));
-        const code = tab(/^(?:view |show )?code$/i);
-        const diagram = tab(/^(?:view |show )?diagram$/i);
-        let source = mermaidSource(parts);
-        if (!source && !(code && diagram)) continue;
-        // A toolbar often wraps all three labels. Its panel is a sibling,
-        // so look for a hidden code block there before changing tabs.
-        if (!source && !boundary(parentOf(card)) &&
-            !parts.some((el) => el.matches('svg, canvas, iframe, [role="tabpanel"]') && !el.closest(CONTROL)) &&
-            !card.shadowRoot && !card.matches('.mermaid-card, mermaid-card, diagram-card')) continue;
-        if (!source) {
-          try {
-            code.click();
-            for (let i = 0; i < 12 && !source; i++) {
-              await sleep(50);
-              source = mermaidSource(turnElements(card));
+    for (const { lang, isHeader, read } of CARD_KINDS) {
+      for (const header of elements.filter(isHeader)) {
+        let done = false;
+        let outer = header;
+        // Use the smallest ancestor containing the widget, never a surrounding
+        // prose container that happens to mention Mermaid or SVG.
+        for (let card = header; !boundary(card); card = parentOf(card)) {
+          outer = card;
+          if (cards.has(card)) { done = true; break; }
+          const parts = turnElements(card);
+          const code = parts.find((el) => isControl(el, CODE_TAB));
+          const diagram = parts.find((el) => isControl(el, PICTURE_TAB));
+          let source = read(parts);
+          if (!source && !(code && (diagram || lang === 'svg'))) continue;
+          // A toolbar often wraps all three labels. Its panel is a sibling,
+          // so look for a hidden code block there before changing tabs.
+          if (!source && !boundary(parentOf(card)) &&
+              !parts.some((el) => el.matches('svg, canvas, iframe, [role="tabpanel"]') && !el.closest(CONTROL)) &&
+              !shadowOf(card) && !card.matches('.mermaid-card, mermaid-card, diagram-card')) continue;
+          if (!source) {
+            try {
+              code.click();
+              for (let i = 0; i < 12 && !source; i++) {
+                await sleep(50);
+                source = read(turnElements(card));
+              }
+            } catch {
+              // The widget may have been replaced while switching tabs.
+            } finally {
+              const back = turnElements(card).find((el) => isControl(el, PICTURE_TAB)) || diagram;
+              if (back?.isConnected) back.click();
             }
-          } catch {
-            // The widget may have been replaced while switching tabs.
-          } finally {
-            const current = turnElements(card).find((el) => el.matches(CONTROL) &&
-              /^(?:view |show )?diagram$/i.test(controlLabel(el)));
-            if (current || diagram.isConnected) (current || diagram).click();
           }
+          if (source) {
+            cards.set(card, { lang, source });
+            done = true;
+            break;
+          }
+          if (lang === 'mermaid') break;
         }
-        if (source) cards.set(card, source);
-        break;
+        if (done || lang !== 'svg') continue;
+        const used = new Set(Array.from(cards.values(), (card) => card.source));
+        const source = seenSvg.find((svg) => !used.has(svg));
+        if (source) {
+          cards.set(header, { lang, source });
+          continue;
+        }
+        const names = turnElements(outer).filter((el) => el.matches(CONTROL)).map(controlLabel).filter(Boolean);
+        if (names.length || outer.localName.includes('-')) {
+          unread.push(`${outer.localName}: ${[...new Set(names)].slice(0, 6).join(', ').slice(0, 120) || 'no buttons'}`);
+        }
       }
     }
-    return cards;
+    return { cards, unread };
   }
 
   function sourceLinks(elements) {
@@ -2431,15 +2514,17 @@
     return IMAGE_READY_TEXT_REGEX.test(clean);
   }
 
-  async function extractFinalTurn(wrapper, selectors) {
+  async function extractFinalTurn(wrapper, selectors, jobId) {
     const turnRoot = resolveTurnRoot(wrapper);
     const elements = turnElements(turnRoot);
-    const diagrams = await readMermaidCards(turnRoot, elements);
+    rememberSvg(jobId, elements);
+    const { cards: diagrams, unread } = await readDiagramCards(turnRoot, elements, svgSeenByJobId.get(jobId));
     const { sources, anchors } = await collectSources(elements);
     const { visuals } = inspectTurnImages(turnRoot, diagrams);
     const result = extractResponseMarkdown(turnRoot, {
       visuals, diagrams, anchors, answerBody: resolveAnswerBodyElement(wrapper, selectors),
     });
+    result.unreadSvg = result.images.length ? [] : unread;
     if (sources.size) {
       const lines = Array.from(sources, ([url, title]) =>
         `- [${title}](${url.replace(/\(/g, '%28').replace(/\)/g, '%29')})`);
@@ -2505,7 +2590,7 @@
         hasReadyImages = true;
         return;
       }
-      if (mermaidHeader(el)) {
+      if (mermaidHeader(el) || svgHeader(el)) {
         hasLoadedImages = true;
         hasReadyImages = true;
       }
@@ -3173,7 +3258,7 @@
 
     if (isThought(el) || ctx.anchors?.has(el)) return '';
     if (ctx.diagrams?.has(el)) {
-      return `\n\n__MARGINMD_MERMAID_${ctx.blocks.push(ctx.diagrams.get(el)) - 1}__\n\n`;
+      return `\n\n__MARGINMD_DIAGRAM_${ctx.blocks.push(ctx.diagrams.get(el)) - 1}__\n\n`;
     }
     if (ctx.visuals) {
       if (el === ctx.answerBody) ctx = { ...ctx, visualOnly: false };
@@ -3237,9 +3322,11 @@
 
     if (tag === 'pre') {
       const codeEl = el.querySelector('code');
-      const lang = detectCodeBlockLanguage(el, codeEl);
       const rawCode = (codeEl ? codeEl.textContent : el.textContent) || '';
       const trimmedCode = rawCode.replace(/\r\n/g, '\n').replace(/\n$/, '');
+      // Gemini may label an SVG as XML or HTML, or not at all.
+      const lang = /^\s*(?:<\?xml[^>]*>\s*)?<svg[\s>][\s\S]*<\/svg>\s*$/i.test(trimmedCode)
+        ? 'svg' : detectCodeBlockLanguage(el, codeEl);
       const fence = trimmedCode.includes('```') ? '````' : '```';
       if (ctx.inTable) {
         return formatInlineCode(trimmedCode.replace(/\n+/g, ' '));
@@ -3312,8 +3399,8 @@
       .replace(/[ \t]+\n/g, '\n')
       .replace(/\n{3,}/g, '\n\n')
       .trim()
-      .replace(/__MARGINMD_MERMAID_(\d+)__/g, (token, index) =>
-        ctx.blocks[index] ? '```mermaid\n' + ctx.blocks[index] + '\n```' : token);
+      .replace(/__MARGINMD_DIAGRAM_(\d+)__/g, (token, index) =>
+        ctx.blocks[index] ? '```' + ctx.blocks[index].lang + '\n' + ctx.blocks[index].source + '\n```' : token);
     return { markdown, images: ctx.images };
   }
 
@@ -4066,13 +4153,14 @@
       imgState = inspectTurnImages(turnRoot);
     }
 
-    const { markdown: fullMd, images: allImages } = shouldCollect
-      ? await extractFinalTurn(targetWrapper, selectors)
+    if (!shouldCollect) rememberSvg(jobId, turnElements(turnRoot));
+    const { markdown: fullMd, images: allImages, unreadSvg = [] } = shouldCollect
+      ? await extractFinalTurn(targetWrapper, selectors, jobId)
       : { markdown: previewMd, images: [] };
 
     const finalTextSuggestsImage = isImageExpectedText(fullMd);
     const finalImageExpected = Boolean(
-      imageExpected || finalTextSuggestsImage || (Boolean(expectsImage) && !hasFencedVisualCode(fullMd))
+      imageExpected || unreadSvg.length || finalTextSuggestsImage || (Boolean(expectsImage) && !hasFencedVisualCode(fullMd))
     );
 
     const isTransient =
@@ -4090,9 +4178,14 @@
         capturedImages = [];
       }
       const capturedCount = capturedImages.filter((img) => !img.duplicate && Boolean(img.base64)).length;
-      const failureReasons = capturedImages
+      const captureErrors = capturedImages
         .filter((img) => !img.duplicate && !img.base64 && img.captureError)
         .map((img) => img.captureError);
+      // The button names go into the message, so a screenshot shows what Gemini changed.
+      const failureReasons = [
+        ...unreadSvg.map((card) => `Gemini drew an SVG, but its code could not be read (${card})`),
+        ...captureErrors,
+      ];
       if (waitResult && !waitResult.found && waitResult.reason) {
         failureReasons.push(waitResult.reason);
       }

@@ -56,7 +56,7 @@ const DEFAULT_THINKING_LABELS = {
 };
 
 const EXTENSION_VERSION =
-  (chrome.runtime && chrome.runtime.getManifest && chrome.runtime.getManifest().version) || '1.6.1';
+  (chrome.runtime && chrome.runtime.getManifest && chrome.runtime.getManifest().version) || '1.6.2';
 const PRESENCE_MARKER = '__marginmd_presence__';
 const IMAGE_MAX_WIDTH = 1400;
 const IMAGE_QUALITY = 0.82;
@@ -1695,7 +1695,7 @@ async function handleBridgeJob(job) {
 
     const expectsImage = Boolean(
       request?.expectsImage ||
-      /\b(?:generate an actual image|medical illustration|summary figure)\b/i.test(
+      /\b(?:generate an actual image|medical illustration)\b/i.test(
         `${plan.prompt || ''}\n${claimed.prompt || ''}`
       )
     );
