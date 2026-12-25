@@ -56,7 +56,7 @@ const DEFAULT_THINKING_LABELS = {
 };
 
 const EXTENSION_VERSION =
-  (chrome.runtime && chrome.runtime.getManifest && chrome.runtime.getManifest().version) || '1.6.3';
+  (chrome.runtime && chrome.runtime.getManifest && chrome.runtime.getManifest().version) || '1.6.4';
 const PRESENCE_MARKER = '__marginmd_presence__';
 const IMAGE_MAX_WIDTH = 1400;
 const IMAGE_QUALITY = 0.82;
@@ -622,6 +622,11 @@ async function ensureContentScriptReady(tabId) {
     if (res && res.ok) return true;
   } catch {
     try {
+      await chrome.scripting.executeScript({
+        target: { tabId },
+        files: ['pageSource.js'],
+        world: 'MAIN',
+      }).catch(() => {});
       await chrome.scripting.executeScript({
         target: { tabId },
         files: ['content.js'],

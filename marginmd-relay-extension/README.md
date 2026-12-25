@@ -40,7 +40,7 @@ The timeout in the popup is only how long Gemini may show no sign of working. Pi
 
 Gemini wraps cited sentences in `<span class="citation-12">`. `isSourceChip` in `content.js` keeps those sentences and drops only the source buttons.
 
-Gemini shows a diagram it wrote as Mermaid or SVG in a card with its own tabs. `readDiagramCards` in `content.js` reads the code from that card (1.6.2 added SVG). If it cannot, the answer names the card's buttons, so the labels in `CODE_TAB` and `PICTURE_TAB` can be corrected.
+Gemini shows a diagram it wrote as Mermaid or SVG in a card whose code often cannot be read from the page. `pageSource.js` (1.6.4) runs inside the page and supplies the answer's original text, from the data the page received or from the Copy button (the PC's clipboard is not changed). `readDiagramCards` takes the code from there, and `fillFromSource` puts back anything else the page did not show: code, tables or lines. If a card still has no code, the answer names the card and its buttons.
 
 ## The answer as Gemini shows it (1.6.3)
 

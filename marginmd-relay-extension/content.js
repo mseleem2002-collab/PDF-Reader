@@ -2372,65 +2372,257 @@
     return name.test((copy.textContent || '').replace(/\s+/g, ' ').trim());
   }
 
+  const plainOf = (text) => text.normalize('NFKD').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
+
+  /** Asks pageSource.js, which answers at once. Null when it is not there. */
+  function askPage(question) {
+    let answer = null;
+    const listen = (event) => {
+      try { answer = JSON.parse(event.detail); } catch { /* Not ours. */ }
+    };
+    document.addEventListener('marginmd-source-answer', listen, { once: true });
+    document.dispatchEvent(new CustomEvent('marginmd-source-ask', { detail: question }));
+    document.removeEventListener('marginmd-source-answer', listen);
+    return Array.isArray(answer) ? answer : null;
+  }
+
+  /** Presses a Copy button and takes its text, without touching the PC's clipboard. */
+  async function pressCopy(button) {
+    // Without pageSource.js this would overwrite what the owner has copied.
+    if (!button || !askPage('copy-start')) return '';
+    try {
+      button.click();
+      for (let i = 0; i < 20; i++) {
+        await sleep(50);
+        const texts = askPage('copy-read') || [];
+        if (texts.length) return texts.sort((a, b) => b.length - a.length)[0];
+      }
+      return '';
+    } finally {
+      askPage('copy-end');
+    }
+  }
+
+  const MERMAID_START = /^\s*(?:%%\{[^\n]*\n\s*)?(?:flowchart|graph (?:TB|TD|BT|RL|LR)|mindmap|timeline|sequenceDiagram|stateDiagram(?:-v2)?|classDiagram|erDiagram|gantt|pie|quadrantChart|journey|gitGraph|xychart-beta|sankey-beta|block-beta)\b/;
+  const languageOf = (code, given = '') => (MERMAID_START.test(code) ? 'mermaid'
+    : /^\s*<svg[\s>][\s\S]*<\/svg>\s*$/i.test(code) ? 'svg' : given.toLowerCase());
+
+  /** Splits Markdown into blocks: code with its language, or the lines between two empty lines. */
+  function markdownBlocks(markdown) {
+    const blocks = [];
+    let text = [];
+    let fence = null;
+    const flush = () => {
+      if (text.some((line) => line.trim())) blocks.push({ raw: text.join('\n') });
+      text = [];
+    };
+    for (const line of markdown.split('\n')) {
+      if (fence) {
+        fence.lines.push(line);
+        if (new RegExp(`^\\s*${fence.mark[0]}{${fence.mark.length},}\\s*$`).test(line)) {
+          const code = fence.lines.slice(1, -1).map((row) =>
+            row.slice(0, fence.indent).trim() ? row : row.slice(fence.indent)).join('\n');
+          blocks.push({ raw: fence.lines.join('\n'), code, lang: languageOf(code, fence.lang) });
+          fence = null;
+        }
+        continue;
+      }
+      const open = line.match(/^(\s*(?:[-*+]\s+|\d+[.)]\s+)?)(`{3,}|~{3,})\s*([^\s`]*)[^`]*$/);
+      if (open) {
+        flush();
+        fence = { indent: open[1].length, mark: open[2], lang: open[3], lines: [line] };
+      } else if (line.trim()) text.push(line);
+      else flush();
+    }
+    if (fence) text = fence.lines;
+    flush();
+    return blocks;
+  }
+
+  /** Gemini's private marks for citations and pictures are not part of the answer. */
+  function cleanSource(raw) {
+    let text = raw.replace(/\r\n/g, '\n')
+      .replace(/\[cite_start\]|\[cite_end\]|\[cite:[^\]]*\]/g, '')
+      .replace(/^.*https?:\/\/googleusercontent\.com\/\S*.*$/gm, '');
+    if (!/^\s*(?:`{3}|~{3})/m.test(text)) {
+      // The Copy button can leave out the marks around code.
+      text = text.replace(/<svg[\s>][\s\S]*?<\/svg>/gi, (svg) => `\n\n\`\`\`svg\n${svg}\n\`\`\`\n\n`);
+      if (!text.includes('```svg')) {
+        text = text.split(/\n{2,}/).map((part) =>
+          (MERMAID_START.test(part) ? `\`\`\`mermaid\n${part}\n\`\`\`` : part)).join('\n\n');
+      }
+    }
+    return text.trim();
+  }
+
+  /** The original text that belongs to the answer on the page, or nothing if none matches. */
+  function matchingSource(texts, shown) {
+    const lines = shown.split('\n').map(plainOf).filter((line) => line.length > 3 && !/^(?:mermaid|svg)$/.test(line));
+    const total = lines.reduce((sum, line) => sum + line.length, 0);
+    let best = { score: 0, text: '' };
+    for (const raw of texts) {
+      const text = cleanSource(raw);
+      const all = plainOf(text);
+      const score = total
+        ? lines.reduce((sum, line) => sum + (all.includes(line.replace(/^\d{1,2}(?=\p{L})/u, '')) ? line.length : 0), 0) / total
+        : 0;
+      if (score > best.score + 0.001 || (score >= best.score - 0.001 && score > 0 && text.length > best.text.length)) {
+        best = { score, text };
+      }
+    }
+    return best.score >= 0.6 ? best.text : '';
+  }
+
+  function copyAnswerButton(turnRoot) {
+    const parent = turnRoot.parentElement;
+    const scope = parent && parent.querySelectorAll('model-response').length === 1 ? parent : turnRoot;
+    return Array.from(scope.querySelectorAll('button')).find((button) => !button.closest(INSIDE_ANSWER) &&
+      isElementVisible(button) && isControl(button, /^copy(?: response| answer)?$/i));
+  }
+
+  async function originalAnswer(turnRoot, shown) {
+    const cards = turnElements(turnRoot).some((el) => svgHeader(el) || mermaidHeader(el));
+    const fromPage = matchingSource(askPage('requests') || [], shown);
+    if (fromPage && (!cards || /^\s*(?:`{3}|~{3})/m.test(fromPage))) return fromPage;
+    // Only a card is all there is on the page: there are no words to compare, but this button belongs to this answer.
+    const copied = cleanSource(await pressCopy(copyAnswerButton(turnRoot)));
+    if (!copied) return fromPage;
+    const onlyCard = !shown.split('\n').map(plainOf).some((line) => line.length > 3 && !/^(?:mermaid|svg)$/.test(line));
+    return onlyCard ? copied : matchingSource([copied], shown) || fromPage;
+  }
+
+  /** Puts everything the original has and the page did not show in its place: code, tables, lines. */
+  function fillFromSource(markdown, source) {
+    if (!source) return markdown;
+    const blocks = markdownBlocks(markdown);
+    const texts = blocks.map((block) => plainOf((block.code ?? block.raw).replace(/\]\(https?:[^)\s]*\)/g, ' ')));
+    const words = (text) => text.replace(/<[^>\n]{1,40}>/g, ' ').replace(/\]\([^)\n]*\)/g, ' ').normalize('NFKD').toLowerCase()
+      .match(/[\p{L}\p{N}]+/gu) || [];
+    const trios = (list) => list.slice(0, -2).map((_, i) => list.slice(i, i + 3).join(''));
+    const added = blocks.map(() => []);
+    const first = [];
+    const everything = texts.join('');
+    let at = -1;
+    const find = (plain) => {
+      for (let i = Math.max(0, at); i < texts.length; i++) if (texts[i].includes(plain)) return i;
+      return texts.findIndex((text) => text.includes(plain));
+    };
+    const add = (text) => (at < 0 ? first : added[at]).push(text);
+    for (const block of markdownBlocks(source)) {
+      if (block.code !== undefined) {
+        const plain = plainOf(block.code);
+        if (!plain) continue;
+        const found = find(plain);
+        if (found >= 0) { at = Math.max(at, found); continue; }
+        // Part of the code may be shown, because long code is only drawn where it is visible.
+        const part = texts.findIndex((text, i) => blocks[i].code !== undefined && text.length > 20 && plain.includes(text));
+        const mark = block.code.includes('```') ? '````' : '```';
+        const whole = `${mark}${block.lang}\n${block.code}\n${mark}`;
+        if (part >= 0) {
+          blocks[part].raw = whole;
+          texts[part] = plain;
+          at = Math.max(at, part);
+        } else add(whole);
+        continue;
+      }
+      const missing = [];
+      const lines = block.raw.split('\n');
+      for (const line of lines) {
+        const list = words(line.replace(/^\s*(?:[-*+]|\d+[.)])\s+/, ''));
+        const plain = list.join('');
+        if (!plain) continue;
+        const found = find(plain);
+        if (found >= 0) { at = Math.max(at, found); continue; }
+        // The same line can differ a little, such as in a formula. Only a line that is really absent is added.
+        const parts = list.length > 3 ? trios(list) : list;
+        const known = parts.filter((part) => everything.includes(part)).length / parts.length;
+        if (known < 0.6) missing.push(line);
+      }
+      if (!missing.length) continue;
+      // A table is only a table with its heading and the line below it.
+      const isTable = lines.length > 1 && /^\s*\|?[\s:|-]*-[\s:|-]*\|?\s*$/.test(lines[1]) && lines[0].includes('|');
+      add(isTable ? block.raw : missing.join('\n'));
+    }
+    if (!first.length && added.every((list) => !list.length) &&
+        blocks.every((block, i) => texts[i] === plainOf((block.code ?? block.raw).replace(/\]\(https?:[^)\s]*\)/g, ' '))) &&
+        blocks.every((block) => markdown.includes(block.raw))) return markdown;
+    return [...first, ...blocks.flatMap((block, i) => [block.raw, ...added[i]])].join('\n\n');
+  }
+
   /**
-   * Finds Gemini's Mermaid and SVG cards and reads their code, opening the Code tab if needed.
-   * An SVG card that cannot be read is listed in `unread`, with the names of its buttons.
+   * Finds Gemini's Mermaid and SVG cards and their code: on the page, in the original answer, behind the
+   * Code tab, or behind the card's own Copy button. A card without code is listed in `unread`.
    */
-  async function readDiagramCards(wrapper, elements, seenSvg = []) {
+  async function readDiagramCards(wrapper, elements, original, seenSvg = []) {
     const cards = new Map();
     const unread = [];
     const parentOf = (el) => el.assignedSlot || el.parentElement || el.getRootNode().host;
     const boundary = (el) => !el || el === wrapper || el.matches('.markdown, .markdown-main-panel, message-content');
+    const originals = markdownBlocks(original).filter((block) => block.code !== undefined);
     for (const { lang, isHeader, read } of CARD_KINDS) {
+      const waiting = [...originals.filter((block) => block.lang === lang).map((block) => block.code),
+        ...(lang === 'svg' ? seenSvg : [])];
+      // Code that can be read elsewhere on the page belongs to that place, not to a card without code.
+      const readable = elements.filter((el) => el.matches('pre, code, .cm-content, .view-lines, textarea'))
+        .map((el) => plainOf(el.value || el.textContent || '')).filter((text) => text.length > 20);
+      const hidden = () => waiting.findIndex((code) => {
+        const plain = plainOf(code);
+        return !readable.some((text) => plain.includes(text) || text.includes(plain));
+      });
+      const known = (code) => {
+        const plain = plainOf(code);
+        const i = waiting.findIndex((other) => plainOf(other).includes(plain));
+        // The original is complete. The page may hold only the lines that are in view.
+        return i < 0 ? code : waiting.splice(i, 1)[0];
+      };
       for (const header of elements.filter(isHeader)) {
-        let done = false;
-        let outer = header;
+        const chain = [];
+        for (let card = header; !boundary(card); card = parentOf(card)) chain.push(card);
+        if (chain.some((card) => cards.has(card)) || [...cards.keys()].some((card) => card.contains(header))) continue;
         // Use the smallest ancestor containing the widget, never a surrounding
         // prose container that happens to mention Mermaid or SVG.
-        for (let card = header; !boundary(card); card = parentOf(card)) {
-          outer = card;
-          if (cards.has(card)) { done = true; break; }
-          const parts = turnElements(card);
-          const code = parts.find((el) => isControl(el, CODE_TAB));
-          const diagram = parts.find((el) => isControl(el, PICTURE_TAB));
-          let source = read(parts);
-          if (!source && !(code && (diagram || lang === 'svg'))) continue;
-          // A toolbar often wraps all three labels. Its panel is a sibling,
-          // so look for a hidden code block there before changing tabs.
-          if (!source && !boundary(parentOf(card)) &&
-              !parts.some((el) => el.matches('svg, canvas, iframe, [role="tabpanel"]') && !el.closest(CONTROL)) &&
-              !shadowOf(card) && !card.matches('.mermaid-card, mermaid-card, diagram-card')) continue;
-          if (!source) {
-            try {
-              code.click();
-              for (let i = 0; i < 12 && !source; i++) {
-                await sleep(50);
-                source = read(turnElements(card));
-              }
-            } catch {
-              // The widget may have been replaced while switching tabs.
-            } finally {
-              const back = turnElements(card).find((el) => isControl(el, PICTURE_TAB)) || diagram;
-              if (back?.isConnected) back.click();
-            }
-          }
-          if (source) {
-            cards.set(card, { lang, source });
-            done = true;
-            break;
-          }
-          if (lang === 'mermaid') break;
-        }
-        if (done || lang !== 'svg') continue;
-        const used = new Set(Array.from(cards.values(), (card) => card.source));
-        const source = seenSvg.find((svg) => !used.has(svg));
-        if (source) {
-          cards.set(header, { lang, source });
+        const shown = chain.find((card) => read(turnElements(card)));
+        if (shown) {
+          cards.set(shown, { lang, source: known(read(turnElements(shown))) });
           continue;
         }
-        const names = turnElements(outer).filter((el) => el.matches(CONTROL)).map(controlLabel).filter(Boolean);
-        if (names.length || outer.localName.includes('-')) {
-          unread.push(`${outer.localName}: ${[...new Set(names)].slice(0, 6).join(', ').slice(0, 120) || 'no buttons'}`);
+        if (header.matches('strong, b, em, i, a, code, li, td, th, h1, h2, h3, h4, h5, h6')) continue;
+        const next = hidden();
+        if (next >= 0) {
+          cards.set(header, { lang, source: waiting.splice(next, 1)[0] });
+          continue;
+        }
+        const outer = chain.at(-1) || header;
+        const parts = turnElements(outer);
+        let source = '';
+        const code = parts.find((el) => isControl(el, CODE_TAB));
+        const diagram = parts.find((el) => isControl(el, PICTURE_TAB));
+        if (code && (diagram || lang === 'svg')) {
+          try {
+            code.click();
+            for (let i = 0; i < 12 && !source; i++) {
+              await sleep(50);
+              source = read(turnElements(outer));
+            }
+          } catch {
+            // The widget may have been replaced while switching tabs.
+          } finally {
+            const back = turnElements(outer).find((el) => isControl(el, PICTURE_TAB)) || diagram;
+            if (back?.isConnected) back.click();
+          }
+        }
+        if (!source) {
+          const text = await pressCopy(parts.find((el) => isControl(el, /^copy(?: code| diagram| svg)?$/i)));
+          const block = markdownBlocks(cleanSource(text)).find((part) => part.lang === lang);
+          source = block?.code || '';
+        }
+        if (source) {
+          cards.set(outer, { lang, source });
+          continue;
+        }
+        const names = parts.filter((el) => el.matches(CONTROL)).map(controlLabel).filter(Boolean);
+        if (names.length || outer.localName.includes('-') || lang === 'mermaid') {
+          unread.push(`${lang}, ${outer.localName}: ${[...new Set(names)].slice(0, 6).join(', ').slice(0, 120) || 'no buttons'}`);
         }
       }
     }
@@ -2535,19 +2727,24 @@
     const turnRoot = resolveTurnRoot(wrapper);
     const elements = turnElements(turnRoot);
     rememberSvg(jobId, elements);
-    const { cards: diagrams, unread } = await readDiagramCards(turnRoot, elements, svgSeenByJobId.get(jobId));
+    const shown = resolveAnswerBodies(wrapper, selectors)
+      .map((body) => extractResponseMarkdown(body).markdown).join('\n\n');
+    const original = await originalAnswer(turnRoot, shown);
+    const { cards: diagrams, unread } = await readDiagramCards(turnRoot, elements, original, svgSeenByJobId.get(jobId));
     const { sources, anchors } = await collectSources(elements);
     const { visuals } = inspectTurnImages(turnRoot, diagrams);
     const result = extractResponseMarkdown(turnRoot, {
       visuals, diagrams, anchors, answerBodies: resolveAnswerBodies(wrapper, selectors),
     });
+    result.markdown = fillFromSource(result.markdown, original);
     const bodies = resolveAnswerBodies(wrapper, selectors);
     const missing = missingText(bodies, result.markdown, { diagrams, anchors, visuals });
     if (missing.length) {
       console.warn('[MarginMD Relay] Text missing from the transferred answer:', missing);
       result.markdown += `\n\n[Relay check: Gemini's page also shows this text, which could not be put in its place: “${escapeText(missing.join(' … '))}”]`;
     }
-    result.unreadSvg = result.images.length ? [] : unread;
+    result.unreadCards = result.images.length ? [] : unread.map((card) => `${card}; ${
+      original ? 'original found' : askPage('requests') ? 'original not matched' : 'page script missing, refresh the Gemini tab'}`);
     if (sources.size) {
       const lines = Array.from(sources, ([url, title]) =>
         `- [${title}](${url.replace(/\(/g, '%28').replace(/\)/g, '%29')})`);
@@ -3545,7 +3742,7 @@
 
   /** Words that are on Gemini's page but not in the Markdown, in order. */
   function missingText(bodies, markdown, { diagrams, anchors, visuals }) {
-    const plain = (text) => text.normalize('NFKD').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
+    const plain = plainOf;
     const all = plain(markdown.replace(/<br>/g, ' ').replace(/\]\(https?:[^)\s]*\)/g, ' '));
     const missing = [];
     let cursor = 0;
@@ -4342,13 +4539,13 @@
     }
 
     if (!shouldCollect) rememberSvg(jobId, turnElements(turnRoot));
-    const { markdown: fullMd, images: allImages, unreadSvg = [] } = shouldCollect
+    const { markdown: fullMd, images: allImages, unreadCards = [] } = shouldCollect
       ? await extractFinalTurn(targetWrapper, selectors, jobId)
       : { markdown: previewMd, images: [] };
 
     const finalTextSuggestsImage = isImageExpectedText(fullMd);
     const finalImageExpected = Boolean(
-      imageExpected || unreadSvg.length || finalTextSuggestsImage || (Boolean(expectsImage) && !hasFencedVisualCode(fullMd))
+      imageExpected || unreadCards.length || finalTextSuggestsImage || (Boolean(expectsImage) && !hasFencedVisualCode(fullMd))
     );
 
     const isTransient =
@@ -4371,7 +4568,7 @@
         .map((img) => img.captureError);
       // The button names go into the message, so a screenshot shows what Gemini changed.
       const failureReasons = [
-        ...unreadSvg.map((card) => `Gemini drew an SVG, but its code could not be read (${card})`),
+        ...unreadCards.map((card) => `Gemini drew a diagram, but its code could not be read (${card})`),
         ...captureErrors,
       ];
       if (waitResult && !waitResult.found && waitResult.reason) {
