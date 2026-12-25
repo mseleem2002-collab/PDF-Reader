@@ -1,19 +1,66 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Maximize2, Minus, Plus, RectangleVertical } from 'lucide-react';
+import { PAGE_VIEWS, setPageView, usePageView, type PageView } from '../lib/pageView';
 import { MAX_SCALE, MIN_SCALE, ZOOM_FACTOR } from './usePageZoom';
 
 const STEPS = [0.75, 1, 1.5, 2, 3, 4] as const;
 const BUTTON = 'inline-flex min-h-7 min-w-7 shrink-0 items-center justify-center rounded-md text-[var(--text-secondary)] hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)]';
-const ROW = 'flex min-h-9 w-full items-center gap-2 rounded-lg px-2 text-left hover:bg-[var(--bg-subtle)]';
+const TILE = 'flex min-h-9 items-center justify-center gap-1.5 rounded-lg border px-1.5 py-1';
+const ON = 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]';
+const OFF = 'border-[var(--border-subtle)] hover:border-[var(--accent)]';
+
+/** A small drawing of how the pages lie */
+const ViewIcon: React.FC<{ scrolls: boolean; across: 1 | 2 }> = ({ scrolls, across }) => {
+  const columns = across === 1 ? [10] : [4, 15];
+  return (
+    <svg viewBox="0 0 28 24" className="h-6 w-7" fill="none" stroke="currentColor" strokeWidth={1.5} aria-hidden>
+      {columns.map((x) => (
+        <g key={x}>
+          {scrolls ? (
+            <path d={`M${x} 0v8.5h9V0M${x} 24V12.5h9V24`} strokeLinejoin="round" />
+          ) : <rect x={x} y={5} width={9} height={14} rx={1} />}
+        </g>
+      ))}
+    </svg>
+  );
+};
+
+/** How the pages lie: scrolling or page by page, one or two across */
+export const PageViewPicker: React.FC<{ onChoose?: (view: Pick<PageView, 'flow' | 'across'>) => void }> = ({ onChoose }) => {
+  const view = usePageView();
+  return (
+    <div className="space-y-1.5">
+      <div role="group" aria-label="Page layout" className="grid grid-cols-2 gap-1">
+        {PAGE_VIEWS.map(({ id, label, help, flow, across }) => {
+          const isOn = view.flow === flow && view.across === across;
+          return (
+            <button key={id} type="button" data-page-view={id} title={help} aria-pressed={isOn}
+              onClick={() => { onChoose?.({ flow, across }); setPageView({ flow, across }); }}
+              className={`${TILE} min-h-14 flex-col text-center leading-tight ${isOn ? ON : OFF}`}>
+              <ViewIcon scrolls={flow === 'scroll'} across={across} />
+              {label}
+            </button>
+          );
+        })}
+      </div>
+      {view.across === 2 && (
+        <label className="flex min-h-9 cursor-pointer items-center justify-between gap-2 px-2">
+          First page alone, as in a printed book
+          <input type="checkbox" checked={view.cover} onChange={(e) => setPageView({ cover: e.target.checked })} className="h-4 w-4 accent-[#0f766e]" />
+        </label>
+      )}
+    </div>
+  );
+};
 
 /** Smaller, larger, and a tap on the number for exact sizes */
 export const ZoomBar: React.FC<{
   scale: number;
-  isFitWidth: boolean;
+  fit: 'width' | 'page' | null;
   onZoom: (scale: number) => void;
-  onFitWidth: () => void;
-  onFitPage: () => void;
-}> = ({ scale, isFitWidth, onZoom, onFitWidth, onFitPage }) => {
+  onFit: (fit: 'width' | 'page') => void;
+}> = ({ scale, fit, onZoom, onFit }) => {
+  const view = usePageView();
   const [isOpen, setIsOpen] = useState(false);
   const [typed, setTyped] = useState<string | null>(null);
   const root = useRef<HTMLDivElement | null>(null);
@@ -56,13 +103,13 @@ export const ZoomBar: React.FC<{
         onClick={() => onZoom(scale * ZOOM_FACTOR)} className={`${BUTTON} disabled:opacity-35`}>
         <Plus className="h-3.5 w-3.5" />
       </button>
-      <button type="button" id="zoom-fit-width-btn" aria-label="Fit width" title="Fit the page to the width" aria-pressed={isFitWidth}
-        onClick={onFitWidth} className={`${BUTTON} ${isFitWidth ? 'bg-[var(--bg-surface)] text-[var(--accent)] shadow-xs' : ''}`}>
+      <button type="button" id="zoom-fit-width-btn" aria-label="Fit width" title="Fit the page to the width" aria-pressed={fit === 'width'}
+        onClick={() => onFit('width')} className={`${BUTTON} ${fit === 'width' ? 'bg-[var(--bg-surface)] text-[var(--accent)] shadow-xs' : ''}`}>
         <Maximize2 className="h-3.5 w-3.5" />
       </button>
 
       {isOpen && (
-        <div className="bar-pop absolute top-full left-0 z-50 mt-1.5 w-60 space-y-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2 text-xs text-[var(--text-primary)] shadow-xl">
+        <div className="bar-pop absolute top-full left-0 z-50 mt-1.5 max-h-[calc(100dvh-90px)] w-60 overflow-y-auto overscroll-contain space-y-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2 text-xs text-[var(--text-primary)] shadow-xl">
           <label className="flex min-h-9 items-center gap-2 px-2">
             <span className="flex-1">Size</span>
             <input type="text" inputMode="numeric" aria-label="Zoom in percent" value={typed ?? String(percent)}
@@ -82,14 +129,20 @@ export const ZoomBar: React.FC<{
               </button>
             ))}
           </div>
-          <button type="button" className={ROW} onClick={() => { onFitWidth(); setIsOpen(false); }}>
-            <Maximize2 className="h-4 w-4 text-[var(--accent)]" />
-            Fit width
-          </button>
-          <button type="button" className={ROW} onClick={() => { onFitPage(); setIsOpen(false); }}>
-            <RectangleVertical className="h-4 w-4 text-[var(--accent)]" />
-            Whole page
-          </button>
+          <div className="grid grid-cols-2 gap-1">
+            {([['width', 'Fit width', Maximize2], ['page', 'Whole page', RectangleVertical]] as const).map(([id, label, Icon]) => (
+              <button key={id} type="button" aria-pressed={fit === id} onClick={() => onFit(id)}
+                className={`${TILE} ${fit === id ? ON : OFF}`}>
+                <Icon className="h-4 w-4" />
+                {label}
+              </button>
+            ))}
+          </div>
+          <p className="border-t border-[var(--border-subtle)] px-2 pt-2 text-[11px] font-semibold text-[var(--text-secondary)]">Page layout</p>
+          <PageViewPicker onChoose={(next) => {
+            // A new way of turning pages starts with whole pages, and scrolling with the full width
+            if (next.flow !== view.flow) onFit(next.flow === 'turn' ? 'page' : 'width');
+          }} />
         </div>
       )}
     </div>

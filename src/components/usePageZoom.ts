@@ -25,7 +25,7 @@ interface Spot {
 
 function spotAt(content: HTMLElement, clientX: number, clientY: number, toX = clientX, toY = clientY): Spot | null {
   let best: { page: HTMLElement; box: DOMRect; away: number } | null = null;
-  for (const page of content.querySelectorAll<HTMLElement>('[data-page-number]')) {
+  for (const page of content.querySelectorAll<HTMLElement>(':not([data-row-away]) > [data-page-number]')) {
     const box = page.getBoundingClientRect();
     const away = Math.hypot(
       Math.max(box.left - clientX, 0, clientX - box.right),

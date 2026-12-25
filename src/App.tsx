@@ -53,13 +53,14 @@ import type {
 } from './components/PdfPage';
 import { PassmedCompare } from './components/PassmedCompare';
 import { withPassmedBook } from './lib/passmed';
-import { PdfViewer, type PdfViewerHandle } from './components/PdfViewer';
+import { PAGE_GAP, PdfViewer, type PdfViewerHandle } from './components/PdfViewer';
 import type { PreferencesSectionId } from './components/PreferencesHub';
 import { SettingsModal } from './components/SettingsModal';
 import { PlainHighlightBar } from './components/PlainHighlightBar';
 import { PlainHighlights } from './components/plainHighlightContext';
 import { ThreadsSidebar } from './components/ThreadsSidebar';
-import { MAX_SCALE, MIN_SCALE } from './components/usePageZoom';
+import { clampScale, MIN_SCALE } from './components/usePageZoom';
+import { getPageView, usePageView } from './lib/pageView';
 import { ZoomBar } from './components/ZoomBar';
 import { InkToolbar } from './components/InkToolbar';
 import { NoteWindow } from './components/NoteWindow';
@@ -431,8 +432,13 @@ export function App() {
   const [currentPage, setCurrentPage] = useState(1);
   const [pageInputDraft, setPageInputDraft] = useState<string | null>(null);
   const [manualScale, setManualScale] = useState(1.2);
-  const [fitWidthMode, setFitWidthMode] = useState(true);
-  const [containerWidth, setContainerWidth] = useState(900);
+  /** Follows the width of the window, or shows whole pages. null keeps the size the reader chose. */
+  const [fit, setFit] = useState<'width' | 'page' | null>('width');
+  const pageView = usePageView();
+  const [viewSize, setViewSize] = useState({ width: 900, height: 700 });
+  const handleViewSize = useCallback((width: number, height: number) => {
+    setViewSize((prev) => (prev.width === width && prev.height === height ? prev : { width, height }));
+  }, []);
   const [selectionMode, setSelectionMode] = useState<SelectionMode>(
     () => loadSettings().preferences.defaultSelectionTool
   );
@@ -1477,16 +1483,15 @@ export function App() {
   }, [settings, cloudUser]);
 
   const scale = useMemo(() => {
-    if (!fitWidthMode || !pdfState) return manualScale;
+    if (!fit || !pdfState) return manualScale;
+    const page = pdfState.defaultPageSize;
     // The page area's own padding follows the screen, not the column it is in
     const horizontalPadding = window.innerWidth < 640 ? 28 : 88;
-    const available = Math.max(280, containerWidth - horizontalPadding);
-    const target = Math.max(
-      MIN_SCALE,
-      Math.min(2.2, available / pdfState.defaultPageSize.width)
-    );
-    return Number(target.toFixed(3));
-  }, [fitWidthMode, containerWidth, pdfState, manualScale]);
+    const available = Math.max(280, viewSize.width - horizontalPadding);
+    const across = (available - (pageView.across - 1) * PAGE_GAP) / (page.width * pageView.across);
+    const target = Math.min(2.2, across, fit === 'page' ? (viewSize.height - 72) / page.height : Infinity);
+    return Number(Math.max(MIN_SCALE, target).toFixed(3));
+  }, [fit, viewSize, pdfState, manualScale, pageView.across]);
 
   const pageInput = pageInputDraft ?? String(currentPage);
 
@@ -1573,19 +1578,12 @@ export function App() {
       setActiveContextPreview(null);
       setSelectionMode(settingsRef.current.preferences.defaultSelectionTool);
 
-      const defaultZoom = settingsRef.current.preferences.defaultZoomMode;
-      if (defaultZoom === 'remember' && typeof restoreZoom === 'number' && Number.isFinite(restoreZoom)) {
-        setFitWidthMode(false);
-        setManualScale(Math.max(MIN_SCALE, Math.min(MAX_SCALE, restoreZoom)));
-      } else if (defaultZoom === 'fit_page') {
-        setFitWidthMode(false);
-        const fitHScale = Math.max(MIN_SCALE, Math.min(2.0, (window.innerHeight - 120) / Math.max(1, vp.height)));
-        setManualScale(Number(fitHScale.toFixed(3)));
-      } else if (typeof restoreZoom === 'number' && Number.isFinite(restoreZoom)) {
-        setFitWidthMode(false);
-        setManualScale(Math.max(MIN_SCALE, Math.min(MAX_SCALE, restoreZoom)));
+      if (typeof restoreZoom === 'number' && Number.isFinite(restoreZoom) && settingsRef.current.preferences.defaultZoomMode !== 'fit_page') {
+        setFit(null);
+        setManualScale(clampScale(restoreZoom));
       } else {
-        setFitWidthMode(true);
+        const wantsWholePage = settingsRef.current.preferences.defaultZoomMode === 'fit_page' || getPageView().flow === 'turn';
+        setFit(wantsWholePage ? 'page' : 'width');
       }
 
       void detectLessonHeading(doc, clampedPage, outline, name, freshCache).then((heading) => {
@@ -1758,13 +1756,13 @@ export function App() {
   useEffect(() => {
     if (!pdfState) return;
     const fp = pdfState.fingerprint;
-    const nextZoom = fitWidthMode ? null : manualScale;
+    const nextZoom = fit ? null : manualScale;
     const timer = window.setTimeout(() => {
       updatePdfReadingState(fp, { lastPage: currentPage, lastZoom: nextZoom });
       void pushPdfReadingStateToCloud(fp, { lastPage: currentPage, lastZoom: nextZoom });
     }, 450);
     return () => window.clearTimeout(timer);
-  }, [pdfState, currentPage, fitWidthMode, manualScale]);
+  }, [pdfState, currentPage, fit, manualScale]);
 
   const handleDeleteSavedPdf = useCallback(
     async (fingerprint: string, deleteThreads: boolean) => {
@@ -5125,15 +5123,9 @@ export function App() {
   };
 
   const handleZoom = useCallback((next: number) => {
-    setFitWidthMode(false);
+    setFit(null);
     setManualScale(next);
   }, []);
-  const fitPageHeight = () => {
-    if (!pdfState) return;
-    const room = document.getElementById('pdf-scroll-container')?.clientHeight ?? window.innerHeight - 120;
-    viewerRef.current?.zoomTo((room - 48) / pdfState.defaultPageSize.height);
-    requestAnimationFrame(() => viewerRef.current?.scrollToPage(currentPage));
-  };
 
   const toggleTheme = () => {
     setSettings((prev) => ({
@@ -5748,10 +5740,9 @@ export function App() {
   const zoomControls = tbVis.showZoomControls && (
     <ZoomBar
       scale={scale}
-      isFitWidth={fitWidthMode}
+      fit={fit}
       onZoom={(next) => viewerRef.current?.zoomTo(next)}
-      onFitWidth={() => setFitWidthMode(true)}
-      onFitPage={fitPageHeight}
+      onFit={setFit}
     />
   );
 
@@ -6179,7 +6170,7 @@ export function App() {
                   type="button"
                   id="prev-page-btn"
                   disabled={currentPage <= 1}
-                  onClick={() => viewerRef.current?.scrollToPage(currentPage - 1)}
+                  onClick={() => viewerRef.current?.turn(-1)}
                   className="shrink-0 rounded-md p-1 text-[var(--text-secondary)] hover:bg-[var(--bg-surface)] disabled:opacity-35"
                   aria-label="Previous page"
                 >
@@ -6204,7 +6195,7 @@ export function App() {
                   type="button"
                   id="next-page-btn"
                   disabled={currentPage >= pdfState.numPages}
-                  onClick={() => viewerRef.current?.scrollToPage(currentPage + 1)}
+                  onClick={() => viewerRef.current?.turn(1)}
                   className="shrink-0 rounded-md p-1 text-[var(--text-secondary)] hover:bg-[var(--bg-surface)] disabled:opacity-35"
                   aria-label="Next page"
                 >
@@ -6494,6 +6485,8 @@ export function App() {
               ref={viewerRef}
               pdfDoc={pdfState.doc}
               scale={scale}
+              view={pageView}
+              fingerTurns={ink.input ? !ink.fingerDraws : (selectionMode === 'text' && !isErasing) || pencilOnlyModes[selectionMode]}
               initialPage={pdfState.initialPage}
               selectionMode={selectionMode}
               swipeInputMode={pencilAvailable ? settings.swipeInputMode : 'touch-and-pen'}
@@ -6518,7 +6511,7 @@ export function App() {
               activeSearchMatch={activePdfSearchMatch}
               onCurrentPageChange={setCurrentPage}
               onZoom={handleZoom}
-              onContainerWidthChange={setContainerWidth}
+              onContainerSizeChange={handleViewSize}
               onPageTextDensityDetected={handlePageTextDensityDetected}
               erasableThreadIds={erasableThreadIds}
               onEraseWords={handleEraseWords}
