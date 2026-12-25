@@ -16,6 +16,7 @@ import {
 import { boardBlocks, drawnBox, typedOn } from './boards';
 import { boardPictures } from './boardPictures';
 import type { InkStroke } from './ink';
+import { endKey, type LinkEnd } from './links';
 import { change, deviceDb, keepUntilSaved } from './deviceDb';
 import { noteSearchWords } from './noteImages';
 import { deleteInkForNote, finishBoardTyping, onInkBack } from './inkStore';
@@ -52,6 +53,12 @@ export interface NotePreviewAt {
   bottom: number;
 }
 
+/** The other side of a link, and the link itself */
+export interface Linked {
+  linkId: string;
+  end: LinkEnd;
+}
+
 const BATCH = 100;
 /** Fetches a few changes again, in case two devices saved at the same moment */
 const REFETCH = 100;
@@ -63,6 +70,9 @@ let known = new Map<string, BookNote>();
 let unsaved = new Set<string>();
 let list: readonly BookNote[] = [];
 let boards: readonly BookNote[] = [];
+let links: readonly BookNote[] = [];
+/** What each thing is linked to, by `endKey` */
+let linked: ReadonlyMap<string, readonly Linked[]> = new Map();
 let sync: NoteSync = 'idle';
 /** The saved notes could not be read, so some may be missing on screen */
 let loadFailed = false;
@@ -79,9 +89,29 @@ function refresh(): void {
   const all = [...known.values()]
     .filter((note) => !note.deleted && !unsaved.has(note.id))
     .sort((a, b) => a.page - b.page || (a.spot?.y ?? 0) - (b.spot?.y ?? 0) || a.createdAt - b.createdAt);
-  list = all.filter((note) => !note.board);
+  list = all.filter((note) => !note.board && !note.link);
   boards = all.filter((note) => note.board);
+  const nextLinks = all.filter((note) => note.link).sort((a, b) => a.createdAt - b.createdAt);
+  if (nextLinks.length !== links.length || nextLinks.some((note, i) => note.id !== links[i].id)) {
+    links = nextLinks;
+    linked = indexLinks(links);
+  }
   emit();
+}
+
+function indexLinks(all: readonly BookNote[]): ReadonlyMap<string, readonly Linked[]> {
+  const index = new Map<string, Linked[]>();
+  const add = (from: LinkEnd, end: LinkEnd, linkId: string) => {
+    const mine = index.get(endKey(from)) ?? [];
+    // Two devices may have made the same link
+    if (!mine.some((other) => endKey(other.end) === endKey(end))) index.set(endKey(from), [...mine, { linkId, end }]);
+  };
+  for (const { id, link } of all) {
+    if (!link) continue;
+    add(link.a, link.b, id);
+    add(link.b, link.a, id);
+  }
+  return index;
 }
 
 const subscribe = (listener: () => void) => {
@@ -97,6 +127,9 @@ export const useBookNotes = () => useSyncExternalStore(subscribe, () => list);
 export const useBoards = () => useSyncExternalStore(subscribe, () => boards);
 /** Whether a chat has a whiteboard, so its highlight counts as used */
 export const hasBoard = (threadId: string) => boards.some((b) => b.board?.threadId === threadId);
+/** Everything that is linked in the open book. The other side may have been deleted since. */
+export const useLinked = () => useSyncExternalStore(subscribe, () => linked);
+export const hasLinks = (end: LinkEnd) => linked.has(endKey(end));
 export const useBookNote = (id: string | null) =>
   useSyncExternalStore(subscribe, () => {
     const note = id ? known.get(id) : undefined;
@@ -310,6 +343,26 @@ export function createBoard(page: number, board: BoardInfo): BookNote | null {
   return note;
 }
 
+export function linkTogether(a: LinkEnd, b: LinkEnd, page: number): void {
+  if (!openPdf || endKey(a) === endKey(b) || linked.get(endKey(a))?.some(({ end }) => endKey(end) === endKey(b))) return;
+  // A note that was only opened to be shown must exist from now on
+  for (const { kind, id } of [a, b]) {
+    const note = kind === 'note' && unsaved.has(id) ? known.get(id) : undefined;
+    if (note) write(note);
+  }
+  const now = Date.now();
+  write({
+    id: crypto.randomUUID(), pdf: openPdf, page, place: 'page', title: '', link: { a, b }, blocks: [], createdAt: now, headAt: now, updatedAt: now,
+  });
+}
+
+/** The links between these two. More than one when two devices linked them at the same time. */
+export const linksBetween = (a: LinkEnd, b: LinkEnd): string[] =>
+  links.flatMap(({ id, link }) => {
+    const ends = link ? [endKey(link.a), endKey(link.b)] : [];
+    return ends.includes(endKey(a)) && ends.includes(endKey(b)) ? [id] : [];
+  });
+
 /** Gives the note that holds a whiteboard the shape of its drawing, so the preview fits it. */
 export function saveBoardLook(id: string, strokes: readonly InkStroke[]): void {
   const board = known.get(id);
@@ -444,7 +497,7 @@ function settle(): void {
     return;
   }
   if (note.threadId) mirror?.(note);
-  if (isBlank(note)) deleteBookNote(note.id);
+  if (isBlank(note) && !hasLinks({ kind: note.board ? 'board' : 'note', id: note.id })) deleteBookNote(note.id);
 }
 
 export function openNote(id: string): void {
@@ -475,7 +528,7 @@ export function closeBoard(): void {
 const wordsOnly = (text: string) => text.replace(/^(?:[•☐☑]|\d+\.) /gm, '').replace(/\s+/g, ' ').trim();
 
 /** Opens a highlight's note large. The note itself is untouched until the reader changes something. */
-export function openThreadNote(thread: HighlightThread, note: ThreadNote): void {
+export function openThreadNote(thread: HighlightThread, note: ThreadNote, paper?: BookNote['paper']): void {
   if (thread.pdfFingerprint !== openPdf) return;
   const mine = known.get(note.id);
   if (mine && !mine.deleted) {
@@ -494,7 +547,7 @@ export function openThreadNote(thread: HighlightThread, note: ThreadNote): void 
   openId = null;
   known.set(note.id, {
     id: note.id, pdf: thread.pdfFingerprint, page: thread.pageNumber, title: '', place: 'page', threadId: thread.id,
-    topic: thread.contextSnapshot?.topic, blocks: [textBlock(textToNoteHtml(note.text), 0, at)],
+    topic: thread.contextSnapshot?.topic, ...(paper ? { paper } : {}), blocks: [textBlock(note.text ? textToNoteHtml(note.text) : '', 0, at)],
     createdAt: note.createdAt, headAt: at, updatedAt: at,
   });
   unsaved.add(note.id);
@@ -597,8 +650,8 @@ async function sendRefused(note: BookNote, userId: string): Promise<void> {
   if (done?.length) sent.set(note.id, noteVersion(note));
 }
 
-/** Older versions of the app fetch only notes, and would show a whiteboard as an empty one */
-const kindOf = (note: BookNote) => (note.board ? 'whiteboard' : 'note');
+/** Older versions of the app fetch only the kinds they know, and would show a whiteboard or a link as an empty note */
+const kindOf = (note: BookNote) => (note.link ? 'link' : note.board ? 'whiteboard' : 'note');
 
 async function runSync(): Promise<NoteSync> {
   const supabase = getSupabaseClient();
@@ -611,7 +664,7 @@ async function runSync(): Promise<NoteSync> {
 
   // Fetch first, so what is sent already holds the other device's writing
   // Each kind has its own cursor, because a device that did not know whiteboards yet has passed some of them by
-  for (const [kind, key] of [['whiteboard', `${userId}:boards`], ['note', userId]]) {
+  for (const [kind, key] of [['whiteboard', `${userId}:boards`], ['link', `${userId}:links`], ['note', userId]]) {
     const cursor = (await withDb((db) => db.get('cursors', key))) ?? 0;
     let from = Math.max(0, cursor - REFETCH);
     for (;;) {

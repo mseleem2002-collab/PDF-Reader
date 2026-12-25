@@ -1,11 +1,11 @@
-import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useRef } from 'react';
 import { MessageSquare, NotebookPen, Sparkles, Trash2 } from 'lucide-react';
-import { generateId } from '../lib/pdf';
-import { liveNotes, readNoteDraft } from '../lib/notes';
+import { liveNotes } from '../lib/notes';
 import { colorName, PLAIN_COLORS } from '../lib/plainHighlights';
 import type { HighlightThread, ThreadNote } from '../types';
 import type { AnchorBox } from './PdfPage';
-import { NewNote, NoteCard } from './ThreadNotes';
+import { LinkButton, LinkedRow } from './LinkedThings';
+import { NoteCard } from './ThreadNotes';
 
 const GAP = 10;
 const EDGE = 8;
@@ -25,6 +25,8 @@ interface PlainHighlightBarProps {
   onColor: (color: string) => void;
   onSaveNote: (note: ThreadNote) => void;
   onDeleteNote: (note: ThreadNote) => void;
+  /** Opens a new note large */
+  onNewNote: () => void;
   /** Left out for words in the reader's own notes */
   onAskAi?: () => void;
   /** Set when an AI highlight lies under this one */
@@ -42,12 +44,12 @@ export const PlainHighlightBar: React.FC<PlainHighlightBarProps> = ({
   onColor,
   onSaveNote,
   onDeleteNote,
+  onNewNote,
   onAskAi,
   onOpenChat,
   onDelete,
 }) => {
   const root = useRef<HTMLDivElement | null>(null);
-  const [isWriting, setIsWriting] = useState(() => readNoteDraft(thread.id) !== '');
   const notes = liveNotes(thread);
 
   const latest = useRef({ locate, onClose });
@@ -90,10 +92,11 @@ export const PlainHighlightBar: React.FC<PlainHighlightBarProps> = ({
       el.style.visibility = 'visible';
     };
     const onOutside = (e: PointerEvent) => {
-      if (e.target instanceof Node && !el.contains(e.target)) latest.current.onClose();
+      // It waits under the list of things to link
+      if (e.target instanceof Element && !el.contains(e.target) && !e.target.closest('[data-link-picker]')) latest.current.onClose();
     };
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') latest.current.onClose();
+      if (e.key === 'Escape' && !document.querySelector('[data-link-picker]')) latest.current.onClose();
     };
     place();
     const resized = new ResizeObserver(place);
@@ -142,17 +145,7 @@ export const PlainHighlightBar: React.FC<PlainHighlightBarProps> = ({
           ))}
         </div>
       )}
-      {isWriting && (
-        <NewNote
-          threadId={thread.id}
-          autoFocus
-          onSave={(text) => {
-            const now = Date.now();
-            onSaveNote({ id: generateId(), text, createdAt: now, updatedAt: now });
-          }}
-          onClose={() => setIsWriting(false)}
-        />
-      )}
+      <LinkedRow end={{ kind: 'thread', id: thread.id }} className="px-3 pt-2" />
       {thread.plain && names[thread.plain.color] && (
         <p className="px-3 pt-2 text-center text-xs font-semibold text-[var(--text-secondary)]">{names[thread.plain.color]}</p>
       )}
@@ -178,12 +171,11 @@ export const PlainHighlightBar: React.FC<PlainHighlightBarProps> = ({
           ))}
         </div>
         <div className="flex">
-          {!isWriting && (
-            <button type="button" data-plain-note onClick={() => setIsWriting(true)} className={actionClass}>
-              <NotebookPen className="h-3.5 w-3.5 text-amber-700 dark:text-amber-300" />
-              Note
-            </button>
-          )}
+          <button type="button" data-plain-note onClick={onNewNote} className={actionClass}>
+            <NotebookPen className="h-3.5 w-3.5 text-amber-700 dark:text-amber-300" />
+            Note
+          </button>
+          <LinkButton end={{ kind: 'thread', id: thread.id }} className={actionClass} />
           {onOpenChat && (
             <button type="button" data-plain-open-chat onClick={onOpenChat} className={actionClass}>
               <MessageSquare className="h-3.5 w-3.5 text-[var(--accent)]" />

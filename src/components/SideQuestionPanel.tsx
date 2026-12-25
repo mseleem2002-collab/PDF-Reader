@@ -22,7 +22,9 @@ import {
   RefreshCw,
   X,
 } from 'lucide-react';
-import { ThreadImages } from './ThreadImages';
+import { useLinkedItems } from './linkContext';
+import { LinkButton, LinkedChips } from './LinkedThings';
+import { ThreadImages, toolButton, toolName } from './ThreadImages';
 import type { UpdateImages } from '../lib/imageSearch';
 import { ContextPreview, ContextToggle } from './ContextPreview';
 import {
@@ -191,6 +193,8 @@ export const SideQuestionPanel: React.FC<SideQuestionPanelProps> = ({
   );
   const rawQuote = sideQuestion.rawQuotedText ?? sideQuestion.quotedText;
   const isRawMode = Boolean(sideQuestion.useRawExcerpt);
+  const linkEnd = { kind: 'side', id: sideQuestion.id } as const;
+  const linkedItems = useLinkedItems(linkEnd);
   const effectiveQuote = getEffectiveSideQuestionExcerpt({
     quotedText: organizedQuote,
     rawQuotedText: rawQuote,
@@ -550,10 +554,7 @@ export const SideQuestionPanel: React.FC<SideQuestionPanelProps> = ({
           >
             <Quote className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />
             <div className="min-w-0 flex-1">
-              <p className="text-[10px] font-semibold tracking-wide text-[var(--accent)] uppercase">
-                Asking about AI excerpt · tap to jump to source
-              </p>
-              <p className="line-clamp-3 text-xs leading-snug italic text-[var(--text-primary)]">
+              <p className="line-clamp-2 text-xs leading-snug italic text-[var(--text-primary)]">
                 “{effectiveQuote}”
               </p>
             </div>
@@ -706,7 +707,10 @@ export const SideQuestionPanel: React.FC<SideQuestionPanelProps> = ({
         )}
       </div>
       <ThreadImages side key={sideQuestion.id} id={sideQuestion.id} excerpt={effectiveQuote}
-        library={sideQuestion.imageLibrary} preferences={prefs} presence={relayPresence} onUpdate={onUpdateImages} />
+        library={sideQuestion.imageLibrary} preferences={prefs} presence={relayPresence} onUpdate={onUpdateImages}
+        tools={<LinkButton end={linkEnd} className={toolButton} labelClass={toolName} />}
+        holdsMore={linkedItems.length > 0}
+        last={<LinkedChips end={linkEnd} />} />
       {contextOpen && (
         <ContextPreview
           thread={parentThread}

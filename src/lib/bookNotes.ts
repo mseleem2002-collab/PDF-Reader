@@ -1,5 +1,6 @@
 import type { ImageGrid, SearchImage } from '../types';
 import type { InkBox } from './ink';
+import { isLinkPair, type LinkPair } from './links';
 import { noteHtmlToText } from './noteHtml';
 
 /**
@@ -25,6 +26,8 @@ export interface BookNote {
   paper?: BoardPaper;
   /** Set when this is a whiteboard: then its only block is its ink */
   board?: BoardInfo;
+  /** Set when this is no note at all, but a link between two things. Saved like a note, so it syncs and merges like one. */
+  link?: LinkPair;
   blocks: NoteBlock[];
   createdAt: number;
   /** When anything other than a block last changed */
@@ -134,7 +137,7 @@ export const noteText = (note: BookNote): string =>
   [note.title.trim(), noteBody(note)].filter(Boolean).join('\n') || (note.board ? 'Whiteboard' : inkBlock(note) ? 'Drawing' : note.blocks.some((b) => b.kind === 'board' && !b.deleted) ? 'Whiteboard' : note.blocks.some((b) => b.kind === 'picture' && !b.deleted) ? 'Pictures' : '');
 
 export const isBlank = (note: BookNote): boolean =>
-  !note.title.trim() && liveBlocks(note).every((b) => b.kind === 'text' && !blockText(b));
+  !note.link && !note.title.trim() && liveBlocks(note).every((b) => b.kind === 'text' && !blockText(b));
 
 /** Changes when either device has something the other does not */
 export const noteVersion = (note: BookNote): string =>
@@ -176,6 +179,7 @@ export function isBookNote(value: unknown): value is BookNote {
       isNumber(note.updatedAt) &&
       (note.place === 'page' || note.place === 'topic' || (note.place === 'spot' && isNumber(note.spot?.x) && isNumber(note.spot?.y))) &&
       (note.board === undefined || (note.board !== null && isNumber(note.board.w) && isNumber(note.board.h) && note.board.w > 0 && note.board.h > 0)) &&
+      (note.link === undefined || isLinkPair(note.link)) &&
       Array.isArray(note.blocks) &&
       note.blocks.every(
         (b) => b && typeof b.id === 'string' && typeof b.kind === 'string' && isNumber(b.order) && isNumber(b.updatedAt) &&

@@ -9,7 +9,7 @@ import type { InkStroke } from './ink';
  * `binRestore.ts`. The files of books are not kept: they are large, and are deleted to free space.
  */
 
-export type BinKind = 'chat' | 'highlight' | 'side' | 'message' | 'note' | 'board' | 'ink' | 'mode' | 'preset' | 'book';
+export type BinKind = 'chat' | 'highlight' | 'side' | 'message' | 'note' | 'board' | 'link' | 'ink' | 'mode' | 'preset' | 'book';
 
 /** Which parts are filled depends on what was deleted. A restored item brings back all of them. */
 export interface BinItem {

@@ -15,6 +15,7 @@ import { freePlace, heightOf, newBoardBlock, noteLibrary, notePictures, removed,
 import { ImageViewerLayout } from '../lib/imageViewerLayout';
 import type { PreferencesConfig, RelayPresenceStatus } from '../types';
 import { BoardWindow } from './BoardWindow';
+import { LinkButton, LinkedRow } from './LinkedThings';
 import { NoteFormatBar } from './NoteFormatBar';
 import { NoteMarkIcon } from './NoteMarkIcon';
 import { NotePaper } from './NotePaper';
@@ -145,7 +146,9 @@ const Place: React.FC<{ note: BookNote; marksOn: boolean; suggestedTopic: string
       ) : (
         <span className="min-w-0 flex-1 truncate text-xs text-[var(--text-secondary)]">On a highlight: “{passage}”</span>
       )}
+      <LinkButton end={{ kind: 'note', id: note.id }} className={`${chipClass(false)} ml-auto inline-flex shrink-0 items-center gap-1`} />
     </div>
+    <LinkedRow end={{ kind: 'note', id: note.id }} />
     {note.place === 'topic' && passage === undefined && (
       <input
         key={note.id}
@@ -282,7 +285,7 @@ const OpenNote: React.FC<NoteWindowProps & { note: BookNote }> = ({
   const passage = passageOf(note);
   // A new note starts in the text, ready to write. An older one opens to be read, without the keyboard.
   const pictures = notePictures(note);
-  const [isNew] = useState(() => !note.title && !note.threadId && !content.html && content.pictures.length === 0);
+  const [isNew] = useState(() => !note.title && !content.html && content.pictures.length === 0);
 
   const [wantsInk, setWantsInk] = useState(false);
   // "Done" in the drawing bar ends it here too

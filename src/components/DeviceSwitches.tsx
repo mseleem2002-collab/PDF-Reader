@@ -10,6 +10,7 @@ const TEXTS: Record<DeviceSwitch, readonly [name: string, help: string]> = {
   stamps: ['Stamps', 'Tap to place a star, a tick, “Must know” or your own words.'],
   penHelpers: ['Straight lines and My pens', 'Both are under More in the drawing bar. My pens keeps your favourites one tap away.'],
   moveInk: ['Move ink to another page', 'Cut and copy for ink picked with the lasso, then tap where it should go.'],
+  links: ['Links', 'The Link button on chats, highlights, notes, pictures and whiteboards. Turning this off only hides your links.'],
   noteTables: ['Tables in notes', 'Under More formatting (the three dots) in a note. Turning this off never removes a table.'],
 };
 

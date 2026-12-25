@@ -68,6 +68,9 @@ import type { PreferencesSectionId } from './components/PreferencesHub';
 import { SettingsModal } from './components/SettingsModal';
 import { PlainHighlightBar } from './components/PlainHighlightBar';
 import { PlainHighlights } from './components/plainHighlightContext';
+import { Links } from './components/linkContext';
+import { LinkedPicture, LinkPicker } from './components/LinkPicker';
+import { useLinkBook } from './components/useLinkBook';
 import { ThreadsSidebar } from './components/ThreadsSidebar';
 import { clampScale, MIN_SCALE } from './components/usePageZoom';
 import { bookmarkedPages, mergeBookmarks, readBookmarks, withBookmark } from './lib/bookmarks';
@@ -86,6 +89,7 @@ import { PaperInPreview, PictureOverlap } from './lib/noteLook';
 import { NotePreview, NotesHere, PlacingBanner } from './components/NoteButtons';
 import type { NoteBadgePrefs } from './components/NotePageLayer';
 import { isBlank, isNoteHere, noteText, type BookNote } from './lib/bookNotes';
+import { endKey } from './lib/links';
 import {
   closeNote,
   createNote,
@@ -100,6 +104,9 @@ import {
   setNoteMirror,
   syncBookNotes,
   hasBoard,
+  hasLinks,
+  openThreadNote,
+  useLinked,
   useBoards,
   useBookNotes,
   useIsNoteOpen,
@@ -207,7 +214,7 @@ import {
   undoInk,
   useLiftedTape,
 } from './lib/inkStore';
-import { liveNotes, putNote } from './lib/notes';
+import { liveNotes, putNote, takeNoteDrafts } from './lib/notes';
 import {
   readHighlighter,
   writeHighlighter,
@@ -363,9 +370,9 @@ const LazyPresetManagerModal = React.lazy(() =>
 
 
 const TOOL_LABELS = { text: 'Text', swipe: 'Swipe', textbox: 'Text Box', box: 'Box' } as const;
-/** The eraser works only on highlights with nothing attached yet: no chat and no pictures. */
+/** The eraser works only on highlights with nothing attached yet: no chat, no notes, no pictures and no links. */
 const isUnusedHighlight = (t: HighlightThread) =>
-  t.messages.length === 0 && liveNotes(t).length === 0 && !hasBoard(t.id) && !t.lessonAnchor && !t.replyAnchor && !t.imageLibrary?.grids.length && !t.imageLibrary?.attachments.length;
+  t.messages.length === 0 && liveNotes(t).length === 0 && !hasBoard(t.id) && !hasLinks({ kind: 'thread', id: t.id }) && !t.lessonAnchor && !t.replyAnchor && !t.imageLibrary?.grids.length && !t.imageLibrary?.attachments.length;
 /** The small note on a highlight that a big one belongs to, when both still exist */
 function smallNoteOf(threads: readonly HighlightThread[], note: BookNote) {
   const thread = note.threadId ? threads.find((t) => t.id === note.threadId) : undefined;
@@ -2760,6 +2767,23 @@ export function App() {
     [handleSelectThreadFromSidebar]
   );
 
+  const bookName = pdfState?.name;
+  const linkBook = useMemo(
+    () => ({
+      name: bookName,
+      threads,
+      sides: listedSideQuestions,
+      notes: bookNotes,
+      boards,
+      openThread: handleSelectThreadFromSidebar,
+      openSide: handleSelectSideQuestion,
+      openNote: openNoteFromList,
+    }),
+    [bookName, threads, listedSideQuestions, bookNotes, boards, handleSelectThreadFromSidebar, handleSelectSideQuestion, openNoteFromList]
+  );
+  const { links, choosing, stopChoosing, picture, setPicture } = useLinkBook(linkBook);
+  const linked = useLinked();
+
   // --- Unified Search (PDF / Annotations / Both) ---
   const trimmedSearchQuery = searchQuery.trim();
   const wantsPdfSearch =
@@ -3147,8 +3171,8 @@ export function App() {
       isErasing
         ? new Set(threads.filter((t) => isUnusedHighlight(t) && !pendingThreadIds.has(t.id)).map((t) => t.id))
         : null,
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- `isUnusedHighlight` also asks for whiteboards
-    [isErasing, threads, pendingThreadIds, boards]
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- `isUnusedHighlight` also asks for whiteboards and links
+    [isErasing, threads, pendingThreadIds, boards, linked]
   );
 
   const handleEraseWords = useCallback(
@@ -3379,7 +3403,30 @@ export function App() {
     return () => setNoteMirror(null);
   }, [handleDeleteNote, handleSaveNote]);
 
+  // A new note on a highlight begins in the large window. Its highlight gets its own copy as soon as there is something in it.
+  useEffect(() => {
+    for (const note of bookNotes) {
+      const thread = note.threadId && !isBlank(note) ? threadsRef.current.find((t) => t.id === note.threadId) : undefined;
+      if (!thread || thread.notes?.some((n) => n.id === note.id)) continue;
+      handleSaveNote(thread.id, { id: note.id, text: noteText(note), createdAt: note.createdAt, updatedAt: note.updatedAt });
+    }
+  }, [bookNotes, threads, handleSaveNote]);
+  useEffect(() => {
+    for (const { threadId, text } of takeNoteDrafts(new Set(threads.map((t) => t.id)))) {
+      const now = Date.now();
+      handleSaveNote(threadId, { id: generateId(), text, createdAt: now, updatedAt: now });
+    }
+  }, [threads, handleSaveNote]);
+
   const paperStart = settings.preferences.notes.boardPaper;
+  const handleNewThreadNote = useCallback((threadId: string) => {
+    const thread = threadsRef.current.find((t) => t.id === threadId);
+    if (!thread) return;
+    // Upright on an iPad, the list, the page and the note do not all fit
+    if (window.innerWidth < 1100) setIsSidebarOpen(false);
+    const now = Date.now();
+    openThreadNote(thread, { id: generateId(), text: '', createdAt: now, updatedAt: now }, newNotePaper(paperStart));
+  }, [paperStart]);
   const handleCreateNote = useCallback(
     (page: number, place: BookNote['place'], spot?: BookNote['spot']) => {
       const heading = pdfContextCacheRef.current.headings.get(page);
@@ -3437,7 +3484,9 @@ export function App() {
     setAppendTargetThreadId(null);
     setIsErasing(false);
     setIsDrawing(false);
-    placeNote({});
+    if (window.innerWidth < 1100) setIsSidebarOpen(false);
+    // Straight to writing. "Badge" in the note puts it on a spot of the page, "Topic" on a topic.
+    handleCreateNote(currentPage, 'page');
   };
 
   const handleToggleHideThread = useCallback(
@@ -6033,7 +6082,7 @@ export function App() {
       id="toolbar-note-btn"
       aria-pressed={Boolean(placingNote)}
       aria-label="Note"
-      title="Add a note anywhere on the page, or for the whole page or topic"
+      title="Write a new note for this page"
       onClick={startNote}
       className={`inline-flex min-h-7 shrink-0 items-center gap-1 rounded-lg border px-2 py-1 text-xs font-medium whitespace-nowrap ${
         placingNote
@@ -6656,6 +6705,7 @@ export function App() {
       onDeleteMessage={handleDeleteMessage}
       onMakePlain={handleMakePlain}
       onSaveNote={handleSaveNote}
+      onNewNote={handleNewThreadNote}
       onDeleteNote={handleDeleteNote}
       onSwitchMessageVersion={handleSwitchMessageVersion}
       onKeepOnlyActiveVersion={handleKeepOnlyActiveVersion}
@@ -6703,6 +6753,7 @@ export function App() {
     <PictureOverlap value={noteSettings.pictureOverlap}>
     <PaperInPreview value={noteSettings.boardPaperInPreview}>
     <PlainHighlights value={plainContext}>
+    <Links value={links}>
     <div data-bar-labels={layout.labels} data-bar-size={layout.size} className="flex h-full flex-col overflow-hidden bg-[var(--bg-canvas)] text-[var(--text-primary)]">
       {/* Hidden Global PDF File Input */}
       <input
@@ -7213,6 +7264,10 @@ export function App() {
           onColor={(color) => handleColorPlain(plainThread.id, color)}
           onSaveNote={(note) => handleSaveNote(plainThread.id, note)}
           onDeleteNote={(note) => handleDeleteNote(plainThread.id, note)}
+          onNewNote={() => {
+            setPlainBar(null);
+            handleNewThreadNote(plainThread.id);
+          }}
           onAskAi={plainThread.replyAnchor?.isNote ? undefined : () => void handleAskAboutPlain(plainThread)}
           onOpenChat={
             chatUnderPlain &&
@@ -7357,6 +7412,9 @@ export function App() {
         getExportableModes={getAllStoredModes}
       />
     </div>
+    {choosing && <LinkPicker key={endKey(choosing)} end={choosing} onClose={stopChoosing} />}
+    {picture && <LinkedPicture item={picture} onClose={() => setPicture(null)} />}
+    </Links>
     </PlainHighlights>
     </PaperInPreview>
     </PictureOverlap>

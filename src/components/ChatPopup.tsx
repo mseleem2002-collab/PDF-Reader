@@ -17,7 +17,6 @@ import {
   Eye,
   EyeOff,
   GripHorizontal,
-  Image as ImageIcon,
   Ellipsis,
   Layers,
   List,
@@ -73,8 +72,7 @@ import {
   resolveCanonicalPresetId,
   type QuestionPreset,
 } from '../lib/presets';
-import { liveNotes, readNoteDraft } from '../lib/notes';
-import { generateId } from '../lib/pdf';
+import { liveNotes } from '../lib/notes';
 import { flashQuotedSpanInMessage } from '../lib/quoteJump';
 import {
   resolveExtraAreaCropDisplayUrl,
@@ -112,10 +110,12 @@ import { ChatMessageBubble, type QuoteJumpPayload } from './ChatMessageBubble';
 import type { ManualJumpChoice } from './MessageVersionControls';
 import type { AnchorBox } from './PdfPage';
 import { useBoards } from '../lib/bookNoteStore';
-import { ThreadBoards } from './ThreadBoards';
+import { useLinkedItems } from './linkContext';
+import { LinkButton, LinkedChips } from './LinkedThings';
+import { NewBoardButton, ThreadBoards } from './ThreadBoards';
 import { ExcerptFixer, type FixExcerpt } from './ExcerptFixer';
-import { ThreadImages } from './ThreadImages';
-import { AddNoteButton, NewNote, NoteCard, ThreadViewBar, type ThreadView } from './ThreadNotes';
+import { ThreadImages, toolButton, toolName } from './ThreadImages';
+import { AddNoteButton, NewNoteBar, NoteCard, NotesChip, ThreadViewBar, type ThreadView } from './ThreadNotes';
 import type { UpdateImages } from '../lib/imageSearch';
 import { ContextPreview, ContextToggle } from './ContextPreview';
 import { SideQuestionPanel } from './SideQuestionPanel';
@@ -126,6 +126,7 @@ const VIEWPORT_PAD = 12;
 const TOP_SAFE_PAD = 64;
 const MIN_SIDEBAR_WIDTH = 340;
 const DEFAULT_SIDEBAR_WIDTH = 460;
+const moreItem = 'flex min-h-10 w-full items-center gap-2.5 rounded-lg px-2.5 text-left text-xs text-[var(--text-primary)] hover:bg-[var(--bg-subtle)]';
 const LEGACY_MODE_FILTER_KEY = '__legacy_unspecified__';
 
 const ExtraAreaBoxThumbnail: React.FC<{
@@ -288,6 +289,8 @@ interface ChatPopupProps {
   /** Turns a highlight with no chat into a plain one */
   onMakePlain: (threadId: string) => void;
   onSaveNote: (threadId: string, note: ThreadNote) => void;
+  /** Opens a new note large */
+  onNewNote: (threadId: string) => void;
   onDeleteNote: (threadId: string, note: ThreadNote) => void;
   onSwitchMessageVersion?: (threadId: string, messageId: string, index: number) => void;
   onKeepOnlyActiveVersion?: (threadId: string, messageId: string) => void;
@@ -457,6 +460,7 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
   onDeleteMessage,
   onMakePlain,
   onSaveNote,
+  onNewNote,
   onDeleteNote,
   onSwitchMessageVersion,
   onKeepOnlyActiveVersion,
@@ -531,16 +535,17 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
   };
   const notes = useMemo(() => liveNotes(thread), [thread]);
   const boards = useBoards();
+  const myBoards = boards.filter((b) => b.board?.threadId === thread.id);
+  const linkEnd = { kind: 'thread', id: thread.id } as const;
+  const linkedItems = useLinkedItems(linkEnd);
   const canBePlain =
-    !boards.some((b) => b.board?.threadId === thread.id) &&
+    myBoards.length === 0 &&
     thread.type === 'text' &&
     !thread.extraAreas?.length &&
     !thread.imageLibrary?.grids.length &&
     !thread.imageLibrary?.attachments.length &&
     !requestState;
   const [view, setView] = useState<ThreadView>('all');
-  const [isAddingNote, setIsAddingNote] = useState(() => readNoteDraft(thread.id) !== '');
-  const isWritingNote = isAddingNote || view === 'notes';
   const [isChatLogOpen, setIsChatLogOpen] = useState(false);
   const [isFilterOpen, setIsFilterOpen] = useState(false);
   const [isAutoSendMenuOpen, setIsAutoSendMenuOpen] = useState(false);
@@ -1415,19 +1420,15 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
     [deliveredMessageId, onDeleteMessage, thread.id]
   );
 
-  const saveNewNote = (text: string) => {
-    const now = Date.now();
-    onSaveNote(thread.id, { id: generateId(), text, createdAt: now, updatedAt: now });
-    setIsAddingNote(false);
+  const startNote = () => {
     if (view === 'chat') setView('all');
-    requestAnimationFrame(() => messagesEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' }));
+    onNewNote(thread.id);
   };
 
   // Only fills the question box. Nothing goes to the AI until the reader presses Send.
   const putNoteInChat = (note: ThreadNote) => {
     const draft = composerRef.current?.getDraftText().trimEnd();
     composerRef.current?.setDraftText(draft ? `${draft}\n${note.text}` : note.text);
-    setIsAddingNote(false);
     if (view === 'notes') setView('all');
     onNotify('Note copied into the question box. Press Send when you are ready.');
   };
@@ -1663,11 +1664,11 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
               onPointerMove={handleHeaderPointerMove}
               onPointerUp={handleHeaderPointerUp}
               onPointerCancel={handleHeaderPointerUp}
-              className={`flex shrink-0 items-center justify-between gap-1.5 border-b border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-3 py-2 select-none ${
+              className={`flex shrink-0 items-center justify-between gap-1.5 border-b border-[var(--border-subtle)] bg-[var(--bg-subtle)] py-1 pr-1.5 pl-3 select-none ${
                 layoutMode === 'floating' ? 'cursor-grab active:cursor-grabbing' : ''
               }`}
             >
-              <div className="flex min-w-0 items-center gap-1.5">
+              <div className="flex min-w-0 flex-1 items-center gap-1.5">
                 {layoutMode === 'floating' && (
                   <GripHorizontal className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
                 )}
@@ -1688,31 +1689,56 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
                   />
                   {threadDepth > 0 && <span>L{threadDepth}</span>}
                 </span>
+                {/* The highlighted words are the title. A tap shows all of them. */}
                 <button
                   type="button"
-                  onClick={() => onJumpToPdfHighlight?.(thread)}
-                  title="Go to this highlight on the page"
-                  className="inline-flex min-w-0 items-center gap-1 truncate text-xs font-semibold text-[var(--text-primary)] hover:text-[var(--accent)]"
+                  id="popup-preview-toggle"
+                  aria-expanded={isPreviewExpanded}
+                  onClick={() => setIsPreviewExpanded((v) => !v)}
+                  title={isPreviewExpanded ? 'Hide the full excerpt' : 'Show the full excerpt'}
+                  className="min-h-9 min-w-0 flex-1 text-left leading-tight hover:text-[var(--accent)]"
                 >
-                  <span className="min-w-0 text-left leading-tight">
-                    <span className="block truncate">
-                    p.{thread.pageNumber} · {thread.lessonAnchor ? '📗 Compare' : thread.type === 'box' ? 'Region' : 'Highlight'}
+                  <span className="flex items-center gap-1 text-xs font-semibold">
+                    <span className="truncate">
+                      {cleanPdfExcerptPreview(effectiveExcerpt) || (thread.type === 'box' ? 'Picture' : 'Highlight')}
                     </span>
-                    {prefs.footerShowTimestamp && (
+                    {Array.isArray(thread.extraAreas) && thread.extraAreas.length > 0 && (
                       <span
-                        data-highlight-time
-                        className="block truncate text-[10px] font-normal text-[var(--text-muted)]"
+                        data-excerpt-extra-count="true"
+                        className="shrink-0 rounded-full bg-[var(--bg-elevated)] px-1.5 font-mono-code text-[9.5px] text-[var(--text-secondary)] ring-1 ring-[var(--border-subtle)]"
                       >
-                        {formatMoment(thread.createdAt)}
+                        +{thread.extraAreas.length}
+                      </span>
+                    )}
+                    {isPreviewExpanded ? <ChevronUp className="h-3.5 w-3.5 shrink-0" /> : <ChevronDown className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />}
+                  </span>
+                  <span className="block truncate text-[10px] text-[var(--text-muted)]">
+                    p.{thread.pageNumber}
+                    {thread.lessonAnchor && ' · 📗 Compare'}
+                    {prefs.footerShowTimestamp && (
+                      <span data-highlight-time> · {formatMoment(thread.createdAt)}</span>
+                    )}
+                    {contextOverride && !isPreviewExpanded && (
+                      <span data-excerpt-override-pill="true" className="font-semibold text-[var(--accent)]">
+                        {' '}· {getContextExtentMeta(contextOverride).shortLabel}
                       </span>
                     )}
                   </span>
-                  <MapPin className="h-3 w-3 shrink-0 opacity-60" />
+                </button>
+                <button
+                  type="button"
+                  id="popup-jump-btn"
+                  aria-label="Go to this highlight on the page"
+                  title="Go to this highlight on the page"
+                  onClick={() => onJumpToPdfHighlight?.(thread)}
+                  className="grid size-9 shrink-0 touch-manipulation place-items-center rounded-lg text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
+                >
+                  <MapPin className="h-4 w-4" />
                 </button>
               </div>
 
               <div className="flex shrink-0 items-center gap-0.5">
-                {chatTurns.length > 0 && (
+                {(chatTurns.length > 1 || isChatLogOpen) && (
                   <button
                     type="button"
                     id="popup-chat-log-btn"
@@ -1733,7 +1759,8 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
                   </button>
                 )}
 
-                {turnVisibility.totalReplies > 0 && (
+                {/* Otherwise it is in the More menu */}
+                {turnVisibility.totalReplies > 0 && (isFilterOpen || isFiltering) && (
                   <button
                     type="button"
                     id="popup-filter-btn"
@@ -1784,6 +1811,22 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
                         <button type="button" id="popup-toggle-hide-highlight-btn" aria-pressed={Boolean(thread.isHidden)} onClick={() => onToggleHideThread(thread.id)} className="flex min-h-10 w-full items-center gap-2.5 rounded-lg px-2.5 text-left text-xs text-[var(--text-primary)] hover:bg-[var(--bg-subtle)]">
                           {thread.isHidden ? <Eye className="h-4 w-4 text-[var(--accent)]" /> : <EyeOff className="h-4 w-4 text-[var(--accent)]" />}
                           {thread.isHidden ? 'Show this highlight on the page' : 'Hide this highlight on the page'}
+                        </button>
+                        {turnVisibility.totalReplies > 1 && !isFilterOpen && !isFiltering && (
+                          <button type="button" id="popup-more-filter-btn" onClick={() => { setIsFilterOpen(true); setIsChatLogOpen(false); }} className={moreItem}>
+                            <SlidersHorizontal className="h-4 w-4 text-[var(--accent)]" />
+                            Show only some answers
+                          </button>
+                        )}
+                        {onStartAppendArea && !isAppendTarget && (
+                          <button type="button" id="popup-more-area-btn" onClick={() => onStartAppendArea(thread.id)} className={moreItem}>
+                            <Plus className="h-4 w-4 text-[var(--accent)]" />
+                            Add another area of the page
+                          </button>
+                        )}
+                        <button type="button" id="popup-more-context-btn" aria-pressed={isContextOpen} onClick={toggleContext} className={moreItem}>
+                          <Layers className="h-4 w-4 text-[var(--accent)]" />
+                          {isContextOpen ? 'Hide what the AI is given' : 'Show what the AI is given'}
                         </button>
                         {layoutMode === 'sidebar' && !isFull && (
                           <button type="button" id="popup-wide-toggle-btn" aria-pressed={isWideMode} onClick={handleToggleWide} className="flex min-h-10 w-full items-center gap-2.5 rounded-lg px-2.5 text-left text-xs text-[var(--text-primary)] hover:bg-[var(--bg-subtle)]">
@@ -1964,57 +2007,10 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
             )}
 
             {/* Collapsible Highlight / Cropped Region Preview (Click PDF quote to jump!) */}
-            <div data-chat-excerpt className="shrink-0 border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)]">
-              <div className="flex items-center justify-between gap-1 px-3 py-1.5">
-                <button
-                  type="button"
-                  id="popup-preview-toggle"
-                  aria-expanded={isPreviewExpanded}
-                  onClick={() => setIsPreviewExpanded((v) => !v)}
-                  className="flex min-w-0 flex-1 items-center gap-1.5 text-left text-[11px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-                >
-                  {thread.type === 'box' ? (
-                    <ImageIcon
-                      className="h-3.5 w-3.5 shrink-0"
-                      style={{ color: threadColor.accent }}
-                    />
-                  ) : (
-                    <Quote
-                      className="h-3.5 w-3.5 shrink-0"
-                      style={{ color: threadColor.accent }}
-                    />
-                  )}
-                  <span className="shrink-0">
-                    {thread.type === 'box' ? 'Picture' : 'Excerpt'}
-                  </span>
-                  {Array.isArray(thread.extraAreas) && thread.extraAreas.length > 0 && (
-                    <span
-                      data-excerpt-extra-count="true"
-                      className="shrink-0 rounded-full bg-[var(--bg-subtle)] px-1.5 py-0.2 font-mono-code text-[9.5px] font-semibold text-[var(--text-secondary)] ring-1 ring-[var(--border-subtle)]"
-                    >
-                      +{thread.extraAreas.length}
-                    </span>
-                  )}
-                  {contextOverride && !isPreviewExpanded && (
-                    <span
-                      data-excerpt-override-pill="true"
-                      className="shrink-0 rounded-full bg-[var(--accent-soft)] px-1.5 py-0.2 font-mono-code text-[9.5px] font-semibold text-[var(--accent)]"
-                    >
-                      {getContextExtentMeta(contextOverride).shortLabel}
-                    </span>
-                  )}
-                  {!isPreviewExpanded && effectiveExcerpt && (
-                    <span className="truncate font-normal text-[var(--text-muted)]">
-                      — “{cleanPdfExcerptPreview(effectiveExcerpt)}”
-                    </span>
-                  )}
-                  {isPreviewExpanded ? (
-                    <ChevronUp className="ml-auto h-3.5 w-3.5 shrink-0" />
-                  ) : (
-                    <ChevronDown className="ml-auto h-3.5 w-3.5 shrink-0" />
-                  )}
-                </button>
-
+            <div data-chat-excerpt className="flex shrink-0 flex-col *:data-thread-tools:order-last border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)]">
+              {/* Shown with the full excerpt, or while one of them is in use */}
+              {(isPreviewExpanded || isAppendTarget || isContextOpen) && (
+              <div data-excerpt-tools className="flex flex-wrap items-center gap-1.5 px-3 pt-1.5">
                 {/* Feature 4: + Add area button */}
                 {onStartAppendArea && (
                   <button
@@ -2062,15 +2058,25 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
                 )}
 
               </div>
+              )}
 
               <ThreadImages key={thread.id} id={thread.id} excerpt={effectiveExcerpt || thread.contextSnapshot?.topic || ''}
-                library={thread.imageLibrary} preferences={prefs} presence={relayPresence} onUpdate={onUpdateImages}>
-                <ThreadBoards threadId={thread.id} page={thread.pageNumber} start={prefs.notes.boardPaper} />
-                {!isWritingNote && <AddNoteButton onClick={() => setIsAddingNote(true)} />}
+                library={thread.imageLibrary} preferences={prefs} presence={relayPresence} onUpdate={onUpdateImages}
+                last={<LinkedChips end={linkEnd} />}
+                holdsMore={notes.length + myBoards.length + linkedItems.length > 0}
+                tools={
+                  <>
+                    <NewBoardButton threadId={thread.id} page={thread.pageNumber} start={prefs.notes.boardPaper} />
+                    <AddNoteButton onClick={startNote} />
+                    <LinkButton end={linkEnd} className={toolButton} labelClass={toolName} />
+                  </>
+                }>
+                {notes.length > 0 && <NotesChip count={notes.length} isOn={view === 'notes'} onClick={() => setView(view === 'notes' ? 'all' : 'notes')} />}
+                <ThreadBoards boards={myBoards} />
               </ThreadImages>
 
-              {/* Compact Appended Areas Chips (always visible when extraAreas exist, with 1-tap remove ×) */}
-              {Array.isArray(thread.extraAreas) && thread.extraAreas.length > 0 && (
+              {/* The title says how many there are */}
+              {(isPreviewExpanded || isAppendTarget) && Array.isArray(thread.extraAreas) && thread.extraAreas.length > 0 && (
                 <div
                   data-excerpt-extra-areas="true"
                   className="flex flex-wrap items-center gap-1 border-t border-[var(--border-subtle)]/70 px-3 py-1"
@@ -2113,7 +2119,7 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
               )}
 
               {isPreviewExpanded && (
-                <div className="space-y-2 px-3 pb-2.5">
+                <div className="space-y-2 px-3 pt-1.5 pb-2.5">
                   {resolvedCropUrl && (
                     <div className="group relative overflow-hidden rounded-lg border border-[var(--border-subtle)] bg-white">
                       <img
@@ -2441,7 +2447,7 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
               </div>
             )}
 
-            {(notes.length > 0 || view !== 'all') && <ThreadViewBar view={view} noteCount={notes.length} onChangeView={setView} />}
+            {view !== 'all' && <ThreadViewBar view={view} noteCount={notes.length} onChangeView={setView} />}
 
             {/* Independent Mode & Provider/Model Filter Panel */}
             {isFilterOpen && turnVisibility.totalReplies > 0 && (
@@ -2617,7 +2623,7 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
                 <div className="full-fit space-y-3 px-3.5 py-3">
                   {view === 'notes' && notes.length === 0 && (
                     <p className="py-2 text-xs leading-relaxed text-[var(--text-secondary)]">
-                      No notes here yet. Write one below. The AI never sees your notes unless you tap
+                      No notes here yet. The AI never sees your notes unless you tap
                       &ldquo;Use in chat&rdquo;.
                     </p>
                   )}
@@ -3165,17 +3171,10 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
               </div>
             )}
 
-            {isWritingNote && (
-              <NewNote
-                threadId={thread.id}
-                autoFocus={isAddingNote}
-                onSave={saveNewNote}
-                onClose={view === 'notes' ? undefined : () => setIsAddingNote(false)}
-              />
-            )}
+            {view === 'notes' && <NewNoteBar onClick={startNote} />}
 
-            {/* Isolated Composer. Hidden, not removed, while writing a note, so a half-typed question is kept. */}
-            <div className={isWritingNote ? 'hidden' : 'contents'}>
+            {/* Isolated Composer. Hidden, not removed, while only notes are shown, so a half-typed question is kept. */}
+            <div className={view === 'notes' ? 'hidden' : 'contents'}>
             <ChatComposer
               ref={composerRef}
               hasMessages={thread.messages.length > 0}

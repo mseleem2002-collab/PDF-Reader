@@ -11,6 +11,8 @@ const DEFAULTS = {
   /** Cut, copy and paste for ink */
   moveInk: true,
   noteTables: true,
+  /** Links between highlights, notes, pictures and whiteboards */
+  links: true,
   pageOverview: true,
   pageTurn: true,
   /** The full-screen button on what stands beside the book */

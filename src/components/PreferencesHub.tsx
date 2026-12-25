@@ -2950,7 +2950,7 @@ export const PreferencesHub: React.FC<PreferencesHubProps> = ({
                 </div>
               </div>
 
-              <DeviceSwitches title="Drawing and note extras" ids={['pencil', 'stamps', 'penHelpers', 'moveInk', 'noteTables']} />
+              <DeviceSwitches title="Drawing and note extras" ids={['pencil', 'stamps', 'penHelpers', 'moveInk', 'noteTables', 'links']} />
 
               {/* PDF Text Selection (iPad & Touch) */}
               <div

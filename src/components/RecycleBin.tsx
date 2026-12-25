@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { BookOpen, Highlighter, Loader2, MessageCircle, MessageSquare, NotebookPen, PenLine, RotateCcw, SlidersHorizontal, Sparkles, SquarePen, Trash2, type LucideIcon } from 'lucide-react';
+import { BookOpen, Highlighter, Link2, Loader2, MessageCircle, MessageSquare, NotebookPen, PenLine, RotateCcw, SlidersHorizontal, Sparkles, SquarePen, Trash2, type LucideIcon } from 'lucide-react';
 import { listBin } from '../lib/binRestore';
 import { BIN_DAYS, daysLeft, KEEP_ALWAYS, KEEP_NOTHING, readBinDays, removeFromBin, type BinItem, type BinKind } from '../lib/recycleBin';
 
@@ -10,6 +10,7 @@ const KINDS: Record<BinKind, readonly [name: string, icon: LucideIcon]> = {
   message: ['Message', MessageSquare],
   note: ['Note', NotebookPen],
   board: ['Whiteboard', SquarePen],
+  link: ['Link', Link2],
   ink: ['Drawing', PenLine],
   mode: ['Mode', SlidersHorizontal],
   preset: ['Preset', Sparkles],
@@ -22,7 +23,7 @@ function details(item: BinItem): string {
   const parts = [KINDS[item.kind][0]];
   if (item.kind === 'chat' && item.threads?.[0].messages.length) parts.push(count(item.threads[0].messages.length, 'message'));
   if (item.kind === 'ink') parts.push(count(item.strokes?.length ?? 0, 'line'));
-  if (item.kind === 'book') parts.push(count(item.threads?.length ?? 0, 'highlight'), count(item.notes?.length ?? 0, 'note'));
+  if (item.kind === 'book') parts.push(count(item.threads?.length ?? 0, 'highlight'), count(item.notes?.filter((n) => !n.link).length ?? 0, 'note'));
   if (item.page) parts.push(`page ${item.page}`);
   if (item.book) parts.push(item.book);
   return parts.join(' · ');

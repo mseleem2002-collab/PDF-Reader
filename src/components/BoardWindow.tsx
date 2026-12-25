@@ -10,6 +10,7 @@ import type { InkTools } from '../lib/inkTools';
 import { AnyColor, Colors } from './InkFormat';
 import { InkLayer } from './InkLayer';
 import { problemText, SYNC_TEXT, useDockWidth } from './noteDock';
+import { LinkButton, LinkedRow } from './LinkedThings';
 import { PaperButtons } from './PaperButtons';
 import { StillInk } from './StillInk';
 import { MOST_ZOOM, useBoardView } from './useBoardView';
@@ -326,6 +327,7 @@ export const BoardWindow: React.FC<{
         </button>
       </header>
       {isDrawing && tools}
+      <LinkedRow end={{ kind: 'board', id }} className="shrink-0 border-b border-[var(--border-subtle)] px-3 py-1" />
       {showsOptions && <BoardOptions board={board} size={size} pictures={pictures} paperByDefault={paperByDefault} onChange={change} />}
       <div className="relative isolate min-h-0 flex-1 bg-[var(--bg-subtle)]">
         <div ref={view.stage} data-board-stage onPointerDownCapture={images.onStageDown} onClick={images.onStageClick} className={`absolute inset-0 touch-none overflow-hidden select-none ${isDrawing ? '' : 'cursor-grab'}`} style={{ WebkitTouchCallout: 'none' }}>
@@ -397,6 +399,7 @@ export const BoardWindow: React.FC<{
           <MapPin className="h-3.5 w-3.5" />
           p. {note.page}
         </button>
+        <LinkButton end={{ kind: 'board', id }} className="inline-flex min-h-10 shrink-0 items-center gap-1 rounded-lg px-1.5 text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)]" />
         <span data-note-sync={sync} className={`min-w-0 flex-1 text-[11px] ${sync === 'not_saved' || sync === 'no_table' ? 'text-amber-800 dark:text-amber-300' : 'text-[var(--text-muted)]'}`}>
           {problem ? problemText(problem) : sync === 'idle' ? 'Saves as you draw' : SYNC_TEXT[sync]}
         </span>

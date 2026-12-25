@@ -4,6 +4,8 @@ import { ImageViewer } from './ImageViewer';
 import { Check, Download, Ellipsis, ExternalLink, Images, Loader2, Pin, Plus, Search, X } from 'lucide-react';
 import type { ImageGrid, ImageLibrary, ImageProvider, PreferencesConfig, RelayPresenceStatus, SearchImage } from '../types';
 import { FullButton } from './FullButton';
+import { LinkButton, LinkedRow } from './LinkedThings';
+import { SideScroll } from './SideScroll';
 import { uploadSearchImage } from '../lib/cloudSync';
 import { blurActiveInput } from '../lib/device';
 import { useFloatingChoice } from '../lib/imageViewerLayout';
@@ -78,27 +80,50 @@ function alertMessage(message: string) {
   return message && <p role="alert" className="mx-3 mt-2 rounded-lg bg-red-500/10 p-2 text-xs text-red-600 dark:text-red-300">{message}</p>;
 }
 
-/** The pictures of a thread, in a row above its messages. `children` come after the first button. */
-export function ThreadImages({ children, ...props }: Props & { children?: ReactNode }) {
+/** A button that starts something new in a chat. Its name gives way once there is something to show beside it. */
+export const toolButton = 'inline-flex min-h-9 min-w-9 shrink-0 touch-manipulation items-center justify-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 font-medium hover:border-[var(--accent)]';
+export const toolName = 'group-data-compact/tools:sr-only';
+
+/**
+ * One line above the messages. The buttons (`tools`) stay in place on the left, and everything the chat holds scrolls
+ * beside them: `children` first, then the pictures and kept searches, and `last`.
+ */
+export function ThreadImages({ tools: buttons, children, last, holdsMore = false, ...props }: Props & {
+  tools?: ReactNode;
+  children?: ReactNode;
+  last?: ReactNode;
+  /** `children` or `last` has something to show */
+  holdsMore?: boolean;
+}) {
   const { grids, attachments } = props.library ?? empty;
   const tools = useRef<ImageToolsHandle>(null);
+  const holds = holdsMore || attachments.length + grids.length > 0;
   return (
-    <div className="flex min-w-0 shrink-0 items-center gap-1.5 overflow-x-auto border-b border-[var(--border-subtle)] px-3 py-1 text-[11px] text-[var(--text-secondary)]">
-      <button className={chip} type="button" title="Search Google Images" aria-label="Search Google Images" onClick={() => tools.current?.search()}>
-        <Images size={13} className="text-[var(--accent)]" /> Images
-      </button>
-      {children}
-      {attachments.map(image => (
-        <button type="button" key={image.imageUrl} title={image.title} aria-label={`Open ${image.title || 'picture'}`} onClick={() => tools.current?.show([image], 0)}
-          className="h-11 w-14 shrink-0 touch-manipulation overflow-hidden rounded-lg border border-[var(--border-subtle)] bg-white hover:border-[var(--accent)]">
-          <PreviewImage key={image.copyUrl ?? image.imageUrl} image={image} />
+    <div data-thread-tools className="flex min-w-0 shrink-0 items-center gap-2 border-b border-[var(--border-subtle)] px-2.5 py-1 text-[11px] text-[var(--text-secondary)]">
+      <div data-compact={holds || undefined} className="group/tools flex shrink-0 items-center gap-1">
+        <button className={toolButton} type="button" title="Search Google Images" onClick={() => tools.current?.search()}>
+          <Images size={14} className="shrink-0 text-[var(--accent)]" /> <span className={toolName}>Images</span>
         </button>
-      ))}
-      {grids.map(grid => (
-        <button key={gridKey(grid)} type="button" className={chip} onClick={() => tools.current?.search(grid)} title={grid.query}>
-          <Pin size={11} /><span className="max-w-48 truncate">{gridName(grid, grids)}</span>
-        </button>
-      ))}
+        {buttons}
+      </div>
+      {holds && (
+        <SideScroll>
+          {children}
+          {attachments.map((image, index) => (
+            <button type="button" key={image.imageUrl} title={image.title} aria-label={`Open ${image.title || 'picture'}`} onClick={() => tools.current?.show(attachments, index)}
+              style={{ width: Math.round(Math.max(40, Math.min(84, 46 * shape(image)))) }}
+              className="h-[46px] shrink-0 touch-manipulation overflow-hidden rounded-lg border border-[var(--border-subtle)] bg-white hover:border-[var(--accent)]">
+              <PreviewImage key={image.copyUrl ?? image.imageUrl} image={image} />
+            </button>
+          ))}
+          {grids.map(grid => (
+            <button key={gridKey(grid)} type="button" className={`${chip} min-h-9`} onClick={() => tools.current?.search(grid)} title={grid.query}>
+              <Pin size={11} /><span className="max-w-36 truncate">{gridName(grid, grids)}</span>
+            </button>
+          ))}
+          {last}
+        </SideScroll>
+      )}
       <ImageTools {...props} ref={tools} />
     </div>
   );
@@ -197,6 +222,7 @@ export function ImageTools({ ref, onSearchClosed, large, ...props }: ToolsProps)
             {!busy && !attached.copyUrl && <button type="button" className={`${chip} min-h-11 px-3`} onClick={() => void add(attached)}>
               <Download size={14} /> Save a copy
             </button>}
+            {!busy && <LinkButton end={{ kind: 'image', id, url: attached.imageUrl }} className={`${chip} min-h-11 px-3`} />}
             {!busy && <button type="button" className={`${chip} min-h-11 px-3`} onClick={() => remove(attached)}>Remove</button>}
           </> : (
             <button type="button" disabled={busy} onClick={() => void add(image, preview?.from)}
@@ -205,6 +231,8 @@ export function ImageTools({ ref, onSearchClosed, large, ...props }: ToolsProps)
             </button>
           )}
         </div>
+        {/* The viewer would cover what is opened from here */}
+        {attached && <LinkedRow end={{ kind: 'image', id, url: attached.imageUrl }} className="w-full" onOpen={() => setPreview(undefined)} />}
       </div>
     );
   }

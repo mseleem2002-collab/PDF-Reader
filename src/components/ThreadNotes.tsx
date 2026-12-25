@@ -1,7 +1,6 @@
 import React, { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Maximize2, MessageSquarePlus, NotebookPen, Pencil, Trash2 } from 'lucide-react';
 import { applyPlainMarks, unwrapInlineHighlights } from '../lib/inlineHighlights';
-import { readNoteDraft, writeNoteDraft } from '../lib/notes';
 import { marksIn } from '../lib/plainHighlights';
 import { formatMoment } from '../lib/time';
 import { noteText } from '../lib/bookNotes';
@@ -10,6 +9,8 @@ import { NoteTiles } from './NotePreviews';
 import { openThreadNote, useBookNote } from '../lib/bookNoteStore';
 import type { HighlightThread, ThreadNote } from '../types';
 import { usePlainHighlights } from './plainHighlightContext';
+import { LinkButton, LinkedRow } from './LinkedThings';
+import { toolButton, toolName } from './ThreadImages';
 
 export type ThreadView = 'all' | 'chat' | 'notes';
 
@@ -54,15 +55,24 @@ const SaveButton: React.FC<{ disabled: boolean; onClick: () => void }> = ({ disa
   </button>
 );
 
-/** Beside Images and Whiteboard, and shaped like them */
+/** Beside Images and Whiteboard, and shaped like them. Opens a new note large, ready to write. */
 export const AddNoteButton: React.FC<{ onClick: () => void }> = ({ onClick }) => (
-  <button type="button" data-add-note title="Write a note. The AI does not see it." onClick={onClick}
-    className="inline-flex min-h-8 shrink-0 touch-manipulation items-center justify-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1 font-medium hover:border-[var(--accent)]">
-    <NotebookPen size={13} className="text-amber-700 dark:text-amber-300" /> Note
+  <button type="button" data-add-note title="Write a note. The AI does not see it." onClick={onClick} className={toolButton}>
+    <NotebookPen size={14} className="shrink-0 text-amber-700 dark:text-amber-300" /> <span className={toolName}>Note</span>
   </button>
 );
 
-/** Shown once a thread has notes: before that there is nothing to choose between */
+/** Goes to the notes of a chat, and back */
+export const NotesChip: React.FC<{ count: number; isOn: boolean; onClick: () => void }> = ({ count, isOn, onClick }) => (
+  <button type="button" data-thread-notes aria-pressed={isOn} title={isOn ? 'Show the whole chat again' : 'Show only my notes'} onClick={onClick}
+    className={`inline-flex h-9 shrink-0 touch-manipulation items-center gap-1 rounded-lg border px-2.5 text-[11px] font-semibold text-amber-800 dark:text-amber-300 ${
+      isOn ? 'border-amber-600 bg-amber-500/25' : 'border-amber-500/40 bg-amber-500/10'
+    }`}>
+    {count} {count === 1 ? 'note' : 'notes'}
+  </button>
+);
+
+/** Shown while the thread is filtered. The notes chip above the messages opens it. */
 export const ThreadViewBar: React.FC<{
   view: ThreadView;
   noteCount: number;
@@ -160,6 +170,7 @@ export const NoteCard: React.FC<{
           {/* With tape in the note, the sheet itself is shown below, tape and all */}
           {!(large && look.isCovered) && <NoteText key={note.updatedAt} note={note} />}
           {large && <div className="mt-1.5"><NoteTiles note={large} look={look} /></div>}
+          <LinkedRow end={{ kind: 'note', id: note.id }} className="mt-1.5" />
           <div className="-ml-2 flex flex-wrap items-center">
             {onUseInChat && (
               <button type="button" onClick={onUseInChat} title="Copy this note into the question box" className={actionClass}>
@@ -175,6 +186,7 @@ export const NoteCard: React.FC<{
               <Pencil className="h-3 w-3" />
               Edit
             </button>
+            <LinkButton end={{ kind: 'note', id: note.id }} className={actionClass} />
             <button type="button" onClick={onDelete} className={actionClass}>
               <Trash2 className="h-3 w-3" />
               Delete
@@ -196,44 +208,13 @@ export const NoteCard: React.FC<{
   );
 };
 
-/** Takes the question box's place while a note is being written, so the two are never confused. */
-export const NewNote: React.FC<{
-  threadId: string;
-  autoFocus: boolean;
-  onSave: (text: string) => void;
-  /** Left out in the Notes view, where the box stays open */
-  onClose?: () => void;
-}> = ({ threadId, autoFocus, onSave, onClose }) => {
-  const [text, setText] = useState(() => readNoteDraft(threadId));
-  const change = (next: string) => {
-    setText(next);
-    writeNoteDraft(threadId, next);
-  };
-  const save = () => {
-    if (!text.trim()) return;
-    onSave(text.trim());
-    change('');
-    onClose?.();
-  };
-
-  return (
-    <div data-new-note className="shrink-0 border-t border-amber-500/40 bg-amber-500/10 px-3 py-2">
-      <NoteField label="New note" value={text} autoFocus={autoFocus} onChange={change} onSave={save} />
-      <div className="mt-1.5 flex justify-end gap-1.5">
-        {onClose && (
-          <button
-            type="button"
-            onClick={() => {
-              change('');
-              onClose();
-            }}
-            className={actionClass}
-          >
-            Cancel
-          </button>
-        )}
-        <SaveButton disabled={!text.trim()} onClick={save} />
-      </div>
-    </div>
-  );
-};
+/** In the question box's place while only the notes are shown */
+export const NewNoteBar: React.FC<{ onClick: () => void }> = ({ onClick }) => (
+  <div data-new-note className="shrink-0 border-t border-amber-500/40 bg-amber-500/10 px-3 py-2">
+    <button type="button" onClick={onClick}
+      className="inline-flex min-h-10 w-full items-center justify-center gap-1.5 rounded-lg bg-amber-700 px-3.5 text-xs font-semibold text-white hover:bg-amber-800">
+      <NotebookPen className="h-3.5 w-3.5" />
+      New note
+    </button>
+  </div>
+);

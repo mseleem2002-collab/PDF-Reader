@@ -27,22 +27,22 @@ export function sameNotes(a?: readonly ThreadNote[], b?: readonly ThreadNote[]):
   return key(a) === key(b);
 }
 
-const draftKey = (threadId: string) => `marginmd_note_draft_${threadId}`;
+const DRAFT = 'marginmd_note_draft_';
 
-/** An unfinished note is kept on this device, so closing the thread does not lose it. */
-export function readNoteDraft(threadId: string): string {
+/**
+ * Notes that were begun and not finished in the small box of an older version. New notes open large and save as they
+ * are written, so these are handed over once, to become normal notes.
+ */
+export function takeNoteDrafts(threadIds: ReadonlySet<string>): { threadId: string; text: string }[] {
   try {
-    return localStorage.getItem(draftKey(threadId)) ?? '';
+    return Object.keys(localStorage).flatMap((key) => {
+      const threadId = key.startsWith(DRAFT) ? key.slice(DRAFT.length) : '';
+      if (!threadIds.has(threadId)) return [];
+      const text = localStorage.getItem(key)?.trim();
+      localStorage.removeItem(key);
+      return text ? [{ threadId, text }] : [];
+    });
   } catch {
-    return '';
-  }
-}
-
-export function writeNoteDraft(threadId: string, text: string): void {
-  try {
-    if (text.trim()) localStorage.setItem(draftKey(threadId), text);
-    else localStorage.removeItem(draftKey(threadId));
-  } catch {
-    // Storage full or blocked: the note still saves normally
+    return [];
   }
 }

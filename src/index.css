@@ -1513,3 +1513,28 @@ body:has(.board-full) [data-image-window][data-floating="true"] {
   cursor: default;
   opacity: 0.45;
 }
+
+/* A row that scrolls sideways, and fades where there is more to see */
+.side-scroll {
+  --fade-left: 0px;
+  --fade-right: 0px;
+  display: flex;
+  min-width: 0;
+  flex: 1 1 0;
+  align-items: center;
+  gap: 6px;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  scrollbar-width: none;
+  -webkit-mask-image: linear-gradient(to right, transparent, #000 var(--fade-left), #000 calc(100% - var(--fade-right)), transparent);
+  mask-image: linear-gradient(to right, transparent, #000 var(--fade-left), #000 calc(100% - var(--fade-right)), transparent);
+}
+.side-scroll::-webkit-scrollbar {
+  display: none;
+}
+.side-scroll[data-more-left] {
+  --fade-left: 22px;
+}
+.side-scroll[data-more-right] {
+  --fade-right: 22px;
+}

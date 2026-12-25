@@ -35,6 +35,7 @@ import { formatMoment } from '../lib/time';
 import { stripMarkdownForSearch } from '../lib/pdfSearch';
 import { getEffectiveSideQuestionExcerpt } from '../lib/pdfTextOrganizer';
 import { BoardPreview } from './BoardPreview';
+import { LinkCount } from './LinkedThings';
 import { NoteMarkIcon } from './NoteMarkIcon';
 import { NoteTiles } from './NotePreviews';
 import { NoteWords } from './NoteWords';
@@ -171,6 +172,7 @@ const PlainRow: React.FC<{
           p. {thread.pageNumber}
           {thread.lessonAnchor && ' 📗'}
           {place && <span className="block font-sans">{place}</span>}
+          <span className="block font-sans"><LinkCount end={{ kind: 'thread', id: thread.id }} /></span>
         </span>
       </button>
       {thread.isHidden && (
@@ -287,7 +289,8 @@ const NoteRow: React.FC<{
             <NoteMarkIcon mark={mark?.id} className="h-3 w-3" />
           </span>
           <span className="shrink-0 font-semibold text-[var(--text-primary)]">p. {page}</span>
-          <span className="min-w-0 truncate">{[mark?.label, place].filter(Boolean).join(' · ')}</span>
+          <span className="min-w-0 flex-1 truncate">{[mark?.label, place].filter(Boolean).join(' · ')}</span>
+          <LinkCount end={{ kind: 'note', id: (note?.id ?? large?.id)! }} />
         </span>
         {large?.title && <span className="mb-0.5 block text-sm font-semibold break-words text-[var(--text-primary)]">{large.title}</span>}
         <span
@@ -339,7 +342,8 @@ const BoardRow: React.FC<{ board: BookNote; thread?: HighlightThread; onSelect: 
     <span className="mb-1.5 flex items-center gap-1.5 text-[11px] text-[var(--text-secondary)]">
       <span className="grid size-5 shrink-0 place-items-center rounded-full bg-[#0f766e] text-white"><SquarePen className="h-3 w-3" /></span>
       <span className="shrink-0 font-semibold text-[var(--text-primary)]">p. {board.page}</span>
-      <span className="min-w-0 truncate">{thread ? 'Whiteboard from a chat' : 'Whiteboard'}</span>
+      <span className="min-w-0 flex-1 truncate">{thread ? 'Whiteboard from a chat' : 'Whiteboard'}</span>
+      <LinkCount end={{ kind: 'board', id: board.id }} />
     </span>
     {board.title && <span className="mb-1 block text-sm font-semibold break-words text-[var(--text-primary)]">{board.title}</span>}
     <span className="block overflow-hidden rounded-lg border border-[var(--border-subtle)]">
@@ -376,6 +380,7 @@ const SideRow: React.FC<{
           In an answer · p. {question.pageNumber}
         </span>
         <span className="inline-flex shrink-0 items-center gap-1">
+          <LinkCount end={{ kind: 'side', id: question.id }} />
           {status === 'pending' ? (
             <>
               <Loader2 className="h-2.5 w-2.5 animate-spin" />
@@ -867,6 +872,7 @@ export const ThreadsSidebar: React.FC<ThreadsSidebarProps> = ({
                         </div>
 
                         <span className="inline-flex shrink-0 items-center gap-1 text-[10px] text-[var(--text-muted)]">
+                          <LinkCount end={{ kind: 'thread', id: thread.id }} />
                           <MessageSquare className="h-2.5 w-2.5" />
                           {thread.messages.length} · {formatRelativeDate(thread.updatedAt)}
                         </span>
