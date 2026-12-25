@@ -109,6 +109,11 @@ Files: `src/lib/passmed.ts` (logic), `src/components/PassmedCompare.tsx` (panel,
 The owner wants these kept in mind but not started (December 2026). Do them only when asked:
 
 - **Zooming on whiteboards is still clunky on the owner's iPad** (December 2026), after the update that only stretches the board during a pinch (`useBoardView.ts`, `liveInk.ts`). The tests in Chrome showed a large gain that the iPad did not, so do not trust them for this: first find out on the iPad when it happens (during the pinch or after lifting, with or without pictures, how full the board is). Not yet tried: showing a picture of the ink during the pinch, and moving the board without a React render for each move.
+- **AI enhancement of sketches** (step 6 of the annotations plan). The owner decided it is not worth it for now (December 2026). Nothing was built.
+  - The idea: the AI decides by itself whether a sketch is a flowchart or pathway (rebuild as a diagram) or a picture such as anatomy (redraw as an image), with a way to override it. The original always stays beside the AI version, which is marked as AI-made.
+  - The PC relay only sends text to Gemini, though it brings pictures back. The extension would first need to attach the sketch. Not tested: whether Gemini accepts and redraws an upload in a Temporary Chat.
+  - Diagrams need no image model: a model that can see images lists the boxes and arrows, and the app can draw them as its own editable ink shapes. The free Gemini key may be enough when the PC is off (not tested).
+  - Redrawn pictures would go through the relay, within Gemini's daily limit. Image models through the API appeared to be paid only; Google's own pages could not be opened to confirm it. Ask before using a paid one.
 - **More drawing tools:** pencil, ruler, stamps, favourite pens, moving ink to another page (step 2e below).
 - **Tables in notes.** They must also be allowed in `noteHtml.ts`.
 - **PassMedicine extras in normal AI chats** (the idea at the end of PassMedicine Compare above).
@@ -184,8 +189,8 @@ One step at a time. The owner tests each on the iPad (A2051, the 2nd generation 
      - `boardSize`, `reshapeBoard` and `drawnBox` take the boxes of the pictures as well as the strokes. Always pass both, or pictures are cut off.
    - Deleting a note deletes its boards, and Undo brings them back. Deleting a chat keeps its boards, listed under their page. An empty board is removed when it is closed.
    - Threads: a board has its own card (`looseBoards`), except one in a note, which shows on the note's card. The Notes tab filters by pictures or whiteboards.
-   - Boards are never sent to the AI; that is step 6.
-6. **AI enhancement.** The AI looks at the sketch and decides by itself whether it is a flowchart or pathway (rebuild as a diagram) or a picture such as anatomy (redraw as an image), with a way to override it. Always keep the original beside the AI version, marked as AI-made. Image models are not supported yet and may cost money, so ask before using a paid one.
+   - Boards are never sent to the AI. Step 6, now parked, would have changed that.
+6. **AI enhancement of sketches: parked** by the owner (December 2026). See "Parked for later".
 
 ## Working with the owner
 
