@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState, type RefObject } from 'react'
 import type { ChatMessage, SideQuestionAnchor } from '../types';
 import { buildMarkdownTextIndex, captureSideQuestionAnchor } from '../lib/inlineHighlights';
 import { captureQuoteAnchorContext, surroundingReplyExcerpt } from '../lib/quoteJump';
-import type { ReplyPassage } from '../lib/plainHighlights';
+import type { OwnText, ReplyPassage } from '../lib/plainHighlights';
 import { getActiveMessageVersion } from '../lib/smartRouter';
 
 /** What a plain highlight needs to find these words again. */
@@ -12,7 +12,7 @@ export function toPassage(snap: ReplyTextSelection, threadId: string, sideQuesti
     replyAnchor: {
       threadId,
       ...(sideQuestionId ? { sideQuestionId } : {}),
-      ...(snap.isNote ? { isNote: true } : {}),
+      ...(snap.own === 'note' ? { isNote: true } : snap.own ? { own: snap.own } : {}),
       anchor: snap.anchor ?? {
         messageId: snap.messageId,
         exact: snap.text,
@@ -29,8 +29,8 @@ export function toPassage(snap: ReplyTextSelection, threadId: string, sideQuesti
 export interface ReplyTextSelection {
   text: string;
   messageId: string;
-  /** The text is one of the reader's notes, so it can be highlighted but not asked about */
-  isNote?: boolean;
+  /** Not an AI answer, so it can be highlighted but not asked about */
+  own?: OwnText;
   quotedPrefix?: string;
   quotedSuffix?: string;
   anchor?: SideQuestionAnchor;
@@ -40,7 +40,7 @@ export interface ReplyTextSelection {
 }
 
 /** Text in this panel that can be selected and highlighted */
-const SELECTABLE = '[data-assistant-bubble], [data-note-text]';
+const SELECTABLE = '[data-assistant-bubble], [data-own-text]';
 
 export function useReplySelection(
   popupRef: RefObject<HTMLElement | null>,
@@ -93,23 +93,25 @@ export function useReplySelection(
       !startBubble ||
       !endBubble ||
       startBubble !== endBubble ||
-      !msgContainer.contains(startBubble)
+      !popupEl.contains(startBubble) ||
+      // A side chat inside this chat looks after its own words
+      startBubble.closest('[data-side-question-panel]') !== popupEl.closest('[data-side-question-panel]')
     ) {
       updateReplySelection(null);
       return;
     }
 
-    const noteId = startBubble.getAttribute('data-note-text');
-    const messageId = noteId ?? startBubble.getAttribute('data-assistant-bubble') ?? '';
+    const ownId = startBubble.getAttribute('data-own-text');
+    const messageId = ownId ?? startBubble.getAttribute('data-assistant-bubble') ?? '';
     const targetMsg = messages.find((m) => m.id === messageId && m.role === 'model');
-    if (!targetMsg && !noteId) {
+    if (!targetMsg && !ownId) {
       updateReplySelection(null);
       return;
     }
 
     const rangeRect = range.getBoundingClientRect();
     const popupRect = popupEl.getBoundingClientRect();
-    const btnWidth = noteId ? 100 : action === 'both' ? 350 : 240;
+    const btnWidth = ownId ? 100 : action === 'both' ? 350 : 240;
     const btnHeight = 34;
 
     const rawRelX = rangeRect.left - popupRect.left + rangeRect.width / 2 - btnWidth / 2;
@@ -138,7 +140,7 @@ export function useReplySelection(
         capturedAnchor?.startOffset
       ),
       messageId,
-      isNote: noteId !== null,
+      own: (startBubble.getAttribute('data-own-kind') as OwnText | null) ?? undefined,
       quotedPrefix: fallbackCtx.quotedPrefix,
       quotedSuffix: fallbackCtx.quotedSuffix,
       anchor: capturedAnchor,

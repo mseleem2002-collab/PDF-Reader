@@ -813,3 +813,8 @@ export function formatUpgradeRungShortLabel(rung: UpgradeLadderRung): string {
   const m = formatCompactModelName(modelId);
   return `${m} (${thinkLbl})`;
 }
+
+/** Whether the AI answered anything in this chat before this message */
+export function hasAnswerBefore(messages: readonly ChatMessage[], msg: ChatMessage): boolean {
+  return msg.role === 'model' && messages.find((m) => m.role === 'model')?.id !== msg.id;
+}

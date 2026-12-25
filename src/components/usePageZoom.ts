@@ -8,6 +8,8 @@ export const ZOOM_FACTOR = 1.15;
 const PALM_MS = 450;
 /** The mouse wheel and trackpad do not say when a zoom ends */
 const WHEEL_MS = 160;
+/** How long a zoom may take to be laid out */
+const SPOT_MS = 2000;
 /** How fast a two-finger scroll slows down after letting go, for each millisecond */
 const GLIDE = 0.996;
 
@@ -21,6 +23,8 @@ interface Spot {
   y: number;
   clientX: number;
   clientY: number;
+  /** When it was noted */
+  at: number;
 }
 
 function spotAt(content: HTMLElement, clientX: number, clientY: number, toX = clientX, toY = clientY): Spot | null {
@@ -35,7 +39,7 @@ function spotAt(content: HTMLElement, clientX: number, clientY: number, toX = cl
   }
   if (!best) return null;
   const { page, box } = best;
-  return { page, x: (clientX - box.left) / box.width, y: (clientY - box.top) / box.height, clientX: toX, clientY: toY };
+  return { page, x: (clientX - box.left) / box.width, y: (clientY - box.top) / box.height, clientX: toX, clientY: toY, at: performance.now() };
 }
 
 /**
@@ -55,7 +59,8 @@ export function usePageZoom(scale: number, onZoom: (scale: number) => void) {
 
   /** Call after the pages have their new size. Says whether the place was kept. */
   const keepPlace = useCallback((): boolean => {
-    const spot = kept.current;
+    // One left over from a zoom that changed nothing would lead back to an old place
+    const spot = kept.current && performance.now() - kept.current.at < SPOT_MS ? kept.current : null;
     const el = container.current;
     kept.current = null;
     if (content.current) content.current.style.transform = '';

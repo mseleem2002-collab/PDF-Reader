@@ -56,13 +56,17 @@ const rowClass = (isActive: boolean) =>
 
 const HitRow: React.FC<{ hit: FindHit; isActive: boolean; onSelect: () => void }> = ({ hit, isActive, onSelect }) => {
   const [label, KindIcon] = KIND[hit.kind];
-  const Icon = hit.id.startsWith('bookmark-') ? Bookmark : KindIcon;
+  const Icon = hit.id.startsWith('bookmark-') ? Bookmark : hit.shows ? ImageIcon : KindIcon;
   const color = hit.kind === 'highlight' && hit.color !== 'ai' ? hit.color : undefined;
   return (
     <button type="button" data-search-result-id={hit.id} data-search-kind={hit.kind} onClick={onSelect} className={rowClass(isActive)}>
       {hit.picture || hit.kind === 'board' ? (
         <span className="grid h-12 w-16 shrink-0 place-items-center overflow-hidden rounded-md border border-[var(--border-subtle)] bg-white">
           {hit.picture ? <PreviewImage image={hit.picture} /> : <BoardPreview id={hit.note!.id} width={62} height={46} />}
+        </span>
+      ) : hit.shows?.src ? (
+        <span className="grid h-12 w-16 shrink-0 place-items-center overflow-hidden rounded-md border border-[var(--border-subtle)] bg-white">
+          <img data-answer-picture src={hit.shows.src} alt="" loading="lazy" decoding="async" referrerPolicy="no-referrer" className="h-full w-full object-contain" />
         </span>
       ) : color ? (
         <span className="mt-0.5 h-4 w-4 shrink-0 rounded-full" style={{ backgroundColor: color }} />
@@ -241,6 +245,9 @@ export const UnifiedSearchPanel: React.FC<{
     search.select(id);
   };
 
+  /** Set while a single page is searched. It stays that page when the book scrolls on. */
+  const onePage = filters.from !== null && filters.from === filters.to ? filters.from : null;
+  const pageButton = (isOn: boolean) => `inline-flex min-h-9 shrink-0 touch-manipulation items-center gap-1 rounded-lg px-2 ${isOn ? 'bg-[var(--accent-soft)] font-semibold text-[var(--accent)]' : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'}`;
   const filterCount = filtersOn(filters);
   const countOf = (kind: FindKind) => (kind === 'book' ? pdfMatches.length : (search.counts.get(kind) ?? 0));
   const iconButton = 'grid size-9 shrink-0 touch-manipulation place-items-center rounded-lg text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)] disabled:opacity-35';
@@ -322,7 +329,7 @@ export const UnifiedSearchPanel: React.FC<{
       </SideScroll>
       </div>
 
-      <div className="full-fit flex shrink-0 items-center gap-1 border-y border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-1.5 text-xs font-medium">
+      <div className="full-fit flex shrink-0 flex-wrap items-center gap-1 border-y border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-1.5 text-xs font-medium">
         <button type="button" id="search-filters-btn" aria-expanded={isFiltering} onClick={() => setIsFiltering((v) => !v)}
           className={`inline-flex min-h-9 items-center gap-1.5 rounded-lg px-2 ${filterCount > 0 || isFiltering ? 'text-[var(--accent)]' : 'text-[var(--text-secondary)]'}`}>
           <SlidersHorizontal className="h-3.5 w-3.5" />
@@ -331,6 +338,17 @@ export const UnifiedSearchPanel: React.FC<{
         </button>
         {(filterCount > 0 || filters.kinds.length > 0) && (
           <button type="button" id="search-filters-clear" onClick={() => setFilters(NO_FILTERS)} className="min-h-9 rounded-lg px-2 text-[var(--text-secondary)] hover:text-[var(--text-primary)]">Clear filters</button>
+        )}
+        {onePage !== null && (
+          <button type="button" data-search-only-page aria-pressed onClick={() => setFilters({ from: null, to: null })} title="Search the whole book again" className={pageButton(true)}>
+            Only p. {onePage}
+            <X className="h-3 w-3" />
+          </button>
+        )}
+        {onePage !== currentPage && (
+          <button type="button" data-search-this-page aria-pressed={false} onClick={() => setFilters({ from: currentPage, to: currentPage })} title={`Search only page ${currentPage}`} className={pageButton(false)}>
+            This page
+          </button>
         )}
         {isAsking && !isFull && (
           <button type="button" onClick={() => setIsListOpen((v) => !v)} className="ml-auto min-h-9 rounded-lg px-2 text-[var(--text-secondary)] hover:text-[var(--text-primary)]">

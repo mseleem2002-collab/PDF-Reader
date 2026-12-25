@@ -10,7 +10,7 @@ import { cleanPdfExcerptPreview } from './textCleanup';
 import type { ChatMessage, HighlightThread, ImageLibrary, OutlineEntry, SideQuestionThread } from '../types';
 
 /** What a result is. `book` is the text of the book, which `runProgressivePdfSearch` goes through. */
-export type FindKind = 'book' | 'heading' | 'highlight' | 'question' | 'answer' | 'side' | 'note' | 'board' | 'picture' | 'ink';
+export type FindKind = 'book' | 'heading' | 'highlight' | 'question' | 'answer' | 'answer-picture' | 'side' | 'note' | 'board' | 'picture' | 'ink';
 
 export const FIND_KINDS: ReadonlyArray<readonly [id: FindKind, label: string]> = [
   ['book', 'Book text'],
@@ -18,6 +18,7 @@ export const FIND_KINDS: ReadonlyArray<readonly [id: FindKind, label: string]> =
   ['highlight', 'Highlights'],
   ['question', 'My questions'],
   ['answer', 'AI answers'],
+  ['answer-picture', 'AI answers with pictures'],
   ['side', 'Side chats'],
   ['note', 'Notes'],
   ['board', 'Whiteboards'],
@@ -76,9 +77,11 @@ export const wantsBook = (f: FindFilters): boolean =>
 
 export interface FindItem {
   id: string;
-  kind: Exclude<FindKind, 'book' | 'side'>;
+  kind: Exclude<FindKind, 'book' | 'side' | 'answer-picture'>;
   /** In a side chat, opened from words inside an answer */
   inSide?: boolean;
+  /** An AI answer that holds a picture itself, made or found by the AI. `src` is missing for one drawn as SVG. */
+  shows?: { src?: string };
   page: number;
   /** What is searched, and shown as the result */
   text: string;
@@ -130,8 +133,25 @@ const plainWords = new WeakMap<ChatMessage, string>();
 
 function messageWords(msg: ChatMessage): string {
   let text = plainWords.get(msg);
-  if (text === undefined) plainWords.set(msg, (text = stripMarkdownForSearch(msg.text || '')));
+  if (text === undefined) {
+    // Of a drawn figure only its words count, not its code
+    const words = (msg.text || '').replace(/```svg\b[\s\S]*?(?:```|$)/gi, (figure) => figure.replace(/<style[\s\S]*?<\/style>|<[^>]*>/gi, ' '));
+    plainWords.set(msg, (text = stripMarkdownForSearch(words)));
+  }
   return text;
+}
+
+const ownPictures = new WeakMap<ChatMessage, { shows?: { src?: string } }>();
+
+/** The first picture inside an answer. Pictures the reader added to the chat from a search are not in it. */
+function pictureIn(msg: ChatMessage): FindItem['shows'] {
+  let known = ownPictures.get(msg);
+  if (!known) {
+    const src = /!\[[^\]]*\]\(\s*<?(data:image\/[^\s)>]+|https:\/\/[^\s)>]+)/i.exec(msg.text)?.[1];
+    known = src ? { shows: { src } } : /```svg\b/i.test(msg.text) ? { shows: {} } : {};
+    ownPictures.set(msg, known);
+  }
+  return known.shows;
 }
 
 export function modelOf(msg: ChatMessage): string {
@@ -170,14 +190,15 @@ export function buildFindItems({ threads, sides, notes, boards, outline, bookmar
     for (const msg of messages) {
       const text = messageWords(msg);
       const isMine = msg.role === 'user';
-      if (!text && !isMine) continue;
+      const shows = isMine ? undefined : pictureIn(msg);
+      if (!text && !isMine && !shows) continue;
       const has = new Set(base);
       if (/\|\s*:?-{2,}/.test(msg.text)) has.add('table');
       if (/```(?:mermaid|svg)\b/i.test(msg.text)) has.add('diagram');
       if (msg.groundingSources?.length) has.add('sources');
       items.push({
         id: `message-${sideId ?? thread.id}-${msg.id}`, kind: isMine ? 'question' : 'answer', inSide: Boolean(sideId), page: thread.pageNumber,
-        text: text || 'Question', about, at: msg.timestamp, color, has, thread, sideId, messageId: msg.id,
+        text: text || (isMine ? 'Question' : 'Picture'), shows, about, at: msg.timestamp, color, has, thread, sideId, messageId: msg.id,
         ...(isMine ? {} : { model: modelOf(msg) || undefined, mode: msg.modeName?.trim() || undefined }),
       });
     }
@@ -284,7 +305,7 @@ function passes(item: FindItem, f: FindFilters, since: number): boolean {
   return among(f.colors, item.color) && among(f.marks, item.mark) && among(f.models, item.model) && among(f.modes, item.mode);
 }
 
-const isKind = (item: FindItem, kinds: readonly FindKind[]) => kinds.length === 0 || kinds.includes(item.kind) || (Boolean(item.inSide) && kinds.includes('side'));
+const isKind = (item: FindItem, kinds: readonly FindKind[]) => kinds.length === 0 || kinds.includes(item.kind) || (Boolean(item.inSide) && kinds.includes('side')) || (Boolean(item.shows) && kinds.includes('answer-picture'));
 
 const foldedTexts = new WeakMap<FindItem, string>();
 
@@ -307,6 +328,7 @@ export function findItems(items: readonly FindItem[], words: SearchWords | null,
     }
     counts.set(item.kind, (counts.get(item.kind) ?? 0) + 1);
     if (item.inSide) counts.set('side', (counts.get('side') ?? 0) + 1);
+    if (item.shows) counts.set('answer-picture', (counts.get('answer-picture') ?? 0) + 1);
     if (isKind(item, filters.kinds)) hits.push({ ...item, snippet });
   }
   hits.sort(filters.newestFirst ? (a, b) => (b.at ?? 0) - (a.at ?? 0) : (a, b) => a.page - b.page);

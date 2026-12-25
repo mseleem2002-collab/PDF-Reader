@@ -127,6 +127,8 @@ interface PdfViewerProps {
 
 const PAGE_MARGIN_BOTTOM = 20;
 const SCROLL_TOP_PADDING = 24;
+/** The longest a smooth scroll takes */
+const SMOOTH_MS = 1200;
 /** Between two pages side by side */
 export const PAGE_GAP = 6;
 
@@ -272,6 +274,9 @@ export const PdfViewer = React.forwardRef<PdfViewerHandle, PdfViewerProps>(
       metrics: layoutMetrics,
     });
     const isAdjustingScaleRef = useRef(false);
+    /** Where a smooth scroll is going */
+    const goalRef = useRef<{ page: number; y: number; above: number; until: number } | null>(null);
+    const shownView = useRef(view);
 
     useEffect(() => {
       layoutMetricsRef.current = layoutMetrics;
@@ -293,9 +298,24 @@ export const PdfViewer = React.forwardRef<PdfViewerHandle, PdfViewerProps>(
       prevLayoutRef.current = { scale, metrics: layoutMetrics };
       layoutMetricsRef.current = layoutMetrics;
 
-      if (Math.abs(prev.scale - scale) < 1e-6) return;
       const container = scrollContainerRef.current;
       if (!container || numPages <= 0) return;
+
+      if (Math.abs(prev.scale - scale) < 1e-6) {
+        // A page above turned out larger or smaller than expected. Safari does not keep the place by itself then.
+        if (turns || shownView.current !== view) return;
+        const goal = goalRef.current;
+        if (goal && performance.now() < goal.until) {
+          container.scrollTop = Math.max(0, layoutMetrics.tops[goal.page - 1] + goal.y * layoutMetrics.heights[goal.page - 1] - goal.above);
+          goalRef.current = null;
+          return;
+        }
+        const top = container.scrollTop + SCROLL_TOP_PADDING;
+        const page = findPageAtScrollY(prev.metrics, top, numPages);
+        const moved = layoutMetrics.tops[page - 1] - prev.metrics.tops[page - 1];
+        if (Math.abs(moved) >= 1) container.scrollTop += moved;
+        return;
+      }
 
       isAdjustingScaleRef.current = true;
       const clearId = requestAnimationFrame(() => {
@@ -321,10 +341,9 @@ export const PdfViewer = React.forwardRef<PdfViewerHandle, PdfViewerProps>(
 
       container.scrollTop = nextScrollTop;
       return stop;
-    }, [scrollContainerRef, scale, layoutMetrics, numPages, keepPlace]);
+    }, [scrollContainerRef, scale, layoutMetrics, numPages, keepPlace, turns, view]);
 
     // Another layout: the same page stays in view
-    const shownView = useRef(view);
     useLayoutEffect(() => {
       if (shownView.current === view) return;
       shownView.current = view;
@@ -519,6 +538,7 @@ export const PdfViewer = React.forwardRef<PdfViewerHandle, PdfViewerProps>(
 
       const markUserScrolled = () => {
         userScrolledRef.current = true;
+        goalRef.current = null;
       };
 
       let rafId = 0;
@@ -568,6 +588,7 @@ export const PdfViewer = React.forwardRef<PdfViewerHandle, PdfViewerProps>(
               SCROLL_TOP_PADDING
           );
           const isLargeJump = Math.abs(clamped - activePageRef.current) > 8;
+          goalRef.current = turns ? null : { page: clamped, y: 0, above: SCROLL_TOP_PADDING, until: performance.now() + SMOOTH_MS };
           container.scrollTo({
             top: targetTop,
             behavior: isLargeJump || turns ? 'auto' : 'smooth',
@@ -631,6 +652,7 @@ export const PdfViewer = React.forwardRef<PdfViewerHandle, PdfViewerProps>(
         activePageRef.current = clamped;
         setActivePage(clamped);
         onCurrentPageChange(clamped);
+        goalRef.current = turns ? null : { page: clamped, y, above: Math.min(container.clientHeight * 0.28, 220), until: performance.now() + SMOOTH_MS };
         const go = () =>
           container.scrollTo({
             top: Math.max(0, pageTop + y * pageHeight - Math.min(container.clientHeight * 0.28, 220)),
@@ -693,6 +715,7 @@ export const PdfViewer = React.forwardRef<PdfViewerHandle, PdfViewerProps>(
         },
         zoomTo,
         scrollToOffset(top: number) {
+          goalRef.current = null;
           scrollContainerRef.current?.scrollTo({ top: Math.max(0, top), behavior: 'smooth' });
         },
       }),
@@ -725,7 +748,7 @@ export const PdfViewer = React.forwardRef<PdfViewerHandle, PdfViewerProps>(
           data-total-pages={numPages}
           data-mounted-pages={mountedRows.flatMap(pagesOf).length}
           onPointerDown={touchPage}
-          className={`relative flex-1 overflow-auto px-3 py-6 ${fillsWidth ? '' : 'sm:px-10'}`}
+          className={`relative flex-1 overflow-auto [overflow-anchor:none] px-3 py-6 ${fillsWidth ? '' : 'sm:px-10'}`}
         >
           {/* As wide as a zoomed page, or its left side could not be scrolled to */}
           <div ref={contentRef} className="mx-auto flex w-max min-w-full flex-col items-center">

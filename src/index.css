@@ -481,6 +481,13 @@ mark.ai-inline-highlight[data-plain]:hover {
   --from: 0%;
 }
 
+:root:not([data-plain-look='underline']) [data-own-kind='question'] mark.ai-inline-highlight[data-plain] {
+  /* White words on a pale colour could not be read */
+  --from: 0%;
+  --tone: color-mix(in srgb, var(--mark) 70%, white);
+  color: #111827;
+}
+
 :root[data-ai-look='band'] mark.ai-inline-highlight:not([data-plain]) {
   background: linear-gradient(transparent 52%, rgba(15, 118, 110, 0.32) 52%);
 }

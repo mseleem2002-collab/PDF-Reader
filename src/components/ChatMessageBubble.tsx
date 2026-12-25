@@ -44,6 +44,7 @@ import type {
 } from '../types';
 import { LinkedRow, LinkMessageButton } from './LinkedThings';
 import { MessageVersionControls, type ManualJumpChoice } from './MessageVersionControls';
+import { OwnWords } from './OwnWords';
 import { usePlainHighlights } from './plainHighlightContext';
 import { MermaidDiagram } from './MermaidDiagram';
 import { SvgDiagram } from './SvgDiagram';
@@ -98,6 +99,8 @@ interface ChatMessageBubbleProps {
     previousUserMsg: ChatMessage | undefined,
     jump: ManualJumpChoice
   ) => void;
+  /** An answer stands above this one in its chat */
+  hasEarlier?: boolean;
 }
 
 // "~5 mg to ~10 mg" means "about", so a single ~ must not cross words out.
@@ -393,6 +396,7 @@ export const ChatMessageBubble: React.FC<ChatMessageBubbleProps> = React.memo(
     onKeepOnlyVersion,
     onUpgrade,
     onManualJump,
+    hasEarlier,
   }) => {
     const activeVersionId = msg.role === 'model' ? getActiveMessageVersion(msg).id : undefined;
     const activeVersionIdx = msg.role === 'model' ? getActiveVersionIndex(msg) : 0;
@@ -658,7 +662,7 @@ export const ChatMessageBubble: React.FC<ChatMessageBubbleProps> = React.memo(
                 })}
               </div>
             )}
-            {msg.text && <div className="whitespace-pre-wrap">{msg.text}</div>}
+            {msg.text && <OwnWords key={msg.text} id={msg.id} kind="question" text={msg.text} />}
             {showTimestamp && (
               <div data-user-msg-time className="mt-0.5 text-right text-[10px] text-white/75">{formatMoment(msg.timestamp)}</div>
             )}
@@ -863,6 +867,7 @@ export const ChatMessageBubble: React.FC<ChatMessageBubbleProps> = React.memo(
             <MessageVersionControls
               msg={msg}
               isSending={isSending}
+              hasEarlier={hasEarlier}
               upgradeLadder={upgradeLadder}
               upgradeLadderEnabled={upgradeLadderEnabled}
               relayEnabled={relayEnabled}

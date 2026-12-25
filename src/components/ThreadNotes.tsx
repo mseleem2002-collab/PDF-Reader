@@ -1,14 +1,12 @@
-import React, { useLayoutEffect, useMemo, useRef, useState } from 'react';
+import React, { useState } from 'react';
 import { Maximize2, MessageSquarePlus, NotebookPen, Pencil, Trash2 } from 'lucide-react';
-import { applyPlainMarks, unwrapInlineHighlights } from '../lib/inlineHighlights';
-import { marksIn } from '../lib/plainHighlights';
 import { formatMoment } from '../lib/time';
 import { noteText } from '../lib/bookNotes';
 import { useNoteLook } from '../lib/noteLook';
 import { NoteTiles } from './NotePreviews';
 import { openThreadNote, useBookNote } from '../lib/bookNoteStore';
 import type { HighlightThread, ThreadNote } from '../types';
-import { usePlainHighlights } from './plainHighlightContext';
+import { OwnWords } from './OwnWords';
 import { LinkButton, LinkedRow } from './LinkedThings';
 import { toolButton } from './ThreadImages';
 
@@ -100,33 +98,6 @@ export const ThreadViewBar: React.FC<{
   </div>
 );
 
-/** A note's words, with the highlights the reader made in them. Remount it (`key`) when the words change. */
-const NoteText: React.FC<{ note: ThreadNote }> = ({ note }) => {
-  const root = useRef<HTMLParagraphElement | null>(null);
-  const { marks, open } = usePlainHighlights();
-  const mine = useMemo(() => marksIn(marks, note.id), [marks, note.id]);
-  useLayoutEffect(() => {
-    const el = root.current;
-    if (!el || mine.length === 0) return;
-    applyPlainMarks(el, mine);
-    return () => unwrapInlineHighlights(el);
-  }, [mine]);
-  return (
-    <p
-      ref={root}
-      data-note-text={note.id}
-      onClick={(e) => {
-        const mark = e.target instanceof Element ? e.target.closest('mark[data-plain]') : null;
-        const id = mark?.getAttribute('data-side-highlight-id');
-        if (id && window.getSelection()?.isCollapsed !== false) open(id);
-      }}
-      className="text-[13.5px] leading-relaxed break-words whitespace-pre-wrap text-[var(--text-primary)] select-text"
-    >
-      {note.text}
-    </p>
-  );
-};
-
 export const NoteCard: React.FC<{
   thread: HighlightThread;
   note: ThreadNote;
@@ -168,7 +139,10 @@ export const NoteCard: React.FC<{
       {draft === null ? (
         <>
           {/* With tape in the note, the sheet itself is shown below, tape and all */}
-          {!(large && look.isCovered) && <NoteText key={note.updatedAt} note={note} />}
+          {!(large && look.isCovered) && (
+            <OwnWords key={note.updatedAt} id={note.id} kind="note" text={note.text}
+              className="text-[13.5px] leading-relaxed break-words text-[var(--text-primary)]" />
+          )}
           {large && <div className="mt-1.5"><NoteTiles note={large} look={look} /></div>}
           <LinkedRow end={{ kind: 'note', id: note.id }} className="mt-1.5" />
           <div className="-ml-2 flex flex-wrap items-center">

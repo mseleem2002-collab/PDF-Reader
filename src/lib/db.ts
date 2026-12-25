@@ -486,6 +486,7 @@ export function updatePdfReadingState(
   pdfFingerprint: string,
   updates: {
     lastPage?: number;
+    pageAt?: number;
     lastZoom?: number | null;
     lastModeId?: string;
     lastOpenedAt?: number;

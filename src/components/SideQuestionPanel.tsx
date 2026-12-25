@@ -61,6 +61,9 @@ import type {
   UnifiedAgentOption,
 } from '../types';
 import { ChatComposer, type ChatComposerHandle } from './ChatComposer';
+import { hasAnswerBefore } from '../lib/smartRouter';
+import { excerptId } from '../lib/plainHighlights';
+import { OwnWords } from './OwnWords';
 import { usePlainHighlights } from './plainHighlightContext';
 import { toPassage, useReplySelection, type ReplyTextSelection } from './useReplySelection';
 import { ChatMessageBubble } from './ChatMessageBubble';
@@ -78,6 +81,8 @@ interface SideQuestionPanelProps {
   isSplitMode?: boolean;
   canSplitDesktop?: boolean;
   focusPulseNonce?: number;
+  /** Changes when a highlight in the excerpt is to be shown, which opens the excerpt */
+  excerptNonce?: number;
   requestState: ThreadRequestState | null;
   settings: AppSettings;
   modes: StudyMode[];
@@ -131,6 +136,7 @@ export const SideQuestionPanel: React.FC<SideQuestionPanelProps> = ({
   isSplitMode = false,
   canSplitDesktop = false,
   focusPulseNonce = 0,
+  excerptNonce = 0,
   requestState,
   settings,
   modes,
@@ -177,7 +183,12 @@ export const SideQuestionPanel: React.FC<SideQuestionPanelProps> = ({
     useReplySelection(panelRef, messagesRef, sideQuestion.messages, 'side');
   const [expandTrail, setExpandTrail] = useState(false);
   const [contextOpen, setContextOpen] = useState(false);
-  const [isExcerptExpanded, setIsExcerptExpanded] = useState(false);
+  const [isExcerptExpanded, setIsExcerptExpanded] = useState(excerptNonce > 0);
+  const [seenExcerptNonce, setSeenExcerptNonce] = useState(excerptNonce);
+  if (excerptNonce !== seenExcerptNonce) {
+    setSeenExcerptNonce(excerptNonce);
+    if (excerptNonce > 0) setIsExcerptExpanded(true);
+  }
   const [isEditingExcerpt, setIsEditingExcerpt] = useState(false);
   const [excerptDraft, setExcerptDraft] = useState('');
   const excerptTextareaRef = useRef<HTMLTextAreaElement | null>(null);
@@ -702,9 +713,10 @@ export const SideQuestionPanel: React.FC<SideQuestionPanelProps> = ({
                 </div>
               </div>
             ) : (
-              <p className="max-h-36 overflow-y-auto rounded-md border-l-2 border-[var(--accent)] bg-[var(--bg-subtle)] px-2.5 py-1.5 text-xs leading-relaxed whitespace-pre-wrap text-[var(--text-secondary)] select-text">
-                {effectiveQuote}
-              </p>
+              <div data-message-id={excerptId(sideQuestion.id)}
+                className="max-h-36 overflow-y-auto rounded-md border-l-2 border-[var(--accent)] bg-[var(--bg-subtle)] px-2.5 py-1.5 text-xs leading-relaxed text-[var(--text-secondary)]">
+                <OwnWords key={effectiveQuote} id={excerptId(sideQuestion.id)} kind="excerpt" text={effectiveQuote} />
+              </div>
             )}
           </div>
         )}
@@ -748,7 +760,8 @@ export const SideQuestionPanel: React.FC<SideQuestionPanelProps> = ({
                 agentId: string,
                 thinking: ThinkingLevel,
                 relayModel: NativeRelayModel | undefined,
-                routingTag: 'upgrade' | 'manual_jump'
+                routingTag: 'upgrade' | 'manual_jump',
+                freshStart?: boolean
               ) => {
                 const isRelay = agentId === 'relay:gemini_web';
                 onSendMessage(
@@ -763,6 +776,7 @@ export const SideQuestionPanel: React.FC<SideQuestionPanelProps> = ({
                     thinkingLevel: thinking,
                     relayModelChoice: isRelay ? relayModel : undefined,
                     relayThinkingChoice: isRelay ? normalizeNativeRelayThinking(thinking) : undefined,
+                    freshStart,
                     skipRouter: true,
                     targetMessageId: msg.id,
                     routingTag,
@@ -800,9 +814,10 @@ export const SideQuestionPanel: React.FC<SideQuestionPanelProps> = ({
                       : rerun(rung.agentId, rung.thinking, undefined, 'upgrade')
                   }
                   onManualJump={(_msg, _question, jump) =>
-                    rerun(jump.agentId, jump.thinkingLevel, jump.relayModelChoice ?? 'gemini_auto', 'manual_jump')
+                    rerun(jump.agentId, jump.thinkingLevel, jump.relayModelChoice ?? 'gemini_auto', 'manual_jump', jump.fresh)
                   }
                   msg={msg}
+                  hasEarlier={hasAnswerBefore(sideQuestion.messages, msg)}
                   sideQuestions={childrenByMessage.get(msg.id)}
                   onOpenSideQuestion={(child) => onNavigate(child.id)}
                   previousUserMsg={prevUser}
@@ -923,6 +938,7 @@ export const SideQuestionPanel: React.FC<SideQuestionPanelProps> = ({
             <Highlighter className="h-3 w-3" />
             Highlight
           </button>
+          {!replySelection.own && (
           <button
             type="button"
             className="shrink-0 rounded-lg bg-[#0f766e] px-2.5 py-1.5 font-semibold text-white"
@@ -931,6 +947,7 @@ export const SideQuestionPanel: React.FC<SideQuestionPanelProps> = ({
           >
             Ask in side view
           </button>
+          )}
           <button type="button" aria-label="Dismiss selection" onClick={() => finishSelection(null)}>
             <X className="h-4 w-4" />
           </button>

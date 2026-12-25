@@ -209,6 +209,8 @@ export interface ReplyAnchor {
   sideQuestionId?: string;
   /** Set when the text is one of the reader's notes. `anchor.messageId` is then the note's id. */
   isNote?: boolean;
+  /** Set when the text is the highlighted passage itself (`anchor.messageId` is then its `excerptId`) or a question of the reader. */
+  own?: 'excerpt' | 'question';
   anchor: SideQuestionAnchor;
   /** Text around it, needed if the reader asks the AI about it */
   excerpt: string;
@@ -942,6 +944,8 @@ export interface StoredPdfRecord {
   size: number;
   blob: ArrayBuffer | Blob;
   lastPage: number;
+  /** When the reader last went to another page here, or took over a page from another device. Opening the book does not count. */
+  pageAt?: number;
   lastZoom: number | null;
   lastModeId?: string;
   lastOpenedAt: number;
@@ -953,6 +957,8 @@ export interface SavedPdfSummary {
   name: string;
   size: number;
   lastPage: number;
+  /** When the reader last went to another page here, or took over a page from another device. Opening the book does not count. */
+  pageAt?: number;
   lastZoom: number | null;
   lastModeId?: string;
   lastOpenedAt: number;
@@ -982,6 +988,8 @@ export interface SendMessageOptions {
   skipRouter?: boolean;
   /** Append resulting answer as a new version on an existing assistant message ID */
   targetMessageId?: string;
+  /** Answer as if this were the first question: no earlier messages are sent, and the PC opens a new Gemini chat */
+  freshStart?: boolean;
   /** Semantic routing tag for version history */
   routingTag?: 'upgrade' | 'manual_jump' | 'try_next_chain';
   /** Skip these agent IDs when running Try Next in Chain */
@@ -1024,6 +1032,7 @@ export interface ThreadRequestState {
   options?: SendMessageOptions;
   /** Assistant message ID being upgraded or manually re-run (same-message version log) */
   targetMessageId?: string;
+  freshStart?: boolean;
   /** Agents already attempted during this failed turn (used by 1-tap Try Next in Chain) */
   attemptedAgentIds?: string[];
   /** Live streaming markdown buffer (isolated from completed thread.messages) */

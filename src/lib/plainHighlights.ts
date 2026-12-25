@@ -51,13 +51,21 @@ export function lookBand(look: HighlightLook): { top: number; height: number } {
   return look === 'band' ? { top: 0.52, height: 0.48 } : { top: 0, height: 1 };
 }
 
-/** Text the reader selected inside an answer or a note. */
+/** Text in a chat that no AI wrote. It can be highlighted, but not asked about in a side chat. */
+export type OwnText = 'note' | 'excerpt' | 'question';
+
+export const ownText = (anchor: ReplyAnchor | undefined): OwnText | undefined => (anchor?.isNote ? 'note' : anchor?.own);
+
+/** Stands for the highlighted passage at the top of a chat or side chat, where an answer has the id of its message. */
+export const excerptId = (chatId: string): string => `excerpt:${chatId}`;
+
+/** Text the reader selected inside an answer, a note, a question or the passage at the top of a chat. */
 export interface ReplyPassage {
   text: string;
   replyAnchor: ReplyAnchor;
 }
 
-/** Highlights made inside one answer or note, for the version on screen. */
+/** Highlights made inside one answer, note, question or passage, for the version on screen. */
 export function marksIn(
   threads: readonly HighlightThread[],
   messageId: string,

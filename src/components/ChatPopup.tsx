@@ -66,6 +66,9 @@ import {
   getEffectiveThreadExcerpt,
   organizeRawExcerptFallback,
 } from '../lib/pdfTextOrganizer';
+import { hasAnswerBefore } from '../lib/smartRouter';
+import { excerptId } from '../lib/plainHighlights';
+import { OwnWords } from './OwnWords';
 import { usePlainHighlights } from './plainHighlightContext';
 import { toPassage, useReplySelection, type ReplyTextSelection } from './useReplySelection';
 import {
@@ -1158,7 +1161,15 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
         }
         return;
       }
-      setActiveSideQuestionId(null);
+      if (tries === 0) setActiveSideQuestionId(null);
+      if (messageId === excerptId(thread.id)) {
+        // The passage itself, above the messages. It is shown first, and then found.
+        setIsPreviewExpanded(true);
+        const passage = popupRef.current?.querySelector<HTMLElement>(`[data-message-id="${CSS.escape(messageId)}"]`);
+        if (passage) flashQuotedSpanInMessage(passage, mark?.exact ?? '', { ...mark, sideHighlightId: mark?.id });
+        else if (tries++ < 20) timer = window.setTimeout(go, 100);
+        return;
+      }
       if (!messageId) {
         setView((v) => (v === 'notes' ? 'all' : v));
         return;
@@ -1666,6 +1677,7 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
               isSplitMode={false}
               canSplitDesktop={canSplitDesktop}
               focusPulseNonce={sideQuestionFocusNonce}
+              excerptNonce={focusMessageRequest?.messageId === excerptId(activeSideQuestion.id) ? focusMessageRequest.nonce : 0}
               requestState={sideQuestionRequestStates[activeSideQuestion.id] ?? null}
               settings={settings}
               modes={modes}
@@ -2307,17 +2319,15 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
                           </div>
                         </div>
                       ) : (
-                        <button
-                          type="button"
-                          onClick={() => onJumpToPdfHighlight?.(thread)}
-                          title="Click to jump to this highlight in the PDF"
-                          className="block max-h-40 w-full overflow-y-auto rounded-md border-l-2 bg-[var(--bg-subtle)] px-2.5 py-1.5 text-left text-xs leading-relaxed text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                        <div
+                          data-message-id={excerptId(thread.id)}
+                          title="Tap to see it on the page. Select words to highlight them."
+                          className="max-h-40 w-full cursor-pointer overflow-y-auto rounded-md border-l-2 bg-[var(--bg-subtle)] px-2.5 py-1.5 text-left text-xs leading-relaxed text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                           style={{ borderLeftColor: threadColor.accent }}
                         >
-                          <span className="block whitespace-pre-wrap">
-                            {effectiveExcerpt}
-                          </span>
-                        </button>
+                          <OwnWords key={effectiveExcerpt} id={excerptId(thread.id)} kind="excerpt" text={effectiveExcerpt}
+                            onTap={() => onJumpToPdfHighlight?.(thread)} />
+                        </div>
                       )}
                     </div>
                   )}
@@ -2782,6 +2792,7 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
                           onKeepOnlyVersion={messageActions.onKeepOnlyVersion}
                           onUpgrade={messageActions.onUpgrade}
                           onManualJump={messageActions.onManualJump}
+                          hasEarlier={hasAnswerBefore(thread.messages, msg)}
                         />
                         </React.Fragment>
                       );
@@ -2891,7 +2902,7 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
                   <Highlighter className="h-3 w-3" />
                   <span>Highlight</span>
                 </button>
-                {!replySelection.isNote && prefs.replySelectionAction !== 'side' && (
+                {!replySelection.own && prefs.replySelectionAction !== 'side' && (
                   <button
                     id="chat-quote-floating-btn"
                     type="button"
@@ -2912,7 +2923,7 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
                     <span>Quote in chat</span>
                   </button>
                 )}
-                {!replySelection.isNote && prefs.replySelectionAction !== 'quote' && (
+                {!replySelection.own && prefs.replySelectionAction !== 'quote' && (
                   <button
                     id="chat-side-question-floating-btn"
                     type="button"
@@ -2975,7 +2986,7 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
                   <Highlighter className="h-3 w-3" />
                   <span>Highlight</span>
                 </button>
-                {!replySelection.isNote && prefs.replySelectionAction !== 'side' && (
+                {!replySelection.own && prefs.replySelectionAction !== 'side' && (
                   <button
                     type="button"
                     onPointerDown={(e) => {
@@ -2989,7 +3000,7 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
                     <span>Quote</span>
                   </button>
                 )}
-                {!replySelection.isNote && prefs.replySelectionAction !== 'quote' && (
+                {!replySelection.own && prefs.replySelectionAction !== 'quote' && (
                   <button
                     type="button"
                     onPointerDown={(e) => {
@@ -3283,6 +3294,7 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
               isSplitMode={true}
               canSplitDesktop={canSplitDesktop}
               focusPulseNonce={sideQuestionFocusNonce}
+              excerptNonce={focusMessageRequest?.messageId === excerptId(activeSideQuestion.id) ? focusMessageRequest.nonce : 0}
               requestState={sideQuestionRequestStates[activeSideQuestion.id] ?? null}
               settings={settings}
               modes={modes}
@@ -3347,6 +3359,7 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
           onRequestContext={onRequestContext}
           layout="floating"
           focusPulseNonce={sideQuestionFocusNonce}
+              excerptNonce={focusMessageRequest?.messageId === excerptId(activeSideQuestion.id) ? focusMessageRequest.nonce : 0}
           requestState={sideQuestionRequestStates[activeSideQuestion.id] ?? null}
           settings={settings}
           modes={modes}

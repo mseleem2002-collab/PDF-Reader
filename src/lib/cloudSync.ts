@@ -507,6 +507,16 @@ async function uploadPdfBinaryBestEffort(
   }
 }
 
+/** When this device's place in the book was chosen. In the cloud that is `last_opened_at`, so merely opening a book must not change it. */
+const placeAt = (book: { pageAt?: number; lastOpenedAt: number }): number => book.pageAt ?? book.lastOpenedAt;
+
+/** The place to send with a book: the cloud's own, unless this device's is newer */
+function newerPlace(book: { lastPage: number; lastZoom: number | null; pageAt?: number; lastOpenedAt: number }, remote: Pick<RemotePdfRow, 'last_page' | 'last_zoom' | 'last_opened_at'> | null | undefined) {
+  return remote && remote.last_opened_at >= placeAt(book)
+    ? { last_page: remote.last_page, last_zoom: remote.last_zoom, last_opened_at: remote.last_opened_at }
+    : { last_page: book.lastPage, last_zoom: book.lastZoom, last_opened_at: placeAt(book) };
+}
+
 /**
  * Best-effort background push of a PDF's metadata (and optionally its binary to the private `pdfs` bucket).
  */
@@ -529,14 +539,20 @@ export async function pushPdfToCloud(
       );
     }
 
+    const { data: remote, error } = await supabase
+      .from('pdf_documents')
+      .select('last_page, last_zoom, last_opened_at')
+      .eq('user_id', auth.userId)
+      .eq('pdf_fingerprint', record.pdfFingerprint)
+      .maybeSingle();
+    // Without knowing the other device's place, it might be overwritten. The next full sync sends the book.
+    if (error) return;
     const row: Record<string, unknown> = {
       user_id: auth.userId,
       pdf_fingerprint: record.pdfFingerprint,
       name: record.name,
       size: record.size,
-      last_page: record.lastPage,
-      last_zoom: record.lastZoom,
-      last_opened_at: record.lastOpenedAt,
+      ...newerPlace(record, remote),
       created_at: record.createdAt,
       updated_at: Date.now(),
       deleted_at: null,
@@ -556,7 +572,7 @@ export async function pushPdfToCloud(
  */
 export async function pushPdfReadingStateToCloud(
   pdfFingerprint: string,
-  updates: { lastPage: number; lastZoom: number | null; lastOpenedAt?: number }
+  updates: { lastPage: number; lastZoom: number | null; pageAt: number }
 ): Promise<void> {
   const supabase = getSupabaseClient();
   const auth = await getSignedInUser();
@@ -569,11 +585,13 @@ export async function pushPdfReadingStateToCloud(
       .update({
         last_page: updates.lastPage,
         last_zoom: updates.lastZoom,
-        last_opened_at: updates.lastOpenedAt ?? now,
+        last_opened_at: updates.pageAt,
         updated_at: now,
       })
       .eq('user_id', auth.userId)
-      .eq('pdf_fingerprint', pdfFingerprint);
+      .eq('pdf_fingerprint', pdfFingerprint)
+      // A slow request must not undo a later one
+      .lte('last_opened_at', updates.pageAt);
   } catch {
     // Ignore transient network errors
   }
@@ -735,6 +753,7 @@ export async function performFullCloudSync(): Promise<CloudSyncSummary> {
               blob: buffer,
               lastPage: row.last_page || 1,
               lastZoom: row.last_zoom ?? null,
+              pageAt: row.last_opened_at || Date.now(),
               lastOpenedAt: row.last_opened_at || Date.now(),
               createdAt: row.created_at || Date.now(),
             });
@@ -746,11 +765,11 @@ export async function performFullCloudSync(): Promise<CloudSyncSummary> {
           // Skip binary download failure without aborting thread sync
         }
       }
-    } else if (row.last_opened_at > localSummary.lastOpenedAt) {
+    } else if (row.last_opened_at > placeAt(localSummary)) {
       updatePdfReadingState(row.pdf_fingerprint, {
         lastPage: row.last_page || localSummary.lastPage,
         lastZoom: row.last_zoom ?? null,
-        lastOpenedAt: row.last_opened_at,
+        pageAt: row.last_opened_at,
       });
       pulledPdfs++;
     }
@@ -763,7 +782,7 @@ export async function performFullCloudSync(): Promise<CloudSyncSummary> {
       !remote ||
       remote.deleted_at !== null ||
       !remote.storage_path ||
-      summary.lastOpenedAt > remote.last_opened_at;
+      placeAt(summary) > remote.last_opened_at;
 
     if (!needsUpload) continue;
 
@@ -787,9 +806,7 @@ export async function performFullCloudSync(): Promise<CloudSyncSummary> {
         name: summary.name,
         size: summary.size,
         storage_path: storagePath,
-        last_page: summary.lastPage,
-        last_zoom: summary.lastZoom,
-        last_opened_at: summary.lastOpenedAt,
+        ...newerPlace(summary, remote),
         created_at: summary.createdAt,
         updated_at: Date.now(),
         deleted_at: null,

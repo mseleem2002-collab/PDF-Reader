@@ -21,11 +21,15 @@ export interface ManualJumpChoice {
   agentId: string;
   thinkingLevel: ThinkingLevel;
   relayModelChoice?: NativeRelayModel;
+  /** As a new chat: nothing said earlier is sent along */
+  fresh?: boolean;
 }
 
 interface MessageVersionControlsProps {
   msg: ChatMessage;
   isSending: boolean;
+  /** Something was answered before this, so a new chat would make a difference */
+  hasEarlier?: boolean;
   upgradeLadder?: readonly UpgradeLadderRung[];
   upgradeLadderEnabled?: boolean;
   relayEnabled?: boolean;
@@ -46,6 +50,7 @@ const RELAY_MODELS: { id: NativeRelayModel; label: string }[] = [
 export const MessageVersionControls: React.FC<MessageVersionControlsProps> = ({
   msg,
   isSending,
+  hasEarlier = false,
   upgradeLadder,
   upgradeLadderEnabled,
   relayEnabled,
@@ -57,6 +62,7 @@ export const MessageVersionControls: React.FC<MessageVersionControlsProps> = ({
 }) => {
   const [showCost, setShowCost] = useState(false);
   const [showRerun, setShowRerun] = useState(false);
+  const [isFresh, setIsFresh] = useState(false);
   const [rerunAgent, setRerunAgent] = useState('');
   const [rerunThinking, setRerunThinking] = useState<ThinkingLevel>('medium');
 
@@ -239,6 +245,12 @@ export const MessageVersionControls: React.FC<MessageVersionControlsProps> = ({
               </option>
             ))}
           </select>}
+          {hasEarlier && (
+            <label title="The earlier messages of this chat are not sent. Both answers are kept." className="inline-flex min-h-9 items-center gap-1.5 px-1 text-[11px] text-[var(--text-secondary)]">
+              <input type="checkbox" data-rerun-fresh checked={isFresh} onChange={(e) => setIsFresh(e.target.checked)} className="h-4 w-4 accent-[#0f766e]" />
+              New chat, without the earlier messages
+            </label>
+          )}
           <button
             type="button"
             disabled={isSending || !selectedAgent}
@@ -248,6 +260,7 @@ export const MessageVersionControls: React.FC<MessageVersionControlsProps> = ({
                 agentId: selectedAgent,
                 thinkingLevel: rerunLevel,
                 relayModelChoice: isRelaySel ? relayModel : undefined,
+                ...(hasEarlier && isFresh ? { fresh: true } : {}),
               });
             }}
             className="rounded-full bg-[var(--accent)] min-h-9 px-4 font-semibold text-white disabled:opacity-45"

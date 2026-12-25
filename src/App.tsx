@@ -71,6 +71,7 @@ import { withPassmedBook } from './lib/passmed';
 import { PAGE_GAP, PdfViewer, type PdfViewerHandle } from './components/PdfViewer';
 import type { PreferencesSectionId } from './components/PreferencesHub';
 import { SettingsModal } from './components/SettingsModal';
+import type { ManualJumpChoice } from './components/MessageVersionControls';
 import { PlainHighlightBar } from './components/PlainHighlightBar';
 import { PlainHighlights } from './components/plainHighlightContext';
 import { Links } from './components/linkContext';
@@ -231,6 +232,7 @@ import {
   type Highlighter as HighlighterChoice,
   type HighlighterKind,
   type ReplyPassage,
+  ownText,
 } from './lib/plainHighlights';
 import {
   computeHierarchyForAllPages,
@@ -337,7 +339,6 @@ import type {
   HighlightThread,
   LessonAnchor,
   ImportSummary,
-  NativeRelayModel,
   NativeRelayThinking,
   RelayPick,
   NormalizedRect,
@@ -355,7 +356,6 @@ import type {
   StoredOcrPage,
   StoredPresetConfig,
   StudyMode,
-  ThinkingLevel,
   ThinkingSelection,
   ThreadContextSnapshot,
   ThreadNote,
@@ -484,6 +484,8 @@ export function App() {
   );
 
   const [currentPage, setCurrentPage] = useState(1);
+  /** The page last saved for the open book */
+  const keptPlace = useRef<{ book: object; page: number; at: number; isSent: boolean } | null>(null);
   const [pageInputDraft, setPageInputDraft] = useState<string | null>(null);
   const [manualScale, setManualScale] = useState(1.2);
   /** Follows the width of the window, or shows whole pages. null keeps the size the reader chose. */
@@ -1635,6 +1637,8 @@ export function App() {
         defaultPageSize: { width: vp.width, height: vp.height },
         outline,
       });
+      // Together with the book, or page 1 would be taken for the place in it
+      setCurrentPage(clampedPage);
 
       // Zero-impact OCR index check: untouched readable PDFs skip IndexedDB OCR reads completely!
       setScannedPages(new Set());
@@ -1663,7 +1667,6 @@ export function App() {
         }
       }
 
-      setCurrentPage(clampedPage);
       setPageInputDraft(null);
       setPinnedTopic(null);
       setIsEditingTopic(false);
@@ -1740,6 +1743,8 @@ export function App() {
           size: file.size,
           blob: buffer,
           lastPage: restorePage,
+          // New here: whatever place the other device has is the right one
+          pageAt: existingRecord ? (existingRecord.pageAt ?? existingRecord.lastOpenedAt) : 0,
           lastZoom: restoreZoom,
           lastModeId: restoreModeId ?? settingsRef.current.activeModeId,
           lastOpenedAt: now,
@@ -1850,9 +1855,20 @@ export function App() {
     if (!pdfState) return;
     const fp = pdfState.fingerprint;
     const nextZoom = chosenFit ? null : manualScale;
+    if (keptPlace.current?.book !== pdfState) keptPlace.current = { book: pdfState, page: pdfState.initialPage, at: 0, isSent: true };
+    const kept = keptPlace.current;
+    // Only a page the reader went to is news for the other device. Opening the book here is not, or its old place would win.
+    if (kept.page !== currentPage) {
+      kept.page = currentPage;
+      kept.at = Date.now();
+      kept.isSent = false;
+      updatePdfReadingState(fp, { lastPage: currentPage, pageAt: kept.at });
+    }
     const timer = window.setTimeout(() => {
-      updatePdfReadingState(fp, { lastPage: currentPage, lastZoom: nextZoom });
-      void pushPdfReadingStateToCloud(fp, { lastPage: currentPage, lastZoom: nextZoom });
+      updatePdfReadingState(fp, { lastZoom: nextZoom });
+      if (kept.isSent) return;
+      kept.isSent = true;
+      void pushPdfReadingStateToCloud(fp, { lastPage: currentPage, lastZoom: nextZoom, pageAt: kept.at });
     }, 450);
     return () => window.clearTimeout(timer);
   }, [pdfState, currentPage, chosenFit, manualScale]);
@@ -3012,7 +3028,7 @@ export function App() {
     [saveThread, setActiveThreadId]
   );
 
-  /** Plain highlight inside an answer or a note */
+  /** Plain highlight inside a chat or a note */
   const handleCreateReplyMark = useCallback(
     ({ text, replyAnchor }: ReplyPassage) => {
       const parent = threadsRef.current.find((t) => t.id === replyAnchor.threadId);
@@ -3726,6 +3742,7 @@ export function App() {
         samePresets(lastMsg.presets, chosenPresets);
 
       const now = Date.now();
+      const freshStart = options?.freshStart;
       let threadWithUserMsg: HighlightThread;
       let historyForAi: ChatMessage[];
       let effectivePromptText = trimmed;
@@ -3786,6 +3803,9 @@ export function App() {
         };
         historyForAi = targetThread.messages;
       }
+
+      const questionForRelay = threadWithUserMsg.messages[historyForAi.length];
+      if (freshStart) historyForAi = [];
 
       const activeExcerpt = getEffectiveThreadExcerpt(threadWithUserMsg);
       const excerpt =
@@ -3911,11 +3931,14 @@ export function App() {
           quotedSuffix: options?.quotedSuffix,
           useWebSearch,
           targetMessageId,
+          freshStart,
           streamingText: '',
           statusNotice: targetMessageId
             ? options?.routingTag === 'upgrade'
               ? `Upgrading answer with ${displayModel}…`
-              : `Re-running answer with ${displayModel}…`
+              : freshStart
+                ? `Asking ${displayModel} again as a new chat…`
+                : `Re-running answer with ${displayModel}…`
             : undefined,
         },
       }));
@@ -4127,7 +4150,7 @@ export function App() {
                 presets: effectivePresets,
               });
               const r = await executePcRelayJob({
-                relaySettings: curSettings.preferences.pcRelay,
+                relaySettings: options?.freshStart ? { ...curSettings.preferences.pcRelay, sessionMode: 'fresh_per_turn' } : curSettings.preferences.pcRelay,
                 presenceStatus: relayPresenceRef.current,
                 prompt: relayWrapped || compiledPrompt,
                 turn: {
@@ -4137,7 +4160,7 @@ export function App() {
                   threadKey: `main:${threadId}`,
                   messages: targetMessageId ? targetThread.messages : historyForAi,
                   history: historyForAi,
-                  question: threadWithUserMsg.messages[historyForAi.length],
+                  question: questionForRelay,
                   replyMessageId,
                   isUpgrade: Boolean(targetMessageId),
                 },
@@ -4352,6 +4375,7 @@ export function App() {
               ...(effectiveQuotedText ? { quotedText: effectiveQuotedText } : {}),
               useWebSearch,
               targetMessageId,
+              freshStart,
               attemptedAgentIds: nextAttempted,
               errorMessage,
               errorCode,
@@ -4473,11 +4497,7 @@ export function App() {
       threadId: string,
       msg: ChatMessage,
       previousUserMsg: ChatMessage | undefined,
-      jump: {
-        agentId: string;
-        thinkingLevel: ThinkingLevel;
-        relayModelChoice?: NativeRelayModel;
-      }
+      jump: ManualJumpChoice
     ) => {
       const isRelay = jump.agentId === 'relay:gemini_web';
       handleSendMessage(
@@ -4498,6 +4518,7 @@ export function App() {
           relayThinkingChoice: isRelay
             ? normalizeNativeRelayThinking(jump.thinkingLevel)
             : undefined,
+          freshStart: jump.fresh,
           skipRouter: true,
           targetMessageId: msg.id,
           routingTag: 'manual_jump',
@@ -4548,6 +4569,7 @@ export function App() {
           : undefined,
         skipRouter: true,
         targetMessageId: req.targetMessageId,
+        freshStart: req.freshStart,
         routingTag: 'try_next_chain',
         skipAgentIds: attempted,
       });
@@ -4651,6 +4673,8 @@ export function App() {
         briefMode: req.briefMode,
         modeId: req.modeId,
         agentId: fallbackApi.agentId,
+        targetMessageId: req.targetMessageId,
+        freshStart: req.freshStart,
       });
     },
     [requestStates, agentOptions, handleSendMessage, showToast]
@@ -4902,6 +4926,7 @@ export function App() {
         : savedSq && unanswered
           ? { ...savedSq, messages: savedSq.messages.slice(0, -1) }
           : savedSq;
+      const sqHistory = options?.freshStart ? [] : (sq?.messages ?? []);
       const parentThread = sq
         ? threadsRef.current.find((t) => t.id === sq.parentThreadId)
         : undefined;
@@ -4997,7 +5022,7 @@ export function App() {
             userText: trimmed,
             presets: chosenPresets,
             hasImage: false,
-            threadDepth: sq.messages.length,
+            threadDepth: sqHistory.length,
           });
           const sqRoutePlan = resolveSmartRoutePlan({
             primaryAgentId: requestedAgentId,
@@ -5022,7 +5047,7 @@ export function App() {
             modePrompt: resolvedMode.prompt,
             thread: parentThread,
             studyContext,
-            history: sq.messages,
+            history: sqHistory,
             userText: trimmed,
             presets: chosenPresets.length > 0 ? chosenPresets : undefined,
             briefMode: briefFlag,
@@ -5051,7 +5076,7 @@ export function App() {
             },
             executePcRelay: async (compiledPrompt, relaySignal, relayMeta) => {
               const r = await executePcRelayJob({
-                relaySettings: curSettings.preferences.pcRelay,
+                relaySettings: options?.freshStart ? { ...curSettings.preferences.pcRelay, sessionMode: 'fresh_per_turn' } : curSettings.preferences.pcRelay,
                 presenceStatus: relayPresenceRef.current,
                 prompt: compiledPrompt,
                 turn: {
@@ -5060,7 +5085,7 @@ export function App() {
                   useWebSearch,
                   threadKey: `side:${parentThread.id}:${sq.id}`,
                   messages: targetMessageId ? savedSq.messages : sq.messages,
-                  history: sq.messages,
+                  history: sqHistory,
                   question: userMsg,
                   replyMessageId,
                   isUpgrade: Boolean(targetMessageId),
@@ -7323,7 +7348,7 @@ export function App() {
             setPlainBar(null);
             handleNewThreadNote(plainThread.id);
           }}
-          onAskAi={plainThread.replyAnchor?.isNote ? undefined : () => void handleAskAboutPlain(plainThread)}
+          onAskAi={ownText(plainThread.replyAnchor) ? undefined : () => void handleAskAboutPlain(plainThread)}
           onOpenChat={
             chatUnderPlain &&
             (() => {

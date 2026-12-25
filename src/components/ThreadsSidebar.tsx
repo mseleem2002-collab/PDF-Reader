@@ -30,7 +30,7 @@ import { boardBlocks } from '../lib/boards';
 import { openThreadNote, useBoards, useBookNotes } from '../lib/bookNoteStore';
 import { notePictures, noteSearchWords } from '../lib/noteImages';
 import { liveNotes } from '../lib/notes';
-import { colorName, PLAIN_COLORS } from '../lib/plainHighlights';
+import { colorName, ownText, PLAIN_COLORS } from '../lib/plainHighlights';
 import { formatUserMessagePreview } from '../lib/presets';
 import { PAGE_CHAT, threadTitle } from '../lib/pageChats';
 import { cleanPdfExcerptPreview } from '../lib/textCleanup';
@@ -139,6 +139,8 @@ function Switch<T extends string>({
   );
 }
 
+const PLACES = { answer: 'In an answer', note: 'In a note', excerpt: 'In the passage', question: 'In a question' } as const;
+
 const PlainRow: React.FC<{
   thread: HighlightThread;
   /** The words of its newest note */
@@ -148,7 +150,7 @@ const PlainRow: React.FC<{
   onDelete: () => void;
   onToggleHide: () => void;
 }> = ({ thread, noteText: note, indent, onSelect, onDelete, onToggleHide }) => {
-  const place = thread.replyAnchor ? (thread.replyAnchor.isNote ? 'In a note' : 'In an answer') : null;
+  const place = thread.replyAnchor ? PLACES[ownText(thread.replyAnchor) ?? 'answer'] : null;
   return (
     <div
       data-sidebar-thread-id={thread.id}
