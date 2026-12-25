@@ -3036,7 +3036,7 @@ export const PreferencesHub: React.FC<PreferencesHubProps> = ({
                     Read scanned pages by itself
                   </span>
                   <span className="text-[11px] text-[var(--text-muted)]">
-                    Free, on this device. Takes a few seconds for each page.
+                    Also pages whose built-in text is full of mistakes. Free, on this device, a few seconds for each page.
                   </span>
                 </div>
                 <input
@@ -3044,7 +3044,7 @@ export const PreferencesHub: React.FC<PreferencesHubProps> = ({
                   checked={prefs.ocr.autoOcrScannedPages}
                   onChange={(e) =>
                     updatePrefs({
-                      ocr: { ...prefs.ocr, autoOcrScannedPages: e.target.checked },
+                      ocr: { ...prefs.ocr, autoOcrScannedPages: e.target.checked, autoChosen: true },
                     })
                   }
                   className="h-4 w-4 accent-[#0f766e]"

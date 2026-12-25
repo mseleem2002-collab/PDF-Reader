@@ -13,8 +13,9 @@ import {
   makeOcrPageKey,
   saveStoredOcrPage,
 } from './db';
+import { findBend, flattenLines } from './ocrBend';
 import { findTilt, flattenBackground, levelPage, releaseCanvas, untilt } from './ocrImage';
-import { alignWordsToText, isJunkWord, textOfLines, unfence, type OcrLine } from './ocrText';
+import { alignWordsToText, isJunkWord, readsBetter, textOfLines, unfence, type OcrLine } from './ocrText';
 import { pdfjsLib, type PDFDocumentProxy } from './pdf';
 
 /**
@@ -140,6 +141,44 @@ export async function clearAllCachedOcrForPdf(pdfFingerprint: string): Promise<v
   await clearOcrPagesForPdf(pdfFingerprint);
 }
 
+/** Pages whose own text was no worse than a new reading, so they are not read again at each visit. */
+const KEPT_KEY = 'marginmd_ocr_kept_v1';
+
+function readKept(): Record<string, number[]> {
+  try {
+    return JSON.parse(localStorage.getItem(KEPT_KEY) || '{}') as Record<string, number[]>;
+  } catch {
+    return {};
+  }
+}
+
+export const keepsOwnText = (fingerprint: string, page: number): boolean =>
+  Boolean(readKept()[fingerprint]?.includes(page));
+
+export function keepOwnText(fingerprint: string, page: number): void {
+  const kept = readKept();
+  kept[fingerprint] = [...new Set([...(kept[fingerprint] ?? []), page])];
+  try {
+    localStorage.setItem(KEPT_KEY, JSON.stringify(kept));
+  } catch {
+    // Without room the page is only read once more next time.
+  }
+}
+
+/** The text the file itself holds for a page. */
+export async function ownPageText(pdfDoc: PDFDocumentProxy, pageNumber: number): Promise<string> {
+  const page = await pdfDoc.getPage(pageNumber);
+  return textOfItems((await page.getTextContent()).items);
+}
+
+export function textOfItems(items: readonly unknown[]): string {
+  let text = '';
+  for (const item of items as Array<{ str?: string; hasEOL?: boolean }>) {
+    if (typeof item.str === 'string') text += item.str + (item.hasEOL ? '\n' : '');
+  }
+  return text;
+}
+
 /** About 300 dots per inch for a book page, which is what Tesseract was made for. */
 const OCR_WIDTH = 2400;
 /** Safari refuses very large canvases, and drops the whole page when memory runs out. */
@@ -226,6 +265,15 @@ export function cancelOcr(): void {
   stopReading?.(new OcrCancelled());
 }
 
+interface ReadParams {
+  pdfDoc: PDFDocumentProxy;
+  pdfFingerprint: string;
+  pageNumber: number;
+  language: OcrLanguagePack;
+  forced: boolean;
+  onProgress?: (pct: number) => void;
+}
+
 type Box = { x0: number; y0: number; x1: number; y1: number };
 interface FoundPage {
   blocks?: Array<{
@@ -235,15 +283,17 @@ interface FoundPage {
   }> | null;
 }
 
-/** Reads one page on the device with Tesseract. Free, and private: the page never leaves it. */
+/**
+ * Reads one page on the device with Tesseract. Free, and private: the page never leaves it.
+ * With `onlyIfBetter`, gives null and stores nothing when the file's own text is no worse.
+ */
 export async function runTesseractOcrOnPage(params: {
-  pdfDoc: PDFDocumentProxy;
-  pdfFingerprint: string;
-  pageNumber: number;
-  language: OcrLanguagePack;
-  forced: boolean;
-  onProgress?: (pct: number) => void;
-}): Promise<StoredOcrPage> {
+  onlyIfBetter?: false;
+} & ReadParams): Promise<StoredOcrPage>;
+export async function runTesseractOcrOnPage(params: {
+  onlyIfBetter?: boolean;
+} & ReadParams): Promise<StoredOcrPage | null>;
+export async function runTesseractOcrOnPage(params: { onlyIfBetter?: boolean } & ReadParams): Promise<StoredOcrPage | null> {
   const { pdfDoc, pdfFingerprint, pageNumber, language, forced, onProgress } = params;
   let canvas: HTMLCanvasElement | null = null;
   const stopped = new Promise<never>((_, reject) => {
@@ -256,15 +306,23 @@ export async function runTesseractOcrOnPage(params: {
     onProgress?.(5);
     canvas = await orStopped(renderPageForOcr(pdfDoc, pageNumber, OCR_WIDTH, OCR_LONGEST));
     flattenBackground(canvas);
-    const tilt = findTilt(canvas);
-    canvas = levelPage(canvas, tilt);
     const { width, height } = canvas;
+    // A photo of an open book is curved. Any other scan is flat, and at most leans as a whole.
+    const bend = findBend(canvas);
+    const tilt = bend ? 0 : findTilt(canvas);
+    canvas = bend ? flattenLines(canvas, bend) : levelPage(canvas, tilt);
+    const placeOf = (x: number, y: number) =>
+      bend ? { x, y: bend.rowOnPage(x, y) } : untilt(x, y, tilt, width, height);
     onProgress?.(18);
 
     const worker = await orStopped(getReader(language));
     onReading = (part) => onProgress?.(Math.min(96, Math.round(25 + part * 70)));
     const result = await orStopped(worker.recognize(canvas, {}, { text: false, blocks: true }));
-    const lines = linesOf(result.data as unknown as FoundPage, tilt, width, height);
+    const lines = linesOf(result.data as unknown as FoundPage, placeOf, width, height, bend !== null);
+    if (params.onlyIfBetter && !readsBetter(textOfLines(lines), await ownPageText(pdfDoc, pageNumber))) {
+      keepOwnText(pdfFingerprint, pageNumber);
+      return null;
+    }
 
     const record: StoredOcrPage = {
       id: makeOcrPageKey(pdfFingerprint, pageNumber),
@@ -295,7 +353,13 @@ export async function runTesseractOcrOnPage(params: {
   }
 }
 
-function linesOf(found: FoundPage, tilt: number, width: number, height: number): OcrLine[] {
+function linesOf(
+  found: FoundPage,
+  placeOf: (x: number, y: number) => { x: number; y: number },
+  width: number,
+  height: number,
+  curved: boolean
+): OcrLine[] {
   const lines: OcrLine[] = [];
   for (const block of found.blocks ?? []) {
     for (const paragraph of block.paragraphs ?? []) {
@@ -307,7 +371,7 @@ function linesOf(found: FoundPage, tilt: number, width: number, height: number):
           if (!word || !bbox || isJunkWord({ text: word, confidence })) continue;
           const w = bbox.x1 - bbox.x0;
           const h = bbox.y1 - bbox.y0;
-          const middle = untilt(bbox.x0 + w / 2, bbox.y0 + h / 2, tilt, width, height);
+          const middle = placeOf(bbox.x0 + w / 2, bbox.y0 + h / 2);
           const x = Math.max(0, Math.min(1, (middle.x - w / 2) / width));
           const y = Math.max(0, Math.min(1, (middle.y - h / 2) / height));
           words.push({
@@ -317,6 +381,7 @@ function linesOf(found: FoundPage, tilt: number, width: number, height: number):
             width: Math.max(0.002, Math.min(1 - x, w / width)),
             height: Math.max(0.004, Math.min(1 - y, h / height)),
             confidence,
+            ...(curved ? { flatY: bbox.y0 / height } : {}),
           });
         }
         if (words.length) lines.push({ words, endsParagraph: false });
@@ -325,6 +390,26 @@ function linesOf(found: FoundPage, tilt: number, width: number, height: number):
     }
   }
   return lines;
+}
+
+/** A sharp picture of part of a page, for a model that can see. */
+export async function pictureOfPart(
+  pdfDoc: PDFDocumentProxy,
+  pageNumber: number,
+  part: { x: number; y: number; width: number; height: number }
+): Promise<string> {
+  const page = await renderPageForOcr(pdfDoc, pageNumber, 2000, 3000);
+  const canvas = document.createElement('canvas');
+  const margin = 0.012;
+  const x = Math.max(0, part.x - margin) * page.width;
+  const y = Math.max(0, part.y - margin) * page.height;
+  canvas.width = Math.max(1, Math.round(Math.min(page.width, (part.x + part.width + margin) * page.width) - x));
+  canvas.height = Math.max(1, Math.round(Math.min(page.height, (part.y + part.height + margin) * page.height) - y));
+  canvas.getContext('2d')?.drawImage(page, -x, -y);
+  const url = canvas.toDataURL('image/jpeg', 0.88);
+  releaseCanvas(page);
+  releaseCanvas(canvas);
+  return url;
 }
 
 const VISION_INSTRUCTION = `Transcribe this scanned book page exactly as printed.
@@ -348,11 +433,14 @@ export async function enhancePageTextWithVision(params: {
   forced: boolean;
   /** The page has no words of its own to select, so Tesseract finds them first. */
   findWords: boolean;
+  /** Without a model that can see, the words read on the device are corrected instead. */
+  canSeePictures: boolean;
+  fixText: (text: string) => Promise<string>;
   signal?: AbortSignal;
 }): Promise<StoredOcrPage> {
-  const { pdfDoc, pdfFingerprint, pageNumber, settings, forced, findWords, signal } = params;
+  const { pdfDoc, pdfFingerprint, pageNumber, settings, forced, findWords, canSeePictures, fixText, signal } = params;
   let existing = await getStoredOcrPage(pdfFingerprint, pageNumber);
-  if (findWords && !existing?.words.length) {
+  if ((findWords || !canSeePictures) && !existing?.words.length) {
     const language = settings.preferences.ocr.languagePack;
     existing = await runTesseractOcrOnPage({ pdfDoc, pdfFingerprint, pageNumber, language, forced }).catch(
       (err) => {
@@ -364,12 +452,21 @@ export async function enhancePageTextWithVision(params: {
   }
   signal?.throwIfAborted();
 
-  const canvas = await renderPageForOcr(pdfDoc, pageNumber, 1700, 2400);
-  const imageDataUrl = canvas.toDataURL('image/jpeg', 0.9);
-  releaseCanvas(canvas);
-  const answer = await runVisionOcrRequest({ settings, imageDataUrl, instruction: VISION_INSTRUCTION, signal });
-  const text = unfence(answer.text);
+  let text: string;
+  if (canSeePictures) {
+    const canvas = await renderPageForOcr(pdfDoc, pageNumber, 1700, 2400);
+    const imageDataUrl = canvas.toDataURL('image/jpeg', 0.9);
+    releaseCanvas(canvas);
+    const answer = await runVisionOcrRequest({ settings, imageDataUrl, instruction: VISION_INSTRUCTION, signal });
+    text = unfence(answer.text);
+  } else {
+    if (!existing?.text.trim()) throw new Error('No words were found on this page, so there is nothing to correct.');
+    text = await fixText(existing.text);
+  }
   if (!text) throw new Error('The AI returned no text for this page. Nothing was changed.');
+  if (existing && existing.text.length > 300 && text.length < existing.text.length * 0.4) {
+    throw new Error('The AI sent back only part of the page. Nothing was changed.');
+  }
 
   const record: StoredOcrPage = {
     id: makeOcrPageKey(pdfFingerprint, pageNumber),
@@ -399,16 +496,24 @@ export async function isMostlyPicture(pdfDoc: PDFDocumentProxy, pageNumber: numb
   const whole = Math.abs((x1 - x0) * (y1 - y0));
   // The area a picture is drawn at is the size of the unit square after all scaling so far.
   let area = 1;
+  // Some scanners cut a page into strips.
+  let covered = 0;
   const kept: number[] = [];
   for (let i = 0; i < fnArray.length; i++) {
     const fn = fnArray[i];
     if (fn === OPS.save) kept.push(area);
-    else if (fn === OPS.restore) area = kept.pop() ?? 1;
+    else if (fn === OPS.paintFormXObjectBegin) {
+      kept.push(area);
+      const matrix = argsArray[i]?.[0] as number[] | null;
+      if (matrix) area *= Math.abs(matrix[0] * matrix[3] - matrix[1] * matrix[2]);
+    }
+    else if (fn === OPS.restore || fn === OPS.paintFormXObjectEnd) area = kept.pop() ?? 1;
     else if (fn === OPS.transform) {
       const [a, b, c, d] = argsArray[i] as number[];
       area *= Math.abs(a * d - b * c);
     } else if (fn === OPS.paintImageXObject || fn === OPS.paintInlineImageXObject || fn === OPS.paintImageMaskXObject) {
-      if (area >= whole * 0.6) return true;
+      covered += area;
+      if (covered >= whole * 0.6) return true;
     }
   }
   return false;

@@ -7,10 +7,7 @@
  */
 import type { PDFDocumentProxy } from 'pdfjs-dist';
 import type { AppSettings, PassmedBookConfig, PassmedSettings, RelayPresenceStatus } from '../types';
-import { AiPipelineError, runPlainPrompt } from './aiPipeline';
-import { executePcRelayJob } from './pcRelay';
-import { buildAutoFooterBadge, formatThinkingLabel, resolveRelayPick } from './smartRouter';
-import { getActiveAgentId, parseAgentId, PC_RELAY_AGENT_ID } from './settings';
+import { askOnce } from './askOnce';
 import { getSupabaseClient } from './supabase';
 
 /** Printed page numbers covered by each Essentials volume. */
@@ -410,12 +407,6 @@ ${text.passmedicine_text}
 """`;
 }
 
-/** Models sometimes wrap the whole answer in a code fence despite the instruction. */
-export function unwrapFence(markdown: string): string {
-  const match = /^\s*```(?:markdown|md)?\s*\n([\s\S]*?)\n```\s*$/i.exec(markdown);
-  return (match ? match[1] : markdown).trim();
-}
-
 /**
  * Keeps only what PassMedicine adds (and any ⚠️ disagreement), under the headings it belongs to.
  * Works on the saved note, so switching views never needs another AI request.
@@ -519,79 +510,16 @@ export function makeLessonNote(params: GenerateParams): Promise<NoteResult> {
 
 async function generateLessonNote(params: GenerateParams): Promise<LessonNote> {
   const { settings, relayPresence, lesson, text, signal, onStatus } = params;
-  const prefs = settings.preferences;
-  const prompt = buildComparePrompt(lesson.title, text);
-  const agent = parseAgentId(getActiveAgentId(settings));
-  const picked = prefs.activeThinking;
-
-  // An API model runs only when it is the one selected, so this never spends credit unasked.
-  if (agent?.category === 'api') {
-    onStatus(`Asking ${agent.modelId}…`);
-    const result = await runPlainPrompt({
-      settings,
-      providerId: agent.providerId,
-      modelId: agent.modelId,
-      prompt,
-      thinking:
-        picked === 'low' || picked === 'medium' || picked === 'high' || picked === 'xhigh' ? picked : 'auto',
-      signal,
-    });
-    const level = result.resolvedThinking ? ` (${formatThinkingLabel(result.resolvedThinking)})` : '';
-    return { markdown: unwrapFence(result.text), engine: `${result.model}${level}` };
-  }
-
-  if (relayPresence === 'offline') {
-    throw new AiPipelineError(
-      'PC Relay is offline. Open Gemini on your PC, or pick an API model in the chat bar.',
-      'relay_offline'
-    );
-  }
-  const now = Date.now();
-  // Same relay model as the chat bar: the chain's relay step when Auto Chain is on. Comparing two
-  // lessons line by line counts as a Deep question.
-  const step =
-    agent?.category === 'auto_chain'
-      ? prefs.fallback.entries.find((e) => e.enabled && e.agentId === PC_RELAY_AGENT_ID)
-      : undefined;
-  const stepThinking = step?.thinkingLevel ?? step?.thinking;
-  const route = resolveRelayPick(
-    step?.relayModel ??
-      (prefs.pcRelay.overrideMode === 'chat_bar' ? prefs.activeRelayModel : prefs.pcRelay.overrideMode),
-    stepThinking === 'auto'
-      ? prefs.smartRouter.relayTiers.deep.thinking
-      : (stepThinking ?? prefs.pcRelay.defaultThinkingChoice),
-    'deep',
-    prefs.smartRouter
-  );
-  const result = await executePcRelayJob({
-    requestedModel: route.model,
-    requestedThinking: route.thinking,
-    relaySettings: prefs.pcRelay,
-    presenceStatus: relayPresence,
-    prompt,
-    compactPromptSummary: `PassMedicine Compare: ${lesson.title}`,
-    // Its own thread key, so the lesson text never lands inside one of the reader's chats.
-    turn: {
-      threadKey: `passmed:${lesson.id}:${now}`,
-      messages: [],
-      history: [],
-      question: { id: `passmed-q-${now}`, role: 'user', text: `Compare: ${lesson.title}`, timestamp: now },
-      replyMessageId: `passmed-a-${now}`,
-      isUpgrade: false,
-      studyLens: 'PassMedicine Compare',
-      briefMode: false,
-      useWebSearch: false,
-    },
+  // Comparing two lessons line by line counts as a Deep question.
+  const { text: markdown, engine } = await askOnce({
+    settings,
+    relayPresence,
+    prompt: buildComparePrompt(lesson.title, text),
+    key: `passmed:${lesson.id}`,
+    title: `PassMedicine Compare: ${lesson.title}`,
+    tier: 'deep',
     signal,
-    onStatusNotice: onStatus,
+    onStatus,
   });
-  return {
-    markdown: unwrapFence(result.text),
-    engine: buildAutoFooterBadge({
-      autoRouted: false,
-      isRelay: true,
-      resolvedModel: result.resolvedModel,
-      resolvedThinking: result.resolvedThinking,
-    }),
-  };
+  return { markdown, engine };
 }

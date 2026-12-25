@@ -10,6 +10,8 @@ export interface WordGeometry {
   lineIndex: number;
   blockIndex: number;
   visualOrder: number;
+  /** See `OcrWordBox.flatY`. */
+  flatY?: number;
 }
 
 interface RawWordRect {
@@ -447,15 +449,27 @@ export function buildWordGeometryFromTextLayer(
  * Converts cached OCR word boxes into the shared `WordGeometry[]` index.
  */
 export function buildWordGeometryFromOcrWords(
-  ocrWords: ReadonlyArray<{ text: string; x: number; y: number; width: number; height: number }>
+  ocrWords: ReadonlyArray<{ text: string; x: number; y: number; width: number; height: number; flatY?: number }>
 ): WordGeometry[] {
   if (!ocrWords.length) return [];
-  return buildVisualWordIndex(
-    ocrWords.map((w) => ({
-      text: w.text,
-      normRect: { x: w.x, y: w.y, width: w.width, height: w.height },
-    }))
-  );
+  // Lines are found where the page is flat, then every word goes back to its real place.
+  const real = new Map<NormalizedRect, { rect: NormalizedRect; flatY?: number }>();
+  const flat = ocrWords.map(({ text, x, y, width, height, flatY }) => {
+    const normRect = { x, y: flatY ?? y, width, height };
+    real.set(normRect, { rect: { x, y, width, height }, flatY });
+    return { text, normRect };
+  });
+  return buildVisualWordIndex(flat).map((w) => {
+    const { rect, flatY } = real.get(w.normRect)!;
+    return flatY === undefined ? { ...w, normRect: rect } : { ...w, normRect: rect, flatY };
+  });
+}
+
+/** On a curved line one long rect would cover the lines beside it, so it is cut into steps. */
+function leavesStep(minY: number, maxY: number, w: WordGeometry): boolean {
+  if (w.flatY === undefined) return false;
+  const { y, height } = w.normRect;
+  return Math.max(maxY, y + height) - Math.min(minY, y) > Math.max(height, 0.012) * 1.45;
 }
 
 /**
@@ -615,6 +629,11 @@ export function mergeWordGeometryRects(selectedWords: readonly WordGeometry[]): 
       r.x - maxX <= 0.08;
 
     if (sameSegment) {
+      if (leavesStep(minY, maxY, w)) {
+        merged.push({ x: minX, y: minY, width: Math.max(maxX, r.x) - minX, height: maxY - minY });
+        [minX, minY, maxX, maxY] = [r.x, r.y, wMaxX, wMaxY];
+        continue;
+      }
       minX = Math.min(minX, r.x);
       minY = Math.min(minY, r.y);
       maxX = Math.max(maxX, wMaxX);
@@ -783,6 +802,11 @@ export function extractTextBoxSelection(
 
     for (let k = 1; k < cellWords.length; k++) {
       const r = cellWords[k].normRect;
+      if (leavesStep(minY, maxY, cellWords[k])) {
+        pushCellRun(cellWords.slice(0, k));
+        pushCellRun(cellWords.slice(k));
+        return;
+      }
       minX = Math.min(minX, r.x);
       minY = Math.min(minY, r.y);
       maxX = Math.max(maxX, r.x + r.width);

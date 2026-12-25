@@ -111,6 +111,7 @@ import type { ManualJumpChoice } from './MessageVersionControls';
 import type { AnchorBox } from './PdfPage';
 import { useBoards } from '../lib/bookNoteStore';
 import { ThreadBoards } from './ThreadBoards';
+import { ExcerptFixer, type FixExcerpt } from './ExcerptFixer';
 import { ThreadImages } from './ThreadImages';
 import { NewNote, NoteCard, ThreadViewBar, type ThreadView } from './ThreadNotes';
 import type { UpdateImages } from '../lib/imageSearch';
@@ -338,6 +339,7 @@ interface ChatPopupProps {
     threadId: string,
     patch: { selectedText?: string; useRawExcerpt?: boolean }
   ) => void;
+  onFixExcerpt?: FixExcerpt;
   onUpdateSideQuestionExcerpt?: (
     sqId: string,
     patch: { quotedText?: string; useRawExcerpt?: boolean }
@@ -474,6 +476,7 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
   onDeleteSideQuestion,
   onCopyOrMoveSideQuestionToMain,
   onUpdateThreadExcerpt,
+  onFixExcerpt,
   onUpdateSideQuestionExcerpt,
   onNotify,
   onChangeAutoSendMode,
@@ -2246,6 +2249,15 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
                           </button>
                         )}
                       </div>
+
+                      {onFixExcerpt && onUpdateThreadExcerpt && !thread.lessonAnchor && !isEditingExcerpt && (
+                        <ExcerptFixer
+                          key={thread.id}
+                          thread={thread}
+                          onFix={onFixExcerpt}
+                          onChange={(patch) => onUpdateThreadExcerpt(thread.id, patch)}
+                        />
+                      )}
 
                       {isEditingExcerpt ? (
                         <div className="space-y-1.5">

@@ -672,6 +672,8 @@ export interface OcrWordBox {
   width: number;
   height: number;
   confidence: number;
+  /** On a curved page: its top once the lines are flat. Used to tell lines apart, never to draw. */
+  flatY?: number;
 }
 
 export interface StoredOcrPage {
@@ -689,6 +691,8 @@ export interface StoredOcrPage {
 
 export interface OcrSettings {
   autoOcrScannedPages: boolean;
+  /** The reader has set the switch. Before it went on by default, "off" was only the old default. */
+  autoChosen?: boolean;
   languagePack: OcrLanguagePack;
   boxVisionTrigger: 'auto_sparse' | 'manual_only';
 }

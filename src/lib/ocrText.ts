@@ -11,6 +11,8 @@ const LINE_HYPHEN = /^(.*\p{L})[-‐‑­]$/u;
 
 /** Marks that dust, rules and pictures leave behind: no letters and no confidence. */
 export function isJunkWord(word: Pick<OcrWordBox, 'text' | 'confidence'>): boolean {
+  // A long, ordinary word is kept however unsure the reading is: a missing word cannot be noticed.
+  if (/^\p{L}{6,}[.,:;]?$/u.test(word.text) && /[aeiouy]/i.test(word.text)) return false;
   if (word.confidence < 12) return true;
   if (LETTERS.test(word.text)) return word.confidence < 30 && word.text.length <= 2;
   return word.confidence < 45 && !/^[•●▪\-–—+=<>≤≥±→%()]$/.test(word.text);
@@ -124,4 +126,43 @@ export function countReadable(text: string): number {
   const letters = text.replace(/\s+/g, '');
   const odd = letters.match(ODD_LETTER)?.length ?? 0;
   return odd > letters.length * 0.3 ? 0 : letters.length - odd;
+}
+
+const UNIT = /^\d+(?:[.,]\d+)?(?:m?cg|mg|kg|ng|pg|ml|dl|cl|mm|cm|nm|k?cal|k?pa|mm?ol|[munp]mol|hrs?|mins?|secs?|days?|weeks?|months?|years?|times?|st|nd|rd|th|bpm|rpm|mhz|khz|hz|gy|sv|iu|units?|fold)s?$/i;
+
+/** True for a "word" no printer would set: `c0nditi0n`, `HEARtJ`, `BLOOD7TEST`. */
+function isMisread(token: string): boolean {
+  const word = token.replace(/^[("'“‘[]+|[)"'”’\].,:;!?]+$/g, '');
+  if (!word) return token.length > 2;
+  if (!LETTERS.test(word)) return /[~^\\|{}`_¬¦«»]/.test(word);
+  if (/https?:|www\.|@/.test(word) || UNIT.test(word)) return false;
+  // Drug, gene and blood test names mix capitals and digits (HbA1c, IL-6, CD4, FEV1), small letters rarely.
+  if (/\p{Ll}\d+\p{Ll}/u.test(word) || /^\d\p{Ll}{3,}$/u.test(word) || /\p{Ll}{3,}\d\p{Ll}*$/u.test(word)) return true;
+  if (/\p{L}[~^\\|{}`_¬¦«»$"!?<>=]+\p{L}/u.test(word) || /^[$~^\\|{}`_]\p{L}/u.test(word)) return true;
+  if (/^\p{Lu}{3,}\d\p{Lu}{3,}$/u.test(word) || /\p{Lu}{3,}\p{Ll}\p{Lu}/u.test(word)) return true;
+  if (/\p{Ll}{2,}\p{Lu}{2,}\p{Ll}*/u.test(word)) return true;
+  return /^[bcdfghjklmnpqrstvwxz]{5,}$/.test(word);
+}
+
+const POOR_SHARE = 0.04;
+
+/** How much of a page's text looks like the leftovers of a bad scan, from 0 to 1. */
+export function misreadShare(text: string): number {
+  const tokens = text.split(/\s+/).filter(Boolean);
+  return tokens.length ? tokens.filter(isMisread).length / tokens.length : 0;
+}
+
+/** Text that was read badly by whoever made the file. Too few words are not enough to judge. */
+export function looksMisread(text: string): boolean {
+  const words = text.split(/\s+/).filter(Boolean).length;
+  return words >= 25 && misreadShare(text) >= POOR_SHARE;
+}
+
+const plainWords = (text: string) =>
+  text.split(/\s+/).filter((t) => /\p{L}{3,}/u.test(t) && !isMisread(t)).length;
+
+/** Whether a new reading of a page should take the place of the text already in the file. */
+export function readsBetter(fresh: string, own: string): boolean {
+  if (countReadable(own) < 20) return true;
+  return plainWords(fresh) >= plainWords(own) * 0.8 && misreadShare(fresh) <= misreadShare(own) + 0.02;
 }

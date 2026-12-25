@@ -367,7 +367,7 @@ export function getDefaultPencilOnlyModes(
 
 export function getDefaultOcrSettings(): OcrSettings {
   return {
-    autoOcrScannedPages: false,
+    autoOcrScannedPages: true,
     languagePack: 'eng',
     boxVisionTrigger: 'auto_sparse',
   };
@@ -1108,6 +1108,7 @@ export function mergePreferencesWithDefaults(
   const ocr: OcrSettings = {
     ...def.ocr,
     ...(raw.ocr ?? {}),
+    ...(raw.ocr?.autoChosen ? {} : { autoOcrScannedPages: true }),
   };
 
   const normalizeTierModel = (m: string | undefined): RelayModelChoice => {

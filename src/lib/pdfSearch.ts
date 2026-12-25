@@ -146,7 +146,7 @@ async function extractNormalizedPageSearchText(
 
     let cleaned = cleanPdfExcerptPreview(chunks.join(''));
     const ocrFallback = ocrTextByPage?.get(pageNumber);
-    if (cleaned.length < 20 && ocrFallback) {
+    if (ocrFallback) {
       cleaned = cleanPdfExcerptPreview(ocrFallback);
     }
     return {

@@ -8,6 +8,8 @@ export interface PageWordBox {
   width: number;
   height: number;
   lineIndex: number;
+  /** Real top of a word on a curved page, while lines are sorted by its flat place. */
+  realY?: number;
 }
 
 /**
@@ -75,18 +77,13 @@ export function extractWordBoxesFromTextLayer(
  * Converts cached OCR word boxes directly into `PageWordBox[]` for Swipe & column-aware selection.
  */
 export function buildWordBoxesFromOcrWords(
-  ocrWords: ReadonlyArray<{ text: string; x: number; y: number; width: number; height: number }>
+  ocrWords: ReadonlyArray<{ text: string; x: number; y: number; width: number; height: number; flatY?: number }>
 ): PageWordBox[] {
   if (!ocrWords.length) return [];
   return sortAndAssignLines(
-    ocrWords.map((w) => ({
-      text: w.text,
-      x: w.x,
-      y: w.y,
-      width: w.width,
-      height: w.height,
-    }))
-  );
+    // Sorted by the flat place, which tells lines apart on a curved page.
+    ocrWords.map(({ text, x, y, width, height, flatY }) => ({ text, x, y: flatY ?? y, width, height, realY: y }))
+  ).map(({ realY, ...w }) => ({ ...w, y: realY ?? w.y }));
 }
 
 /**

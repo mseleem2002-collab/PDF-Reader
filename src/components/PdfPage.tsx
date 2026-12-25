@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { countReadable } from '../lib/ocrText';
+import { countReadable, looksMisread } from '../lib/ocrText';
+import { textOfItems } from '../lib/ocr';
 import { Loader2, MessageSquare, NotebookPen, Sparkles } from 'lucide-react';
 import { computeMarginBadgeLayout } from '../lib/badgeLayout';
 import {
@@ -148,7 +149,7 @@ interface PdfPageProps {
   searchHighlightQuery?: string;
   activeSearchMatchIndexOnPage?: number | null;
   onPageMeasured: (pageNumber: number, width: number, height: number) => void;
-  onPageTextDensityDetected?: (pageNumber: number, readableChars: number) => void;
+  onPageTextDensityDetected?: (pageNumber: number, readableChars: number, misread: boolean) => void;
   onOpenThread: (
     thread: HighlightThread,
     anchor: AnchorBox,
@@ -1218,12 +1219,8 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
 
           // Zero-impact scanned-page detection piggybacking solely on existing getTextContent()
           if (onPageTextDensityDetected) {
-            let sample = '';
-            for (const item of textContent.items) {
-              if ('str' in item && typeof item.str === 'string') sample += item.str;
-              if (sample.length >= 600) break;
-            }
-            onPageTextDensityDetected(pageNumber, countReadable(sample));
+            const text = textOfItems(textContent.items);
+            onPageTextDensityDetected(pageNumber, countReadable(text.slice(0, 900)), looksMisread(text));
           }
 
           textLayerInstance = new pdfjsLib.TextLayer({
@@ -1303,8 +1300,9 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
         return;
       }
 
-      const textDiv = textLayerRef.current;
       const pageEl = containerRef.current;
+      // The words read from a scan replace the file's own, in the search list as well.
+      const textDiv = pageEl?.querySelector<HTMLElement>('.ocr-text-layer') ?? textLayerRef.current;
       if (!textDiv || !pageEl) {
         return;
       }
@@ -1385,7 +1383,7 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
       });
 
       return () => cancelAnimationFrame(frameId);
-    }, [searchHighlightQuery, textLayerRenderTick, scale, isVisible, mountTextLayer]);
+    }, [searchHighlightQuery, textLayerRenderTick, scale, isVisible, mountTextLayer, ocrPage]);
 
     // Smoothly scroll the active search match into view when navigating to a PDF result
     useEffect(() => {
@@ -2352,9 +2350,8 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
       if (!cropDataUrl) return;
       const anchor = computeAnchorFromNormalized(normalizedBox);
 
-      // Upgrade 4: Instant Native Text Extraction for Box crops when toggle is ON and OCR (Forced) is OFF
-      const allowFastNativeBox =
-        selectionPrefs.boxNativeTextExtraction && !ocrPage?.forced;
+      // The words of the page, or those read from the scan, go with the picture at once.
+      const allowFastNativeBox = selectionPrefs.boxNativeTextExtraction;
 
       if (!allowFastNativeBox) {
         onCreateBoxThread(pageNumber, normalizedBox, cropDataUrl, anchor, undefined);

@@ -830,8 +830,19 @@ export async function organizeSelectedText(
   pageNumber: number,
   rects: readonly NormalizedRect[],
   selectedText: string,
-  normalizeSpaces: boolean
+  normalizeSpaces: boolean,
+  /** The words read from a scan, when they stand in for the text of the file. */
+  readWords?: readonly WordGeometry[]
 ): Promise<string> {
+  if (readWords) {
+    const marked = readWords.filter(({ normRect: w }) => {
+      const [x, y] = [w.x + w.width / 2, w.y + w.height / 2];
+      return rects.some((r) => x >= r.x && x <= r.x + r.width && y >= r.y && y <= r.y + r.height);
+    });
+    const text = organizeWordGeometrySelection(marked, { normalizeSpaces });
+    if (text && textFingerprint(text) === textFingerprint(selectedText)) return text;
+    return organizeRawExcerptFallback(selectedText, normalizeSpaces) || selectedText;
+  }
   const rebuilt = await extractOrganizedTextForRects(pdfDoc, pageNumber, rects, { normalizeSpaces }).catch(
     () => null
   );
@@ -851,7 +862,7 @@ export function organizeWordGeometrySelection(
   const items: GeometricTextItem[] = words.map((w) => ({
     str: w.text,
     x: w.normRect.x,
-    y: w.normRect.y,
+    y: w.flatY ?? w.normRect.y,
     width: w.normRect.width,
     height: w.normRect.height,
   }));
