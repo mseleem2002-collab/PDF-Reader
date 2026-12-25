@@ -11,6 +11,8 @@ import { READY_SHAPES } from '../lib/inkShapes';
 import { AnyColor, BarRow, button, chosen, Colors, FormatButton, FormatRows, group, quiet, RAINBOW, ShapeIcon, SizeSlider, type FormatRow } from './InkFormat';
 import { inkFormat } from '../lib/inkFormat';
 import { COLORS, MORE_COLORS, SIZES, type InkTools } from '../lib/inkTools';
+import { shownIn, type BarLayout, type InkPart } from '../lib/layout';
+import { BarGrip, FloatRoom, TurnBar } from './BarZone';
 
 const SYNC_NOTES: Partial<Record<InkSync, readonly [label: string, help: string]>> = {
   signed_out: ['This device only', 'Sign in to Cloud Sync to see your drawings on your other devices'],
@@ -32,7 +34,10 @@ const TOOLS: ReadonlyArray<readonly [id: InkTool, label: string, icon: typeof Pe
 
 const FORMAT_ROWS: ReadonlySet<string> = new Set<FormatRow>(['fill', 'outline', 'words', 'become', 'arrange']);
 
-/** The second toolbar row, shown while drawing is on. It pushes the page down and never covers it. */
+/**
+ * The drawing tools, shown while drawing is on. The reader chooses where the bar lies: along an
+ * edge, where it takes its room from the page, or floating on it.
+ */
 export const InkToolbar: React.FC<{
   ink: InkTools;
   touch: boolean;
@@ -41,7 +46,10 @@ export const InkToolbar: React.FC<{
   onPickTool: (tool: InkTool) => void;
   onUndo: () => void;
   onRedo: () => void;
-}> = ({ ink, touch, showHighlights, onShowHighlights, onPickTool, onUndo, onRedo }) => {
+  layout: BarLayout['ink'];
+  /** Without it the bar stays on top and cannot be moved, as in a note that fills the screen */
+  onLayout?: (next: Partial<BarLayout['ink']>) => void;
+}> = ({ layout, onLayout, ink, touch, showHighlights, onShowHighlights, onPickTool, onUndo, onRedo }) => {
   const { canUndo, canRedo, sync } = useInkState();
   const { prefs, tool, change } = ink;
   const isConverting = tool === 'shape' && prefs.shapeKind === 'convert';
@@ -133,20 +141,32 @@ export const InkToolbar: React.FC<{
     if (page) page.scrollTop += height - barHeight.current;
     barHeight.current = height;
   };
+  const dock = onLayout ? layout.dock : 'top';
   useLayoutEffect(() => {
-    keepPageStill(barRef.current?.offsetHeight ?? 0);
+    keepPageStill(dock === 'top' ? (barRef.current?.offsetHeight ?? 0) : 0);
   });
   useLayoutEffect(() => () => keepPageStill(0), []);
 
-  return (
-    <div ref={barRef}>
-    <div
-      id="ink-toolbar"
-      role="toolbar"
-      aria-label="Drawing tools"
-      className="scrollbar-none flex items-center gap-2 overflow-x-auto border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1"
-    >
-      <div role="group" aria-label="Highlights while drawing" className={`${group} ml-auto`}>
+  const vertical = dock === 'left' || dock === 'right' || (dock === 'float' && layout.place.vertical);
+  const at = (id: InkPart) => ({ order: layout.parts.order.indexOf(id) });
+  const shows = (id: InkPart) => !layout.parts.hidden.includes(id);
+  const tools = shownIn(layout.tools, tool).flatMap((id) => TOOLS.filter((t) => t[0] === id));
+
+  const bar = (
+    <div ref={barRef} className="ink-bar" data-moves data-dock={dock} data-vertical={vertical || undefined}
+      data-side={dock === 'right' || (dock === 'float' && layout.place.x > 0.5) ? 'right' : undefined}
+      data-low={layout.place.y > 0.5 || undefined}>
+    <div id="ink-toolbar" role="toolbar" aria-label="Drawing tools" className="ink-scroll scrollbar-none">
+    <div className="ink-parts">
+      {onLayout && (
+        <div className="bar-ends" style={{ order: -1 }}>
+          <BarGrip vertical={vertical}
+            onDock={(next) => onLayout({ dock: next })}
+            onPlace={(x, y) => onLayout({ dock: 'float', place: { x, y, vertical } })} />
+          {dock === 'float' && <TurnBar onTurn={() => onLayout({ place: { ...layout.place, vertical: !vertical } })} />}
+        </div>
+      )}
+      {shows('mode') && <div role="group" aria-label="Highlights while drawing" className={group} style={at('mode')}>
         {(
           [
             ['draw', 'Draw only', 'Highlights are locked while you draw'],
@@ -158,22 +178,23 @@ export const InkToolbar: React.FC<{
             {label}
           </button>
         ))}
-      </div>
+      </div>}
 
-      <div role="group" aria-label="Ink tool" className={group}>
-        {TOOLS.map(([id, label, Icon]) => (
+      <div role="group" aria-label="Ink tool" className={group} style={at('tools')}>
+        {tools.map(([id, label, Icon]) => (
           <button key={id} type="button" data-ink-tool={id} aria-label={label} title={label} aria-pressed={tool === id}
             onClick={() => {
               onPickTool(id);
               setRow(id === 'shape' ? 'shapes' : row === 'shapes' ? null : row);
             }} className={`${button} ${tool === id ? chosen : quiet}`}>
             <Icon className="h-4 w-4" />
-            {tool === id && <span>{label}</span>}
+            {tool === id && <span className="bar-label">{label}</span>}
           </button>
         ))}
       </div>
 
-      {pen && picked.length === 0 && !format.applies && colorButtons('Ink colour')}
+      <div className="ink-context" style={at('colors')}>
+      {shows('colors') && pen && picked.length === 0 && !format.applies && colorButtons('Ink colour')}
 
       {tool === 'tape' && (
         <div role="group" aria-label="All tape in this book" className={group}>
@@ -251,8 +272,11 @@ export const InkToolbar: React.FC<{
         </button>
       )}
 
-      {size !== null && (
+      </div>
+
+      {shows('size') && size !== null && (
         <button type="button" aria-label="Size" title="Size" aria-expanded={row === 'size'} onClick={() => toggleRow('size')}
+          style={at('size')}
           className={`${button} bg-[var(--bg-subtle)] ${row === 'size' ? chosen : quiet}`}>
           <span
             className={`rounded-full ${sizeKind === 'eraser' ? 'border-[1.5px] border-current' : 'bg-current'}`}
@@ -278,7 +302,7 @@ export const InkToolbar: React.FC<{
         </span>
       )}
 
-      <div className={group}>
+      {shows('undo') && <div role="group" aria-label="Undo and redo" className={group} style={at('undo')}>
         <button type="button" aria-label="Undo drawing" title="Undo (Ctrl/Cmd+Z)" disabled={!canUndo} onClick={onUndo}
           className={`${button} ${quiet}`}>
           <Undo2 className="h-4 w-4" />
@@ -287,18 +311,18 @@ export const InkToolbar: React.FC<{
           className={`${button} ${quiet}`}>
           <Redo2 className="h-4 w-4" />
         </button>
-      </div>
+      </div>}
 
-      <button type="button" aria-label="More options" title="More options" aria-expanded={row === 'more'}
-        onClick={() => toggleRow('more')}
+      {shows('more') && <button type="button" aria-label="More options" title="More options" aria-expanded={row === 'more'}
+        onClick={() => toggleRow('more')} style={at('more')}
         className={`${button} ${row === 'more' ? chosen : quiet}`}>
         <Ellipsis className="h-4 w-4" />
         More
         {(!ink.showInk || !showHighlights) && <EyeOff className="h-3.5 w-3.5 text-amber-700 dark:text-amber-300" />}
-      </button>
+      </button>}
 
       {note && (
-        <span role="status" title={note[1]}
+        <span role="status" title={note[1]} style={{ order: 20 }}
           className={`shrink-0 text-[11px] whitespace-nowrap ${
             sync === 'not_saved' ? 'font-semibold text-red-600 dark:text-red-400' : 'text-[var(--text-muted)]'
           }`}>
@@ -306,11 +330,12 @@ export const InkToolbar: React.FC<{
         </span>
       )}
 
-      <button type="button" id="ink-done-btn" onClick={() => ink.setOpen(false)}
-        className={`${button} sticky right-0 mr-auto bg-[#0f766e] px-3 text-white hover:bg-[#0d645d]`}>
+      <button type="button" id="ink-done-btn" onClick={() => ink.setOpen(false)} style={{ order: 21 }}
+        className={`${button} sticky right-0 bottom-0 bg-[#0f766e] px-3 text-white hover:bg-[#0d645d]`}>
         <Check className="h-3.5 w-3.5" />
         Done
       </button>
+    </div>
     </div>
     {moreColors && palette && (
       <BarRow id="ink-more-colors">
@@ -389,4 +414,5 @@ export const InkToolbar: React.FC<{
     )}
     </div>
   );
+  return dock === 'float' ? <FloatRoom place={layout.place}>{bar}</FloatRoom> : bar;
 };

@@ -20,7 +20,7 @@ export const BarRow: React.FC<{ id: string; label?: string; children: React.Reac
     id={id}
     role={label ? 'group' : undefined}
     aria-label={label}
-    className="scrollbar-none flex items-center gap-2 overflow-x-auto border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1"
+    className="bar-row scrollbar-none flex items-center gap-2 overflow-x-auto bg-[var(--bg-surface)] px-2 py-1"
   >
     <span className="ml-auto" />
     {children}

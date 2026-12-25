@@ -119,6 +119,8 @@ export type PreferencesSectionId =
   | 'storage';
 
 export interface PreferencesHubProps {
+  /** Opens the screen where the interface is arranged */
+  onArrange: () => void;
   onStorageCleanupComplete?: () => Promise<void> | void;
   initialSection?: PreferencesSectionId;
   settings: AppSettings;

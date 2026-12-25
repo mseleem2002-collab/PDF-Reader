@@ -1,3 +1,4 @@
+import { readInterface } from './layout';
 import { IMAGE_RESULT_COUNTS } from '../types';
 import type {
   AppSettings,
@@ -490,6 +491,7 @@ export function getDefaultPreferences(
       showZoomControls: true,
       showHighlightsToggle: true,
     },
+    interface: { saved: [] },
     showThreadBadges: true,
     badgePlacement: 'margin_gutter',
     badgeSize: 'compact',
@@ -1222,6 +1224,7 @@ export function mergePreferencesWithDefaults(
     showAiContextOnPage,
     pencilOnlyModes,
     toolbarVisibility,
+    interface: readInterface(raw.interface),
     smartWordPaintSwipe:
       typeof raw.smartWordPaintSwipe === 'boolean'
         ? raw.smartWordPaintSwipe

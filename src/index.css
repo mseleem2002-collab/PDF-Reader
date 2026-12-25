@@ -1079,3 +1079,318 @@ body:has(.board-full) [data-image-window][data-floating="true"] {
   min-width: 36px;
   min-height: 36px;
 }
+
+/* ---- Bars the reader can arrange (BarZone.tsx, lib/layout.ts) ---- */
+.bar-zone {
+  position: relative;
+  z-index: 30;
+  display: flex;
+  flex-shrink: 0;
+  background: var(--bg-surface);
+  touch-action: manipulation;
+}
+.bar-items {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  scrollbar-width: none;
+}
+.bar-flat > .bar-items {
+  min-width: 0;
+  flex: 1;
+  overflow-x: auto;
+  padding: 4px 8px;
+}
+/* In the middle while it fits, and all of it in reach when it does not */
+.bar-zone:not(.phone-tools-row) > .bar-items > :first-child,
+.bar-flat.bar-zone:not(.phone-tools-row) > .bar-items > :first-child {
+  margin-left: auto;
+}
+.bar-flat.bar-zone:not(.phone-tools-row) > .bar-items > :last-child {
+  margin-right: auto;
+}
+[data-bar='row'] {
+  border-bottom: 1px solid var(--border-subtle);
+}
+[data-bar='bottom'] {
+  border-top: 1px solid var(--border-subtle);
+  padding-bottom: var(--safe-bottom, 0px);
+}
+[data-bar='left'] {
+  border-right: 1px solid var(--border-subtle);
+  padding-left: var(--safe-left, 0px);
+}
+[data-bar='right'] {
+  border-left: 1px solid var(--border-subtle);
+  padding-right: var(--safe-right, 0px);
+}
+.bar-zone > .bar-items > button,
+.bar-zone > .bar-items > div > button {
+  min-width: 36px;
+  min-height: 36px;
+  justify-content: center;
+}
+.bar-zone .page-stepper button,
+.bar-zone .zoom-bar > button {
+  display: inline-flex;
+  min-width: 36px;
+  min-height: 34px;
+  align-items: center;
+  justify-content: center;
+}
+.bar-zone .highlight-tools button {
+  min-height: 34px;
+}
+.bar-vertical > .bar-items {
+  min-height: 0;
+  flex-direction: column;
+  overflow-y: auto;
+  padding: 6px 4px;
+}
+.bar-vertical > .bar-items > :first-child {
+  margin-inline: 0 !important;
+}
+.bar-vertical :is(.page-stepper, .page-stepper form, .zoom-bar, .highlight-tools, .highlight-tools > [role='group'], #swipe-input-mode-subbar-toggle) {
+  flex-direction: column;
+}
+.bar-vertical .highlight-tools > [role='group'] {
+  border-inline: 0;
+  border-block: 1px solid var(--border-subtle);
+  padding: 2px 0;
+}
+.bar-vertical .page-stepper svg {
+  rotate: 90deg;
+}
+.bar-vertical #jump-to-page-input {
+  width: 40px;
+}
+.bar-vertical #zoom-bar > button {
+  padding: 0;
+}
+.bar-vertical .bar-label {
+  display: none !important;
+}
+
+.float-room {
+  position: absolute;
+  inset: 8px 8px calc(8px + var(--safe-bottom, 0px));
+  z-index: 27;
+  display: grid;
+  pointer-events: none;
+}
+.float-room > * {
+  grid-area: 2 / 2;
+  max-width: 100%;
+  max-height: 100%;
+  min-width: 0;
+  min-height: 0;
+  pointer-events: auto;
+  border: 1px solid var(--border-subtle);
+  border-radius: 14px;
+  box-shadow: 0 6px 24px rgb(0 0 0 / 0.16);
+}
+.float-room > .bar-vertical {
+  flex-direction: column;
+}
+.bar-ends {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+}
+.bar-flat > .bar-ends {
+  flex-direction: column;
+  justify-content: center;
+}
+.bar-vertical > .bar-ends {
+  justify-content: center;
+}
+.bar-grip {
+  display: inline-flex;
+  min-width: 28px;
+  min-height: 22px;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-muted);
+  cursor: grab;
+  touch-action: none;
+}
+.bar-grip:hover {
+  color: var(--text-primary);
+}
+.bar-edge {
+  position: fixed;
+  z-index: 80;
+  border-radius: 6px;
+  background: var(--accent);
+  opacity: 0.55;
+  pointer-events: none;
+}
+.bar-edge[data-edge='left'] { inset: 25% auto 25% 4px; width: 8px; }
+.bar-edge[data-edge='right'] { inset: 25% 4px 25% auto; width: 8px; }
+.bar-edge[data-edge='top'] { inset: 56px 25% auto; height: 8px; }
+.bar-edge[data-edge='bottom'] { inset: auto 25% 4px; height: 8px; }
+
+/* Names beside the icons: as the space allows, never, or always */
+[data-bar-labels='icons'] .bar-label {
+  display: none;
+}
+[data-bar-labels='text'] .bar-label,
+#pdf-tools-menu .bar-menu .bar-label {
+  display: inline;
+}
+[data-bar-size='large'] :is(.toolbar-group, .bar-zone) :is(button, .page-stepper button, .zoom-bar button):not(.bar-pop *, .bar-grip) {
+  min-height: 42px;
+}
+[data-bar-size='large'] :is(.toolbar-group, .bar-zone) > :is(button, div > button, .bar-items > button):not(.bar-grip) {
+  min-width: 42px;
+  justify-content: center;
+}
+[data-bar-size='large'] :is(.toolbar-group, .bar-zone) button:not(.bar-pop *, .bar-grip) > svg {
+  width: 19px;
+  height: 19px;
+}
+#pdf-tools-menu .bar-menu {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+#pdf-tools-menu .bar-menu > button {
+  display: inline-flex;
+  min-height: 36px;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+}
+#pdf-tools-menu .bar-pop {
+  position: static;
+  max-width: 100%;
+  margin-top: 6px;
+}
+
+/* The drawing bar */
+.ink-bar {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-surface);
+}
+.ink-scroll {
+  display: flex;
+  overflow-x: auto;
+  padding: 4px 8px;
+}
+.ink-parts {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: auto;
+}
+/* What the chosen tool or selection needs, all in one place of the order */
+.ink-context {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 8px;
+}
+.ink-context:empty {
+  display: none;
+}
+.ink-bar[data-vertical] .ink-context {
+  flex-direction: column;
+  align-items: stretch;
+}
+.ink-bar[data-dock='top'] {
+  border-bottom: 1px solid var(--border-subtle);
+}
+.ink-bar[data-dock='top'] .bar-row,
+.ink-bar[data-dock='bottom'] {
+  border-top: 1px solid var(--border-subtle);
+}
+.ink-bar[data-dock='bottom'] {
+  z-index: 31;
+  flex-direction: column-reverse;
+}
+.ink-bar[data-dock='bottom'] .bar-row {
+  border-bottom: 1px solid var(--border-subtle);
+}
+.ink-bar[data-dock='float'][data-low] {
+  flex-direction: column-reverse;
+}
+.ink-bar[data-dock='float']:not([data-vertical]) .bar-row {
+  border-block: 1px solid var(--border-subtle);
+}
+.ink-bar[data-vertical] {
+  z-index: 31;
+  flex-direction: row;
+}
+.ink-bar[data-dock='left'] {
+  border-right: 1px solid var(--border-subtle);
+}
+.ink-bar[data-dock='right'] {
+  border-left: 1px solid var(--border-subtle);
+}
+.ink-bar[data-vertical] .ink-scroll {
+  overflow: hidden auto;
+  padding: 6px 4px;
+}
+.ink-bar[data-vertical] .ink-parts {
+  width: 76px;
+  flex-direction: column;
+  align-items: stretch;
+  margin-inline: 0;
+}
+.ink-bar[data-vertical] .ink-parts > * {
+  flex-shrink: 0;
+  justify-content: center;
+}
+.ink-bar[data-vertical] :is(.ink-parts, .ink-context) > [role='group'] {
+  flex-wrap: wrap;
+}
+.ink-bar[data-vertical] :is(.ink-parts, .ink-context) > [role='group'] > button {
+  min-width: 36px;
+}
+.ink-bar[data-vertical] .ink-parts :is([aria-label='Ink tool'], [aria-label='Highlights while drawing']) > button {
+  padding-inline: 4px;
+}
+.ink-bar[data-vertical] :is(.ink-parts, .ink-context) > span {
+  text-align: center;
+  white-space: normal;
+}
+.ink-bar[data-vertical] .bar-label {
+  display: none;
+}
+.ink-bar[data-vertical] .bar-row {
+  position: absolute;
+  top: 8px;
+  left: calc(100% + 6px);
+  width: min(290px, 70vw);
+  max-height: 80vh;
+  flex-wrap: wrap;
+  overflow-y: auto;
+  border: 1px solid var(--border-subtle);
+  border-radius: 12px;
+  padding: 8px;
+  box-shadow: 0 6px 24px rgb(0 0 0 / 0.16);
+}
+.ink-bar[data-vertical] .bar-row > * {
+  max-width: 100%;
+  flex-wrap: wrap;
+}
+.ink-bar[data-vertical][data-side='right'] .bar-row {
+  right: calc(100% + 6px);
+  left: auto;
+}
+#pdf-tools-menu .bar-menu > :has(> #toolbar-topic-pill) {
+  flex: 1 1 100%;
+}
+
+/* Nothing left in the top bar: the page gets its room, down to the clock of the iPad */
+.reading-toolbar[data-empty] {
+  min-height: var(--safe-top, 0px);
+  border: 0;
+}
+.reading-toolbar[data-empty] > * {
+  display: none;
+}

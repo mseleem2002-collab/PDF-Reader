@@ -44,6 +44,9 @@ import {
   Upload,
   X,
   NotebookPen,
+  GraduationCap,
+  LayoutDashboard,
+  WandSparkles,
 } from 'lucide-react';
 import { ChatPopup } from './components/ChatPopup';
 import { CloudSyncModal } from './components/CloudSyncModal';
@@ -64,7 +67,11 @@ import { PlainHighlights } from './components/plainHighlightContext';
 import { ThreadsSidebar } from './components/ThreadsSidebar';
 import { clampScale, MIN_SCALE } from './components/usePageZoom';
 import { getPageView, usePageView } from './lib/pageView';
-import { ZoomBar } from './components/ZoomBar';
+import { PageViewButton, ZoomBar } from './components/ZoomBar';
+import { BarZone, FloatBar, PageCorner } from './components/BarZone';
+import { useBarPops } from './components/useBarPops';
+import { InterfaceEditor } from './components/InterfaceEditor';
+import { deviceKind, fitZones, layoutFor, shownIn, standardLayout, type BarItem, type BarLayout, type HighlightPart } from './lib/layout';
 import { InkToolbar } from './components/InkToolbar';
 import { NoteWindow } from './components/NoteWindow';
 import { looseBoards, newNotePaper } from './lib/boards';
@@ -358,6 +365,10 @@ function locateHighlight(id: string): AnchorBox | null {
   const bottom = Math.max(...boxes.map((b) => b.bottom));
   return { left, top, right, bottom, width: right - left, height: bottom - top };
 }
+/** A button of the bar without a frame */
+const PLAIN_BUTTON = 'inline-flex shrink-0 items-center gap-1.5 rounded-lg p-1.5 text-xs font-medium whitespace-nowrap text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)]';
+/** Buttons that mean nothing until a book is open */
+const NEEDS_BOOK: ReadonlySet<BarItem> = new Set(['threads', 'topic', 'pages', 'zoom', 'highlight', 'draw', 'note', 'search', 'eye', 'more', 'open', 'view', 'input', 'ocr'] as const);
 const NO_PENCIL_LOCKS: PencilOnlyModes = { text: false, swipe: false, textbox: false, box: false };
 const HIGHLIGHT_TOOLS = [
   { id: 'text', Icon: TextCursor, title: 'Text selection mode' },
@@ -478,6 +489,8 @@ export function App() {
     useState<PreferencesSectionId>('apis');
   const [isModesManagerOpen, setIsModesManagerOpen] = useState(false);
   const [isPresetManagerOpen, setIsPresetManagerOpen] = useState(false);
+  const [isArranging, setIsArranging] = useState(false);
+  const topBarRef = useBarPops<HTMLElement>('top');
   const [hideAllHighlights, setHideAllHighlights] = useState(false);
   const [isEyeMenuOpen, setIsEyeMenuOpen] = useState(false);
   const [isToolsMenuOpen, setIsToolsMenuOpen] = useState(false);
@@ -527,10 +540,7 @@ export function App() {
   const pencilAvailable = !isIPhone();
   const pencilOnlyModes = pencilAvailable ? settings.preferences.pencilOnlyModes : NO_PENCIL_LOCKS;
   const narrowToolbar = toolbarWidth < 900;
-  /** Where the toolbar has no room for it, the zoom bar lies on the page, always in view */
-  const floatZoom = narrowToolbar;
   const wideToolbar = toolbarWidth >= 1280;
-  const showInlineTopic = toolbarWidth >= 1780;
 
   // Side-questions linked to active thread (strictly isolated from main threads list)
   const [activeSideQuestions, setActiveSideQuestions] = useState<SideQuestionThread[]>([]);
@@ -5209,19 +5219,34 @@ export function App() {
   const isCurrentPageOcrDisabled = disabledOcrPages.has(currentPage);
   const isCurrentPageScanned = scannedPages.has(currentPage) && !currentPageOcr;
   const isCurrentPageForcedOcr = Boolean(currentPageOcr?.forced);
-  const tbVis = settings.preferences.toolbarVisibility;
+  const device = useMemo(deviceKind, []);
+  const layout = layoutFor(settings.preferences, device);
+  const changeLayout = (next: Partial<BarLayout>) =>
+    setSettings((prev) => ({
+      ...prev,
+      preferences: {
+        ...prev.preferences,
+        interface: {
+          ...prev.preferences.interface,
+          [device]: { ...layoutFor(prev.preferences, device), ...next },
+        },
+        updatedAt: Date.now(),
+      },
+    }));
+  // Without a book there is nothing to arrange, only the few buttons that open one
+  const zones = fitZones(pdfState ? layout : { ...layout, zones: standardLayout().zones, tidy: false }, toolbarWidth);
   const sidebarOnLeft = settings.preferences.sidebarPosition === 'left';
 
   const renderTopicPill = () => {
-    if (!pdfState || !tbVis.showTopicPill) return null;
+    if (!pdfState) return null;
     const displayTopic =
       pinnedTopic || detectedTopic?.topic || pdfState.name.replace(/\.pdf$/i, '');
 
     return (
       <div
         className={
-          showInlineTopic
-            ? 'relative min-w-0 w-[clamp(100px,calc(100vw-1620px),260px)]'
+          !zones.menu.includes('topic')
+            ? 'relative min-w-0 w-[clamp(100px,calc(100vw-1700px),260px)]'
             : 'relative min-w-0 max-w-full flex-1'
         }
       >
@@ -5267,7 +5292,7 @@ export function App() {
                 }
                 setIsEditingTopic(false);
               }}
-              className="animate-popup-in absolute top-full left-0 z-50 mt-2 w-72 max-w-[calc(100vw-24px)] rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3 shadow-xl"
+              className="bar-pop animate-popup-in absolute top-full left-0 z-50 mt-2 w-72 max-w-[calc(100vw-24px)] rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3 shadow-xl"
             >
               <label
                 htmlFor="topic-override-input"
@@ -5340,7 +5365,7 @@ export function App() {
           <>
             <div className="fixed inset-0 z-40" onClick={() => setIsPendingPopoverOpen(false)} />
             <div
-              className={`animate-popup-in absolute top-full z-50 mt-2 w-72 max-w-[calc(100vw-24px)] rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2.5 shadow-xl ${
+              className={`bar-pop animate-popup-in absolute top-full z-50 mt-2 w-72 max-w-[calc(100vw-24px)] rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2.5 shadow-xl ${
                 align === 'right' ? 'right-0' : 'left-0'
               }`}
             >
@@ -5489,7 +5514,7 @@ export function App() {
           {isOcrMenuOpen && (
             <>
               <div className="fixed inset-0 z-40" onClick={() => setIsOcrMenuOpen(false)} />
-              <div className="animate-popup-in absolute top-full right-0 z-50 mt-1.5 w-52 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-1.5 shadow-xl text-xs">
+              <div className="bar-pop animate-popup-in absolute top-full right-0 z-50 mt-1.5 w-52 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-1.5 shadow-xl text-xs">
                 <button
                   type="button"
                   onClick={() => {
@@ -5549,7 +5574,7 @@ export function App() {
         {isOcrMenuOpen && (
           <>
             <div className="fixed inset-0 z-40" onClick={() => setIsOcrMenuOpen(false)} />
-            <div className="animate-popup-in absolute top-full right-0 z-50 mt-1.5 w-60 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-1.5 shadow-xl text-xs">
+            <div className="bar-pop animate-popup-in absolute top-full right-0 z-50 mt-1.5 w-60 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-1.5 shadow-xl text-xs">
               <button
                 type="button"
                 onClick={() => void handleRunOcrOnPage(currentPage, false)}
@@ -5606,20 +5631,22 @@ export function App() {
     );
   };
 
+  const partsShown = shownIn(layout.highlight, isErasing ? 'erase' : selectionMode);
+  const showsPart = (id: HighlightPart) => partsShown.includes(id);
   const renderHighlightTools = (append = false) => (
     <div
       role="group"
       aria-label={append ? 'Append capture mode' : 'Selection Mode'}
       className="highlight-tools inline-flex shrink-0 items-center gap-0.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)] p-0.5"
     >
-      {HIGHLIGHT_TOOLS.map(({ id, Icon, title }) => {
+      {(append ? HIGHLIGHT_TOOLS : HIGHLIGHT_TOOLS.filter((t) => showsPart(t.id))).map(({ id, Icon, title }) => {
         const selected = selectionMode === id && !isErasing && !ink.input;
         const locked = pencilOnlyModes[id];
         const label = TOOL_LABELS[id];
         const lockLabel = locked ? `Unlock ${label} mode from Apple Pencil only` : `Lock ${label} mode to Apple Pencil only`;
         const amber = id === 'swipe' || id === 'textbox';
         return (
-          <div key={id} className={`inline-flex shrink-0 items-center rounded-md ${
+          <div key={id} style={{ order: append ? 0 : layout.highlight.order.indexOf(id) }} className={`inline-flex shrink-0 items-center rounded-md ${
             !selected ? 'text-[var(--text-secondary)]' : amber
               ? 'bg-amber-500/20 text-amber-800 ring-1 ring-amber-500/40 dark:text-amber-200'
               : 'bg-[var(--bg-surface)] text-[var(--accent)] shadow-xs ring-1 ring-[var(--accent)]/40'
@@ -5640,7 +5667,7 @@ export function App() {
               className="inline-flex items-center gap-1 rounded-l-md py-1 pr-1 pl-1.5 text-xs font-medium whitespace-nowrap disabled:opacity-35"
             >
               <Icon className={`h-3.5 w-3.5 ${amber ? 'text-amber-600 dark:text-amber-400' : ''}`} />
-              {(wideToolbar || (!append && phoneToolbar)) && <span>{label}</span>}
+              <span className={`bar-label ${wideToolbar || (!append && phoneToolbar) ? '' : 'hidden'}`}>{label}</span>
             </button>
             {pencilAvailable && <button
               type="button"
@@ -5658,8 +5685,8 @@ export function App() {
           </div>
         );
       })}
-      {!append && (
-        <div role="group" aria-label="New highlights" className="inline-flex shrink-0 items-center border-x border-[var(--border-subtle)] px-0.5">
+      {!append && showsPart('kind') && (
+        <div role="group" aria-label="New highlights" style={{ order: layout.highlight.order.indexOf('kind') }} className="inline-flex shrink-0 items-center border-x border-[var(--border-subtle)] px-0.5">
           {(['ai', 'plain'] as const).map((kind) => {
             const selected = (selectionMode === 'box' ? 'ai' : highlighter.kind) === kind;
             return (
@@ -5684,8 +5711,8 @@ export function App() {
           })}
         </div>
       )}
-      {!append && (
-        <div className={`inline-flex shrink-0 items-center rounded-md ${
+      {!append && showsPart('erase') && (
+        <div style={{ order: layout.highlight.order.indexOf('erase') }} className={`inline-flex shrink-0 items-center rounded-md ${
           isErasing
             ? 'bg-red-500/15 text-red-700 ring-1 ring-red-500/40 dark:text-red-300'
             : 'text-[var(--text-secondary)]'
@@ -5707,7 +5734,7 @@ export function App() {
             className="inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-xs font-medium whitespace-nowrap disabled:opacity-35"
           >
             <Eraser className="h-3.5 w-3.5" />
-            {(wideToolbar || phoneToolbar) && <span>Erase</span>}
+            <span className={`bar-label ${wideToolbar || phoneToolbar ? '' : 'hidden'}`}>Erase</span>
           </button>
         </div>
       )}
@@ -5731,7 +5758,7 @@ export function App() {
       }`}
     >
       <PenLine className="h-3.5 w-3.5 shrink-0" />
-      <span>Draw</span>
+      <span className="bar-label">Draw</span>
     </button>
   );
 
@@ -5744,6 +5771,8 @@ export function App() {
       onPickTool={pickInkTool}
       onUndo={() => stepInk(undoInk)}
       onRedo={() => stepInk(redoInk)}
+      layout={layout.ink}
+      onLayout={isNoteFullScreen ? undefined : (next) => changeLayout({ ink: { ...layout.ink, ...next } })}
     />
   );
 
@@ -5762,11 +5791,11 @@ export function App() {
       }`}
     >
       <NotebookPen className="h-3.5 w-3.5 shrink-0" />
-      <span>Note</span>
+      <span className="bar-label">Note</span>
     </button>
   );
 
-  const zoomControls = tbVis.showZoomControls && (
+  const zoomControls = (
     <ZoomBar
       scale={scale}
       fit={fit}
@@ -5775,7 +5804,7 @@ export function App() {
     />
   );
 
-  const visibilityControls = tbVis.showHighlightsToggle && (
+  const visibilityControls = (
     <div className="relative shrink-0">
       <button
         type="button"
@@ -5796,13 +5825,13 @@ export function App() {
         ) : (
           <Eye className="h-3.5 w-3.5 shrink-0" />
         )}
-        {narrowToolbar && <span>Visibility</span>}
+        <span className={`bar-label ${narrowToolbar ? '' : 'hidden'}`}>Visibility</span>
         <ChevronDown className="h-3 w-3 opacity-70" />
       </button>
       {isEyeMenuOpen && (
         <>
           <div className="fixed inset-0 z-40" onClick={() => setIsEyeMenuOpen(false)} />
-          <div className="animate-popup-in absolute top-full right-0 z-50 mt-1.5 w-60 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-1.5 shadow-xl text-xs">
+          <div className="bar-pop animate-popup-in absolute top-full right-0 z-50 mt-1.5 w-60 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-1.5 shadow-xl text-xs">
             <label className="flex cursor-pointer items-center justify-between rounded-lg px-2.5 py-1.5 hover:bg-[var(--bg-subtle)]">
               <span>Show highlights</span>
               <input
@@ -5932,9 +5961,10 @@ export function App() {
       id="theme-toggle-btn"
       onClick={toggleTheme}
       title={settings.theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
-      className="shrink-0 rounded-lg p-1.5 text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)]"
+      className={PLAIN_BUTTON}
     >
       {settings.theme === 'dark' ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
+      <span className="bar-label hidden">{settings.theme === 'dark' ? 'Light' : 'Dark'}</span>
     </button>
   );
 
@@ -5961,7 +5991,7 @@ export function App() {
         cloudSyncStatus === 'error' ? 'bg-red-500' : cloudSyncStatus === 'syncing'
           ? 'bg-sky-500' : cloudUser ? 'bg-emerald-500' : 'bg-neutral-400'
       }`} />
-      {(wideToolbar || phoneToolbar) && <span className={phoneToolbar ? undefined : 'hidden min-[1600px]:inline'}>Cloud Sync</span>}
+      <span className={`bar-label ${phoneToolbar ? '' : 'hidden min-[1600px]:inline'}`}>Cloud Sync</span>
     </button>
   );
 
@@ -5971,11 +6001,331 @@ export function App() {
       id="toolbar-open-pdf-btn"
       onClick={() => { setIsToolsMenuOpen(false); fileInputRef.current?.click(); }}
       title={`Current file: ${pdfState.name} (Click to open another PDF)`}
-      className="shrink-0 rounded-lg p-1.5 text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)]"
+      className={PLAIN_BUTTON}
     >
       <FileUp className="h-4 w-4" />
+      <span className="bar-label hidden">Open PDF</span>
     </button>
   );
+
+  const libraryButton = (
+    <button
+      type="button"
+      id="open-library-btn"
+      onClick={() => {
+        void refreshSavedPdfs();
+        setIsLibraryOpen(true);
+      }}
+      title="Saved PDFs Library"
+      className={`inline-flex shrink-0 items-center gap-1.5 rounded-lg px-2 py-1.5 text-xs font-medium whitespace-nowrap transition-colors sm:px-2.5 ${
+        isLibraryOpen
+          ? 'bg-[var(--accent-soft)] text-[var(--accent)]'
+          : 'text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]'
+      }`}
+    >
+      <BookMarked className="h-3.5 w-3.5 shrink-0" />
+      <span className="bar-label hidden xl:inline">Library</span>
+      {toolbarWidth >= 1400 && savedPdfs.length > 0 && (
+        <span className="rounded-full bg-[var(--bg-subtle)] px-1.5 py-0.5 font-mono-code text-[10px] font-semibold text-[var(--text-primary)]">
+          {savedPdfs.length}
+        </span>
+      )}
+    </button>
+  );
+
+  const threadsButton = (
+    <button
+      type="button"
+      id="toggle-sidebar-btn"
+      title={`Threads (${savedCount})`}
+      onClick={() => setIsSidebarOpen((v) => !v)}
+      className={`relative inline-flex shrink-0 items-center gap-1.5 rounded-lg px-2 py-1.5 text-xs font-medium whitespace-nowrap transition-colors sm:px-2.5 ${
+        isSidebarOpen
+          ? 'bg-[var(--accent-soft)] text-[var(--accent)]'
+          : 'text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]'
+      }`}
+    >
+      <MessageSquareText className="h-3.5 w-3.5 shrink-0" />
+      <span className="bar-label hidden xl:inline">Threads</span>
+      <span className="rounded-full bg-[var(--bg-subtle)] px-1.5 py-0.5 font-mono-code text-[10px] font-semibold text-[var(--text-primary)]">
+        {savedCount > 999 ? '999+' : savedCount}
+      </span>
+      {unreadThreadIds.size > 0 && (
+        <span
+          id="toolbar-unread-dot"
+          className="h-2 w-2 shrink-0 rounded-full bg-[#0f766e] dark:bg-[#2dd4bf]"
+        />
+      )}
+    </button>
+  );
+
+  const pageStepper = pdfState && (
+    <div className="page-stepper flex shrink-0 items-center gap-0.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)] p-0.5">
+      <button
+        type="button"
+        id="prev-page-btn"
+        disabled={currentPage <= 1}
+        onClick={() => viewerRef.current?.turn(-1)}
+        className="shrink-0 rounded-md p-1 text-[var(--text-secondary)] hover:bg-[var(--bg-surface)] disabled:opacity-35"
+        aria-label="Previous page"
+      >
+        <ChevronLeft className="h-3.5 w-3.5" />
+      </button>
+      <form onSubmit={handleJumpSubmit} className="flex shrink-0 items-center gap-1 px-1">
+        <input
+          id="jump-to-page-input"
+          type="text"
+          inputMode="numeric"
+          aria-label="Jump to page"
+          value={pageInput}
+          onChange={(e) => setPageInputDraft(e.target.value)}
+          onBlur={handleJumpSubmit}
+          className="w-11 rounded bg-[var(--bg-surface)] py-0.5 text-center font-mono-code text-xs text-[var(--text-primary)] ring-1 ring-[var(--border-subtle)] focus:ring-[var(--accent)] focus:outline-none"
+        />
+        <span className="whitespace-nowrap font-mono-code text-[11px] text-[var(--text-muted)]">
+          / {pdfState.numPages}
+        </span>
+      </form>
+      <button
+        type="button"
+        id="next-page-btn"
+        disabled={currentPage >= pdfState.numPages}
+        onClick={() => viewerRef.current?.turn(1)}
+        className="shrink-0 rounded-md p-1 text-[var(--text-secondary)] hover:bg-[var(--bg-surface)] disabled:opacity-35"
+        aria-label="Next page"
+      >
+        <ChevronRight className="h-3.5 w-3.5" />
+      </button>
+    </div>
+  );
+
+  const searchButton = (
+    <button
+      type="button"
+      id="toolbar-search-btn"
+      aria-expanded={isSearchOpen}
+      aria-label="Search PDF and annotations"
+      title="Search PDF & Annotations (Cmd/Ctrl+F)"
+      onClick={() => {
+        setIsSearchOpen((prev) => {
+          const next = !prev;
+          if (next) {
+            requestAnimationFrame(() => {
+              searchInputRef.current?.focus();
+              searchInputRef.current?.select();
+            });
+          }
+          return next;
+        });
+      }}
+      className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border px-2 py-1 text-xs font-medium transition-colors ${
+        isSearchOpen
+          ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
+          : 'border-[var(--border-subtle)] bg-[var(--bg-subtle)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]'
+      }`}
+    >
+      <Search className="h-3.5 w-3.5 shrink-0" />
+      <span className="bar-label hidden">Search</span>
+    </button>
+  );
+
+  const relayButton = settings.preferences.pcRelay.enabled && (
+    <button
+      type="button"
+      onClick={() => {
+        setSettingsInitialSection('pc_relay');
+        setIsSettingsOpen(true);
+      }}
+      title={`PC Remote Relay: ${relayPresence}`}
+      className="inline-flex shrink-0 items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-2 py-1 text-[10.5px] font-medium"
+    >
+      <span
+        className={`h-2 w-2 rounded-full ${
+          relayPresence === 'online'
+            ? 'bg-emerald-500'
+            : relayPresence === 'busy'
+              ? 'bg-amber-500'
+              : 'bg-neutral-400'
+        }`}
+      />
+      <Radio className="h-3 w-3 text-[var(--accent)]" />
+      <span className="bar-label hidden">PC relay</span>
+    </button>
+  );
+
+  const exportButton = (
+    <button
+      type="button"
+      id="toolbar-export-btn"
+      onClick={() => void handleExportBackup()}
+      title="Export All Threads (.json)"
+      className={PLAIN_BUTTON}
+    >
+      <Download className="h-4 w-4" />
+      <span className="bar-label hidden">Export</span>
+    </button>
+  );
+
+  const importButton = (
+    <button
+      type="button"
+      id="toolbar-import-btn"
+      onClick={() => toolbarImportRef.current?.click()}
+      title="Import / Merge Threads (.json)"
+      className={PLAIN_BUTTON}
+    >
+      <Upload className="h-4 w-4" />
+      <span className="bar-label hidden">Import</span>
+    </button>
+  );
+
+  const settingsButton = (
+    <button
+      type="button"
+      id="open-settings-btn"
+      onClick={() => {
+        setSettingsInitialSection('apis');
+        setIsSettingsOpen(true);
+      }}
+      title="Preferences, Multi-API, Limits, Fallback, Presets & OCR"
+      className="relative inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-2 py-1.5 text-xs font-medium whitespace-nowrap text-[var(--text-primary)] hover:border-[var(--accent)] lg:px-2.5"
+    >
+      <Settings className="h-3.5 w-3.5 shrink-0" />
+      <span className="bar-label hidden min-[1600px]:inline">Settings</span>
+      {!hasAnyConfiguredApiKey(settings) && (
+        <span
+          className="h-2 w-2 shrink-0 rounded-full bg-amber-500"
+          title="Configure an API key in Settings"
+        />
+      )}
+    </button>
+  );
+
+  const viewButton = <PageViewButton onFit={setFit} />;
+
+  /** One button of the bars, wherever the reader has put it */
+  const barItem = (id: BarItem): React.ReactNode => {
+    if (!pdfState && NEEDS_BOOK.has(id)) return null;
+    switch (id) {
+      case 'library': return libraryButton;
+      case 'threads': return threadsButton;
+      case 'topic': return renderTopicPill();
+      case 'pages': return pageStepper;
+      case 'zoom': return zoomControls;
+      case 'highlight': return renderHighlightTools();
+      case 'draw': return drawButton;
+      case 'note': return noteButton;
+      case 'search': return searchButton;
+      case 'eye': return visibilityControls;
+      case 'more': return moreMenu();
+      case 'relay': return relayButton;
+      case 'open': return openPdfButton;
+      case 'export': return exportButton;
+      case 'import': return importButton;
+      case 'theme': return themeButton;
+      case 'sync': return syncButton;
+      case 'settings': return settingsButton;
+      case 'view': return viewButton;
+      case 'input': return renderInputToggle();
+      case 'ocr': return renderOcrToolbarPill();
+      case 'modes': return (
+        <button type="button" onClick={() => { setIsToolsMenuOpen(false); setIsModesManagerOpen(true); }} title={`Mode: ${activeMode.name}`} className={PLAIN_BUTTON}>
+          <GraduationCap className="h-4 w-4" />
+          <span className="bar-label hidden">Modes</span>
+        </button>
+      );
+      case 'presets': return (
+        <button type="button" onClick={() => { setIsToolsMenuOpen(false); setIsPresetManagerOpen(true); }} title="Presets" className={PLAIN_BUTTON}>
+          <WandSparkles className="h-4 w-4" />
+          <span className="bar-label hidden">Presets</span>
+        </button>
+      );
+    }
+  };
+  const barItems = (ids: readonly BarItem[]) => ids.map((id) => <React.Fragment key={id}>{barItem(id)}</React.Fragment>);
+
+  const moreMenu = () => pdfState && (
+    <div className="tools-anchor relative shrink-0">
+      <button
+        type="button"
+        id="toolbar-pdf-tools-menu-btn"
+        aria-expanded={isToolsMenuOpen}
+        aria-controls="pdf-tools-menu"
+        onClick={() => setIsToolsMenuOpen((v) => !v)}
+        title={isCurrentPageScanned ? 'This page is a scan: its text can be read here' : 'More reading tools, topic, input and OCR'}
+        aria-label="PDF Page Tools"
+        className="inline-flex shrink-0 items-center rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)] p-1.5 text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+      >
+        {pendingRequests.length || ocrJob?.active
+          ? <Loader2 className="h-3.5 w-3.5 animate-spin" />
+          : <MoreHorizontal className="h-3.5 w-3.5" />}
+        {isCurrentPageScanned && !ocrJob && (
+          <span className="absolute -top-0.5 -right-0.5 h-2 w-2 rounded-full bg-amber-500" />
+        )}
+      </button>
+      {isToolsMenuOpen && (
+        <>
+          <div className="fixed inset-0 z-40" onClick={() => setIsToolsMenuOpen(false)} />
+          <div id="pdf-tools-menu" className="bar-pop absolute top-full right-0 z-50 mt-1.5 w-72 max-w-[calc(100vw-12px)] overflow-y-auto overscroll-contain rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2 text-xs shadow-xl">
+            <div className="flex flex-col items-start gap-2 border-b border-[var(--border-subtle)] pb-2">
+              {zones.menu.length > 0 && <div className="bar-menu w-full">{barItems(zones.menu)}</div>}
+              {renderPendingPill('left')}
+            </div>
+            <p className="px-2 py-1 text-[10px] font-semibold tracking-wide text-[var(--text-muted)] uppercase">
+              Manual OCR Tools
+            </p>
+            <button
+              type="button"
+              onClick={() => void handleRunOcrOnPage(currentPage, true)}
+              className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left hover:bg-[var(--bg-subtle)]"
+            >
+              <ScanText className="h-3.5 w-3.5 text-[var(--accent)]" />
+              Force OCR on this page (p. {currentPage})
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setIsToolsMenuOpen(false);
+                setOcrRangeForced(true);
+                setOcrRangeFrom(String(currentPage));
+                setOcrRangeTo(String(Math.min(pdfState.numPages, currentPage + 4)));
+                setIsOcrRangeModalOpen(true);
+              }}
+              className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left hover:bg-[var(--bg-subtle)]"
+            >
+              <ScanText className="h-3.5 w-3.5 text-[var(--accent)]" />
+              Force OCR on page range…
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setIsToolsMenuOpen(false);
+                void handleEnhancePageWithVision(currentPage);
+              }}
+              className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left hover:bg-[var(--bg-subtle)]"
+            >
+              <ScanEye className="h-3.5 w-3.5 text-[var(--accent)]" />
+              Enhance page text with Vision
+            </button>
+            <button
+              type="button"
+              id="arrange-screen-btn"
+              onClick={() => {
+                setIsToolsMenuOpen(false);
+                setIsArranging(true);
+              }}
+              className="mt-1 flex min-h-9 w-full items-center gap-2 border-t border-[var(--border-subtle)] px-2.5 pt-2 pb-1 text-left hover:text-[var(--accent)]"
+            >
+              <LayoutDashboard className="h-3.5 w-3.5 text-[var(--accent)]" />
+              Arrange the screen…
+            </button>
+          </div>
+        </>
+      )}
+    </div>
+  );
+
+  const showsInkBar = Boolean(pdfState) && isDrawing && !isNoteFullScreen;
 
   const chatSidebarElement = activeThread ? (
     <ChatPopup
@@ -6090,7 +6440,7 @@ export function App() {
     <PictureOverlap value={noteSettings.pictureOverlap}>
     <PaperInPreview value={noteSettings.boardPaperInPreview}>
     <PlainHighlights value={plainContext}>
-    <div className="flex h-full flex-col overflow-hidden bg-[var(--bg-canvas)] text-[var(--text-primary)]">
+    <div data-bar-labels={layout.labels} data-bar-size={layout.size} className="flex h-full flex-col overflow-hidden bg-[var(--bg-canvas)] text-[var(--text-primary)]">
       {/* Hidden Global PDF File Input */}
       <input
         ref={fileInputRef}
@@ -6123,8 +6473,7 @@ export function App() {
 
       {/* Top Reading Toolbar */}
       <div className="reading-toolbar-shell relative z-30 shrink-0">
-        <header className="reading-toolbar flex min-h-13 min-w-0 flex-wrap items-center justify-between border-b border-[var(--border-subtle)] bg-[var(--bg-surface)]">
-          {/* Left: Brand + Library + Saved Threads + Inline Desktop Topic Pill */}
+        <header ref={topBarRef} data-bar="top" data-empty={(pdfState && ![...zones.topLeft, ...zones.topMiddle, ...zones.topRight].length) || undefined} className="reading-toolbar flex min-h-13 min-w-0 flex-wrap items-center justify-between border-b border-[var(--border-subtle)] bg-[var(--bg-surface)]">
           <div className="toolbar-group flex min-w-0 shrink-0 items-center">
             <div className={`${pdfState && narrowToolbar ? 'hidden' : 'flex'} shrink-0 items-center gap-2`}>
               <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-[#0f766e] text-white">
@@ -6137,298 +6486,14 @@ export function App() {
 
             <div className="hidden h-5 w-px shrink-0 bg-[var(--border-subtle)] xl:block" />
 
-            <button
-              type="button"
-              id="open-library-btn"
-              onClick={() => {
-                void refreshSavedPdfs();
-                setIsLibraryOpen(true);
-              }}
-              title="Saved PDFs Library"
-              className={`inline-flex shrink-0 items-center gap-1.5 rounded-lg px-2 py-1.5 text-xs font-medium whitespace-nowrap transition-colors sm:px-2.5 ${
-                isLibraryOpen
-                  ? 'bg-[var(--accent-soft)] text-[var(--accent)]'
-                  : 'text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]'
-              }`}
-            >
-              <BookMarked className="h-3.5 w-3.5 shrink-0" />
-              <span className="hidden xl:inline">Library</span>
-              {toolbarWidth >= 1400 && savedPdfs.length > 0 && (
-                <span className="rounded-full bg-[var(--bg-subtle)] px-1.5 py-0.5 font-mono-code text-[10px] font-semibold text-[var(--text-primary)]">
-                  {savedPdfs.length}
-                </span>
-              )}
-            </button>
-
-            {pdfState && (
-              <>
-                <button
-                  type="button"
-                  id="toggle-sidebar-btn"
-                  title={`Threads (${savedCount})`}
-                  onClick={() => setIsSidebarOpen((v) => !v)}
-                  className={`relative inline-flex shrink-0 items-center gap-1.5 rounded-lg px-2 py-1.5 text-xs font-medium whitespace-nowrap transition-colors sm:px-2.5 ${
-                    isSidebarOpen
-                      ? 'bg-[var(--accent-soft)] text-[var(--accent)]'
-                      : 'text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]'
-                  }`}
-                >
-                  <MessageSquareText className="h-3.5 w-3.5 shrink-0" />
-                  <span className="hidden xl:inline">Threads</span>
-                  <span className="rounded-full bg-[var(--bg-subtle)] px-1.5 py-0.5 font-mono-code text-[10px] font-semibold text-[var(--text-primary)]">
-                    {savedCount > 999 ? '999+' : savedCount}
-                  </span>
-                  {unreadThreadIds.size > 0 && (
-                    <span
-                      id="toolbar-unread-dot"
-                      className="h-2 w-2 shrink-0 rounded-full bg-[#0f766e] dark:bg-[#2dd4bf]"
-                    />
-                  )}
-                </button>
-
-                {showInlineTopic && renderTopicPill()}
-              </>
-            )}
+            {barItems(zones.topLeft)}
           </div>
-
-          {/* Page navigation and reading tools */}
-          {pdfState && (
-            <div className="toolbar-group flex min-w-0 shrink-0 items-center">
-              <div className="page-stepper flex shrink-0 items-center gap-0.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)] p-0.5">
-                <button
-                  type="button"
-                  id="prev-page-btn"
-                  disabled={currentPage <= 1}
-                  onClick={() => viewerRef.current?.turn(-1)}
-                  className="shrink-0 rounded-md p-1 text-[var(--text-secondary)] hover:bg-[var(--bg-surface)] disabled:opacity-35"
-                  aria-label="Previous page"
-                >
-                  <ChevronLeft className="h-3.5 w-3.5" />
-                </button>
-                <form onSubmit={handleJumpSubmit} className="flex shrink-0 items-center gap-1 px-1">
-                  <input
-                    id="jump-to-page-input"
-                    type="text"
-                    inputMode="numeric"
-                    aria-label="Jump to page"
-                    value={pageInput}
-                    onChange={(e) => setPageInputDraft(e.target.value)}
-                    onBlur={handleJumpSubmit}
-                    className="w-11 rounded bg-[var(--bg-surface)] py-0.5 text-center font-mono-code text-xs text-[var(--text-primary)] ring-1 ring-[var(--border-subtle)] focus:ring-[var(--accent)] focus:outline-none"
-                  />
-                  <span className="whitespace-nowrap font-mono-code text-[11px] text-[var(--text-muted)]">
-                    / {pdfState.numPages}
-                  </span>
-                </form>
-                <button
-                  type="button"
-                  id="next-page-btn"
-                  disabled={currentPage >= pdfState.numPages}
-                  onClick={() => viewerRef.current?.turn(1)}
-                  className="shrink-0 rounded-md p-1 text-[var(--text-secondary)] hover:bg-[var(--bg-surface)] disabled:opacity-35"
-                  aria-label="Next page"
-                >
-                  <ChevronRight className="h-3.5 w-3.5" />
-                </button>
-              </div>
-
-              {!floatZoom && zoomControls}
-              {!phoneToolbar && renderHighlightTools()}
-              {!phoneToolbar && drawButton}
-              {!phoneToolbar && noteButton}
-
-              {/* Unified Search Toggle Button (PDF / Annotations / Both · Cmd/Ctrl+F) */}
-              <button
-                type="button"
-                id="toolbar-search-btn"
-                aria-expanded={isSearchOpen}
-                aria-label="Search PDF and annotations"
-                title="Search PDF & Annotations (Cmd/Ctrl+F)"
-                onClick={() => {
-                  setIsSearchOpen((prev) => {
-                    const next = !prev;
-                    if (next) {
-                      requestAnimationFrame(() => {
-                        searchInputRef.current?.focus();
-                        searchInputRef.current?.select();
-                      });
-                    }
-                    return next;
-                  });
-                }}
-                className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border px-2 py-1 text-xs font-medium transition-colors ${
-                  isSearchOpen
-                    ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
-                    : 'border-[var(--border-subtle)] bg-[var(--bg-subtle)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]'
-                }`}
-              >
-                <Search className="h-3.5 w-3.5 shrink-0" />
-              </button>
-
-              {!narrowToolbar && visibilityControls}
-
-              {/* Quiet PDF Tools Overflow Menu (Manual Force OCR without cluttering readable pages) */}
-              <div className="tools-anchor relative shrink-0">
-                <button
-                  type="button"
-                  id="toolbar-pdf-tools-menu-btn"
-                  aria-expanded={isToolsMenuOpen}
-                  aria-controls="pdf-tools-menu"
-                  onClick={() => setIsToolsMenuOpen((v) => !v)}
-                  title={isCurrentPageScanned ? 'This page is a scan: its text can be read here' : 'More reading tools, topic, input and OCR'}
-                  aria-label="PDF Page Tools"
-                  className="inline-flex shrink-0 items-center rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)] p-1.5 text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
-                >
-                  {pendingRequests.length || ocrJob?.active
-                    ? <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                    : <MoreHorizontal className="h-3.5 w-3.5" />}
-                  {isCurrentPageScanned && !ocrJob && (
-                    <span className="absolute -top-0.5 -right-0.5 h-2 w-2 rounded-full bg-amber-500" />
-                  )}
-                </button>
-                {isToolsMenuOpen && (
-                  <>
-                    <div className="fixed inset-0 z-40" onClick={() => setIsToolsMenuOpen(false)} />
-                    <div id="pdf-tools-menu" className="absolute top-full right-0 z-50 mt-1.5 w-72 max-w-[calc(100vw-12px)] overflow-y-auto overscroll-contain rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2 text-xs shadow-xl">
-                      <div className="flex flex-col items-start gap-2 border-b border-[var(--border-subtle)] pb-2">
-                        {narrowToolbar && (
-                          <>
-                            <div className="flex flex-wrap items-center gap-2">
-                              {themeButton}
-                              {openPdfButton}
-                              {phoneToolbar && syncButton}
-                            </div>
-                            {visibilityControls}
-                          </>
-                        )}
-                        {!showInlineTopic && renderTopicPill()}
-                        {renderInputToggle()}
-                        {renderPendingPill('left')}
-                        {renderOcrToolbarPill()}
-                      </div>
-                      <p className="px-2 py-1 text-[10px] font-semibold tracking-wide text-[var(--text-muted)] uppercase">
-                        Manual OCR Tools
-                      </p>
-                      <button
-                        type="button"
-                        onClick={() => void handleRunOcrOnPage(currentPage, true)}
-                        className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left hover:bg-[var(--bg-subtle)]"
-                      >
-                        <ScanText className="h-3.5 w-3.5 text-[var(--accent)]" />
-                        Force OCR on this page (p. {currentPage})
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setIsToolsMenuOpen(false);
-                          setOcrRangeForced(true);
-                          setOcrRangeFrom(String(currentPage));
-                          setOcrRangeTo(String(Math.min(pdfState.numPages, currentPage + 4)));
-                          setIsOcrRangeModalOpen(true);
-                        }}
-                        className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left hover:bg-[var(--bg-subtle)]"
-                      >
-                        <ScanText className="h-3.5 w-3.5 text-[var(--accent)]" />
-                        Force OCR on page range…
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setIsToolsMenuOpen(false);
-                          void handleEnhancePageWithVision(currentPage);
-                        }}
-                        className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left hover:bg-[var(--bg-subtle)]"
-                      >
-                        <ScanEye className="h-3.5 w-3.5 text-[var(--accent)]" />
-                        Enhance page text with Vision
-                      </button>
-                    </div>
-                  </>
-                )}
-              </div>
-
-            </div>
-          )}
-
-          {/* Right: Relay Presence (when ON) + Open PDF + Export/Import + Theme + Cloud Sync + Settings */}
-          <div className="toolbar-group flex min-w-0 shrink-0 items-center">
-            {settings.preferences.pcRelay.enabled && (
-              <button
-                type="button"
-                onClick={() => {
-                  setSettingsInitialSection('pc_relay');
-                  setIsSettingsOpen(true);
-                }}
-                title={`PC Remote Relay: ${relayPresence}`}
-                className="hidden shrink-0 items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-2 py-1 text-[10.5px] font-medium min-[1600px]:inline-flex"
-              >
-                <span
-                  className={`h-2 w-2 rounded-full ${
-                    relayPresence === 'online'
-                      ? 'bg-emerald-500'
-                      : relayPresence === 'busy'
-                        ? 'bg-amber-500'
-                        : 'bg-neutral-400'
-                  }`}
-                />
-                <Radio className="h-3 w-3 text-[var(--accent)]" />
-              </button>
-            )}
-            {!narrowToolbar && openPdfButton}
-            {tbVis.showExportImport && (
-              <>
-                <button
-                  type="button"
-                  id="toolbar-export-btn"
-                  onClick={() => void handleExportBackup()}
-                  title="Export All Threads (.json)"
-                  className="hidden shrink-0 rounded-lg p-1.5 text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] 2xl:inline-flex"
-                >
-                  <Download className="h-4 w-4" />
-                </button>
-                <button
-                  type="button"
-                  id="toolbar-import-btn"
-                  onClick={() => toolbarImportRef.current?.click()}
-                  title="Import / Merge Threads (.json)"
-                  className="hidden shrink-0 rounded-lg p-1.5 text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] 2xl:inline-flex"
-                >
-                  <Upload className="h-4 w-4" />
-                </button>
-              </>
-            )}
-            {(!pdfState || !narrowToolbar) && themeButton}
-            {(!pdfState || !phoneToolbar) && syncButton}
-            <button
-              type="button"
-              id="open-settings-btn"
-              onClick={() => {
-                setSettingsInitialSection('apis');
-                setIsSettingsOpen(true);
-              }}
-              title="Preferences, Multi-API, Limits, Fallback, Presets & OCR"
-              className="relative inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-2 py-1.5 text-xs font-medium whitespace-nowrap text-[var(--text-primary)] hover:border-[var(--accent)] lg:px-2.5"
-            >
-              <Settings className="h-3.5 w-3.5 shrink-0" />
-              <span className="hidden min-[1600px]:inline">Settings</span>
-              {!hasAnyConfiguredApiKey(settings) && (
-                <span
-                  className="h-2 w-2 shrink-0 rounded-full bg-amber-500"
-                  title="Configure an API key in Settings"
-                />
-              )}
-            </button>
-          </div>
+          <div className="toolbar-group flex min-w-0 shrink-0 items-center">{barItems(zones.topMiddle)}</div>
+          <div className="toolbar-group flex min-w-0 shrink-0 items-center">{barItems(zones.topRight)}</div>
         </header>
 
-        {pdfState && phoneToolbar && (
-          <div className="phone-tools-row scrollbar-none flex overflow-x-auto border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1">
-            {renderHighlightTools()}
-            {drawButton}
-            {noteButton}
-          </div>
-        )}
-        {pdfState && isDrawing && !isNoteFullScreen && inkToolbar}
+        {pdfState && zones.row.length > 0 && <BarZone zone="row">{barItems(zones.row)}</BarZone>}
+        {showsInkBar && layout.ink.dock === 'top' && inkToolbar}
       </div>
 
       {storageWarning && (
@@ -6449,6 +6514,8 @@ export function App() {
 
       {/* Main Workspace Area (supports Left or Right Chat Sidebar position!) */}
       <main className="relative flex min-h-0 flex-1 overflow-hidden">
+        {pdfState && zones.left.length > 0 && <BarZone zone="left">{barItems(zones.left)}</BarZone>}
+        {showsInkBar && layout.ink.dock === 'left' && inkToolbar}
         {pdfState && (
           <ThreadsSidebar
             isOpen={isSidebarOpen}
@@ -6476,7 +6543,7 @@ export function App() {
         {sidebarOnLeft && chatSidebarElement}
 
         {pdfState ? (
-          <div className="@container relative flex min-w-0 flex-1">
+          <div id="bar-room" className="@container relative flex min-w-0 flex-1">
           <div className="flex min-h-0 min-w-0 flex-1 flex-col @3xl:flex-row">
           <div className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
             {/* Slim Floating Append Mode Banner (+ Add area) */}
@@ -6556,8 +6623,8 @@ export function App() {
               onNotify={showToast}
             />
 
-            {floatZoom && zoomControls && (
-              <div className="zoom-float absolute bottom-3 left-3 z-20 rounded-lg shadow-md">{zoomControls}</div>
+            {zones.page.length > 0 && (
+              <PageCorner>{barItems(zones.page)}</PageCorner>
             )}
             <PlacingBanner onCreate={(place) => handleCreateNote(currentPage, place)} />
             {noteSettings.topicButton && !placingNote && (
@@ -6629,6 +6696,10 @@ export function App() {
               />
             )}
           </div>
+          {showsInkBar && layout.ink.dock === 'float' && inkToolbar}
+          {pdfState && zones.float.length > 0 && (
+            <FloatBar place={layout.float} onChange={(float) => changeLayout({ float })}>{barItems(zones.float)}</FloatBar>
+          )}
           </div>
         ) : isRestoringPdf ? (
           <div className="flex flex-1 flex-col items-center justify-center gap-3 p-6">
@@ -6760,7 +6831,11 @@ export function App() {
           preferences={settings.preferences}
           relayPresence={relayPresence}
         />
+        {showsInkBar && layout.ink.dock === 'right' && inkToolbar}
+        {pdfState && zones.right.length > 0 && <BarZone zone="right">{barItems(zones.right)}</BarZone>}
       </main>
+      {showsInkBar && layout.ink.dock === 'bottom' && inkToolbar}
+      {pdfState && zones.bottom.length > 0 && <BarZone zone="bottom">{barItems(zones.bottom)}</BarZone>}
 
       {/* OCR Page Range Dialog */}
       {isOcrRangeModalOpen && pdfState && (
@@ -6935,7 +7010,20 @@ export function App() {
         </Suspense>
       )}
 
+      {isArranging && (
+        <InterfaceEditor
+          settings={settings}
+          setSettings={setSettings}
+          device={device}
+          onClose={() => setIsArranging(false)}
+        />
+      )}
+
       <SettingsModal
+        onArrange={() => {
+          setIsSettingsOpen(false);
+          setIsArranging(true);
+        }}
         isOpen={isSettingsOpen}
         onStorageCleanupComplete={handleRefreshThreadsAfterCleanup}
         initialSection={settingsInitialSection}

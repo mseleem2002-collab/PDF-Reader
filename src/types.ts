@@ -1,3 +1,4 @@
+import type { InterfaceSettings } from './lib/layout';
 export interface NormalizedRect {
   x: number;
   y: number;
@@ -827,7 +828,10 @@ export interface PreferencesConfig {
   sidebarPosition: 'right' | 'left';
   defaultZoomMode: DefaultZoomMode;
   modePersistence: 'per_pdf' | 'global';
+  /** Before the interface could be arranged. Still the start of a layout that was never changed. */
   toolbarVisibility: ToolbarVisibilitySettings;
+  /** Where every button lies, for each kind of device */
+  interface: InterfaceSettings;
 
   /** Badges & Selection */
   showThreadBadges: boolean;

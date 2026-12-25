@@ -148,3 +148,28 @@ export const ZoomBar: React.FC<{
     </div>
   );
 };
+
+/** The page layouts behind a button of their own, for those who change them often */
+export const PageViewButton: React.FC<{ onFit: (fit: 'width' | 'page') => void }> = ({ onFit }) => {
+  const [isOpen, setIsOpen] = useState(false);
+  const view = usePageView();
+  return (
+    <div className="relative shrink-0">
+      <button type="button" id="page-view-btn" aria-label="Page layout" title="Page layout" aria-expanded={isOpen} onClick={() => setIsOpen(!isOpen)}
+        className="inline-flex items-center gap-1.5 rounded-lg px-1 py-0.5 text-xs font-medium whitespace-nowrap text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)]">
+        <ViewIcon scrolls={view.flow === 'scroll'} across={view.across} />
+        <span className="bar-label hidden">Page layout</span>
+      </button>
+      {isOpen && (
+        <>
+          <div className="fixed inset-0 z-40" onClick={() => setIsOpen(false)} />
+          <div className="bar-pop absolute top-full left-0 z-50 w-60 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2 text-xs shadow-xl">
+            <PageViewPicker onChoose={(next) => {
+              if (next.flow !== view.flow) onFit(next.flow === 'turn' ? 'page' : 'width');
+            }} />
+          </div>
+        </>
+      )}
+    </div>
+  );
+};
