@@ -90,7 +90,7 @@ interface PdfViewerProps {
   /** The reader zoomed with two fingers, the wheel or `zoomTo` */
   onZoom: (scale: number) => void;
   onContainerSizeChange: (width: number, height: number) => void;
-  onPageTextDensityDetected?: (pageNumber: number, nonWhitespaceChars: number) => void;
+  onPageTextDensityDetected?: (pageNumber: number, readableChars: number) => void;
   onCreateTextThread: (
     pageNumber: number,
     selectedText: string,

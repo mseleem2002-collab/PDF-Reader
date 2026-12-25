@@ -156,6 +156,7 @@ export default defineConfig({
     proxy: geminiProxyConfig,
   },
   optimizeDeps: {
-    exclude: ['pdfjs-dist', 'tesseract.js'],
+    exclude: ['pdfjs-dist'],
+    include: ['tesseract.js'],
   },
 })

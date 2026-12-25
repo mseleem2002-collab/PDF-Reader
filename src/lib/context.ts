@@ -12,6 +12,7 @@ import type {
   TopicSource,
 } from '../types';
 import { mergeSameLineRects } from './hierarchy';
+import { findOcrWord } from './ocrText';
 import { readSmallCaps } from './smallCaps';
 import { getThreadBoundingBox, pdfjsLib, type PDFDocumentProxy } from './pdf';
 
@@ -828,9 +829,10 @@ function withOcrLayout(layout: PageLayoutData, ocr?: StoredOcrPage): PageLayoutD
   for (const word of ocr.words) {
     const str = word.text.trim();
     if (!str) continue;
-    const plainStart = plainText.indexOf(str, cursor);
-    if (plainStart < 0) continue;
-    cursor = plainStart + str.length;
+    const found = findOcrWord(plainText, str, cursor);
+    if (!found) continue;
+    const plainStart = found.start;
+    cursor = found.end;
     items.push({
       ...word, str, plainStart, plainEnd: cursor, hasEOL: plainText[cursor] === '\n',
       fontSize: word.height, isBold: false,

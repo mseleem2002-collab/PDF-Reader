@@ -207,7 +207,11 @@ import {
 } from './lib/modes';
 import {
   clearAllCachedOcrForPdf,
+  cancelOcr,
   enhancePageTextWithVision,
+  FEW_CHARS_ON_PAGE,
+  isMostlyPicture,
+  OcrCancelled,
   getIndexedOcrPagesForPdf,
   loadAllCachedOcrForPdf,
   removeCachedOcrPage,
@@ -558,6 +562,9 @@ export function App() {
   const [ocrJob, setOcrJob] = useState<OcrJobState | null>(null);
   const [boxVisionBusyId, setBoxVisionBusyId] = useState<string | null>(null);
   const ocrCancelRef = useRef(false);
+  /** Cancel also stops automatic OCR, until a page is read by hand or another book is opened. */
+  const ocrAutoStoppedRef = useRef(false);
+  const pictureCheckedRef = useRef<Set<number>>(new Set());
   const ocrAutoTriggeredRef = useRef<Set<number>>(new Set());
 
   // PC Remote Relay live Presence (inert when pcRelay.enabled is false)
@@ -1557,6 +1564,8 @@ export function App() {
       setScannedPages(new Set());
       setDisabledOcrPages(new Set());
       ocrAutoTriggeredRef.current = new Set();
+      ocrAutoStoppedRef.current = false;
+      pictureCheckedRef.current = new Set();
       const { ocrPages } = getIndexedOcrPagesForPdf(fingerprint);
       if (ocrPages.size > 0) {
         const cachedOcr = await loadAllCachedOcrForPdf(fingerprint);
@@ -1826,12 +1835,15 @@ export function App() {
 
   // --- Hybrid OCR handlers ---
   const handleRunOcrOnPage = useCallback(
-    async (pageNumber: number, forced: boolean) => {
+    async (pageNumber: number, forced: boolean, byItself = false) => {
       const pdf = pdfStateRef.current;
       if (!pdf || ocrJob?.active) return;
       ocrCancelRef.current = false;
-      setIsOcrMenuOpen(false);
-      setIsToolsMenuOpen(false);
+      if (!byItself) ocrAutoStoppedRef.current = false;
+      if (!byItself) {
+        setIsOcrMenuOpen(false);
+        setIsToolsMenuOpen(false);
+      }
       setOcrJob({
         active: true,
         label: `OCR p. ${pageNumber}`,
@@ -1860,11 +1872,11 @@ export function App() {
           next.delete(pageNumber);
           return next;
         });
-        showToast(
-          `OCR complete for Page ${pageNumber} (${rec.words.length} selectable words).`
-        );
+        if (!rec.words.length) showToast(`No words were found on page ${pageNumber}.`);
+        else if (!byItself) showToast(`Page ${pageNumber} read: ${rec.words.length} words can now be selected.`);
       } catch (err) {
-        showToast(err instanceof Error ? `OCR failed: ${err.message}` : 'OCR failed.');
+        if (err instanceof OcrCancelled) showToast('OCR cancelled.');
+        else showToast(err instanceof Error ? `OCR failed: ${err.message}` : 'OCR failed.');
       } finally {
         setOcrJob(null);
       }
@@ -1918,7 +1930,8 @@ export function App() {
             : `OCR complete for pages ${start}–${end}.`
         );
       } catch (err) {
-        showToast(err instanceof Error ? `OCR range failed: ${err.message}` : 'OCR range failed.');
+        if (err instanceof OcrCancelled) showToast(`OCR cancelled after ${completed} page(s).`);
+        else showToast(err instanceof Error ? `OCR range failed: ${err.message}` : 'OCR range failed.');
       } finally {
         setOcrJob(null);
       }
@@ -1945,43 +1958,54 @@ export function App() {
           pageNumber,
           settings: settingsRef.current,
           forced: Boolean(ocrPagesMapRef.current.get(pageNumber)?.forced),
+          findWords: scannedPages.has(pageNumber) || ocrPagesMapRef.current.has(pageNumber),
         });
         setOcrPagesMap((prev) => {
           const next = new Map(prev);
           next.set(pageNumber, rec);
           return next;
         });
-        showToast(`Enhanced Page ${pageNumber} text with Vision OCR.`);
+        showToast(`Page ${pageNumber} read again by the AI.`);
       } catch (err) {
         showToast(err instanceof Error ? err.message : 'Vision OCR failed.');
       } finally {
         setOcrJob(null);
       }
     },
-    [ocrJob?.active, showToast]
+    [ocrJob?.active, scannedPages, showToast]
   );
 
-  const handlePageTextDensityDetected = useCallback(
-    (pageNumber: number, nonWhitespaceChars: number) => {
-      if (nonWhitespaceChars < SCANNED_PAGE_CHAR_THRESHOLD) {
-        setScannedPages((prev) => {
-          if (prev.has(pageNumber)) return prev;
-          const next = new Set(prev);
-          next.add(pageNumber);
-          return next;
-        });
-        if (
-          settingsRef.current.preferences.ocr.autoOcrScannedPages &&
-          !ocrPagesMapRef.current.has(pageNumber) &&
-          !ocrAutoTriggeredRef.current.has(pageNumber)
-        ) {
-          ocrAutoTriggeredRef.current.add(pageNumber);
-          void handleRunOcrOnPage(pageNumber, false);
-        }
-      }
-    },
-    [handleRunOcrOnPage]
-  );
+  const handlePageTextDensityDetected = useCallback((pageNumber: number, readableChars: number) => {
+    const markScanned = () =>
+      setScannedPages((prev) => (prev.has(pageNumber) ? prev : new Set(prev).add(pageNumber)));
+    if (readableChars < SCANNED_PAGE_CHAR_THRESHOLD) {
+      markScanned();
+      return;
+    }
+    const pdf = pdfStateRef.current;
+    if (!pdf || readableChars >= FEW_CHARS_ON_PAGE || pictureCheckedRef.current.has(pageNumber)) return;
+    pictureCheckedRef.current.add(pageNumber);
+    void isMostlyPicture(pdf.doc, pageNumber)
+      .then((scan) => {
+        if (scan && pdfStateRef.current === pdf) markScanned();
+      })
+      .catch(() => undefined);
+  }, []);
+
+  // Reads scanned pages by itself, one at a time, the one in view first.
+  const autoOcr = settings.preferences.ocr.autoOcrScannedPages;
+  useEffect(() => {
+    if (!autoOcr || ocrJob || ocrAutoStoppedRef.current) return;
+    const next = [currentPage, currentPage + 1, currentPage - 1].find(
+      (p) => scannedPages.has(p) && !ocrPagesMap.has(p) && !ocrAutoTriggeredRef.current.has(p)
+    );
+    if (!next) return;
+    ocrAutoTriggeredRef.current.add(next);
+    // Read earlier and still being fetched from storage.
+    const fingerprint = pdfStateRef.current?.fingerprint;
+    if (!fingerprint || getIndexedOcrPagesForPdf(fingerprint).ocrPages.has(next)) return;
+    void handleRunOcrOnPage(next, false, true);
+  }, [autoOcr, ocrJob, currentPage, scannedPages, ocrPagesMap, handleRunOcrOnPage]);
 
   const handleForceBoxVisionOcr = useCallback(
     async (thread: HighlightThread) => {
@@ -5439,6 +5463,8 @@ export function App() {
             type="button"
             onClick={() => {
               ocrCancelRef.current = true;
+              ocrAutoStoppedRef.current = true;
+              cancelOcr();
             }}
             className="ml-1 rounded px-1 text-[10px] underline"
           >
@@ -6249,13 +6275,16 @@ export function App() {
                   aria-expanded={isToolsMenuOpen}
                   aria-controls="pdf-tools-menu"
                   onClick={() => setIsToolsMenuOpen((v) => !v)}
-                  title="More reading tools, topic, input and OCR"
+                  title={isCurrentPageScanned ? 'This page is a scan: its text can be read here' : 'More reading tools, topic, input and OCR'}
                   aria-label="PDF Page Tools"
                   className="inline-flex shrink-0 items-center rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)] p-1.5 text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
                 >
                   {pendingRequests.length || ocrJob?.active
                     ? <Loader2 className="h-3.5 w-3.5 animate-spin" />
                     : <MoreHorizontal className="h-3.5 w-3.5" />}
+                  {isCurrentPageScanned && !ocrJob && (
+                    <span className="absolute -top-0.5 -right-0.5 h-2 w-2 rounded-full bg-amber-500" />
+                  )}
                 </button>
                 {isToolsMenuOpen && (
                   <>

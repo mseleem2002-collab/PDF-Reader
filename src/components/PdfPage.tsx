@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { countReadable } from '../lib/ocrText';
 import { Loader2, MessageSquare, NotebookPen, Sparkles } from 'lucide-react';
 import { computeMarginBadgeLayout } from '../lib/badgeLayout';
 import {
@@ -147,7 +148,7 @@ interface PdfPageProps {
   searchHighlightQuery?: string;
   activeSearchMatchIndexOnPage?: number | null;
   onPageMeasured: (pageNumber: number, width: number, height: number) => void;
-  onPageTextDensityDetected?: (pageNumber: number, nonWhitespaceChars: number) => void;
+  onPageTextDensityDetected?: (pageNumber: number, readableChars: number) => void;
   onOpenThread: (
     thread: HighlightThread,
     anchor: AnchorBox,
@@ -1217,14 +1218,12 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
 
           // Zero-impact scanned-page detection piggybacking solely on existing getTextContent()
           if (onPageTextDensityDetected) {
-            let nonWsChars = 0;
+            let sample = '';
             for (const item of textContent.items) {
-              if ('str' in item && typeof item.str === 'string') {
-                nonWsChars += item.str.replace(/\s+/g, '').length;
-                if (nonWsChars >= 25) break;
-              }
+              if ('str' in item && typeof item.str === 'string') sample += item.str;
+              if (sample.length >= 600) break;
             }
-            onPageTextDensityDetected(pageNumber, nonWsChars);
+            onPageTextDensityDetected(pageNumber, countReadable(sample));
           }
 
           textLayerInstance = new pdfjsLib.TextLayer({
