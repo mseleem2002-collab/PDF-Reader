@@ -3097,6 +3097,27 @@
       return { ...v, stage: 'textarea' };
     }
 
+    // Gemini's newer box keeps its own copy of the text, so its content may only be changed through events.
+    if (composer.dataset.lexicalEditor) {
+      const selectAll = () => {
+        composer.focus();
+        document.getSelection()?.selectAllChildren(composer);
+      };
+      selectAll();
+      await sleep(60);
+      const dt = new DataTransfer();
+      dt.setData('text/plain', cleanPrompt);
+      composer.dispatchEvent(new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData: dt }));
+      await sleep(180);
+      const pasted = verifyInjectedPrompt(composer, cleanPrompt);
+      if (pasted.ok) return { ...pasted, stage: 'editor_paste' };
+      selectAll();
+      await sleep(60);
+      document.execCommand('insertText', false, cleanPrompt);
+      await sleep(180);
+      return { ...verifyInjectedPrompt(composer, cleanPrompt), stage: 'editor_insert' };
+    }
+
     // Stage 1: Synthetic ClipboardEvent('paste') with DataTransfer ('text/plain')
     try {
       composer.replaceChildren();
