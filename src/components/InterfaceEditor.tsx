@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   Bandage, BookMarked, Brush, ChevronLeft, ChevronRight, Cloud, Columns2, Download, Ellipsis, Eraser, Eye, EyeOff, FileUp, GraduationCap, Hand, Highlighter,
-  Lasso, LayoutDashboard, LayoutGrid, MessageSquareText, Moon, NotebookPen, Palette, Pencil, PenLine, PenTool, Pin, Radio, RotateCwSquare, Save, ScanText, Search, Settings, Shapes, SlidersHorizontal,
+  Lasso, LayoutDashboard, LayoutGrid, MessageCircle, MessageSquareText, Moon, NotebookPen, Palette, Pencil, PenLine, PenTool, Pin, Radio, RotateCwSquare, Save, ScanText, Search, Settings, Shapes, SlidersHorizontal,
   SquareDashedMousePointer, Stamp, TextCursor, TextSelect, Trash2, Type, Undo2, Upload, WandSparkles, X, ZoomIn, type LucideIcon,
 } from 'lucide-react';
 import { generateId } from '../lib/pdf';
@@ -23,6 +23,7 @@ const ITEMS: Named<BarItem> = {
   highlight: ['Highlight tools', Highlighter],
   draw: ['Draw', PenLine],
   note: ['Note', NotebookPen],
+  chat: ['Page chat', MessageCircle],
   search: ['Search', Search],
   eye: ['Show or hide', Eye],
   more: ['More menu', Ellipsis],

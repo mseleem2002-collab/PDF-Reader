@@ -3,6 +3,7 @@ import { useLayoutEffect, useRef, useState } from 'react';
 import { Layers } from 'lucide-react';
 import { formatContextBudgetReadout } from '../lib/context';
 import { blurActiveInput } from '../lib/device';
+import { PAGE_CHAT } from '../lib/pageChats';
 import { getEffectiveThreadExcerpt } from '../lib/pdfTextOrganizer';
 import { useThreadCropUrl } from '../lib/useThreadCropUrl';
 import type { SideQuestionContext } from '../lib/sideQuestionContext';
@@ -79,7 +80,7 @@ function RootHighlight({ thread }: { thread: HighlightThread }) {
   return (
     <>
       <h4 className="mt-2 font-semibold text-[var(--text-primary)]">
-        Root PDF highlight · p.{thread.pageNumber}
+        {thread.spot ? PAGE_CHAT : 'Root PDF highlight'} · p.{thread.pageNumber}
       </h4>
       {cropUrl && <>
         <button type="button" className="my-1 cursor-zoom-in" onClick={() => setExpanded(true)}>
@@ -89,7 +90,7 @@ function RootHighlight({ thread }: { thread: HighlightThread }) {
           <img src={cropUrl} alt="Captured PDF region" />
         </ImageViewer>}
       </>}
-      <p className="whitespace-pre-wrap">{activeExcerpt || (!cropUrl && 'Captured region')}</p>
+      <p className="whitespace-pre-wrap">{activeExcerpt || (!cropUrl && (thread.spot ? 'About this page, without a highlight' : 'Captured region'))}</p>
     </>
   );
 }

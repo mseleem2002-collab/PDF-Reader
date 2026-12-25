@@ -81,8 +81,10 @@ import type {
 import { EraseLayer } from './EraseLayer';
 import { InkLayer } from './InkLayer';
 import { NotePageLayer, type NoteBadgePrefs } from './NotePageLayer';
+import { PageChatPin } from './PageChatPin';
+import type { Spot } from '../lib/pageChats';
 import type { InkInput } from '../lib/ink';
-import { openNote } from '../lib/bookNoteStore';
+import { openNote, usePlacingNote } from '../lib/bookNoteStore';
 
 export interface AnchorBox {
   left: number;
@@ -155,6 +157,8 @@ interface PdfPageProps {
     anchor: AnchorBox,
     overlappingThreads?: HighlightThread[]
   ) => void;
+  /** Puts a new page chat here, or moves the one with this id */
+  onPlaceChat: (page: number, spot: Spot, threadId?: string) => void;
   onCreateTextThread: (
     pageNumber: number,
     selectedText: string,
@@ -926,12 +930,14 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
     onPageMeasured,
     onPageTextDensityDetected,
     onOpenThread,
+    onPlaceChat,
     onCreateTextThread,
     onCreateBoxThread,
     onNotify,
     onNavigateInternalLink,
     registerPageElement,
   }) => {
+    const isPlacing = Boolean(usePlacingNote());
     const containerRef = useRef<HTMLDivElement | null>(null);
     const canvasRef = useRef<HTMLCanvasElement | null>(null);
     const textLayerRef = useRef<HTMLDivElement | null>(null);
@@ -2942,7 +2948,20 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
           getWords={ensureWordGeometryReady}
         />
 
-        <NotePageLayer pageNumber={pageNumber} prefs={notePrefs} idle={Boolean(inkInput || erasableThreadIds)} />
+        {savedThreads.map((t) => t.spot && t.pageNumber === pageNumber && (
+          <PageChatPin
+            key={t.id}
+            thread={t}
+            isOpen={t.id === activeThreadId}
+            isPending={pendingThreadIds.has(t.id)}
+            isUnread={unreadThreadIds.has(t.id)}
+            isPulsing={t.id === pulsingThreadId}
+            idle={Boolean(inkInput || erasableThreadIds || isPlacing)}
+            onOpen={onOpenThread}
+            onMove={(spot) => onPlaceChat(pageNumber, spot, t.id)}
+          />
+        ))}
+        <NotePageLayer pageNumber={pageNumber} prefs={notePrefs} idle={Boolean(inkInput || erasableThreadIds)} onPlaceChat={onPlaceChat} />
 
         {/* Subtle page number watermark */}
         <div className="pointer-events-none absolute right-2 bottom-1.5 z-10 rounded bg-black/5 px-1.5 py-0.5 font-mono-code text-[10px] text-neutral-500">

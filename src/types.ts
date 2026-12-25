@@ -139,6 +139,8 @@ export interface ResolvedStudyContext {
   pageNumber: number;
   topic: string;
   topicSource: TopicSource;
+  /** The line of the page that a page chat was placed beside */
+  besideSpot?: string;
   surroundingContext: string;
   surroundingSource: 'text-match' | 'spatial' | 'box-region' | 'none';
   previousPageExcerpt: string;
@@ -229,6 +231,8 @@ export interface HighlightThread {
   notes?: ThreadNote[];
   lessonAnchor?: LessonAnchor;
   replyAnchor?: ReplyAnchor;
+  /** Set on a page chat: where it stands on the page (0..1), instead of highlighted words. `whole`: about the page as a whole. */
+  spot?: { x: number; y: number; whole?: true };
   /** Set while this is a plain highlight: no AI chat, and a colour the reader picked. */
   plain?: { color: string };
   imageLibrary?: ImageLibrary;

@@ -64,6 +64,8 @@ export interface ChatComposerHandle {
 
 interface ChatComposerProps {
   hasMessages: boolean;
+  /** What the first question is about */
+  about?: 'highlight' | 'page';
   isSending: boolean;
   usedPresetIds: ReadonlySet<string>;
   quotedText: string | null;
@@ -241,6 +243,7 @@ export const ChatComposer = React.memo(
     (
       {
         hasMessages,
+    about = 'highlight',
         isSending,
         usedPresetIds,
         quotedText,
@@ -1420,7 +1423,7 @@ export const ChatComposer = React.memo(
                       ? `Prepare prompt to copy for ${activeAgentObj.displayName}…`
                       : hasMessages
                         ? 'Ask a follow-up…'
-                        : 'Ask AI about this highlight…'
+                        : `Ask AI about this ${about}…`
               }
               disabled={isSending}
               className="block max-h-[116px] w-full resize-none bg-transparent px-3 pt-1.5 pb-1 text-[13.5px] leading-snug text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none disabled:opacity-60"

@@ -1,5 +1,5 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { Maximize2, NotebookPen, Trash2, X } from 'lucide-react';
+import { Maximize2, MessageCircle, NotebookPen, Trash2, X } from 'lucide-react';
 import { isNoteHere, type BookNote } from '../lib/bookNotes';
 import { sheetOf } from '../lib/noteImages';
 import { SmallSheet } from './NotePreviews';
@@ -9,8 +9,8 @@ import { openNote, placeNote, previewNote, useBookNote, useNotePreview, usePlaci
 
 const EDGE = 8;
 
-/** Shown while the app waits for a tap on the page. Notes without a badge start here too. */
-export const PlacingBanner: React.FC<{ onCreate: (place: 'page' | 'topic') => void }> = ({ onCreate }) => {
+/** Shown while the app waits for a tap on the page. Notes without a badge and chats about the whole page start here too. */
+export const PlacingBanner: React.FC<{ onCreate: (place: 'page' | 'topic') => void; onChat: () => void }> = ({ onCreate, onChat }) => {
   const placing = usePlacingNote();
   useEffect(() => {
     if (!placing) return;
@@ -26,14 +26,24 @@ export const PlacingBanner: React.FC<{ onCreate: (place: 'page' | 'topic') => vo
     placeNote(null);
     onCreate(place);
   };
+  const isChat = Boolean(placing.chat);
   return (
     <div className="pointer-events-none absolute top-3 right-3 left-3 z-[33] flex justify-center">
-      <div id="note-placing" role="status" className="pointer-events-auto flex flex-wrap items-center justify-center gap-1.5 rounded-3xl border border-amber-600/50 bg-[var(--bg-surface)] px-3 py-1.5 text-xs shadow-lg">
-        <span className="inline-flex items-center gap-1.5 font-semibold text-amber-800 dark:text-amber-300">
-          <NotebookPen className="h-4 w-4" />
-          Tap the page where the note goes
+      <div id="note-placing" role="status" className="pointer-events-auto flex flex-wrap items-center justify-center gap-1.5 rounded-3xl border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 py-1.5 text-xs shadow-lg">
+        <span className={`inline-flex items-center gap-1.5 font-semibold ${isChat ? 'text-[var(--accent)]' : 'text-amber-800 dark:text-amber-300'}`}>
+          {isChat ? <MessageCircle className="h-4 w-4" /> : <NotebookPen className="h-4 w-4" />}
+          {isChat ? 'Tap the part you want to ask about' : 'Tap the page where the note goes'}
         </span>
-        {!placing.noteId && (
+        {isChat && (
+          <button type="button" data-chat-new="page" className={`${other} hover:border-[var(--accent)]`}
+            onClick={() => {
+              placeNote(null);
+              onChat();
+            }}>
+            Whole page
+          </button>
+        )}
+        {!isChat && !placing.noteId && (
           <>
             <button type="button" data-note-new="page" className={other} onClick={() => start('page')}>Whole page</button>
             <button type="button" data-note-new="topic" className={other} onClick={() => start('topic')}>Topic</button>

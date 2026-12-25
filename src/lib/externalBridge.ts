@@ -7,6 +7,7 @@ import type {
 } from '../types';
 import { CORE_FORMATTING_RULES } from './aiPipeline';
 import { BRIEF_MODE_DIRECTIVE } from './modes';
+import { pageChatTarget } from './pageChats';
 import { getEffectiveThreadExcerpt } from './pdfTextOrganizer';
 import { formatUserTurnForApi } from './presets';
 import { getAllExternalTargets } from './settings';
@@ -110,6 +111,7 @@ export function compileWrappedPrompt(params: {
 
   const highlight =
     getEffectiveThreadExcerpt(thread).trim() ||
+    (thread.spot ? pageChatTarget(thread, studyContext?.besideSpot) : '') ||
     (thread.type === 'box' ? `[Boxed diagram/region on Page ${thread.pageNumber}]` : '');
   const topic = studyContext?.topic || thread.pdfName.replace(/\.pdf$/i, '');
 

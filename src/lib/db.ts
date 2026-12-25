@@ -880,6 +880,7 @@ export async function mergeIncomingThread(incoming: HighlightThread): Promise<{
             pageNumber: incoming.pageNumber ?? existing.pageNumber,
             rects: incoming.rects,
             box: incoming.box ?? null,
+            spot: incoming.spot ?? existing.spot,
           }
         : {}),
       selectedText: resolvedSelectedText,

@@ -37,51 +37,53 @@ export function computePdfRenderOutputScale(
   return Math.max(0.5, capped);
 }
 
+/** Whether two marks stand on one line of the page */
+export const sameLine = (a: { y: number; height: number }, b: { y: number; height: number }) =>
+  Math.min(a.y + a.height, b.y + b.height) - Math.max(a.y, b.y) > Math.min(a.height, b.height) * 0.5;
+
 /**
  * Rebuilds the combined excerpt text for a highlight thread across its primary area and any
  * appended `extraAreas`, adding clean `[p.X]` page markers when spanning multiple pages.
+ * It keeps the order in which they were added, unless `inPlace` sorts them by where they lie.
+ * `excerptInPageOrder` does it properly, from the words of the page.
  */
 export function buildCombinedThreadExcerpt(
-  thread: Pick<HighlightThread, 'pageNumber' | 'type' | 'selectedText' | 'baseSelectedText' | 'extraAreas'>
+  thread: Pick<HighlightThread, 'pageNumber' | 'type' | 'selectedText' | 'baseSelectedText' | 'extraAreas'> &
+    Partial<Pick<HighlightThread, 'rects' | 'box'>>,
+  inPlace = false
 ): string {
   const areas = Array.isArray(thread.extraAreas) ? thread.extraAreas : [];
   const baseText = (thread.baseSelectedText ?? thread.selectedText ?? '').trim();
-  if (areas.length === 0) {
-    return baseText;
-  }
+  if (areas.length === 0) return baseText;
 
   const spansMultiplePages = areas.some((a) => a.page !== thread.pageNumber);
-  const segments: string[] = [];
-
-  if (baseText) {
-    segments.push(spansMultiplePages ? `[p.${thread.pageNumber}] ${baseText}` : baseText);
-  } else if (thread.type === 'box' && spansMultiplePages) {
-    segments.push(`[p.${thread.pageNumber}] [Boxed region]`);
+  const parts = [
+    {
+      page: thread.pageNumber,
+      text: baseText || (thread.type === 'box' && spansMultiplePages ? '[Boxed region]' : ''),
+      place: getThreadBoundingBox(thread.rects ?? [], thread.box ?? null),
+    },
+    ...areas.map((a) => ({
+      page: a.page,
+      text: (a.text ?? '').trim() || (a.kind === 'box' ? '[Appended boxed region]' : ''),
+      place: getThreadBoundingBox(a.rects ?? [], a.box ?? null),
+    })),
+  ].filter((part) => part.text);
+  if (inPlace) {
+    parts.sort((a, b) => {
+      if (a.page !== b.page || !a.place || !b.place) return a.page - b.page;
+      return sameLine(a.place, b.place) ? a.place.x - b.place.x : a.place.y - b.place.y;
+    });
   }
-
-  let lastPage = thread.pageNumber;
-  for (const area of areas) {
-    const areaText = (area.text ?? '').trim();
-    if (!areaText) {
-      if (area.kind === 'box') {
-        segments.push(
-          spansMultiplePages || area.page !== lastPage
-            ? `[p.${area.page}] [Appended boxed region]`
-            : '[Appended boxed region]'
-        );
-        lastPage = area.page;
-      }
-      continue;
-    }
-    if (spansMultiplePages && area.page !== lastPage) {
-      segments.push(`[p.${area.page}] ${areaText}`);
-    } else {
-      segments.push(areaText);
-    }
-    lastPage = area.page;
-  }
-
-  return segments.join('\n\n').trim();
+  let lastPage: number | null = null;
+  return parts
+    .map(({ page, text }) => {
+      const isNewPage = spansMultiplePages && page !== lastPage;
+      lastPage = page;
+      return isNewPage ? `[p.${page}] ${text}` : text;
+    })
+    .join('\n\n')
+    .trim();
 }
 
 const ENGINE_START_MS = 8000;

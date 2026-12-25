@@ -3,6 +3,8 @@ import { emptyOldFromBin, putInBin, setBinDays, type BinItem } from './lib/recyc
 import { fullPanel, setFullPanel, useFullPanel } from './lib/fullPanel';
 import type { UpdateImages } from './lib/imageSearch';
 import { applyErase, type ThreadErase } from './lib/eraseHighlight';
+import { excerptInPageOrder, isOwnWording } from './lib/areaOrder';
+import { PAGE_CHAT, threadTitle } from './lib/pageChats';
 import { buildSideQuestionContext, sideQuestionTrail } from './lib/sideQuestionContext';
 import { blurActiveInput, detectTouchDevice, isIPhone, useIsPhoneWidth } from './lib/device';
 import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -24,6 +26,7 @@ import {
   FileUp,
   Highlighter,
   Loader2,
+  MessageCircle,
   MessageSquareText,
   Moon,
   MoreHorizontal,
@@ -370,9 +373,11 @@ const LazyPresetManagerModal = React.lazy(() =>
 
 
 const TOOL_LABELS = { text: 'Text', swipe: 'Swipe', textbox: 'Text Box', box: 'Box' } as const;
-/** The eraser works only on highlights with nothing attached yet: no chat, no notes, no pictures and no links. */
-const isUnusedHighlight = (t: HighlightThread) =>
+/** Nothing attached yet: no chat, no notes, no pictures and no links */
+const hasNothing = (t: HighlightThread) =>
   t.messages.length === 0 && liveNotes(t).length === 0 && !hasBoard(t.id) && !hasLinks({ kind: 'thread', id: t.id }) && !t.lessonAnchor && !t.replyAnchor && !t.imageLibrary?.grids.length && !t.imageLibrary?.attachments.length;
+/** The eraser works only on highlights with nothing attached yet. */
+const isUnusedHighlight = (t: HighlightThread) => !t.spot && hasNothing(t);
 /** The small note on a highlight that a big one belongs to, when both still exist */
 function smallNoteOf(threads: readonly HighlightThread[], note: BookNote) {
   const thread = note.threadId ? threads.find((t) => t.id === note.threadId) : undefined;
@@ -396,7 +401,7 @@ function locateHighlight(id: string): AnchorBox | null {
 /** A button of the bar without a frame */
 const PLAIN_BUTTON = 'inline-flex shrink-0 items-center gap-1.5 rounded-lg p-1.5 text-xs font-medium whitespace-nowrap text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)]';
 /** Buttons that mean nothing until a book is open */
-const NEEDS_BOOK: ReadonlySet<BarItem> = new Set(['threads', 'topic', 'pages', 'zoom', 'highlight', 'draw', 'note', 'search', 'eye', 'more', 'open', 'view', 'input', 'ocr', 'overview', 'turn'] as const);
+const NEEDS_BOOK: ReadonlySet<BarItem> = new Set(['threads', 'topic', 'pages', 'zoom', 'highlight', 'draw', 'note', 'chat', 'search', 'eye', 'more', 'open', 'view', 'input', 'ocr', 'overview', 'turn'] as const);
 const NO_PENCIL_LOCKS: PencilOnlyModes = { text: false, swipe: false, textbox: false, box: false };
 const HIGHLIGHT_TOOLS = [
   { id: 'text', Icon: TextCursor, title: 'Text selection mode' },
@@ -2250,6 +2255,36 @@ export function App() {
     (threadId: string, userText: string, useWebSearch: boolean, options?: SendMessageOptions) => void
   >(() => {});
 
+  /** The words of a highlight with added areas, in the order of the page. null when the book is not open. */
+  const tidyAreas = useCallback(async (thread: HighlightThread): Promise<string | null> => {
+    const pdf = pdfStateRef.current;
+    if (!thread.extraAreas?.length || pdf?.fingerprint !== thread.pdfFingerprint) return null;
+    const readWords = (page: number) => {
+      const words = activeOcrPagesMapRef.current.get(page)?.words;
+      return words?.length ? buildWordGeometryFromOcrWords(words) : undefined;
+    };
+    return excerptInPageOrder(thread, pdf.doc, readWords, settingsRef.current.preferences.normalizeSelectionSpaces).catch(() => null);
+  }, []);
+
+  // Excerpts from before the words followed the page are put right when their chat is opened. Words the reader
+  // changed are left alone, and `updatedAt` stays, because each device does this for itself.
+  const activeWithAreas = activeThread?.extraAreas?.length ? activeThread : null;
+  useEffect(() => {
+    if (!activeWithAreas || !pdfState || activeWithAreas.selectedText.trim() !== buildCombinedThreadExcerpt(activeWithAreas)) return;
+    let cancelled = false;
+    void tidyAreas(activeWithAreas).then((text) => {
+      const latest = threadsRef.current.find((t) => t.id === activeWithAreas.id);
+      if (cancelled || !text || latest?.selectedText !== activeWithAreas.selectedText || text === latest.selectedText) return;
+      const updated = { ...latest, selectedText: text };
+      threadsRef.current = threadsRef.current.map((t) => (t.id === updated.id ? updated : t));
+      setThreads((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
+      void dbSaveThread(updated);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeWithAreas, pdfState, tidyAreas]);
+
   const handleAppendAreaToThread = useCallback(
     async (
       targetId: string,
@@ -2313,9 +2348,19 @@ export function App() {
         extraAreas: nextExtraAreas,
         updatedAt: now,
       };
+      // Words corrected by the reader or the AI after an earlier area was added stay as they are
+      const isCorrected = Boolean(target.extraAreas?.length) && !isOwnWording(target, (await tidyAreas(target)) ?? '');
+      const selectedText = isCorrected
+        ? `${target.selectedText}\n\n${newArea.text ?? ''}`.trim()
+        : ((await tidyAreas(draft)) ?? buildCombinedThreadExcerpt(draft, true));
+      const latest = threadsRef.current.find((t) => t.id === target.id);
+      if (!latest) return true;
       const updated: HighlightThread = {
-        ...draft,
-        selectedText: buildCombinedThreadExcerpt(draft),
+        ...latest,
+        baseSelectedText,
+        extraAreas: nextExtraAreas,
+        updatedAt: now,
+        selectedText,
       };
 
       threadsRef.current = threadsRef.current.map((t) => (t.id === target.id ? updated : t));
@@ -2334,7 +2379,7 @@ export function App() {
       });
       return true;
     },
-    [setActiveThreadId, refreshSavedPdfs, showToast]
+    [setActiveThreadId, refreshSavedPdfs, showToast, tidyAreas]
   );
 
   const handleRemoveExtraArea = useCallback(
@@ -2357,7 +2402,7 @@ export function App() {
       const updated: HighlightThread = {
         ...draft,
         selectedText:
-          remaining.length > 0 ? buildCombinedThreadExcerpt(draft) : baseSelectedText,
+          remaining.length > 0 ? ((await tidyAreas(draft)) ?? buildCombinedThreadExcerpt(draft, true)) : baseSelectedText,
       };
 
       threadsRef.current = threadsRef.current.map((t) => (t.id === threadId ? updated : t));
@@ -2369,7 +2414,7 @@ export function App() {
       void pushThreadToCloud(updated);
       showToast('Removed appended area.');
     },
-    [showToast]
+    [showToast, tidyAreas]
   );
 
   const addNewTextThread = useCallback(
@@ -3154,7 +3199,7 @@ export function App() {
         setAppendTargetThreadId(null);
       }
       const item: Omit<BinItem, 'deletedAt'> | undefined = old && {
-        id: `thread:${threadId}`, kind: 'chat', title: old.selectedText || 'Marked area', book: old.pdfName, page: old.pageNumber,
+        id: `thread:${threadId}`, kind: 'chat', title: old.spot ? threadTitle(old) : old.selectedText || 'Marked area', book: old.pdfName, page: old.pageNumber,
         threads: [old, ...marks], images: await getImagesOfThread(threadId),
       };
       const inBin = item && putInBin(item);
@@ -3190,7 +3235,8 @@ export function App() {
         const thread = threadsRef.current.find((t) => t.id === threadId);
         if (!thread || !isUnusedHighlight(thread) || activeControllersRef.current.has(threadId)) continue;
 
-        const next = applyErase(thread, parts);
+        const erased = applyErase(thread, parts);
+        const next = erased && { ...erased, selectedText: (await tidyAreas(erased)) ?? erased.selectedText };
         before.push(thread);
         if (next) {
           replaceThread(next);
@@ -3252,7 +3298,7 @@ export function App() {
         },
       });
     },
-    [refreshSavedPdfs, setActiveThreadId, showToast]
+    [refreshSavedPdfs, setActiveThreadId, showToast, tidyAreas]
   );
 
   const handleDeleteMessage = useCallback(
@@ -3436,6 +3482,54 @@ export function App() {
     [pinnedTopic, paperStart]
   );
 
+  /** Starts a chat at a spot of a page, or moves the one that is already there. */
+  const handlePlaceChat = useCallback(
+    (pageNumber: number, spot: NonNullable<HighlightThread['spot']>, threadId?: string) => {
+      const pdf = pdfStateRef.current;
+      const now = Date.now();
+      const old = threadId ? threadsRef.current.find((t) => t.id === threadId) : undefined;
+      if (!pdf || (threadId && !old)) return;
+      const thread: HighlightThread = old
+        ? { ...old, spot, updatedAt: now }
+        : {
+            id: generateId(), pdfFingerprint: pdf.fingerprint, pdfName: pdf.name, pageNumber, type: 'text', rects: [], box: null, spot,
+            selectedText: '', cropDataUrl: null, createdAt: now, updatedAt: now, messages: [],
+          };
+      threadsRef.current = old ? threadsRef.current.map((t) => (t.id === thread.id ? thread : t)) : [...threadsRef.current, thread];
+      setThreads((prev) => (old ? prev.map((t) => (t.id === thread.id ? thread : t)) : [...prev, thread]));
+      if (!old) {
+        setActiveThreadId(thread.id);
+        setOverlappingThreadIds([]);
+        setPopupAnchor(viewerRef.current?.getAnchorForThread(thread) ?? null);
+      }
+      void dbSaveThread(thread).then(() => pushThreadToCloud(thread));
+      void refreshSavedPdfs();
+    },
+    [setActiveThreadId, refreshSavedPdfs]
+  );
+  const startWholePageChat = () => {
+    const here = threads.filter((t) => t.spot?.whole && t.pageNumber === currentPage).length;
+    handlePlaceChat(currentPage, { x: 0.95, y: Math.min(0.9, 0.035 + here * 0.04), whole: true });
+  };
+
+  // Like an empty note, a page chat in which nothing was asked goes away once it is closed
+  const lastActiveRef = useRef<string | null>(null);
+  useEffect(() => {
+    const closed = lastActiveRef.current;
+    lastActiveRef.current = activeThreadId;
+    if (!closed || closed === activeThreadId || !threadsRef.current.find((t) => t.id === closed)?.spot) return;
+    // A note or whiteboard that was just written in it is saved first
+    window.setTimeout(() => {
+      const thread = threadsRef.current.find((t) => t.id === closed);
+      if (!thread?.spot || activeThreadIdRef.current === closed || activeControllersRef.current.has(closed)) return;
+      if (!hasNothing(thread) || thread.extraAreas?.length) return;
+      deletedThreadIdsRef.current.add(closed);
+      threadsRef.current = threadsRef.current.filter((t) => t.id !== closed);
+      setThreads((prev) => prev.filter((t) => t.id !== closed));
+      void dbDeleteThread(closed).then(() => softDeleteThreadInCloud(closed)).then(() => refreshSavedPdfs());
+    }, 1500);
+  }, [activeThreadId, refreshSavedPdfs]);
+
   const noteSettings = settings.preferences.notes;
   const notePrefs = useMemo<NoteBadgePrefs>(
     () => ({ ...noteSettings, onCreate: (page, spot) => handleCreateNote(page, 'spot', spot) }),
@@ -3474,11 +3568,25 @@ export function App() {
   }, [full]);
   const isNoteFullScreen = useIsNoteOpen() && (isPhoneWidth || full === 'note');
   // A badge that is about to be placed must be seen
-  if (placingNote && !noteSettings.showBadges) setNoteSettings({ showBadges: true });
+  if (placingNote && !placingNote.chat && !noteSettings.showBadges) setNoteSettings({ showBadges: true });
+  const startPageChat = () => {
+    if (placingNote?.chat) {
+      placeNote(null);
+      return;
+    }
+    window.getSelection()?.removeAllRanges();
+    setAppendTargetThreadId(null);
+    setIsErasing(false);
+    setIsDrawing(false);
+    setHideAllHighlights(false);
+    setFullPanel(null);
+    if (window.innerWidth < 1100) setIsSidebarOpen(false);
+    placeNote({ chat: true });
+  };
   const startNote = () => {
     if (placingNote) {
       placeNote(null);
-      return;
+      if (!placingNote.chat) return;
     }
     window.getSelection()?.removeAllRanges();
     setAppendTargetThreadId(null);
@@ -3769,7 +3877,7 @@ export function App() {
       const excerpt =
         threadWithUserMsg.type === 'box'
           ? `Region on p. ${threadWithUserMsg.pageNumber}`
-          : activeExcerpt || `Highlight on p. ${threadWithUserMsg.pageNumber}`;
+          : activeExcerpt || `${threadWithUserMsg.spot ? PAGE_CHAT : 'Highlight'} on p. ${threadWithUserMsg.pageNumber}`;
 
       if (!isRetryingLastUserTurn && !targetMessageId) {
         threadsRef.current = threadsRef.current.map((t) =>
@@ -4775,7 +4883,7 @@ export function App() {
     ) => {
       const target = threadsRef.current.find((t) => t.id === threadId);
       if (!target) return;
-      const rawFallback = target.rawSelectedText ?? target.selectedText;
+      const rawFallback = target.rawSelectedText ?? target.baseSelectedText ?? target.selectedText;
       const nextSelectedText =
         typeof patch.selectedText === 'string'
           ? patch.selectedText
@@ -6080,18 +6188,40 @@ export function App() {
     <button
       type="button"
       id="toolbar-note-btn"
-      aria-pressed={Boolean(placingNote)}
+      aria-pressed={Boolean(placingNote && !placingNote.chat)}
       aria-label="Note"
       title="Write a new note for this page"
       onClick={startNote}
       className={`inline-flex min-h-7 shrink-0 items-center gap-1 rounded-lg border px-2 py-1 text-xs font-medium whitespace-nowrap ${
-        placingNote
+        placingNote && !placingNote.chat
           ? 'border-amber-600 bg-amber-500/20 text-amber-800 dark:text-amber-200'
           : 'border-[var(--border-subtle)] bg-[var(--bg-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
       }`}
     >
       <NotebookPen className="h-3.5 w-3.5 shrink-0" />
       <span className="bar-label">Note</span>
+    </button>
+  );
+
+  const pageChatButton = switches.pageChats && (
+    <button
+      type="button"
+      id="toolbar-page-chat-btn"
+      aria-pressed={Boolean(placingNote?.chat)}
+      aria-label={PAGE_CHAT}
+      title="Page chat: ask the AI about any part of the page, without highlighting"
+      onClick={() => {
+        setIsToolsMenuOpen(false);
+        startPageChat();
+      }}
+      className={`inline-flex min-h-7 shrink-0 items-center gap-1 rounded-lg border px-2 py-1 text-xs font-medium whitespace-nowrap ${
+        placingNote?.chat
+          ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
+          : 'border-[var(--border-subtle)] bg-[var(--bg-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+      }`}
+    >
+      <MessageCircle className="h-3.5 w-3.5 shrink-0" />
+      <span className="bar-label hidden">{PAGE_CHAT}</span>
     </button>
   );
 
@@ -6524,6 +6654,7 @@ export function App() {
       case 'highlight': return renderHighlightTools();
       case 'draw': return drawButton;
       case 'note': return noteButton;
+      case 'chat': return pageChatButton;
       case 'search': return searchButton;
       case 'eye': return visibilityControls;
       case 'more': return moreMenu();
@@ -6936,13 +7067,14 @@ export function App() {
               onCreateTextThread={handleCreateTextThreadSync}
               onCreateBoxThread={handleCreateBoxThreadSync}
               onOpenThread={handleOpenThread}
+              onPlaceChat={handlePlaceChat}
               onNotify={showToast}
             />
 
             {zones.page.length > 0 && (
               <PageCorner>{barItems(zones.page)}</PageCorner>
             )}
-            <PlacingBanner onCreate={(place) => handleCreateNote(currentPage, place)} />
+            <PlacingBanner onCreate={(place) => handleCreateNote(currentPage, place)} onChat={startWholePageChat} />
             {noteSettings.topicButton && !placingNote && (
               <NotesHere notes={standaloneNotes} page={currentPage} topics={pageTopics} side={sidebarOnLeft ? 'left' : 'right'} />
             )}
@@ -7128,7 +7260,7 @@ export function App() {
           suggestedTopic={pageTopic}
           passageOf={(note) => {
             const on = smallNoteOf(threads, note);
-            return on ? cleanPdfExcerptPreview(on.thread.selectedText) || 'Picture' : undefined;
+            return on ? threadTitle(on.thread, 'Picture') : undefined;
           }}
           onShowInBook={showNoteInBook}
           onDelete={handleDeleteBookNote}

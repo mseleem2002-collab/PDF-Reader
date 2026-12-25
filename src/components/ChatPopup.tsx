@@ -78,6 +78,7 @@ import {
   resolveExtraAreaCropDisplayUrl,
   threadHasBoxCropImage,
 } from '../lib/storageManager';
+import { PAGE_CHAT, threadTitle } from '../lib/pageChats';
 import { cleanPdfExcerptPreview } from '../lib/textCleanup';
 import { useThreadCropUrl } from '../lib/useThreadCropUrl';
 import { getActiveAgentId, getActiveModelId } from '../lib/settings';
@@ -518,8 +519,10 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
     [thread.selectedText, thread.rawSelectedText]
   );
   const rawExcerpt = thread.rawSelectedText ?? thread.selectedText;
+  const thing = thread.spot ? 'page chat' : 'highlight';
   const isRawExcerptMode = Boolean(thread.useRawExcerpt);
   const effectiveExcerpt = getEffectiveThreadExcerpt({
+    ...thread,
     selectedText: organizedExcerpt,
     rawSelectedText: rawExcerpt,
     useRawExcerpt: isRawExcerptMode,
@@ -541,6 +544,7 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
   const canBePlain =
     myBoards.length === 0 &&
     thread.type === 'text' &&
+    !thread.spot &&
     !thread.extraAreas?.length &&
     !thread.imageLibrary?.grids.length &&
     !thread.imageLibrary?.attachments.length &&
@@ -1700,7 +1704,7 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
                 >
                   <span className="flex items-center gap-1 text-xs font-semibold">
                     <span className="truncate">
-                      {cleanPdfExcerptPreview(effectiveExcerpt) || (thread.type === 'box' ? 'Picture' : 'Highlight')}
+                      {cleanPdfExcerptPreview(effectiveExcerpt) || threadTitle(thread)}
                     </span>
                     {Array.isArray(thread.extraAreas) && thread.extraAreas.length > 0 && (
                       <span
@@ -1715,6 +1719,7 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
                   <span className="block truncate text-[10px] text-[var(--text-muted)]">
                     p.{thread.pageNumber}
                     {thread.lessonAnchor && ' · 📗 Compare'}
+                    {thread.spot && threadTitle(thread) !== PAGE_CHAT && ` · ${PAGE_CHAT}`}
                     {prefs.footerShowTimestamp && (
                       <span data-highlight-time> · {formatMoment(thread.createdAt)}</span>
                     )}
@@ -1728,8 +1733,8 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
                 <button
                   type="button"
                   id="popup-jump-btn"
-                  aria-label="Go to this highlight on the page"
-                  title="Go to this highlight on the page"
+                  aria-label={`Go to this ${thing} on the page`}
+                  title={`Go to this ${thing} on the page`}
                   onClick={() => onJumpToPdfHighlight?.(thread)}
                   className="grid size-9 shrink-0 touch-manipulation place-items-center rounded-lg text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
                 >
@@ -1810,7 +1815,7 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
                       <div id="popup-more-menu" className="animate-popup-in absolute top-full right-0 z-50 mt-1.5 w-60 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-1.5 shadow-xl" onClick={() => setIsMoreOpen(false)}>
                         <button type="button" id="popup-toggle-hide-highlight-btn" aria-pressed={Boolean(thread.isHidden)} onClick={() => onToggleHideThread(thread.id)} className="flex min-h-10 w-full items-center gap-2.5 rounded-lg px-2.5 text-left text-xs text-[var(--text-primary)] hover:bg-[var(--bg-subtle)]">
                           {thread.isHidden ? <Eye className="h-4 w-4 text-[var(--accent)]" /> : <EyeOff className="h-4 w-4 text-[var(--accent)]" />}
-                          {thread.isHidden ? 'Show this highlight on the page' : 'Hide this highlight on the page'}
+                          {thread.isHidden ? `Show this ${thing} on the page` : `Hide this ${thing} on the page`}
                         </button>
                         {turnVisibility.totalReplies > 1 && !isFilterOpen && !isFiltering && (
                           <button type="button" id="popup-more-filter-btn" onClick={() => { setIsFilterOpen(true); setIsChatLogOpen(false); }} className={moreItem}>
@@ -1899,8 +1904,8 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
                 <button
                   type="button"
                   id="popup-delete-btn"
-                  aria-label="Delete this highlight and chat"
-                  title="Delete this highlight and chat"
+                  aria-label={thread.spot ? 'Delete this page chat' : 'Delete this highlight and chat'}
+                  title={thread.spot ? 'Delete this page chat' : 'Delete this highlight and chat'}
                   aria-pressed={confirmDelete}
                   onClick={() => setConfirmDelete((v) => !v)}
                   className="grid size-9 shrink-0 touch-manipulation place-items-center rounded-lg text-[var(--text-secondary)] hover:bg-red-500/10 hover:text-red-600 dark:hover:text-red-400"
@@ -1938,7 +1943,7 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
                     const rawLabel =
                       item.type === 'box'
                         ? `Region p.${item.pageNumber}`
-                        : cleanPdfExcerptPreview(item.selectedText) || `Highlight p.${item.pageNumber}`;
+                        : threadTitle(item, `Highlight p.${item.pageNumber}`);
                     const label =
                       rawLabel.length > 22 ? `${rawLabel.slice(0, 22).trim()}…` : rawLabel;
                     return (
@@ -1985,7 +1990,7 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
             {/* Inline Delete Confirmation */}
             {confirmDelete && (
               <div className="flex shrink-0 items-center justify-between gap-2 border-b border-red-200 bg-red-50 px-3 py-1.5 text-xs text-red-900 dark:border-red-900/50 dark:bg-red-950/50 dark:text-red-200">
-                <span>Delete this highlight, its chat and notes?</span>
+                <span>{thread.spot ? 'Delete this page chat and its notes?' : 'Delete this highlight, its chat and notes?'}</span>
                 <div className="flex items-center gap-1.5">
                   <button
                     type="button"
@@ -2652,8 +2657,12 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
                         </div>
                       )}
                       <p className="text-xs leading-relaxed text-[var(--text-secondary)]">
-                        Ask anything about this {thread.type === 'box' ? 'picture' : 'passage'}. The AI also
-                        gets the text around it ({activeContext?.pageRangeLabel ?? `page ${thread.pageNumber}`}).
+                        {thread.spot ? (
+                          <>Ask anything about this page. The AI gets the text of page {thread.pageNumber}{!thread.spot.whole && ' and sees which part you tapped'}. Drag the round button on the page to move this chat.</>
+                        ) : (
+                          <>Ask anything about this {thread.type === 'box' ? 'picture' : 'passage'}. The AI also
+                          gets the text around it ({activeContext?.pageRangeLabel ?? `page ${thread.pageNumber}`}).</>
+                        )}
                       </p>
                       {canBePlain && (
                         <button
@@ -3180,6 +3189,7 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
             <ChatComposer
               ref={composerRef}
               hasMessages={thread.messages.length > 0}
+              about={thread.spot ? 'page' : 'highlight'}
               isSending={isSending}
               usedPresetIds={usedPresetIds}
               quotedText={quoteDraft?.text ?? null}

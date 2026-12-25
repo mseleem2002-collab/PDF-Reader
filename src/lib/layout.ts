@@ -7,7 +7,7 @@ import { detectTouchDevice, isIPhone } from './device';
  */
 
 export const BAR_ITEMS = [
-  'library', 'threads', 'topic', 'pages', 'zoom', 'highlight', 'draw', 'note', 'search', 'eye', 'more',
+  'library', 'threads', 'topic', 'pages', 'zoom', 'highlight', 'draw', 'note', 'chat', 'search', 'eye', 'more',
   'relay', 'open', 'export', 'import', 'theme', 'sync', 'settings', 'view', 'input', 'ocr', 'modes', 'presets', 'overview', 'turn',
 ] as const;
 export type BarItem = (typeof BAR_ITEMS)[number];
@@ -81,7 +81,7 @@ export function standardLayout(shown?: ToolbarVisibilitySettings): BarLayout {
     zones: {
       ...emptyZones(),
       topLeft: ['library', 'overview', 'threads', 'topic'],
-      topMiddle: ['pages', 'zoom', 'highlight', 'draw', 'note', 'search', 'eye', 'more'],
+      topMiddle: ['pages', 'zoom', 'highlight', 'draw', 'note', 'chat', 'search', 'eye', 'more'],
       topRight: ['relay', 'sync', 'settings'],
       menu: ['ocr', 'turn', 'theme', 'open', 'export', 'import'],
       hidden: ['input', 'view', 'modes', 'presets'],
@@ -113,7 +113,7 @@ export const READY_LAYOUTS: ReadonlyArray<{ id: string; name: string; help: stri
     make: () => {
       const l = standardLayout();
       l.zones.topMiddle = ['search', 'eye', 'more'];
-      l.zones.bottom = ['pages', 'zoom', 'highlight', 'draw', 'note'];
+      l.zones.bottom = ['pages', 'zoom', 'highlight', 'draw', 'note', 'chat'];
       l.ink.dock = 'bottom';
       return l;
     },
@@ -125,7 +125,7 @@ export const READY_LAYOUTS: ReadonlyArray<{ id: string; name: string; help: stri
     make: () => {
       const l = standardLayout();
       l.zones.topMiddle = ['pages', 'zoom', 'eye', 'more'];
-      l.zones.right = ['highlight', 'draw', 'note', 'search'];
+      l.zones.right = ['highlight', 'draw', 'note', 'chat', 'search'];
       l.ink.dock = 'right';
       return l;
     },
@@ -137,7 +137,7 @@ export const READY_LAYOUTS: ReadonlyArray<{ id: string; name: string; help: stri
     make: () => {
       const l = standardLayout();
       l.zones.topMiddle = ['pages', 'zoom', 'eye', 'more'];
-      l.zones.left = ['highlight', 'draw', 'note', 'search'];
+      l.zones.left = ['highlight', 'draw', 'note', 'chat', 'search'];
       l.ink.dock = 'left';
       return l;
     },
@@ -151,7 +151,7 @@ export const READY_LAYOUTS: ReadonlyArray<{ id: string; name: string; help: stri
       l.zones = {
         ...emptyZones(),
         float: ['threads', 'pages', 'highlight', 'draw', 'more'],
-        menu: ['library', 'overview', 'zoom', 'note', 'search', 'eye', 'topic', 'open', 'theme', 'sync', 'settings', 'ocr', 'turn'],
+        menu: ['library', 'overview', 'zoom', 'note', 'chat', 'search', 'eye', 'topic', 'open', 'theme', 'sync', 'settings', 'ocr', 'turn'],
         hidden: ['input', 'view', 'relay', 'export', 'import', 'modes', 'presets'],
       };
       l.ink.dock = 'float';
@@ -199,7 +199,12 @@ export function readLayout(raw: unknown): BarLayout {
     }
   }
   for (const zone of ZONES) {
-    for (const item of base.zones[zone]) if (!placed.has(item)) zones[zone].push(item);
+    base.zones[zone].forEach((item, i) => {
+      if (placed.has(item)) return;
+      // A button that is new since this layout was saved goes beside its usual neighbour
+      const beside = zones[zone].indexOf(base.zones[zone][i - 1]);
+      zones[zone].splice(beside < 0 ? zones[zone].length : beside + 1, 0, item);
+    });
   }
   const ink = isRecord(raw.ink) ? raw.ink : {};
   return {
@@ -305,6 +310,6 @@ export function fitZones(layout: BarLayout, width: number): Record<ZoneId, BarIt
     send(['view', 'modes', 'presets', 'input', 'ocr'], 'menu');
   }
   if (width < 640) send(['overview'], 'menu', true);
-  if (width < 640) send(['highlight', 'draw', 'note'], 'row');
+  if (width < 640) send(['highlight', 'draw', 'note', 'chat'], 'row');
   return zones;
 }

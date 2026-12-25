@@ -14,6 +14,7 @@ import type {
 import { mergeSameLineRects } from './hierarchy';
 import { findOcrWord } from './ocrText';
 import { readSmallCaps } from './smallCaps';
+import { PAGE_CHAT_CHARS } from './pageChats';
 import { getThreadBoundingBox, pdfjsLib, type PDFDocumentProxy } from './pdf';
 
 export const SPARSE_PAGE_TEXT_THRESHOLD = 150;
@@ -1115,7 +1116,7 @@ function extractImmediateSurroundingContext(
     240,
     Math.floor(currentPageBudgetChars / Math.max(1, Math.min(areaInputs.length, 3)))
   );
-  const textBlocks: string[] = [];
+  const blocks: { text: string; at: NormalizedRect }[] = [];
   const allRects: NormalizedRect[] = [];
   let primarySource: 'text-match' | 'spatial' | 'box-region' | 'none' = 'none';
   let remaining = currentPageBudgetChars;
@@ -1126,12 +1127,12 @@ function extractImmediateSurroundingContext(
     if (res.text) {
       if (primarySource === 'none') primarySource = res.source;
       const normRes = normalizeNeedle(res.text);
-      const alreadyCovered = textBlocks.some((existing) => {
+      const alreadyCovered = blocks.some(({ text: existing }) => {
         const normExisting = normalizeNeedle(existing);
         return normExisting.includes(normRes) || (normRes.length > 40 && normExisting.includes(normRes.slice(0, 40)) && normExisting.includes(normRes.slice(-40)));
       });
       if (!alreadyCovered) {
-        textBlocks.push(res.text);
+        blocks.push({ text: res.text, at: res.rects[0] ?? { x: 0, y: 1, width: 0, height: 0 } });
         remaining = Math.max(0, remaining - res.text.length);
       }
       allRects.push(...res.rects);
@@ -1139,9 +1140,40 @@ function extractImmediateSurroundingContext(
   }
 
   return {
-    text: textBlocks.join('\n\n[…]\n\n').trim(),
+    // As on the page, whatever was marked first
+    text: blocks.sort((a, b) => a.at.y - b.at.y).map((b) => b.text).join('\n\n[…]\n\n').trim(),
     source: primarySource,
     rects: mergeSameLineRects(allRects),
+  };
+}
+
+/** The text of the page for a page chat, and the line it stands beside. Of a very full page, the part around it. */
+function pageAroundSpot(
+  layout: PageLayoutData,
+  spot: NonNullable<HighlightThread['spot']>
+): { text: string; source: 'spatial' | 'none'; rects: NormalizedRect[]; beside?: string } {
+  const page = layout.plainText;
+  if (!page.trim()) return { text: '', source: 'none', rects: [] };
+  let nearest: NormalizedTextItem | null = null;
+  let distance = Infinity;
+  for (const item of spot.whole ? [] : layout.items) {
+    if (!item.str.trim()) continue;
+    const dx = Math.max(0, item.x - spot.x, spot.x - item.x - item.width);
+    // A line is far wider than it is high, so the one at the same height is the one that is meant
+    const dy = 3 * Math.max(0, item.y - spot.y, spot.y - item.y - item.height);
+    if (dx * dx + dy * dy >= distance) continue;
+    distance = dx * dx + dy * dy;
+    nearest = item;
+  }
+  const middle = nearest?.plainStart ?? 0;
+  const from = Math.max(0, Math.min(page.length - PAGE_CHAT_CHARS, middle - PAGE_CHAT_CHARS / 2));
+  const start = from === 0 ? 0 : snapStartToCleanBoundary(page, from, from, from + 300);
+  const { text, end } = trimHeadAtBoundaryWithRange(page.slice(start), PAGE_CHAT_CHARS);
+  const beside = nearest
+    ? page.slice(page.lastIndexOf('\n', nearest.plainStart) + 1).split('\n', 1)[0].replace(/\s+/g, ' ').trim().slice(0, 240)
+    : '';
+  return {
+    text, source: 'spatial', rects: collectRectsForPlainTextRange(layout, start, start + end), ...(beside ? { beside } : {}),
   };
 }
 
@@ -1248,10 +1280,12 @@ export async function buildStudyContext(params: {
     thread,
     cache,
     includeFullPageImage = true,
-    contextRadius = 'standard',
     contextMaxChars,
     ocrPages,
   } = params;
+  // Without any highlighted words, the page is the least that a page chat needs
+  const contextRadius =
+    thread.spot && params.contextRadius === 'highlight_only' ? 'tight' : (params.contextRadius ?? 'standard');
 
   const stopMeta = getContextExtentMeta(contextRadius);
   const effectiveMaxChars = clampContextMaxChars(contextRadius, contextMaxChars);
@@ -1325,6 +1359,7 @@ export async function buildStudyContext(params: {
   const nextLayout = rawNextLayout && withOcrLayout(rawNextLayout, ocrPages?.get(rawNextLayout.pageNumber));
 
   const geometryByPage = new Map<number, NormalizedRect[]>();
+  const spotPage = thread.spot ? pageAroundSpot(currLayout, thread.spot) : null;
 
   let surrounding: {
     text: string;
@@ -1343,7 +1378,7 @@ export async function buildStudyContext(params: {
     // Reserve modest share if appended areas span additional pages
     const hasExtraPages = extraPageNumbers.length > 0;
     const extraPagesReserve = hasExtraPages ? Math.min(900, Math.round(effectiveMaxChars * 0.3)) : 0;
-    const primaryTotalBudget = Math.max(200, effectiveMaxChars - extraPagesReserve);
+    const primaryTotalBudget = Math.max(200, effectiveMaxChars - extraPagesReserve) + (spotPage?.text.length ?? 0);
 
     if (includeAdjacentPages) {
       const prevPlain = prevLayout?.plainText ?? '';
@@ -1358,7 +1393,7 @@ export async function buildStudyContext(params: {
       const currRatio = 1 - prevRatio - nextRatio;
 
       const currBudget = Math.round(primaryTotalBudget * currRatio);
-      surrounding = extractImmediateSurroundingContext(thread, currLayout, contextRadius, currBudget);
+      surrounding = spotPage ?? extractImmediateSurroundingContext(thread, currLayout, contextRadius, currBudget);
       addPageGeometry(geometryByPage, pageNumber, surrounding.rects);
 
       if (!surrounding.text && currLayout.plainText.trim()) {
@@ -1403,7 +1438,7 @@ export async function buildStudyContext(params: {
       }
     } else {
       // Strictly current page only (`tight` and `Balanced — Current Page`)
-      surrounding = extractImmediateSurroundingContext(
+      surrounding = spotPage ?? extractImmediateSurroundingContext(
         thread,
         currLayout,
         contextRadius,
@@ -1520,6 +1555,7 @@ export async function buildStudyContext(params: {
     pageNumber,
     topic: detectedHeading.topic,
     topicSource: detectedHeading.source,
+    ...(spotPage?.beside ? { besideSpot: spotPage.beside } : {}),
     surroundingContext: surrounding.text,
     surroundingSource: surrounding.source,
     previousPageExcerpt,

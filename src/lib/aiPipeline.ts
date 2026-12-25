@@ -21,6 +21,7 @@ import type {
   ThinkingSelection,
 } from '../types';
 import { BRIEF_MODE_DIRECTIVE } from './modes';
+import { pageChatTarget } from './pageChats';
 import { getEffectiveThreadExcerpt } from './pdfTextOrganizer';
 import {
   clampThinkingForCapability,
@@ -482,6 +483,8 @@ export function buildDynamicContextBlock(
     targetLines.push(
       `Highlighted text on ${pageLabel}:\n"""\n${effectiveExcerpt}\n"""`
     );
+  } else if (thread.spot && !extraCropImages?.length) {
+    targetLines.push(pageChatTarget(thread, studyContext.besideSpot));
   } else if (thread.type === 'box' || (extraCropImages && extraCropImages.length > 0)) {
     targetLines.push(
       `The reader selected a specific diagram/table/region on ${pageLabel} (attached as image(s)).`

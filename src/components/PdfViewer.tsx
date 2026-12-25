@@ -25,6 +25,7 @@ import type {
 } from '../types';
 import type { InkInput } from '../lib/ink';
 import type { ThreadErase } from '../lib/eraseHighlight';
+import type { Spot } from '../lib/pageChats';
 import {
   PdfPage,
   type AnchorBox,
@@ -94,6 +95,8 @@ interface PdfViewerProps {
   onZoom: (scale: number) => void;
   onContainerSizeChange: (width: number, height: number) => void;
   onPageTextDensityDetected?: (pageNumber: number, readableChars: number, misread: boolean) => void;
+  /** Puts a new page chat here, or moves the one with this id */
+  onPlaceChat: (page: number, spot: Spot, threadId?: string) => void;
   onCreateTextThread: (
     pageNumber: number,
     selectedText: string,
@@ -184,6 +187,7 @@ export const PdfViewer = React.forwardRef<PdfViewerHandle, PdfViewerProps>(
       onCreateTextThread,
       onCreateBoxThread,
       onOpenThread,
+      onPlaceChat,
       onNotify,
     },
     ref
@@ -561,7 +565,7 @@ export const PdfViewer = React.forwardRef<PdfViewerHandle, PdfViewerProps>(
         },
         scrollToHighlight(thread: HighlightThread) {
           setFullPanel(null);
-          const box = getThreadBoundingBox(thread.rects, thread.box);
+          const box = placeOf(thread);
           scrollToSpot(thread.pageNumber, box ? turnRect(box, turnOf(bookTurns, thread.pageNumber)).y : 0);
           setPulsingThreadId(thread.id);
           if (pulseTimerRef.current !== null) window.clearTimeout(pulseTimerRef.current);
@@ -571,7 +575,7 @@ export const PdfViewer = React.forwardRef<PdfViewerHandle, PdfViewerProps>(
         },
         getAnchorForThread(thread: HighlightThread): AnchorBox | null {
           const pageEl = pageElementsRef.current.get(thread.pageNumber);
-          const printed = getThreadBoundingBox(thread.rects, thread.box);
+          const printed = placeOf(thread);
           if (!pageEl || !printed) return null;
           const bbox = turnRect(printed, turnOf(bookTurns, thread.pageNumber));
           const pr = pageEl.getBoundingClientRect();
@@ -699,6 +703,7 @@ export const PdfViewer = React.forwardRef<PdfViewerHandle, PdfViewerProps>(
                   onPageMeasured={handlePageMeasured}
                   onPageTextDensityDetected={onPageTextDensityDetected}
                   onOpenThread={onOpenThread}
+                  onPlaceChat={onPlaceChat}
                   onCreateTextThread={onCreateTextThread}
                   onCreateBoxThread={onCreateBoxThread}
                   onNotify={onNotify}
@@ -806,6 +811,10 @@ export const PdfViewer = React.forwardRef<PdfViewerHandle, PdfViewerProps>(
     );
   }
 );
+
+/** Where a thread is on its page. A page chat has only a spot. */
+const placeOf = (t: HighlightThread): NormalizedRect | null =>
+  getThreadBoundingBox(t.rects, t.box) ?? (t.spot ? { x: t.spot.x, y: t.spot.y, width: 0.01, height: 0.01 } : null);
 
 const EMPTY_THREADS: HighlightThread[] = [];
 

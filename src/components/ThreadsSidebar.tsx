@@ -11,6 +11,7 @@ import {
   Image as ImageIcon,
   Loader2,
   Maximize2,
+  MessageCircle,
   MessageSquare,
   Quote,
   Search,
@@ -30,6 +31,7 @@ import { notePictures, noteSearchWords } from '../lib/noteImages';
 import { liveNotes } from '../lib/notes';
 import { colorName, PLAIN_COLORS } from '../lib/plainHighlights';
 import { formatUserMessagePreview } from '../lib/presets';
+import { PAGE_CHAT, threadTitle } from '../lib/pageChats';
 import { cleanPdfExcerptPreview } from '../lib/textCleanup';
 import { formatMoment } from '../lib/time';
 import { stripMarkdownForSearch } from '../lib/pdfSearch';
@@ -275,7 +277,7 @@ const NoteRow: React.FC<{
   const topic = (large?.topic || thread?.contextSnapshot?.topic || '').trim();
   const page = thread?.pageNumber ?? large?.page;
   const place = thread ? null : large?.place === 'topic' ? 'Topic note' : large?.place === 'spot' ? 'On the page' : 'Whole page';
-  const quote = thread && (cleanPdfExcerptPreview(thread.selectedText) || (thread.type === 'box' ? 'Picture' : 'Highlight'));
+  const quote = thread && threadTitle(thread);
   const changedAt = Math.max(note?.updatedAt ?? 0, large?.updatedAt ?? 0);
   const createdAt = large?.createdAt ?? note?.createdAt;
   const more = large ? liveBlocks(large).filter((b) => !['text', 'ink', 'search', 'picture', 'board'].includes(b.kind)).length : 0;
@@ -351,7 +353,7 @@ const BoardRow: React.FC<{ board: BookNote; thread?: HighlightThread; onSelect: 
     </span>
     {thread && (
       <span className="mt-2 line-clamp-2 border-l-2 border-[var(--accent)]/50 pl-2 text-[11.5px] leading-snug break-words text-[var(--text-secondary)]">
-        {cleanPdfExcerptPreview(thread.selectedText) || (thread.type === 'box' ? 'Picture' : 'Highlight')}
+        {threadTitle(thread)}
       </span>
     )}
     <span className="mt-2 block text-[11px] text-[var(--text-secondary)]">
@@ -820,6 +822,8 @@ export const ThreadsSidebar: React.FC<ThreadsSidebarProps> = ({
                           <span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded bg-[var(--bg-subtle)] px-1.5 py-0.5 font-mono-code text-[10px] font-medium text-[var(--text-secondary)]">
                             {thread.type === 'box' ? (
                               <ImageIcon className="h-2.5 w-2.5 shrink-0" style={{ color: color.accent }} />
+                            ) : thread.spot ? (
+                              <MessageCircle className="h-2.5 w-2.5 shrink-0 text-[var(--accent)]" />
                             ) : (
                               <Quote className="h-2.5 w-2.5 shrink-0" style={{ color: color.accent }} />
                             )}
@@ -888,12 +892,12 @@ export const ThreadsSidebar: React.FC<ThreadsSidebarProps> = ({
                         </div>
                       ) : (
                         <p className="line-clamp-2 text-xs font-medium leading-snug text-[var(--text-primary)]">
-                          “{cleanPdfExcerptPreview(thread.selectedText) || 'Text highlight'}”
+                          {thread.spot ? threadTitle(thread) : `“${threadTitle(thread, 'Text highlight')}”`}
                         </p>
                       )}
 
                       <p data-sidebar-created className="mt-1 text-[10px] text-[var(--text-muted)]">
-                        Highlighted {formatMoment(thread.createdAt)}
+                        {thread.spot ? `${PAGE_CHAT}, started` : 'Highlighted'} {formatMoment(thread.createdAt)}
                       </p>
                     </button>
 

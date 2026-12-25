@@ -7,6 +7,7 @@ import { liveNotes } from '../lib/notes';
 import { getEffectiveSideQuestionExcerpt } from '../lib/pdfTextOrganizer';
 import { stripMarkdownForSearch } from '../lib/pdfSearch';
 import { putInBin } from '../lib/recycleBin';
+import { threadTitle } from '../lib/pageChats';
 import { cleanPdfExcerptPreview } from '../lib/textCleanup';
 import type { ChatMessage, HighlightThread, SideQuestionThread } from '../types';
 import type { LinkContext, LinkItem } from './linkContext';
@@ -26,7 +27,7 @@ const threadItem = (t: HighlightThread): LinkItem => ({
   end: { kind: 'thread', id: t.id },
   page: t.pageNumber,
   kind: t.plain ? 'Highlight' : 'AI chat',
-  title: cleanPdfExcerptPreview(t.selectedText) || (t.type === 'box' ? 'Picture from the page' : 'Highlight'),
+  title: threadTitle(t, t.type === 'box' ? 'Picture from the page' : 'Highlight'),
   words: t.selectedText,
   color: t.plain?.color,
 });
@@ -42,7 +43,7 @@ const messageItem = (kind: 'thread' | 'side', chat: HighlightThread | SideQuesti
   kind: msg.role === 'user' ? 'Question' : 'Answer',
   title: stripMarkdownForSearch(msg.text.slice(0, 400)).replace(/\s+/g, ' ').trim().slice(0, 160) || (msg.role === 'user' ? 'My question' : 'Answer'),
   words: msg.text,
-  about: cleanPdfExcerptPreview('quotedText' in chat ? getEffectiveSideQuestionExcerpt(chat) : chat.selectedText),
+  about: 'quotedText' in chat ? cleanPdfExcerptPreview(getEffectiveSideQuestionExcerpt(chat)) : threadTitle(chat, ''),
 });
 
 const noteItem = (note: BookNote): LinkItem => ({

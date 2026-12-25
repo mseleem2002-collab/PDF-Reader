@@ -11,6 +11,8 @@ const DEFAULTS = {
   /** Cut, copy and paste for ink */
   moveInk: true,
   noteTables: true,
+  /** The button that starts a chat anywhere on a page */
+  pageChats: true,
   /** Links between highlights, notes, pictures and whiteboards */
   links: true,
   pageOverview: true,

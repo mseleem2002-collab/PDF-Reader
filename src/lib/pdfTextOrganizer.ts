@@ -1,6 +1,6 @@
 import type { HighlightThread, NormalizedRect, SideQuestionThread } from '../types';
 import { getItemCharOffsets } from './glyphWidths';
-import { pdfjsLib, type PDFDocumentProxy } from './pdf';
+import { buildCombinedThreadExcerpt, pdfjsLib, type PDFDocumentProxy } from './pdf';
 import type { WordGeometry } from './pdfWordGeometry';
 import { readSmallCaps } from './smallCaps';
 import { normalizeMedicalSelectionSpaces } from './wordBoxes';
@@ -242,6 +242,10 @@ function intersectItemsWithRects(
 
   return matched;
 }
+
+/** Every word of the page on its own, in the order of the file. */
+export const splitIntoWords = (items: readonly GeometricTextItem[]) =>
+  intersectItemsWithRects(items, [{ x: -1, y: -1, width: 3, height: 3 }]);
 
 function clusterItemsIntoVisualLines(
   items: readonly GeometricTextItem[],
@@ -817,7 +821,7 @@ export async function extractOrganizedTextForRects(
 }
 
 /** Letters and digits only, in a fixed order, so case, layout, punctuation and reading order do not matter. */
-function textFingerprint(text: string): string {
+export function textFingerprint(text: string): string {
   return [...normalizePdfTextArtifacts(text).normalize('NFKC').replace(/[^\p{L}\p{N}]/gu, '').toLowerCase()].sort().join('');
 }
 
@@ -918,10 +922,16 @@ export function organizeRawExcerptFallback(raw: string | null | undefined, norma
  * (defaults to organized `selectedText`; returns `rawSelectedText` only when explicitly toggled to Raw).
  */
 export function getEffectiveThreadExcerpt(
-  thread: Pick<HighlightThread, 'selectedText' | 'rawSelectedText' | 'useRawExcerpt'>
+  thread: Pick<HighlightThread, 'selectedText' | 'rawSelectedText' | 'useRawExcerpt'> &
+    Partial<Pick<HighlightThread, 'pageNumber' | 'type' | 'rects' | 'box' | 'extraAreas'>>
 ): string {
   if (thread.useRawExcerpt && thread.rawSelectedText?.trim()) {
-    return thread.rawSelectedText;
+    const raw = thread.rawSelectedText;
+    // The raw words are those of the first area only
+    const extraAreas = thread.extraAreas?.filter((a) => a.text?.trim() && !raw.includes(a.text.trim()));
+    if (!extraAreas?.length) return raw;
+    const { pageNumber = extraAreas[0].page, type = 'text', rects, box } = thread;
+    return buildCombinedThreadExcerpt({ pageNumber, type, rects, box, selectedText: raw, extraAreas }, true);
   }
   return thread.selectedText;
 }

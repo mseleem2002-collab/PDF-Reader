@@ -77,7 +77,8 @@ let sync: NoteSync = 'idle';
 /** The saved notes could not be read, so some may be missing on screen */
 let loadFailed = false;
 let openId: string | null = null;
-let placing: { noteId?: string } | null = null;
+/** What waits for a tap on the page: a new note, a note that gets a badge, or a page chat */
+let placing: { noteId?: string; chat?: true } | null = null;
 let preview: NotePreviewAt | null = null;
 const listeners = new Set<() => void>();
 
