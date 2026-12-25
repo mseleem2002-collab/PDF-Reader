@@ -75,6 +75,39 @@ export function usePageZoom(scale: number, onZoom: (scale: number) => void) {
     latest.current.onZoom(wanted);
   }, []);
 
+  /**
+   * While the edge beside the book is dragged, the pages are only stretched to the size they will have. Giving all
+   * pages their new size at every move makes Safari show an empty book.
+   */
+  const stretchTo = useCallback((next: number) => {
+    const el = container.current;
+    const inner = content.current;
+    if (!el || !inner) return;
+    inner.style.transform = '';
+    const by = next / latest.current.scale;
+    const room = el.getBoundingClientRect();
+    const box = inner.getBoundingClientRect();
+    const middle = room.left + el.clientWidth / 2;
+    inner.style.transformOrigin = '0 0';
+    // The line at the top of the window stays where it is
+    inner.style.transform = `translate(${middle - box.left - (box.width / 2) * by}px, ${(room.top - box.top) * (1 - by)}px) scale(${by})`;
+  }, []);
+
+  /** The drag is over. True if the pages will now get another size, and so keep their stretch until then. */
+  const endStretch = useCallback((next: number): boolean => {
+    const el = container.current;
+    const inner = content.current;
+    if (!el || !inner) return false;
+    const stretch = inner.style.transform;
+    inner.style.transform = '';
+    if (Math.abs(next - latest.current.scale) < 1e-6) return false;
+    const room = el.getBoundingClientRect();
+    const box = inner.getBoundingClientRect();
+    kept.current = spotAt(inner, box.left + box.width / 2, room.top, room.left + el.clientWidth / 2, room.top);
+    inner.style.transform = stretch;
+    return true;
+  }, []);
+
   useEffect(() => {
     const el = container.current;
     const inner = content.current;
@@ -260,5 +293,5 @@ export function usePageZoom(scale: number, onZoom: (scale: number) => void) {
     };
   }, [keepPlace]);
 
-  return { container, content, keepPlace, zoomTo };
+  return { container, content, keepPlace, zoomTo, stretchTo, endStretch };
 }

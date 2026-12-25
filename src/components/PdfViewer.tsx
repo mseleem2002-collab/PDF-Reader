@@ -61,6 +61,10 @@ interface PdfViewerProps {
   pdfDoc: PDFDocumentProxy;
   fingerprint: string;
   scale: number;
+  /** The size the pages get in a window of this size, if they follow it */
+  fitScale: ((width: number, height: number) => number) | null;
+  /** Nothing is shown beside the page, so it may fill the width */
+  fillsWidth: boolean;
   view: PageView;
   /** One finger is free to turn pages, because no tool uses it */
   fingerTurns: boolean;
@@ -149,6 +153,8 @@ function findPageAtScrollY(metrics: PageLayoutMetrics, y: number, numPages: numb
 export const PdfViewer = React.forwardRef<PdfViewerHandle, PdfViewerProps>(
   (
     {
+      fitScale,
+      fillsWidth,
       pdfDoc,
       fingerprint,
       scale,
@@ -193,7 +199,7 @@ export const PdfViewer = React.forwardRef<PdfViewerHandle, PdfViewerProps>(
     },
     ref
   ) => {
-    const { container: scrollContainerRef, content: contentRef, keepPlace, zoomTo } = usePageZoom(scale, onZoom);
+    const { container: scrollContainerRef, content: contentRef, keepPlace, zoomTo, stretchTo, endStretch } = usePageZoom(scale, onZoom);
     const pageElementsRef = useRef<Map<number, HTMLDivElement>>(new Map());
     const userScrolledRef = useRef(false);
     const pulseTimerRef = useRef<number | null>(null);
@@ -252,6 +258,10 @@ export const PdfViewer = React.forwardRef<PdfViewerHandle, PdfViewerProps>(
       };
     }, [numPages, scale, shownSize, view, turns]);
 
+    const fitScaleRef = useRef(fitScale);
+    useEffect(() => {
+      fitScaleRef.current = fitScale;
+    }, [fitScale]);
     const layoutMetricsRef = useRef(layoutMetrics);
     const activePageRef = useRef(activePage);
     const prevLayoutRef = useRef<{ scale: number; metrics: PageLayoutMetrics }>({
@@ -387,23 +397,42 @@ export const PdfViewer = React.forwardRef<PdfViewerHandle, PdfViewerProps>(
       const el = scrollContainerRef.current;
       if (!el) return;
       let rafId = 0;
+      /** Whatever is held down. If the window changes meanwhile, an edge is being dragged. */
+      const held = new Set<number>();
+      let isStretched = false;
       const reportWidth = () => {
         if (rafId) cancelAnimationFrame(rafId);
         rafId = requestAnimationFrame(() => {
           rafId = 0;
+          const next = fitScaleRef.current?.(el.clientWidth, el.clientHeight);
+          if (held.size > 0) {
+            isStretched = true;
+            if (next) stretchTo(next);
+            return;
+          }
+          if (isStretched && next) endStretch(next);
+          isStretched = false;
           setViewportWidth(el.clientWidth);
           onContainerSizeChange(el.clientWidth, el.clientHeight);
         });
       };
+      const onHold = (e: PointerEvent) => {
+        if (e.type === 'pointerdown') held.add(e.pointerId);
+        else held.delete(e.pointerId);
+        if (held.size === 0 && isStretched) reportWidth();
+      };
+      const HOLDS = ['pointerdown', 'pointerup', 'pointercancel'] as const;
+      for (const name of HOLDS) window.addEventListener(name, onHold, true);
       setViewportWidth(el.clientWidth);
       onContainerSizeChange(el.clientWidth, el.clientHeight);
       const ro = new ResizeObserver(reportWidth);
       ro.observe(el);
       return () => {
         if (rafId) cancelAnimationFrame(rafId);
+        for (const name of HOLDS) window.removeEventListener(name, onHold, true);
         ro.disconnect();
       };
-    }, [scrollContainerRef, onContainerSizeChange]);
+    }, [scrollContainerRef, onContainerSizeChange, stretchTo, endStretch]);
 
     const updateActivePageFromScroll = useCallback(() => {
       if (isAdjustingScaleRef.current || turns) return;
@@ -633,7 +662,7 @@ export const PdfViewer = React.forwardRef<PdfViewerHandle, PdfViewerProps>(
           data-total-pages={numPages}
           data-mounted-pages={mountedRows.flatMap(pagesOf).length}
           onPointerDown={touchPage}
-          className="relative flex-1 overflow-auto px-3 py-6 sm:px-10"
+          className={`relative flex-1 overflow-auto px-3 py-6 ${fillsWidth ? '' : 'sm:px-10'}`}
         >
           {/* As wide as a zoomed page, or its left side could not be scrolled to */}
           <div ref={contentRef} className="mx-auto flex w-max min-w-full flex-col items-center">

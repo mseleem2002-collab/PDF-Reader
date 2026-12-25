@@ -1558,16 +1558,22 @@ export function App() {
 
   const chatIsBeside = Boolean(activeThreadId) && isPopupDocked && !isNarrowOrPortraitViewport();
   const fit = chosenFit ?? (fitsBesideChat && chatIsBeside ? (pageView.flow === 'turn' ? 'page' : 'width') : null);
-  const scale = useMemo(() => {
-    if (!fit || !pdfState) return manualScale;
-    const page = pdfState.defaultPageSize;
-    // The page area's own padding follows the screen, not the column it is in
-    const horizontalPadding = window.innerWidth < 640 ? 28 : 88;
-    const available = Math.max(280, viewSize.width - horizontalPadding);
-    const across = (available - (pageView.across - 1) * PAGE_GAP) / (page.width * pageView.across);
-    const target = Math.min(2.2, across, fit === 'page' ? (viewSize.height - 72) / page.height : Infinity);
-    return Number(Math.max(MIN_SCALE, target).toFixed(3));
-  }, [fit, viewSize, pdfState, manualScale, pageView.across]);
+  const hasSideBadges = settings.preferences.showThreadBadges || settings.preferences.showSideNoteBadges;
+  /** In its half the page uses the whole width, unless badges stand beside it */
+  const fillsWidth = fit !== null && fitsBesideChat && chatIsBeside && !hasSideBadges;
+  const pageSize = pdfState?.defaultPageSize;
+  const fitScale = useMemo(() => {
+    if (!fit || !pageSize) return null;
+    return (width: number, height: number) => {
+      // The page area's own padding follows the screen, not the column it is in
+      const horizontalPadding = fillsWidth || window.innerWidth < 640 ? 28 : 88;
+      const available = Math.max(280, width - horizontalPadding);
+      const across = (available - (pageView.across - 1) * PAGE_GAP) / (pageSize.width * pageView.across);
+      const target = Math.min(2.2, across, fit === 'page' ? (height - 72) / pageSize.height : Infinity);
+      return Number(Math.max(MIN_SCALE, target).toFixed(3));
+    };
+  }, [fit, fillsWidth, pageSize, pageView.across]);
+  const scale = fitScale ? fitScale(viewSize.width, viewSize.height) : manualScale;
 
   const pageInput = pageInputDraft ?? String(currentPage);
 
@@ -6950,6 +6956,8 @@ export function App() {
               ref={viewerRef}
               pdfDoc={pdfState.doc}
               scale={scale}
+              fitScale={fitScale}
+              fillsWidth={fillsWidth}
               fingerprint={pdfState.fingerprint}
               view={pageView}
               fingerTurns={ink.input ? !ink.fingerDraws : (selectionMode === 'text' && !isErasing) || pencilOnlyModes[selectionMode]}
