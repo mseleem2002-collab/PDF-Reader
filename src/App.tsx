@@ -6,7 +6,7 @@ import { applyErase, type ThreadErase } from './lib/eraseHighlight';
 import { excerptInPageOrder, isOwnWording } from './lib/areaOrder';
 import { PAGE_CHAT, threadTitle } from './lib/pageChats';
 import { buildSideQuestionContext, sideQuestionTrail } from './lib/sideQuestionContext';
-import { blurActiveInput, detectTouchDevice, isIPhone, useIsPhoneWidth } from './lib/device';
+import { blurActiveInput, detectTouchDevice, isIPhone, isNarrowOrPortraitViewport, useIsPhoneWidth } from './lib/device';
 import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { User } from '@supabase/supabase-js';
 import {
@@ -436,11 +436,11 @@ interface OcrJobState {
 const CHAT_LAYOUT_STORAGE_KEY = 'marginmd_chat_layout_v1';
 const DEFAULT_CHAT_SIDEBAR_WIDTH = 460;
 
-function loadChatLayoutPref(): { isDocked: boolean; sidebarWidth: number } {
+function loadChatLayoutPref(): { isDocked: boolean; sidebarWidth: number; fitsBesideChat: boolean } {
   try {
     const raw = localStorage.getItem(CHAT_LAYOUT_STORAGE_KEY);
-    if (!raw) return { isDocked: true, sidebarWidth: DEFAULT_CHAT_SIDEBAR_WIDTH };
-    const parsed = JSON.parse(raw) as { viewMode?: string; sidebarWidth?: number };
+    if (!raw) return { isDocked: true, sidebarWidth: DEFAULT_CHAT_SIDEBAR_WIDTH, fitsBesideChat: false };
+    const parsed = JSON.parse(raw) as { viewMode?: string; sidebarWidth?: number; fitsBesideChat?: boolean };
     const isDocked = parsed.viewMode !== 'floating';
     const sidebarWidth =
       typeof parsed.sidebarWidth === 'number' &&
@@ -448,9 +448,9 @@ function loadChatLayoutPref(): { isDocked: boolean; sidebarWidth: number } {
       parsed.sidebarWidth >= 340
         ? Math.round(parsed.sidebarWidth)
         : DEFAULT_CHAT_SIDEBAR_WIDTH;
-    return { isDocked, sidebarWidth };
+    return { isDocked, sidebarWidth, fitsBesideChat: parsed.fitsBesideChat === true };
   } catch {
-    return { isDocked: true, sidebarWidth: DEFAULT_CHAT_SIDEBAR_WIDTH };
+    return { isDocked: true, sidebarWidth: DEFAULT_CHAT_SIDEBAR_WIDTH, fitsBesideChat: false };
   }
 }
 
@@ -482,7 +482,9 @@ export function App() {
   const [pageInputDraft, setPageInputDraft] = useState<string | null>(null);
   const [manualScale, setManualScale] = useState(1.2);
   /** Follows the width of the window, or shows whole pages. null keeps the size the reader chose. */
-  const [fit, setFit] = useState<'width' | 'page' | null>('width');
+  const [chosenFit, setFit] = useState<'width' | 'page' | null>('width');
+  /** After "half chat, half book" the page fits its half while a chat is beside it. The reader's own size waits. */
+  const [fitsBesideChat, setFitsBesideChat] = useState(() => loadChatLayoutPref().fitsBesideChat);
   const pageView = usePageView();
   const [viewSize, setViewSize] = useState({ width: 900, height: 700 });
   const handleViewSize = useCallback((width: number, height: number) => {
@@ -1554,6 +1556,8 @@ export function App() {
     return () => window.clearTimeout(timer);
   }, [settings, cloudUser]);
 
+  const chatIsBeside = Boolean(activeThreadId) && isPopupDocked && !isNarrowOrPortraitViewport();
+  const fit = chosenFit ?? (fitsBesideChat && chatIsBeside ? (pageView.flow === 'turn' ? 'page' : 'width') : null);
   const scale = useMemo(() => {
     if (!fit || !pdfState) return manualScale;
     const page = pdfState.defaultPageSize;
@@ -1834,13 +1838,13 @@ export function App() {
   useEffect(() => {
     if (!pdfState) return;
     const fp = pdfState.fingerprint;
-    const nextZoom = fit ? null : manualScale;
+    const nextZoom = chosenFit ? null : manualScale;
     const timer = window.setTimeout(() => {
       updatePdfReadingState(fp, { lastPage: currentPage, lastZoom: nextZoom });
       void pushPdfReadingStateToCloud(fp, { lastPage: currentPage, lastZoom: nextZoom });
     }, 450);
     return () => window.clearTimeout(timer);
-  }, [pdfState, currentPage, fit, manualScale]);
+  }, [pdfState, currentPage, chosenFit, manualScale]);
 
   /** Brings something back from the recycle bin. Fails with a sentence for the reader. */
   const handleRestoreDeleted = useCallback(
@@ -3448,6 +3452,7 @@ export function App() {
   const splitInHalf = (extra = 0) => {
     // First beside the book, if the chat floats or fills the screen, so that the real widths are measured
     setIsPopupDocked(true);
+    setFitsBesideChat(true);
     setFullPanel(null);
     requestAnimationFrame(() => requestAnimationFrame(() => {
       const width = (selector: string) => document.querySelector(selector)?.getBoundingClientRect().width ?? 0;
@@ -3526,6 +3531,7 @@ export function App() {
           JSON.stringify({
             viewMode: isPopupDocked ? 'sidebar' : 'floating',
             sidebarWidth,
+            fitsBesideChat,
           })
         );
       } catch {
@@ -3533,7 +3539,7 @@ export function App() {
       }
     }, 180);
     return () => window.clearTimeout(timer);
-  }, [isPopupDocked, sidebarWidth]);
+  }, [isPopupDocked, sidebarWidth, fitsBesideChat]);
 
   useEffect(() => {
     if (!pdfState) return;
@@ -5463,6 +5469,7 @@ export function App() {
 
   const handleZoom = useCallback((next: number) => {
     setFit(null);
+    setFitsBesideChat(false);
     setManualScale(next);
   }, []);
 

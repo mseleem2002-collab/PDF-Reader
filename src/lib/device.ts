@@ -66,3 +66,12 @@ export const useIsPhoneWidth = () =>
     },
     () => phoneWidth?.matches ?? false
   );
+
+/** The chat then slides over the page instead of standing beside it */
+export function isNarrowOrPortraitViewport(): boolean {
+  if (typeof window === 'undefined') return false;
+  if (window.innerWidth < 768) return true;
+  // A phone held sideways: too short for a floating window.
+  if (window.innerHeight < 500 && detectTouchDevice()) return true;
+  return window.innerWidth < 900 && window.innerHeight > window.innerWidth;
+}

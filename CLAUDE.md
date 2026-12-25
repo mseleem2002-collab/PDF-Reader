@@ -76,7 +76,7 @@ Env vars: `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY` (public, built into t
 
 **Arranging the screen (built, December 2026).** `barItem` in `App.tsx` draws a button wherever its zone is. To add a button: its id in `BAR_ITEMS`, its place in `standardLayout`, its name in `ITEMS` of `InterfaceEditor.tsx`, and a case in `barItem`. `readLayout` keeps every button in exactly one place, drops unknown ones, and never lets More or Settings disappear. `fitZones` keeps the top bar on one line by sending spare buttons to More. A menu that opens from a bar needs the class `bar-pop`, so `useBarPops` keeps it on the screen, and a name beside an icon needs `bar-label`. Never put a CSS `transform` on a bar: its menus are placed against the window. Floating bars move inside `#bar-room`. `InkToolbar` scrolls the page by its height only when it lies on top.
 
-**Badges and widths.** Badges beside the page have two switches, `showThreadBadges` (chats) and `showSideNoteBadges` (notes), in the eye menu and in Settings. `HalfButton` (in `FullButton.tsx`) gives chat and book the same width once; the edge can still be dragged.
+**Badges and widths.** Badges beside the page have two switches, `showThreadBadges` (chats) and `showSideNoteBadges` (notes), in the eye menu and in Settings. `HalfButton` (in `FullButton.tsx`) gives chat and book the same width once; the edge can still be dragged. The page then fits its half as long as a chat is beside it (`fitsBesideChat`), and the reader's own zoom comes back when the chat closes. Zooming by hand ends that.
 
 **Enter never sends.** In a chat it starts a new line (the owner asked for this). Only the Send button and Ctrl/Cmd+Enter send.
 

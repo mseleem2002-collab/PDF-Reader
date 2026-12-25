@@ -49,7 +49,7 @@ import {
   getContextExtentMeta,
   stepContextExtent,
 } from '../lib/context';
-import { blurActiveInput, detectTouchDevice } from '../lib/device';
+import { blurActiveInput, detectTouchDevice, isNarrowOrPortraitViewport } from '../lib/device';
 import {
   cleanPastedExternalReply,
   copyTextToClipboard,
@@ -413,13 +413,6 @@ function computeAnchoredPosition(anchor: AnchorBox | null, width: number, height
   return clampPosition(preferredX, Math.max(TOP_SAFE_PAD, anchor.bottom + gap), width, height);
 }
 
-function isNarrowOrPortraitViewport(): boolean {
-  if (typeof window === 'undefined') return false;
-  if (window.innerWidth < 768) return true;
-  // A phone held sideways: too short for a floating window.
-  if (window.innerHeight < 500 && detectTouchDevice()) return true;
-  return window.innerWidth < 900 && window.innerHeight > window.innerWidth;
-}
 
 export const ChatPopup: React.FC<ChatPopupProps> = ({
   thread,
