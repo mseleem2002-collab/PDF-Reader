@@ -532,6 +532,8 @@ const HighlightOverlaysLayer: React.FC<HighlightOverlaysLayerProps> = React.memo
     // Gracefully clamp gutter badges inward when page is zoomed wider than viewport
     const isZoomedBeyondViewport = viewportWidth > 0 && displayWidth > viewportWidth - 48;
     const isEdgePin = badgePrefs.badgePlacement === 'edge_pin' || isZoomedBeyondViewport;
+    /** Room beside the page. A wider badge reaches a little over the page's margin instead of being cut off. */
+    const badgeRoom = viewportWidth > 0 ? (viewportWidth - displayWidth) / 2 - 8 : displayWidth;
     const badgeHeightPx = badgePrefs.badgeSize === 'standard' ? 24 : 20;
     const badgeAnchorX = isEdgePin ? displayWidth - 6 : displayWidth + 6;
     const isSmartDark = pdfReadingFilter === 'smart_dark';
@@ -838,7 +840,7 @@ const HighlightOverlaysLayer: React.FC<HighlightOverlaysLayerProps> = React.memo
                   style={{
                     left: `${badgeAnchorX}px`,
                     top: `${item.badgeTopPx}px`,
-                    transform: isEdgePin ? 'translateX(-100%)' : 'translateX(0)',
+                    transform: isEdgePin ? 'translateX(-100%)' : `translateX(min(0px, calc(${badgeRoom}px - 100%)))`,
                     backgroundColor: isMinimalDot
                       ? color.accent
                       : isActive
