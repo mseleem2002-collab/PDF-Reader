@@ -1068,12 +1068,41 @@ body:has([data-owner="note"][data-image-window="search"][data-floating="false"])
     max-width: 38%;
   }
 }
+.panel-full {
+  position: fixed !important;
+  inset: var(--visible-top, 0px) 0 auto !important;
+  z-index: 40 !important;
+  width: 100% !important;
+  max-width: none !important;
+  height: var(--visible-height, 100dvh) !important;
+  max-height: none !important;
+  padding: var(--safe-top) var(--safe-right) var(--safe-bottom) var(--safe-left) !important;
+  border: 0 !important;
+  border-radius: 0 !important;
+}
+[data-keyboard-open] .panel-full {
+  padding-bottom: 0 !important;
+}
+/* Lines of text stay short enough to read */
+.panel-full .full-fit {
+  padding-inline: max(0.875rem, calc(50% - 27rem));
+}
+.note-dock.board-full [data-note-scroll] {
+  align-self: center;
+  width: 100%;
+  max-width: 50rem;
+}
+/* In Safari a container holds what is fixed inside it */
+#bar-room:has(#passmed-panel.panel-full) {
+  container-type: normal;
+}
 .note-dock.board-full {
   position: fixed;
   inset: var(--visible-top, 0px) 0 auto;
   z-index: 45;
   width: 100%;
-  max-width: none;
+  /* Also with the threads list open */
+  max-width: none !important;
   height: var(--visible-height, 100dvh);
   padding: var(--safe-top) 0 var(--safe-bottom);
   border: 0;

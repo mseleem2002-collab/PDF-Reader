@@ -5,6 +5,7 @@ const TEXTS: Record<DeviceSwitch, readonly [name: string, help: string]> = {
   backgroundPdf: ['Read the book in the background', 'Keeps the app smooth while a book opens or is searched. Turn it off only if a book will not open. Works from the next time the app starts.'],
   pageOverview: ['Page overview', 'Small pictures of all pages, the contents and your bookmarks, on the full screen.'],
   pageTurn: ['Turn pages on their side', 'For tables and figures printed sideways. The button is Turn page, in the More menu (the three dots).'],
+  fullScreen: ['Full screen button', 'On chats, notes, pictures, the threads list and PassMedicine Compare. Whiteboards always have it.'],
   pencil: ['Pencil', 'A grey pencil with grain. Press for a darker line, or hold it at a slant to shade.'],
   stamps: ['Stamps', 'Tap to place a star, a tick, “Must know” or your own words.'],
   penHelpers: ['Straight lines and My pens', 'Both are under More in the drawing bar. My pens keeps your favourites one tap away.'],

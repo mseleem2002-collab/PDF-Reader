@@ -1,6 +1,7 @@
 import { openDB, type DBSchema } from 'idb';
 import { useEffect, useSyncExternalStore } from 'react';
 import { flushSync } from 'react-dom';
+import { putInkInBin } from './recycleBin';
 import { change, deviceDb, keepUntilSaved } from './deviceDb';
 import { boxAround, INK_UNITS, isInkStroke, shiftStroke, type InkBox, type InkStroke } from './ink';
 import type { ShapeEdit } from './inkShapes';
@@ -385,6 +386,7 @@ export function cutStrokes(cuts: ReadonlyArray<readonly [stroke: InkStroke, piec
 }
 
 export function eraseStrokes(strokes: readonly InkStroke[]): void {
+  if (strokes.length > 0) putInkInBin(strokes, strokes[0].page);
   commit(strokes.map((stroke) => ({ id: stroke.id, before: stroke, after: null })));
 }
 
@@ -407,6 +409,41 @@ export function redoInk(): number | null {
   apply(step.changes, 'after');
   step.also?.('after');
   return step.page;
+}
+
+/** Every line drawn on these books and notes */
+export async function inkOf(pdf: string, noteIds: readonly string[]): Promise<InkStroke[]> {
+  const all = await Promise.all([pdf, ...noteIds.map(boardKey)].map((key) => withDb((db) => db.getAllFromIndex('strokes', 'by-pdf', key))));
+  return all.flat().filter((s) => !s.deleted).map(({ dirty: _dirty, ...s }) => s);
+}
+
+/** The ones that are still erased */
+export async function erasedNow(strokes: readonly InkStroke[]): Promise<InkStroke[]> {
+  const saved = await withDb((db) => Promise.all(strokes.map((s) => db.get('strokes', s.id))));
+  return strokes.filter((_, i) => !saved[i] || saved[i].deleted);
+}
+
+/** From the recycle bin, also for a book or note that is not open */
+export async function bringBackInk(strokes: readonly InkStroke[]): Promise<void> {
+  const erased = await erasedNow(strokes);
+  const now = Date.now();
+  const next = erased.map((s) => ({ ...s, updatedAt: Math.max(now, (known.get(s.id)?.updatedAt ?? 0) + 1) }));
+  show(next);
+  emit();
+  if (next.some((s) => s.pdf === openBoard)) onBoardInk?.(true);
+  await keeper.save(next);
+  queueSync();
+  const notes = new Set(next.filter((s) => s.pdf.startsWith(boardKey(''))).map((s) => s.pdf.slice(boardKey('').length)));
+  for (const id of notes) {
+    if (boardKey(id) !== openBoard) inkIsBack?.(id);
+    if (previews.has(boardKey(id))) refreshPreview(boardKey(id));
+  }
+}
+
+let inkIsBack: ((noteId: string) => void) | null = null;
+/** The notes store says how to mark a closed note as drawn on again */
+export function onInkBack(tell: (noteId: string) => void): void {
+  inkIsBack = tell;
 }
 
 export const deleteInkForNote = (noteId: string) => deleteInkForPdf(boardKey(noteId));

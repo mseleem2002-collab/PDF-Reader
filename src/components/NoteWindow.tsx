@@ -1,6 +1,8 @@
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 import { Images, MapPin, PenLine, SquarePen, Trash2, Type, X } from 'lucide-react';
+import { FullButton } from './FullButton';
+import { useTakesOverFull } from '../lib/fullPanel';
 import { isBlank, NOTE_MARKS, AMBER, type BookNote } from '../lib/bookNotes';
 import { boxShape, isBoardBlock, newBoardInfo, rememberBoard } from '../lib/boards';
 import { changeNote, closeNote, createBoard, finishTyping, markNoteInk, noteNow, openNote, placeNote, putBlocks, useNoteProblem, useNoteSync, useOpenNote } from '../lib/bookNoteStore';
@@ -206,6 +208,7 @@ function aboutBoard(note: BookNote, { passageOf, suggestedTopic }: NoteWindowPro
 /** A note or a whiteboard, large, in its own column beside the page. On a phone it takes the whole screen. */
 export const NoteWindow: React.FC<NoteWindowProps> = (props) => {
   const note = useOpenNote();
+  useTakesOverFull('note', Boolean(note));
   if (!note) return null;
   return (
     <div data-side={props.side} className="contents">
@@ -220,7 +223,7 @@ export const NoteWindow: React.FC<NoteWindowProps> = (props) => {
 };
 
 const OpenNote: React.FC<NoteWindowProps & { note: BookNote }> = ({
-  note, side, marksOn, suggestedTopic, passageOf, onShowInBook, onDelete, ink, onStartDrawing, tools, isDark, onNotify, preferences, relayPresence,
+  note, side, marksOn, suggestedTopic, passageOf, onShowInBook, onDelete, ink, onStartDrawing, tools, isFull, onFull, isDark, onNotify, preferences, relayPresence,
 }) => {
   const sync = useNoteSync();
   const problem = useNoteProblem();
@@ -380,9 +383,10 @@ const OpenNote: React.FC<NoteWindowProps & { note: BookNote }> = ({
         e.stopPropagation();
         if (isDrawing) draw(false);
         else if (selected) setSelected(null);
+        else if (isFull) onFull(false);
         else closeNote();
       }}
-      className="image-dock note-dock flex min-h-0 flex-col overflow-hidden bg-[var(--bg-surface)] text-sm text-[var(--text-primary)]"
+      className={`image-dock note-dock flex min-h-0 flex-col overflow-hidden bg-[var(--bg-surface)] text-sm text-[var(--text-primary)] ${isFull ? 'board-full' : ''}`}
       style={dock.style}
     >
       <header className="@container flex shrink-0 items-center gap-1 border-b border-amber-500/40 bg-amber-500/10 py-1 pr-1 pl-3">
@@ -427,6 +431,7 @@ const OpenNote: React.FC<NoteWindowProps & { note: BookNote }> = ({
           <SquarePen className="h-4 w-4" />
           <span className="hidden @min-[520px]:inline">Whiteboard</span>
         </button>
+        <FullButton panel="note" className="board-full-button text-[var(--text-primary)] hover:bg-amber-500/20" />
         <button type="button" data-note-close aria-label="Close note" title="Close. Your note is saved." onClick={closeNote}
           className="grid size-11 shrink-0 touch-manipulation place-items-center rounded-lg hover:bg-amber-500/20">
           <X className="h-5 w-5" />

@@ -94,6 +94,7 @@ import type {
   UnifiedAgentOption,
   BridgeJobRetentionHours,
 } from '../types';
+import type { BinItem } from '../lib/recycleBin';
 import { CloudSyncPanel, type CloudSyncPanelProps } from './CloudSyncModal';
 import { DeviceSwitches } from './DeviceSwitches';
 import { HighlightLooks } from './HighlightLooks';
@@ -102,6 +103,7 @@ import { HighlightPaletteEditor } from './HighlightPaletteEditor';
 import { LimitsDashboard } from './LimitsDashboard';
 import { PassmedBookSetup, PassmedImport } from './PassmedCompare';
 import { RouterAndLadderEditor } from './RouterAndLadderEditor';
+import { RecycleBin } from './RecycleBin';
 import { StorageDashboard } from './StorageDashboard';
 import { ModesManagerPanel, type ModesManagerPanelProps } from './ModesManager';
 import { PresetManagerPanel, type PresetManagerPanelProps } from './PresetManager';
@@ -109,6 +111,7 @@ import { FallbackChainEditor, ProvidersManager } from './ProvidersManager';
 
 export type PreferencesSectionId =
   | 'screen'
+  | 'bin'
   | 'highlights'
   | 'selection'
   | 'notes'
@@ -129,6 +132,7 @@ export type PreferencesSectionId =
 export interface PreferencesHubProps {
   /** Opens the screen where the interface is arranged */
   onArrange: () => void;
+  onRestoreDeleted: (item: BinItem) => Promise<void>;
   onStorageCleanupComplete?: () => Promise<void> | void;
   initialSection?: PreferencesSectionId;
   settings: AppSettings;
@@ -279,6 +283,13 @@ const SECTIONS: SectionMeta[] = [
     icon: <Cloud className="h-3.5 w-3.5" />,
   },
   {
+    id: 'bin',
+    group: 'Your data',
+    label: 'Recycle bin',
+    keywords: 'deleted restore recover undo trash bring back undelete days keep',
+    icon: <Trash2 className="h-3.5 w-3.5" />,
+  },
+  {
     id: 'storage',
     group: 'Your data',
     label: 'Storage',
@@ -293,6 +304,7 @@ let lastSection: PreferencesSectionId = 'screen';
 export const PreferencesHub: React.FC<PreferencesHubProps> = ({
   initialSection,
   onArrange,
+  onRestoreDeleted,
   onStorageCleanupComplete,
   settings,
   cloudSync,
@@ -1205,6 +1217,13 @@ export const PreferencesHub: React.FC<PreferencesHubProps> = ({
                 </div>
                 )}
               </div>
+            </div>
+          )}
+
+          {effectiveSection === 'bin' && (
+            <div className="space-y-4">
+              {renderSectionHeader('Recycle bin', 'What you deleted on this device, so you can bring it back.')}
+              <RecycleBin days={prefs.recycleBinDays} onChangeDays={(recycleBinDays) => updatePrefs({ recycleBinDays })} onRestore={onRestoreDeleted} />
             </div>
           )}
 
@@ -2517,7 +2536,7 @@ export const PreferencesHub: React.FC<PreferencesHubProps> = ({
                 <PageViewPicker />
               </div>
 
-              <DeviceSwitches title="Pages" ids={['pageOverview', 'pageTurn', 'backgroundPdf']} />
+              <DeviceSwitches title="Pages" ids={['pageOverview', 'pageTurn', 'fullScreen', 'backgroundPdf']} />
 
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <label className="space-y-1 text-xs">

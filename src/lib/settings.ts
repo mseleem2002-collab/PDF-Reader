@@ -1,3 +1,4 @@
+import { DEFAULT_BIN_DAYS, readBinDays } from './recycleBin';
 import { readInterface } from './layout';
 import { readBookmarks } from './bookmarks';
 import { IMAGE_RESULT_COUNTS } from '../types';
@@ -512,6 +513,7 @@ export function getDefaultPreferences(
     boxNativeTextExtraction: true,
     ocr: getDefaultOcrSettings(),
     passmed: { enabled: false, books: {} },
+    recycleBinDays: DEFAULT_BIN_DAYS,
     notes: { badgeTap: 'open', badgeKinds: false, showBadges: true, badgeScale: 1, topicButton: true, pictureInk: 'inside', pictureOverlap: false, boardPaper: 'last', boardPaperInPreview: false },
     updatedAt: 0,
   };
@@ -1258,6 +1260,7 @@ export function mergePreferencesWithDefaults(
       enabled: raw.passmed?.enabled === true,
       books: raw.passmed?.books ?? def.passmed.books,
     },
+    recycleBinDays: readBinDays(raw.recycleBinDays),
     notes: {
       badgeTap: raw.notes?.badgeTap === 'preview' ? 'preview' : 'open',
       badgeKinds: raw.notes?.badgeKinds === true,

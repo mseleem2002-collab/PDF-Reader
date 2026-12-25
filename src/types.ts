@@ -856,6 +856,9 @@ export interface PreferencesConfig {
   /** Section 11: PassMedicine Compare (off = no UI and no requests) */
   passmed: PassmedSettings;
 
+  /** How many days deleted things stay in the recycle bin: -1 for always, 0 for not at all */
+  recycleBinDays: number;
+
   /** Section 12: notes on the page */
   notes: NoteSettings;
 

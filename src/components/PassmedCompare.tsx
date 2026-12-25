@@ -1,6 +1,8 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ArrowLeft, Highlighter, Loader2, RefreshCw, Sparkles, X } from 'lucide-react';
 import type { PDFDocumentProxy } from 'pdfjs-dist';
+import { FullButton } from './FullButton';
+import { useFullPanel, useTakesOverFull } from '../lib/fullPanel';
 import {
   cardKey,
   COMBINED,
@@ -702,7 +704,9 @@ export const PassmedCompare: React.FC<PassmedCompareProps> = ({
   const suggestedVolume = useMemo(() => guessVolumeFromName(pdfName), [pdfName]);
   const volume = config?.volume;
 
+  const isFull = useFullPanel() === 'passmed';
   const [open, setOpen] = useState(false);
+  useTakesOverFull('passmed', open);
   const [view, setView] = useState<'page' | 'cards' | 'setup'>('page');
   const [selected, setSelected] = useState<LessonSummary | null>(null);
   const [hideDone, setHideDone] = useState(true);
@@ -892,10 +896,11 @@ export const PassmedCompare: React.FC<PassmedCompareProps> = ({
       style={{ '--passmed-w': `${width}px`, '--passmed-h': `${height}px` } as React.CSSProperties}
       className={`relative flex h-[var(--passmed-h)] max-h-[70%] min-h-[160px] w-full shrink-0 flex-col overflow-hidden border-t border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--text-primary)] @3xl:h-auto @3xl:max-h-none @3xl:w-[var(--passmed-w)] @3xl:max-w-[60%] @3xl:min-w-[280px] @3xl:border-t-0 ${
         side === 'left' ? '@3xl:order-first @3xl:border-r' : '@3xl:border-l'
-      }`}
+      } ${isFull ? 'panel-full' : ''}`}
     >
       <div
         id="passmed-resize"
+        hidden={isFull}
         title="Drag to resize"
         aria-hidden="true"
         onPointerDown={startResize}
@@ -928,6 +933,7 @@ export const PassmedCompare: React.FC<PassmedCompareProps> = ({
             </span>
           )}
         </h2>
+        <FullButton panel="passmed" />
         <button
           type="button"
           aria-label="Close PassMedicine Compare"
@@ -964,7 +970,7 @@ export const PassmedCompare: React.FC<PassmedCompareProps> = ({
         </nav>
       )}
 
-      <div className="min-h-0 flex-1 space-y-3 overflow-y-auto overscroll-contain p-3">
+      <div className="full-fit min-h-0 flex-1 space-y-3 overflow-y-auto overscroll-contain p-3">
         {activeView === 'setup' && !selected && (
           <PassmedBookSetup
             key={`${volume}:${config?.offset}:${currentPage}`}

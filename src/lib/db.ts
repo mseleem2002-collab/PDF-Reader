@@ -1475,6 +1475,14 @@ export async function getStoredImage(id: string): Promise<StoredImageRecord | un
   }
 }
 
+export async function getImagesOfThread(threadId: string): Promise<StoredImageRecord[]> {
+  try {
+    return await withDbRetry('getAllFromIndex', 'images', (db) => db.getAllFromIndex('images', 'by-thread', threadId));
+  } catch {
+    return [];
+  }
+}
+
 export async function getAllStoredImages(): Promise<StoredImageRecord[]> {
   try {
     return await withDbRetry('getAll', 'images', (db) => db.getAll('images'));

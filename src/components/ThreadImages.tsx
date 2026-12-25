@@ -3,6 +3,7 @@ import { ImageWindow } from './ImageWindow';
 import { ImageViewer } from './ImageViewer';
 import { Check, Download, Ellipsis, ExternalLink, Images, Loader2, Pin, Plus, Search, X } from 'lucide-react';
 import type { ImageGrid, ImageLibrary, ImageProvider, PreferencesConfig, RelayPresenceStatus, SearchImage } from '../types';
+import { FullButton } from './FullButton';
 import { uploadSearchImage } from '../lib/cloudSync';
 import { blurActiveInput } from '../lib/device';
 import { useFloatingChoice } from '../lib/imageViewerLayout';
@@ -397,6 +398,7 @@ function ImageBrowser({ id, side = false, place = 'thread', excerpt, library = e
           </div>
           <button type="button" className={iconButton} aria-label="More options" aria-expanded={menu}
             onClick={() => setMenu(!menu)}><Ellipsis size={20} /></button>
+          {!floating && <FullButton panel="images" className="max-[699px]:hidden" />}
           <button type="button" className={iconButton} aria-label="Close image search" onClick={close}><X size={20} /></button>
         </form>
         <div className="relative flex min-h-0 flex-1 flex-col">

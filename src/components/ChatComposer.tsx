@@ -764,7 +764,7 @@ export const ChatComposer = React.memo(
       const isExpandedDrawer = isPresetsExpanded || presetDrawerBehavior === 'keep_expanded';
 
       return (
-        <div className="shrink-0 border-t border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 pt-1.5 pb-2">
+        <div className="full-fit shrink-0 border-t border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 pt-1.5 pb-2">
           {/* Pinned Quote Chip */}
           {quotedText && (
             <div

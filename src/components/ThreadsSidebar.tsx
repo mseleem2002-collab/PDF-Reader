@@ -1,4 +1,6 @@
 import React, { useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { FullButton } from './FullButton';
+import { useFullPanel } from '../lib/fullPanel';
 import { threadHasBoxCropImage } from '../lib/storageManager';
 import { useThreadCropUrl } from '../lib/useThreadCropUrl';
 import {
@@ -443,6 +445,7 @@ export const ThreadsSidebar: React.FC<ThreadsSidebarProps> = ({
   notesOnPage,
   onOpenNote,
 }) => {
+  const isFull = useFullPanel() === 'threads';
   const allNotes = useBookNotes();
   const boards = useBoards();
   const largeNotes = useMemo(() => new Map(allNotes.map((n) => [n.id, n])), [allNotes]);
@@ -611,7 +614,7 @@ export const ThreadsSidebar: React.FC<ThreadsSidebarProps> = ({
         id="saved-threads-sidebar"
         aria-label="Saved Threads"
         data-threads-sidebar
-        className="fixed inset-y-0 left-0 z-30 flex w-[310px] max-w-[86vw] flex-col border-r border-[var(--border-subtle)] bg-[var(--bg-surface)] shadow-xl md:static md:z-auto md:w-[300px] md:shrink-0 md:shadow-none"
+        className={`fixed inset-y-0 left-0 z-30 flex w-[310px] max-w-[86vw] flex-col border-r border-[var(--border-subtle)] bg-[var(--bg-surface)] shadow-xl md:static md:z-auto md:w-[300px] md:shrink-0 md:shadow-none ${isFull ? 'panel-full' : ''}`}
       >
         <div className="flex items-center justify-between border-b border-[var(--border-subtle)] px-3.5 py-3">
           <div>
@@ -620,17 +623,18 @@ export const ThreadsSidebar: React.FC<ThreadsSidebarProps> = ({
               {threads.length + sideQuestions.length + bookNotes.length} saved in this PDF
             </p>
           </div>
+          <FullButton panel="threads" className="ml-auto" />
           <button
             type="button"
             onClick={onClose}
             aria-label="Close sidebar"
-            className="rounded-md p-1 text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]"
+            className="grid size-9 place-items-center rounded-lg text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]"
           >
             <X className="h-4 w-4" />
           </button>
         </div>
 
-        <div className="space-y-2 border-b border-[var(--border-subtle)] px-3 py-2.5">
+        <div className="full-fit space-y-2 border-b border-[var(--border-subtle)] px-3 py-2.5">
           <Switch
             label="Where"
             options={[
@@ -693,7 +697,7 @@ export const ThreadsSidebar: React.FC<ThreadsSidebarProps> = ({
         </div>
 
         {/* Thread Cards grouped hierarchically under parents per page */}
-        <div className="flex-1 space-y-2 overflow-y-auto p-2.5">
+        <div className="full-fit flex-1 space-y-2 overflow-y-auto p-2.5">
           {orderedItems.length === 0 ? (
             <div className="rounded-lg border border-dashed border-[var(--border-subtle)] px-4 py-8 text-center">
               <p className="text-xs font-medium text-[var(--text-secondary)]">

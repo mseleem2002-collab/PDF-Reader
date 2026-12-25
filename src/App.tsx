@@ -1,3 +1,6 @@
+import { restoreItem } from './lib/binRestore';
+import { emptyOldFromBin, putInBin, setBinDays, type BinItem } from './lib/recycleBin';
+import { fullPanel, setFullPanel, useFullPanel } from './lib/fullPanel';
 import type { UpdateImages } from './lib/imageSearch';
 import { applyErase, type ThreadErase } from './lib/eraseHighlight';
 import { buildSideQuestionContext, sideQuestionTrail } from './lib/sideQuestionContext';
@@ -87,6 +90,8 @@ import {
   closeNote,
   createNote,
   deleteBookNote,
+  noteBundle,
+  notesOf,
   deleteNotesForPdf,
   openBookNotes,
   openNote,
@@ -98,7 +103,6 @@ import {
   useBoards,
   useBookNotes,
   useIsNoteOpen,
-  useOpenNote,
   usePlacingNote,
 } from './lib/bookNoteStore';
 import type { InkTool } from './lib/ink';
@@ -149,6 +153,7 @@ import {
   clearBuiltInPresetOverrides,
   deleteSideQuestion as dbDeleteSideQuestion,
   deleteStoredPdf,
+  getImagesOfThread,
   deleteStoredPreset,
   deleteStoredStudyMode,
   deleteThread as dbDeleteThread,
@@ -191,6 +196,7 @@ import {
   copySelectedInk,
   coverAllTape,
   deleteInkForPdf,
+  inkOf,
   deleteSelectedInk,
   nudgeSelectedInk,
   openInk,
@@ -1058,6 +1064,8 @@ export function App() {
 
   const handleDeleteMode = useCallback(
     async (modeId: string) => {
+      const mode = (await getAllStoredModes()).find((m) => m.id === modeId);
+      if (mode) void putInBin({ id: `mode:${modeId}`, kind: 'mode', title: mode.name, mode });
       await deleteStoredStudyMode(modeId);
       void softDeleteStudyModeInCloud(modeId);
       await refreshModes();
@@ -1138,6 +1146,7 @@ export function App() {
         updatedAt: Date.now(),
         deletedAt: null,
       };
+      void putInBin({ id: `preset:${preset.id}`, kind: 'preset', title: preset.label, preset: snapshot });
       await deleteStoredPreset(preset.id);
       void softDeletePresetInCloud(preset.id);
       await refreshPresets();
@@ -1847,8 +1856,67 @@ export function App() {
     return () => window.clearTimeout(timer);
   }, [pdfState, currentPage, fit, manualScale]);
 
+  /** Brings something back from the recycle bin. Fails with a sentence for the reader. */
+  const handleRestoreDeleted = useCallback(
+    async (item: BinItem) => {
+      const { threads: back, sides } = await restoreItem(item);
+      const book = pdfStateRef.current?.fingerprint;
+      for (const thread of back) deletedThreadIdsRef.current.delete(thread.id);
+      const here = back.filter((t) => t.pdfFingerprint === book);
+      if (here.length > 0) {
+        const ids = new Set(here.map((t) => t.id));
+        const joined = (now: HighlightThread[]) => [...now.filter((t) => !ids.has(t.id)), ...here];
+        threadsRef.current = joined(threadsRef.current);
+        setThreads(joined);
+      }
+      const inChat = sides.filter((s) => s.parentThreadId === activeThreadIdRef.current);
+      if (inChat.length > 0) {
+        const ids = new Set(inChat.map((s) => s.id));
+        setActiveSideQuestions((now) => [...now.filter((s) => !ids.has(s.id)), ...inChat].sort((a, b) => a.createdAt - b.createdAt));
+      }
+      if (item.mode) await refreshModes();
+      if (item.preset) await refreshPresets();
+      void refreshSavedPdfs();
+    },
+    [refreshModes, refreshPresets, refreshSavedPdfs]
+  );
+
+  /** Undo right after deleting. It waits for the cloud, or that would delete it again. */
+  const undoDeletion = useCallback(
+    (item: Omit<BinItem, 'deletedAt'>, inCloud: Promise<void>) => ({
+      actionLabel: 'Undo',
+      durationMs: 6000,
+      onAction: () => {
+        void inCloud
+          .then(() => handleRestoreDeleted({ ...item, deletedAt: 0 }))
+          .catch((err) => showToast(err instanceof Error ? err.message : 'It could not be brought back.'));
+      },
+    }),
+    [handleRestoreDeleted, showToast]
+  );
+
+  const binDays = settings.preferences.recycleBinDays;
+  useEffect(() => setBinDays(binDays), [binDays]);
+  useEffect(() => {
+    const timer = window.setTimeout(() => void emptyOldFromBin().catch(() => {}), 8000);
+    return () => window.clearTimeout(timer);
+  }, []);
+
   const handleDeleteSavedPdf = useCallback(
     async (fingerprint: string, deleteThreads: boolean) => {
+      let isInBin = false;
+      if (deleteThreads) {
+        try {
+          const [threads, sides, notes] = await Promise.all([getThreadsForPdf(fingerprint), getSideQuestionsForPdf(fingerprint), notesOf(fingerprint)]);
+          const strokes = await inkOf(fingerprint, notes.map((n) => n.id));
+          const book = savedPdfs.find((p) => p.pdfFingerprint === fingerprint)?.name ?? threads[0]?.pdfName;
+          isInBin = threads.length + notes.length + strokes.length > 0 && (await putInBin({
+            id: `book:${fingerprint}:${Date.now()}`, kind: 'book', title: book ?? 'Book', threads, sides, notes, strokes,
+          }));
+        } catch {
+          // Deleting must still work on a device that has trouble
+        }
+      }
       await deleteStoredPdf(fingerprint, { deleteThreads });
       void deletePdfInCloud(fingerprint, deleteThreads);
       if (deleteThreads) await Promise.all([deleteInkForPdf(fingerprint), deleteNotesForPdf(fingerprint)]);
@@ -1861,11 +1929,11 @@ export function App() {
       await refreshSavedPdfs();
       showToast(
         deleteThreads
-          ? 'Removed cached PDF, its saved threads, notes and drawings.'
-          : 'Removed cached PDF to free space (highlights, notes and drawings kept).'
+          ? `Book removed with its highlights, notes and drawings.${isInBin ? ' Those are in the recycle bin.' : ''}`
+          : 'Book removed. Its highlights, notes and drawings are kept.'
       );
     },
-    [setActiveThreadId, pdfState, refreshSavedPdfs, showToast]
+    [setActiveThreadId, pdfState, savedPdfs, refreshSavedPdfs, showToast]
   );
 
   // Global drag-and-drop PDF support
@@ -2674,6 +2742,7 @@ export function App() {
 
   const openNoteFromList = useCallback(
     (note: BookNote) => {
+      setFullPanel(null);
       // Upright on an iPad, the list, the page and the note do not all fit
       if (window.innerWidth < 1100) setIsSidebarOpen(false);
       openNote(note.id);
@@ -2947,6 +3016,7 @@ export function App() {
     (threadId: string) => {
       const old = threadsRef.current.find((t) => t.id === threadId);
       if (!old) return;
+      void putInBin({ id: `thread:${threadId}`, kind: 'highlight', title: old.selectedText, book: old.pdfName, page: old.pageNumber, threads: [old] });
       const removed = removePlain(threadId);
       void refreshSavedPdfs();
       showToast('Highlight deleted', {
@@ -3033,6 +3103,9 @@ export function App() {
 
   const handleDeleteThread = useCallback(
     async (threadId: string) => {
+      const old = threadsRef.current.find((t) => t.id === threadId);
+      // Marks made inside this chat go with it. One that has a note stays in the list.
+      const marks = threadsRef.current.filter((t) => t.plain && t.replyAnchor?.threadId === threadId && liveNotes(t).length === 0);
       deletedThreadIdsRef.current.add(threadId);
       const controller = activeControllersRef.current.get(threadId);
       if (controller) {
@@ -3056,16 +3129,17 @@ export function App() {
       if (appendTargetThreadIdRef.current === threadId) {
         setAppendTargetThreadId(null);
       }
+      const item: Omit<BinItem, 'deletedAt'> | undefined = old && {
+        id: `thread:${threadId}`, kind: 'chat', title: old.selectedText || 'Marked area', book: old.pdfName, page: old.pageNumber,
+        threads: [old, ...marks], images: await getImagesOfThread(threadId),
+      };
+      const inBin = item && putInBin(item);
       await dbDeleteThread(threadId);
-      void softDeleteThreadInCloud(threadId);
-      // Marks made inside this chat go with it. One that has a note stays in the list.
-      for (const mark of threadsRef.current) {
-        if (mark.plain && mark.replyAnchor?.threadId === threadId && liveNotes(mark).length === 0) removePlain(mark.id);
-      }
+      const inCloud = Promise.all([softDeleteThreadInCloud(threadId), ...marks.map((mark) => removePlain(mark.id))]).then(() => {});
       void refreshSavedPdfs();
-      showToast('Highlight thread deleted.');
+      showToast((await inBin) ? 'Deleted. It is in the recycle bin.' : 'Deleted.', item && undoDeletion(item, inCloud));
     },
-    [setActiveThreadId, activeThreadId, clearUnread, refreshSavedPdfs, showToast, removePlain]
+    [setActiveThreadId, activeThreadId, clearUnread, refreshSavedPdfs, showToast, removePlain, undoDeletion]
   );
 
   const erasableThreadIds = useMemo(
@@ -3100,6 +3174,10 @@ export function App() {
           void pushThreadToCloud(next);
           continue;
         }
+        void putInBin({
+          id: `thread:${threadId}`, kind: 'highlight', title: thread.selectedText || 'Marked area', book: thread.pdfName, page: thread.pageNumber,
+          threads: [thread], images: await getImagesOfThread(threadId),
+        });
         deletedThreadIdsRef.current.add(threadId);
         threadsRef.current = threadsRef.current.filter((t) => t.id !== threadId);
         setThreads((prev) => prev.filter((t) => t.id !== threadId));
@@ -3161,6 +3239,10 @@ export function App() {
       if (msgIndex === -1) return;
 
       const deletedMsg = target.messages[msgIndex];
+      void putInBin({
+        id: `message:${messageId}`, kind: 'message', title: deletedMsg.text, book: target.pdfName, page: target.pageNumber,
+        message: { threadId, message: deletedMsg },
+      });
       const now = Date.now();
       const nextDeletedIds = Array.from(
         new Set([...(target.deletedMessageIds ?? []), messageId])
@@ -3239,6 +3321,11 @@ export function App() {
 
   const handleDeleteNote = useCallback(
     (threadId: string, note: ThreadNote) => {
+      const bundle = noteBundle(note.id);
+      if (bundle || note.text.trim()) {
+        const on = threadsRef.current.find((t) => t.id === threadId);
+        void putInBin({ id: `note:${note.id}`, kind: 'note', title: note.text, book: on?.pdfName, page: on?.pageNumber, small: { threadId, note }, ...bundle });
+      }
       const large = deleteBookNote(note.id);
       handleSaveNote(threadId, { ...note, text: '', deleted: true, updatedAt: Date.now() });
       showToast('Note deleted', {
@@ -3260,6 +3347,12 @@ export function App() {
       if (on) {
         handleDeleteNote(on.thread.id, { ...on.small, text: noteText(note) || on.small.text });
         return;
+      }
+      const bundle = noteBundle(note.id);
+      if (bundle) {
+        void putInBin({
+          id: `note:${note.id}`, kind: note.board ? 'board' : 'note', title: noteText(note), book: pdfStateRef.current?.name, page: note.page, ...bundle,
+        });
       }
       const gone = deleteBookNote(note.id);
       if (!gone || isBlank(gone)) return;
@@ -3311,10 +3404,28 @@ export function App() {
   const placingNote = usePlacingNote();
   // The width at which `.image-dock` in index.css covers the screen
   const isPhoneWidth = useIsPhoneWidth();
-  const isBoardOpen = Boolean(useOpenNote()?.board);
-  const [isBoardFull, setIsBoardFull] = useState(false);
-  if (isBoardFull && !isBoardOpen) setIsBoardFull(false);
-  const isNoteFullScreen = useIsNoteOpen() && (isPhoneWidth || isBoardFull);
+  const full = useFullPanel();
+  // A panel that is closed no longer fills the screen
+  useEffect(() => {
+    if (!pdfState || (full === 'chat' && !activeThreadId) || (full === 'threads' && !isSidebarOpen)) setFullPanel(null);
+  }, [full, pdfState, activeThreadId, isSidebarOpen]);
+  // A chat opened from elsewhere must be seen
+  useEffect(() => {
+    if (activeThreadId && fullPanel() !== 'chat') setFullPanel(null);
+  }, [activeThreadId]);
+  useEffect(() => {
+    // Pictures, notes and boards have their own Escape
+    if (full !== 'chat' && full !== 'threads' && full !== 'passmed') return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || document.querySelector('dialog:modal, [data-app-modal], [data-image-window]')) return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      setFullPanel(null);
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [full]);
+  const isNoteFullScreen = useIsNoteOpen() && (isPhoneWidth || full === 'note');
   // A badge that is about to be placed must be seen
   if (placingNote && !noteSettings.showBadges) setNoteSettings({ showBadges: true });
   const startNote = () => {
@@ -5052,6 +5163,8 @@ export function App() {
     void dbSaveSideQuestion(updated).then(() => pushSideQuestionToCloud(updated));
   }, []);
 
+  const bookOf = useCallback((threadId: string) => threadsRef.current.find((t) => t.id === threadId)?.pdfName, []);
+
   const handleDeleteSideQuestionMessage = useCallback(
     (sqId: string, messageId: string) => {
       const sq = activeSideQuestionsRef.current.find((s) => s.id === sqId);
@@ -5059,6 +5172,10 @@ export function App() {
       const idx = sq.messages.findIndex((m) => m.id === messageId);
       if (idx === -1) return;
       const deleted = sq.messages[idx];
+      void putInBin({
+        id: `message:${messageId}`, kind: 'message', title: deleted.text, book: bookOf(sq.parentThreadId), page: sq.pageNumber,
+        message: { threadId: sq.parentThreadId, sideId: sqId, message: deleted },
+      });
       const updated: SideQuestionThread = {
         ...sq,
         updatedAt: Date.now(),
@@ -5089,20 +5206,25 @@ export function App() {
         },
       });
     },
-    [showToast]
+    [showToast, bookOf]
   );
 
   const handleDeleteSideQuestion = useCallback(
     async (sqId: string) => {
+      const old = await dbGetSideQuestion(sqId);
+      const marks = threadsRef.current.filter((t) => t.plain && t.replyAnchor?.sideQuestionId === sqId && liveNotes(t).length === 0);
+      const item: Omit<BinItem, 'deletedAt'> | undefined = old && {
+        id: `side:${sqId}`, kind: 'side', title: old.quotedText, book: bookOf(old.parentThreadId), page: old.pageNumber,
+        sides: [old], ...(marks.length > 0 ? { threads: marks } : {}),
+      };
+      const inBin = item && putInBin(item);
       setActiveSideQuestions((prev) => prev.filter((s) => s.id !== sqId));
-      for (const mark of threadsRef.current) {
-        if (mark.plain && mark.replyAnchor?.sideQuestionId === sqId && liveNotes(mark).length === 0) void removePlain(mark.id);
-      }
+      const marksGone = marks.map((mark) => removePlain(mark.id));
       await dbDeleteSideQuestion(sqId);
-      void softDeleteSideQuestionInCloud(sqId);
-      showToast('Side-question deleted.');
+      const inCloud = Promise.all([softDeleteSideQuestionInCloud(sqId), ...marksGone]).then(() => {});
+      showToast((await inBin) ? 'Side question deleted. It is in the recycle bin.' : 'Side question deleted.', item && undoDeletion(item, inCloud));
     },
-    [showToast, removePlain]
+    [showToast, removePlain, bookOf, undoDeletion]
   );
 
   const handleCopyOrMoveSideQuestionToMain = useCallback(
@@ -6687,7 +6809,7 @@ export function App() {
         {pdfState ? (
           <div id="bar-room" className="@container relative flex min-w-0 flex-1">
           <div className="flex min-h-0 min-w-0 flex-1 flex-col @3xl:flex-row">
-          <div className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+          <div id="book-room" className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
             {/* Slim Floating Append Mode Banner (+ Add area) */}
             {appendTargetThreadId && (
               <div className="pointer-events-none absolute top-3 right-3 left-3 z-30 flex justify-center">
@@ -6965,8 +7087,8 @@ export function App() {
             setIsDrawing(true);
           }}
           tools={isNoteFullScreen ? inkToolbar : null}
-          isFull={isBoardFull}
-          onFull={setIsBoardFull}
+          isFull={full === 'note'}
+          onFull={(on) => setFullPanel(on ? 'note' : null)}
           isDark={settings.theme === 'dark'}
           onNotify={showToast}
           preferences={settings.preferences}
@@ -7187,6 +7309,7 @@ export function App() {
         }}
         isOpen={isSettingsOpen}
         onStorageCleanupComplete={handleRefreshThreadsAfterCleanup}
+        onRestoreDeleted={handleRestoreDeleted}
         initialSection={settingsInitialSection}
         settings={settings}
         cloudSync={cloudSyncPanelProps}

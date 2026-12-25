@@ -2,6 +2,7 @@ import { useLayoutEffect, useRef, useState, type CSSProperties, type PointerEven
 import { createPortal } from 'react-dom';
 import { GripHorizontal, Maximize2, PictureInPicture2, X } from 'lucide-react';
 import { blurActiveInput } from '../lib/device';
+import { fullPanel, setFullPanel, useFullPanel, useTakesOverFull } from '../lib/fullPanel';
 
 type Kind = 'search' | 'viewer';
 type Rect = { x: number; y: number; width: number; height: number };
@@ -80,6 +81,8 @@ export function ImageWindow({ kind, owner, title, floating, toggle, close, child
   const panel = useRef<HTMLElement>(null);
   const modal = useRef<HTMLDialogElement>(null);
   const drag = useRef<Drag | null>(null);
+  useTakesOverFull('images', kind === 'search' && !floating);
+  const isFull = useFullPanel() === 'images' && kind === 'search' && !floating;
   const fullscreen = kind === 'viewer' && !floating;
 
   useLayoutEffect(() => {
@@ -120,11 +123,12 @@ export function ImageWindow({ kind, owner, title, floating, toggle, close, child
       if (floating && event.target instanceof HTMLElement && event.target.matches('input, textarea, [contenteditable]')) return;
       event.preventDefault();
       event.stopImmediatePropagation();
-      close();
+      if (kind === 'search' && !floating && fullPanel() === 'images') setFullPanel(null);
+      else close();
     };
     window.addEventListener('keydown', dismiss, true);
     return () => window.removeEventListener('keydown', dismiss, true);
-  }, [close, floating, fullscreen]);
+  }, [close, floating, fullscreen, kind]);
 
   function start(event: PointerEvent<HTMLElement>, resize: boolean) {
     if (!floating || drag.current || event.button !== 0) return;
@@ -199,7 +203,7 @@ export function ImageWindow({ kind, owner, title, floating, toggle, close, child
 
   return createPortal(
     <section ref={panel} role="dialog" aria-label={title} data-image-window={kind} data-owner={owner} data-floating={floating}
-      className={floating ? `${frame} fixed z-[41]` : 'image-dock flex min-h-0 flex-col overflow-hidden bg-[var(--bg-surface)] text-sm text-[var(--text-primary)]'}
+      className={floating ? `${frame} fixed z-[41]` : `image-dock flex min-h-0 flex-col overflow-hidden bg-[var(--bg-surface)] text-sm text-[var(--text-primary)] ${isFull ? 'panel-full' : ''}`}
       style={floating ? { left: rect.x, top: rect.y, width: rect.width, height: rect.height }
         : dockWidth ? { '--image-dock-width': `${dockWidth}px` } as CSSProperties : undefined}
       onPointerDownCapture={event => { if (floating) raise(event.currentTarget); }}
@@ -207,7 +211,7 @@ export function ImageWindow({ kind, owner, title, floating, toggle, close, child
       onPointerMove={move} onPointerUp={finish} onPointerCancel={finish} onLostPointerCapture={finish}
       onClick={event => event.stopPropagation()}>
       {content}
-      {!floating && <div className="image-dock-resize" title="Drag to resize" aria-hidden="true"
+      {!floating && !isFull && <div className="image-dock-resize" title="Drag to resize" aria-hidden="true"
         onPointerDown={event => { event.preventDefault(); event.currentTarget.setPointerCapture(event.pointerId); }}
         onPointerMove={resizeDock} onPointerUp={finishDock} onPointerCancel={finishDock}>
         <span className="h-10 w-1 rounded-full bg-[var(--border-strong)]" />

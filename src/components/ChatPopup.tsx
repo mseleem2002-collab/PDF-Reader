@@ -1,3 +1,5 @@
+import { FullButton } from './FullButton';
+import { useFullPanel } from '../lib/fullPanel';
 import { ImageViewerLayout } from '../lib/imageViewerLayout';
 import { ImageViewer } from './ImageViewer';
 import { flushSync } from 'react-dom';
@@ -21,10 +23,9 @@ import {
   List,
   Loader2,
   MapPin,
-  Maximize2,
+  MoveHorizontal,
   Highlighter,
   MessageSquarePlus,
-  Minimize2,
   Minus,
   PanelRight,
   Pencil,
@@ -1246,7 +1247,7 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
 
   // Dragging handlers for opt-in desktop floating popup
   const handleHeaderPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (isSlideOverDrawer || isDocked) return;
+    if (isSlideOverDrawer || isDocked || isFull) return;
     const target = e.target as HTMLElement;
     if (target.closest('button')) return;
     try {
@@ -1496,6 +1497,7 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
     typeof window !== 'undefined' ? window.innerHeight - TOP_SAFE_PAD - VIEWPORT_PAD : POPUP_HEIGHT
   );
 
+  const isFull = useFullPanel() === 'chat';
   const layoutMode: 'drawer' | 'sidebar' | 'floating' = isSlideOverDrawer
     ? 'drawer'
     : isDocked
@@ -1572,11 +1574,11 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
         id="gemini-chat-popup"
         data-chat-layout={layoutMode}
         aria-label="MarginMD Study Chat"
-        className={containerClasses}
+        className={`${containerClasses} ${isFull ? 'panel-full' : ''}`}
         style={containerStyle}
       >
         {/* Drag-to-resize edge handle for docked sidebar */}
-        {layoutMode === 'sidebar' && (
+        {layoutMode === 'sidebar' && !isFull && (
           <div
             id="sidebar-resize-handle"
             role="separator"
@@ -1759,26 +1761,7 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
                   </button>
                 )}
 
-                {layoutMode === 'sidebar' && (
-                  <button
-                    type="button"
-                    id="popup-wide-toggle-btn"
-                    aria-pressed={isWideMode}
-                    onClick={handleToggleWide}
-                    title={isWideMode ? 'Make the chat narrower' : 'Make the chat wider'}
-                    className={`rounded-md p-1.5 transition-colors ${
-                      isWideMode
-                        ? 'bg-[var(--accent-soft)] text-[var(--accent)]'
-                        : 'text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]'
-                    }`}
-                  >
-                    {isWideMode ? (
-                      <Minimize2 className="h-3.5 w-3.5" />
-                    ) : (
-                      <Maximize2 className="h-3.5 w-3.5" />
-                    )}
-                  </button>
-                )}
+                <FullButton panel="chat" className="max-sm:hidden" />
 
                 {/* What is used now and then */}
                 <div className="relative">
@@ -1802,7 +1785,13 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
                           {thread.isHidden ? <Eye className="h-4 w-4 text-[var(--accent)]" /> : <EyeOff className="h-4 w-4 text-[var(--accent)]" />}
                           {thread.isHidden ? 'Show this highlight on the page' : 'Hide this highlight on the page'}
                         </button>
-                        {!isSlideOverDrawer && (
+                        {layoutMode === 'sidebar' && !isFull && (
+                          <button type="button" id="popup-wide-toggle-btn" aria-pressed={isWideMode} onClick={handleToggleWide} className="flex min-h-10 w-full items-center gap-2.5 rounded-lg px-2.5 text-left text-xs text-[var(--text-primary)] hover:bg-[var(--bg-subtle)]">
+                            <MoveHorizontal className="h-4 w-4 text-[var(--accent)]" />
+                            {isWideMode ? 'Make the chat narrower' : 'Make the chat wider'}
+                          </button>
+                        )}
+                        {!isSlideOverDrawer && !isFull && (
                           <button type="button" id="popup-dock-toggle-btn" onClick={onToggleDock} className="flex min-h-10 w-full items-center gap-2.5 rounded-lg px-2.5 text-left text-xs text-[var(--text-primary)] hover:bg-[var(--bg-subtle)]">
                             {isDocked ? <PictureInPicture2 className="h-4 w-4 text-[var(--accent)]" /> : <PanelRight className="h-4 w-4 text-[var(--accent)]" />}
                             {isDocked ? 'Move to a floating window' : 'Fix beside the page'}
@@ -1811,10 +1800,6 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
                         <button type="button" id="popup-autosend-btn" data-autosend-mode={settings.autoSendOnNewHighlight} onClick={() => setIsAutoSendMenuOpen(true)} className="flex min-h-10 w-full items-center gap-2.5 rounded-lg px-2.5 text-left text-xs text-[var(--text-primary)] hover:bg-[var(--bg-subtle)]">
                           <Zap className="h-4 w-4 text-[var(--accent)]" />
                           Ask by itself: {presets.find((p) => p.id === settings.autoSendOnNewHighlight)?.label ?? 'off'}
-                        </button>
-                        <button type="button" id="popup-delete-btn" onClick={() => setConfirmDelete(true)} className="flex min-h-10 w-full items-center gap-2.5 rounded-lg px-2.5 text-left text-xs text-red-600 hover:bg-red-500/10 dark:text-red-400">
-                          <Trash2 className="h-4 w-4" />
-                          Delete this highlight and chat
                         </button>
                       </div>
                     </>
@@ -1867,6 +1852,18 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
                     </>
                   )}
                 </div>
+
+                <button
+                  type="button"
+                  id="popup-delete-btn"
+                  aria-label="Delete this highlight and chat"
+                  title="Delete this highlight and chat"
+                  aria-pressed={confirmDelete}
+                  onClick={() => setConfirmDelete((v) => !v)}
+                  className="grid size-9 shrink-0 touch-manipulation place-items-center rounded-lg text-[var(--text-secondary)] hover:bg-red-500/10 hover:text-red-600 dark:hover:text-red-400"
+                >
+                  <Trash2 className="h-4 w-4" />
+                </button>
 
                 <button
                   type="button"
@@ -2617,7 +2614,7 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
                 }}
                 className="min-h-0 flex-1 overflow-y-auto"
               >
-                <div className="space-y-3 px-3.5 py-3">
+                <div className="full-fit space-y-3 px-3.5 py-3">
                   {view === 'notes' && notes.length === 0 && (
                     <p className="py-2 text-xs leading-relaxed text-[var(--text-secondary)]">
                       No notes here yet. Write one below. The AI never sees your notes unless you tap

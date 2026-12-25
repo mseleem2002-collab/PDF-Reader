@@ -18,7 +18,7 @@ import { boardPictures } from './boardPictures';
 import type { InkStroke } from './ink';
 import { change, deviceDb, keepUntilSaved } from './deviceDb';
 import { noteSearchWords } from './noteImages';
-import { deleteInkForNote, finishBoardTyping } from './inkStore';
+import { deleteInkForNote, finishBoardTyping, onInkBack } from './inkStore';
 import { cleanNoteHtml, textToNoteHtml } from './noteHtml';
 import { getSupabaseClient } from './supabase';
 
@@ -278,7 +278,9 @@ export function markNoteInk(id: string, hasInk: boolean, width: number, typed?: 
   if (!mine && !hasInk) return;
   const block: NoteBlock = {
     id: INK_BLOCK, kind: 'ink', order: 1e9, updatedAt: at,
-    ...(hasInk ? { width: (!mine?.deleted && mine?.width) || width, ...(typed ? { typed } : {}) } : { deleted: true }),
+    ...(hasInk ? { width: (!mine?.deleted && mine?.width) || width, ...(typed ? { typed } : {}) }
+      // The width is needed again if the ink comes back from the recycle bin
+      : { ...(mine?.width ? { width: mine.width } : {}), deleted: true }),
   };
   write({ ...note, updatedAt: at, blocks: [...note.blocks.filter((b) => b.id !== INK_BLOCK), block] }, true);
 }
@@ -359,6 +361,67 @@ export function restoreBookNote(note: BookNote): void {
   gone.forEach(restoreBookNote);
   if (block && note.board?.noteId) putBlocks(note.board.noteId, [block]);
 }
+
+// --- The recycle bin ---
+
+/** A note with its whiteboards, and the place it had in another note. Ask before deleting it. */
+export function noteBundle(id: string): { notes: BookNote[]; holder?: { id: string; block: NoteBlock } } | null {
+  finishTyping();
+  const note = known.get(id);
+  if (!note || note.deleted || unsaved.has(id) || isBlank(note)) return null;
+  const holder = note.board?.noteId ? known.get(note.board.noteId) : undefined;
+  const block = holder && boardBlocks(holder).find((b) => b.board === id);
+  return {
+    notes: [note, ...boardBlocks(note).flatMap((b) => (b.board && noteBundle(b.board)?.notes) || [])],
+    ...(holder && block ? { holder: { id: holder.id, block } } : {}),
+  };
+}
+
+/** Every note and whiteboard of a book, also of one that is not open */
+export async function notesOf(pdf: string): Promise<BookNote[]> {
+  finishTyping();
+  await keeper.retry();
+  const all = await withDb((db) => db.getAllFromIndex('notes', 'by-pdf', pdf));
+  return all.filter((n) => !n.deleted).map(bare);
+}
+
+export async function isNoteDeleted(id: string): Promise<boolean> {
+  const saved = await withDb((db) => db.get('notes', id));
+  return !saved || Boolean(saved.deleted);
+}
+
+/** Changes notes of any book, on the device and on the screen */
+async function saveAnywhere(notes: readonly BookNote[]): Promise<void> {
+  show(notes);
+  await keeper.save(notes);
+  queueSync();
+}
+
+export async function bringBackNotes(notes: readonly BookNote[], holder?: { id: string; block: NoteBlock }): Promise<void> {
+  finishTyping();
+  const now = Date.now();
+  const saved = await withDb((db) => Promise.all([...notes.map((n) => n.id), holder?.id ?? ''].map((id) => db.get('notes', id))));
+  const back = notes.map((note, i): BookNote => {
+    const at = Math.max(now, (saved[i]?.updatedAt ?? 0) + 1);
+    return { ...note, deleted: undefined, headAt: at, updatedAt: at, blocks: note.blocks.map((b) => (b.deleted ? b : { ...b, updatedAt: at })) };
+  });
+  const inside = saved[notes.length];
+  if (holder && inside && !inside.deleted) {
+    const at = Math.max(now, inside.updatedAt + 1);
+    back.push({ ...bare(inside), updatedAt: at, blocks: [...inside.blocks.filter((b) => b.id !== holder.block.id), { ...holder.block, updatedAt: at }] });
+  }
+  await saveAnywhere(back);
+}
+
+onInkBack((id) => void withDb((db) => db.get('notes', id)).then((saved) => {
+  const mark = saved?.blocks.find((b) => b.id === INK_BLOCK);
+  if (!saved || saved.deleted || !mark?.deleted || !mark.width) return;
+  const at = nextTime(saved.updatedAt);
+  return saveAnywhere([{
+    ...bare(saved), updatedAt: at,
+    blocks: [...saved.blocks.filter((b) => b.id !== INK_BLOCK), { id: INK_BLOCK, kind: 'ink', order: 1e9, updatedAt: at, width: mark.width }],
+  }]);
+}).catch(() => {}));
 
 // --- The note window ---
 

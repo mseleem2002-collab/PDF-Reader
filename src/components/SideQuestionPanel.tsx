@@ -1,3 +1,4 @@
+import { FullButton } from './FullButton';
 import { formatMoment } from '../lib/time';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -414,6 +415,8 @@ export const SideQuestionPanel: React.FC<SideQuestionPanelProps> = ({
             </button>
           )}
 
+          {layout === 'docked' && !isSplitMode && <FullButton panel="chat" className="max-sm:hidden" />}
+
           {/* 1-tap Dock to sidebar / Pop out window toggle */}
           <button
             type="button"
@@ -714,7 +717,7 @@ export const SideQuestionPanel: React.FC<SideQuestionPanelProps> = ({
       )}
 
       {/* Messages Area */}
-      <div ref={messagesRef} data-side-messages className="min-h-0 flex-1 overflow-y-auto px-3.5 py-3">
+      <div ref={messagesRef} data-side-messages className="full-fit min-h-0 flex-1 overflow-y-auto px-3.5 py-3">
         <div className="space-y-3">
           {sideQuestion.messages.length === 0 && !streamingPreviewMsg ? (
             <p className="py-2 text-xs leading-relaxed text-[var(--text-secondary)]">

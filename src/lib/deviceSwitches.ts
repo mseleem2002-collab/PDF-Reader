@@ -13,6 +13,8 @@ const DEFAULTS = {
   noteTables: true,
   pageOverview: true,
   pageTurn: true,
+  /** The full-screen button on what stands beside the book */
+  fullScreen: true,
 } as const satisfies Record<string, boolean>;
 
 export type DeviceSwitch = keyof typeof DEFAULTS;

@@ -36,6 +36,7 @@ import { SelectionActionBar } from './SelectionActionBar';
 import type { HighlighterKind } from '../lib/plainHighlights';
 import { pagesInRow, rowOfPage, type PageView } from '../lib/pageView';
 import { setTurn, turnOf, turnRect, useBookTurns } from '../lib/pageTurns';
+import { setFullPanel } from '../lib/fullPanel';
 import { usePageTurns } from './usePageTurns';
 import { usePageZoom } from './usePageZoom';
 
@@ -548,12 +549,18 @@ export const PdfViewer = React.forwardRef<PdfViewerHandle, PdfViewerProps>(
     useImperativeHandle(
       ref,
       () => ({
+        // Whatever fills the screen makes room for the place that is shown
         scrollToPage(pageNumber: number) {
+          setFullPanel(null);
           navigateToPage(pageNumber);
         },
         turn,
-        scrollToSpot,
+        scrollToSpot(pageNumber: number, y: number) {
+          setFullPanel(null);
+          scrollToSpot(pageNumber, y);
+        },
         scrollToHighlight(thread: HighlightThread) {
+          setFullPanel(null);
           const box = getThreadBoundingBox(thread.rects, thread.box);
           scrollToSpot(thread.pageNumber, box ? turnRect(box, turnOf(bookTurns, thread.pageNumber)).y : 0);
           setPulsingThreadId(thread.id);
