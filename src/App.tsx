@@ -21,7 +21,6 @@ import {
   FileUp,
   Highlighter,
   Loader2,
-  Maximize2,
   MessageSquareText,
   Moon,
   MoreHorizontal,
@@ -41,8 +40,6 @@ import {
   Type,
   Upload,
   X,
-  ZoomIn,
-  ZoomOut,
   NotebookPen,
 } from 'lucide-react';
 import { ChatPopup } from './components/ChatPopup';
@@ -62,6 +59,8 @@ import { SettingsModal } from './components/SettingsModal';
 import { PlainHighlightBar } from './components/PlainHighlightBar';
 import { PlainHighlights } from './components/plainHighlightContext';
 import { ThreadsSidebar } from './components/ThreadsSidebar';
+import { MAX_SCALE, MIN_SCALE } from './components/usePageZoom';
+import { ZoomBar } from './components/ZoomBar';
 import { InkToolbar } from './components/InkToolbar';
 import { NoteWindow } from './components/NoteWindow';
 import { looseBoards, newNotePaper } from './lib/boards';
@@ -326,9 +325,6 @@ const LazyPresetManagerModal = React.lazy(() =>
   import('./components/PresetManager').then((m) => ({ default: m.PresetManagerModal }))
 );
 
-const MIN_SCALE = 0.5;
-const MAX_SCALE = 3.0;
-const ZOOM_STEP = 0.15;
 
 const TOOL_LABELS = { text: 'Text', swipe: 'Swipe', textbox: 'Text Box', box: 'Box' } as const;
 /** The eraser works only on highlights with nothing attached yet: no chat and no pictures. */
@@ -518,6 +514,8 @@ export function App() {
   const pencilAvailable = !isIPhone();
   const pencilOnlyModes = pencilAvailable ? settings.preferences.pencilOnlyModes : NO_PENCIL_LOCKS;
   const narrowToolbar = toolbarWidth < 900;
+  /** Where the toolbar has no room for it, the zoom bar lies on the page, always in view */
+  const floatZoom = narrowToolbar;
   const wideToolbar = toolbarWidth >= 1280;
   const showInlineTopic = toolbarWidth >= 1780;
 
@@ -5126,14 +5124,15 @@ export function App() {
     setPageInputDraft(null);
   };
 
-  const handleZoomOut = () => {
+  const handleZoom = useCallback((next: number) => {
     setFitWidthMode(false);
-    setManualScale(Number(Math.max(MIN_SCALE, scale - ZOOM_STEP).toFixed(3)));
-  };
-
-  const handleZoomIn = () => {
-    setFitWidthMode(false);
-    setManualScale(Number(Math.min(MAX_SCALE, scale + ZOOM_STEP).toFixed(3)));
+    setManualScale(next);
+  }, []);
+  const fitPageHeight = () => {
+    if (!pdfState) return;
+    const room = document.getElementById('pdf-scroll-container')?.clientHeight ?? window.innerHeight - 120;
+    viewerRef.current?.zoomTo((room - 48) / pdfState.defaultPageSize.height);
+    requestAnimationFrame(() => viewerRef.current?.scrollToPage(currentPage));
   };
 
   const toggleTheme = () => {
@@ -5747,43 +5746,13 @@ export function App() {
   );
 
   const zoomControls = tbVis.showZoomControls && (
-    <div className="flex shrink-0 items-center gap-0.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)] p-0.5">
-      <button
-        type="button"
-        id="zoom-out-btn"
-        onClick={handleZoomOut}
-        title="Zoom out"
-        className="shrink-0 rounded-md p-1 text-[var(--text-secondary)] hover:bg-[var(--bg-surface)]"
-      >
-        <ZoomOut className="h-3.5 w-3.5" />
-      </button>
-      <span className="min-w-[42px] shrink-0 text-center font-mono-code text-[11px] text-[var(--text-primary)]">
-        {Math.round(scale * 100)}%
-      </span>
-      <button
-        type="button"
-        id="zoom-in-btn"
-        onClick={handleZoomIn}
-        title="Zoom in"
-        className="shrink-0 rounded-md p-1 text-[var(--text-secondary)] hover:bg-[var(--bg-surface)]"
-      >
-        <ZoomIn className="h-3.5 w-3.5" />
-      </button>
-      <button
-        type="button"
-        id="zoom-fit-width-btn"
-        onClick={() => setFitWidthMode(true)}
-        title="Fit page to viewport width"
-        className={`ml-0.5 inline-flex shrink-0 items-center gap-0.5 whitespace-nowrap rounded-md px-1.5 py-0.5 text-[11px] font-medium ${
-          fitWidthMode
-            ? 'bg-[var(--bg-surface)] text-[var(--accent)] shadow-xs'
-            : 'text-[var(--text-secondary)]'
-        }`}
-      >
-        <Maximize2 className="h-3 w-3 shrink-0" />
-        <span className="hidden min-[1600px]:inline">Fit</span>
-      </button>
-    </div>
+    <ZoomBar
+      scale={scale}
+      isFitWidth={fitWidthMode}
+      onZoom={(next) => viewerRef.current?.zoomTo(next)}
+      onFitWidth={() => setFitWidthMode(true)}
+      onFitPage={fitPageHeight}
+    />
   );
 
   const visibilityControls = tbVis.showHighlightsToggle && (
@@ -6243,7 +6212,7 @@ export function App() {
                 </button>
               </div>
 
-              {!narrowToolbar && zoomControls}
+              {!floatZoom && zoomControls}
               {!phoneToolbar && renderHighlightTools()}
               {!phoneToolbar && drawButton}
               {!phoneToolbar && noteButton}
@@ -6302,7 +6271,6 @@ export function App() {
                         {narrowToolbar && (
                           <>
                             <div className="flex flex-wrap items-center gap-2">
-                              {zoomControls}
                               {themeButton}
                               {openPdfButton}
                               {phoneToolbar && syncButton}
@@ -6549,6 +6517,7 @@ export function App() {
               searchHighlightQuery={wantsPdfSearch ? trimmedSearchQuery : ''}
               activeSearchMatch={activePdfSearchMatch}
               onCurrentPageChange={setCurrentPage}
+              onZoom={handleZoom}
               onContainerWidthChange={setContainerWidth}
               onPageTextDensityDetected={handlePageTextDensityDetected}
               erasableThreadIds={erasableThreadIds}
@@ -6562,6 +6531,9 @@ export function App() {
               onNotify={showToast}
             />
 
+            {floatZoom && zoomControls && (
+              <div className="zoom-float absolute bottom-3 left-3 z-20 rounded-lg shadow-md">{zoomControls}</div>
+            )}
             <PlacingBanner onCreate={(place) => handleCreateNote(currentPage, place)} />
             {noteSettings.topicButton && !placingNote && (
               <NotesHere notes={standaloneNotes} page={currentPage} topics={pageTopics} side={sidebarOnLeft ? 'left' : 'right'} />

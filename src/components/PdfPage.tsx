@@ -220,6 +220,24 @@ interface TouchWithType extends Touch {
   touchType?: string;
 }
 
+/** Keeps a small copy of a page on screen while it is drawn again, so zooming does not flash white */
+function keepOldPicture(from: HTMLCanvasElement, to: HTMLCanvasElement | null) {
+  // Not when the page is leaving, or was still being drawn
+  if (!to || !from.isConnected || from.width < 2 || from.dataset.drawn !== 'true') return;
+  const by = Math.min(1, 1200 / from.width);
+  to.width = Math.round(from.width * by);
+  to.height = Math.round(from.height * by);
+  to.getContext('2d')?.drawImage(from, 0, 0, to.width, to.height);
+  to.hidden = false;
+}
+
+function dropOldPicture(picture: HTMLCanvasElement | null) {
+  if (!picture) return;
+  picture.hidden = true;
+  picture.width = 0;
+  picture.height = 0;
+}
+
 function hasStylusTouch(touches: TouchList | null | undefined): boolean {
   if (!touches || touches.length === 0) return false;
   for (let i = 0; i < touches.length; i++) {
@@ -969,6 +987,7 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
     const displayWidth = Math.max(1, Math.floor(baseWidth * scale));
     const displayHeight = Math.max(1, Math.floor(baseHeight * scale));
 
+    const oldPictureRef = useRef<HTMLCanvasElement | null>(null);
     const activeRenderTaskRef = useRef<{ cancel: () => void; promise: Promise<void> } | null>(null);
 
     // Older highlights were saved with slightly wrong ends. Correct them for display only.
@@ -1040,6 +1059,7 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
     // 1. Render HiDPI/Retina PDF canvas cleanly, canceling any in-flight render task immediately
     useEffect(() => {
       const canvas = canvasRef.current;
+      const oldPicture = oldPictureRef.current;
       if (!isVisible) {
         if (activeRenderTaskRef.current) {
           try {
@@ -1091,6 +1111,7 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
             pdfRenderSharpness,
             window.devicePixelRatio || 1
           );
+          currentCanvas.dataset.drawn = 'false';
           currentCanvas.width = Math.floor(viewport.width * outputScale);
           currentCanvas.height = Math.floor(viewport.height * outputScale);
           currentCanvas.style.width = `${Math.floor(viewport.width)}px`;
@@ -1117,6 +1138,8 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
             activeRenderTaskRef.current = null;
           }
           if (cancelled) return;
+          currentCanvas.dataset.drawn = 'true';
+          dropOldPicture(oldPicture);
           setIsRendered(true);
         } catch (err: unknown) {
           const name =
@@ -1144,6 +1167,7 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
           }
         }
         if (canvas) {
+          keepOldPicture(canvas, oldPicture);
           canvas.width = 0;
           canvas.height = 0;
         }
@@ -2634,12 +2658,13 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
           </div>
         )}
 
-        {/* PDF Canvas */}
+        {/* PDF Canvas, under the page as it looked before the last zoom until the new one is drawn */}
         <canvas
           ref={canvasRef}
           className="block rounded-[3px] select-none"
           style={{ width: `${displayWidth}px`, height: `${displayHeight}px` }}
         />
+        <canvas ref={oldPictureRef} aria-hidden="true" hidden className="pointer-events-none absolute inset-0 h-full w-full rounded-[3px]" />
 
         {/* Live AI Context Visualization Layer (strictly UNDERNEATH highlight fills, pointer-events: none) */}
         <AiContextOverlayLayer

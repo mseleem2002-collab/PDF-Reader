@@ -1068,3 +1068,14 @@ body:has(.board-full) [data-image-window][data-floating="true"] {
 [data-keyboard-open] .note-foot {
   display: none;
 }
+
+/* The zoom bar when it lies on the page: its menu opens upwards */
+.zoom-float .bar-pop {
+  top: auto;
+  bottom: 100%;
+  margin: 0 0 6px;
+}
+.zoom-float .zoom-bar button {
+  min-width: 36px;
+  min-height: 36px;
+}

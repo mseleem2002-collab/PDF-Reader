@@ -34,6 +34,7 @@ import {
 import type { NoteBadgePrefs } from './NotePageLayer';
 import { SelectionActionBar } from './SelectionActionBar';
 import type { HighlighterKind } from '../lib/plainHighlights';
+import { usePageZoom } from './usePageZoom';
 
 export interface PdfViewerHandle {
   scrollToPage: (pageNumber: number) => void;
@@ -44,6 +45,8 @@ export interface PdfViewerHandle {
   getContainerWidth: () => number;
   getScrollTop: () => number;
   scrollToOffset: (top: number) => void;
+  /** Zooms around the middle of the window */
+  zoomTo: (scale: number) => void;
 }
 
 interface PdfViewerProps {
@@ -77,6 +80,8 @@ interface PdfViewerProps {
   searchHighlightQuery?: string;
   activeSearchMatch?: { pageNumber: number; matchIndexOnPage: number } | null;
   onCurrentPageChange: (page: number) => void;
+  /** The reader zoomed with two fingers, the wheel or `zoomTo` */
+  onZoom: (scale: number) => void;
   onContainerWidthChange: (width: number) => void;
   onPageTextDensityDetected?: (pageNumber: number, nonWhitespaceChars: number) => void;
   onCreateTextThread: (
@@ -158,6 +163,7 @@ export const PdfViewer = React.forwardRef<PdfViewerHandle, PdfViewerProps>(
       searchHighlightQuery = '',
       activeSearchMatch = null,
       onCurrentPageChange,
+      onZoom,
       onContainerWidthChange,
       onPageTextDensityDetected,
       onCreateTextThread,
@@ -167,7 +173,7 @@ export const PdfViewer = React.forwardRef<PdfViewerHandle, PdfViewerProps>(
     },
     ref
   ) => {
-    const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+    const { container: scrollContainerRef, content: contentRef, keepPlace, zoomTo } = usePageZoom(scale, onZoom);
     const pageElementsRef = useRef<Map<number, HTMLDivElement>>(new Map());
     const userScrolledRef = useRef(false);
     const pulseTimerRef = useRef<number | null>(null);
@@ -243,6 +249,16 @@ export const PdfViewer = React.forwardRef<PdfViewerHandle, PdfViewerProps>(
       const container = scrollContainerRef.current;
       if (!container || numPages <= 0) return;
 
+      isAdjustingScaleRef.current = true;
+      const clearId = requestAnimationFrame(() => {
+        isAdjustingScaleRef.current = false;
+      });
+      const stop = () => {
+        cancelAnimationFrame(clearId);
+        isAdjustingScaleRef.current = false;
+      };
+      if (keepPlace()) return stop;
+
       const anchorPage = Math.max(1, Math.min(numPages, activePageRef.current));
       const oldTop = prev.metrics.tops[anchorPage - 1] ?? SCROLL_TOP_PADDING;
       const oldHeight = Math.max(1, prev.metrics.heights[anchorPage - 1] ?? 1);
@@ -255,16 +271,9 @@ export const PdfViewer = React.forwardRef<PdfViewerHandle, PdfViewerProps>(
       const newHeight = Math.max(1, layoutMetrics.heights[anchorPage - 1] ?? 1);
       const nextScrollTop = Math.max(0, Math.round(newTop - SCROLL_TOP_PADDING + frac * newHeight));
 
-      isAdjustingScaleRef.current = true;
       container.scrollTop = nextScrollTop;
-      const clearId = requestAnimationFrame(() => {
-        isAdjustingScaleRef.current = false;
-      });
-      return () => {
-        cancelAnimationFrame(clearId);
-        isAdjustingScaleRef.current = false;
-      };
-    }, [scale, layoutMetrics, numPages]);
+      return stop;
+    }, [scrollContainerRef, scale, layoutMetrics, numPages, keepPlace]);
 
     useEffect(() => {
       if (selectionMode !== 'text') {
@@ -349,7 +358,7 @@ export const PdfViewer = React.forwardRef<PdfViewerHandle, PdfViewerProps>(
         if (rafId) cancelAnimationFrame(rafId);
         ro.disconnect();
       };
-    }, [onContainerWidthChange]);
+    }, [scrollContainerRef, onContainerWidthChange]);
 
     const updateActivePageFromScroll = useCallback(() => {
       if (isAdjustingScaleRef.current) return;
@@ -363,7 +372,7 @@ export const PdfViewer = React.forwardRef<PdfViewerHandle, PdfViewerProps>(
       activePageRef.current = bestPage;
       setActivePage((prev) => (prev === bestPage ? prev : bestPage));
       onCurrentPageChange(bestPage);
-    }, [numPages, onCurrentPageChange]);
+    }, [scrollContainerRef, numPages, onCurrentPageChange]);
 
     useEffect(() => {
       const container = scrollContainerRef.current;
@@ -406,7 +415,7 @@ export const PdfViewer = React.forwardRef<PdfViewerHandle, PdfViewerProps>(
         container.removeEventListener('scroll', onScroll);
         window.removeEventListener('resize', onScroll);
       };
-    }, [updateActivePageFromScroll, pdfDoc, numPages]);
+    }, [scrollContainerRef, updateActivePageFromScroll, pdfDoc, numPages]);
 
     const navigateToPage = useCallback(
       (pageNumber: number) => {
@@ -429,7 +438,7 @@ export const PdfViewer = React.forwardRef<PdfViewerHandle, PdfViewerProps>(
           onCurrentPageChange(clamped);
         }
       },
-      [numPages, onCurrentPageChange]
+      [scrollContainerRef, numPages, onCurrentPageChange]
     );
 
     const handleNavigateInternalLink = useCallback(
@@ -467,7 +476,7 @@ export const PdfViewer = React.forwardRef<PdfViewerHandle, PdfViewerProps>(
         setActivePage(clamped);
         onCurrentPageChange(clamped);
       },
-      [numPages, activePage, onCurrentPageChange]
+      [scrollContainerRef, numPages, activePage, onCurrentPageChange]
     );
 
     useImperativeHandle(
@@ -509,11 +518,12 @@ export const PdfViewer = React.forwardRef<PdfViewerHandle, PdfViewerProps>(
         getScrollTop(): number {
           return scrollContainerRef.current?.scrollTop ?? 0;
         },
+        zoomTo,
         scrollToOffset(top: number) {
           scrollContainerRef.current?.scrollTo({ top: Math.max(0, top), behavior: 'smooth' });
         },
       }),
-      [navigateToPage, scrollToSpot]
+      [scrollContainerRef, navigateToPage, scrollToSpot, zoomTo]
     );
 
     const startPage = Math.max(1, activePage - windowRadius);
@@ -549,7 +559,8 @@ export const PdfViewer = React.forwardRef<PdfViewerHandle, PdfViewerProps>(
           data-mounted-pages={mountedPages.length}
           className="relative flex-1 overflow-auto px-3 py-6 sm:px-10"
         >
-          <div className="mx-auto flex flex-col items-center">
+          {/* As wide as a zoomed page, or its left side could not be scrolled to */}
+          <div ref={contentRef} className="mx-auto flex w-max min-w-full flex-col items-center">
             {topSpacerHeight > 0 && (
               <div
                 aria-hidden="true"
