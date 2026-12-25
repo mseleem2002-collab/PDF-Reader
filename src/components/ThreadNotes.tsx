@@ -54,14 +54,21 @@ const SaveButton: React.FC<{ disabled: boolean; onClick: () => void }> = ({ disa
   </button>
 );
 
+/** Beside Images and Whiteboard, and shaped like them */
+export const AddNoteButton: React.FC<{ onClick: () => void }> = ({ onClick }) => (
+  <button type="button" data-add-note title="Write a note. The AI does not see it." onClick={onClick}
+    className="inline-flex min-h-8 shrink-0 touch-manipulation items-center justify-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1 font-medium hover:border-[var(--accent)]">
+    <NotebookPen size={13} className="text-amber-700 dark:text-amber-300" /> Note
+  </button>
+);
+
+/** Shown once a thread has notes: before that there is nothing to choose between */
 export const ThreadViewBar: React.FC<{
   view: ThreadView;
   noteCount: number;
-  writing: boolean;
   onChangeView: (view: ThreadView) => void;
-  onAddNote: () => void;
-}> = ({ view, noteCount, writing, onChangeView, onAddNote }) => (
-  <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-3 py-1">
+}> = ({ view, noteCount, onChangeView }) => (
+  <div className="flex shrink-0 items-center gap-2 border-b border-[var(--border-subtle)] px-3 py-1">
     <div role="group" aria-label="Show in this thread" className="flex rounded-lg bg-[var(--bg-subtle)]">
       {(['all', 'chat', 'notes'] as const).map((id) => (
         <button
@@ -80,17 +87,6 @@ export const ThreadViewBar: React.FC<{
         </button>
       ))}
     </div>
-    {!writing && (
-      <button
-        type="button"
-        data-add-note
-        onClick={onAddNote}
-        className="inline-flex min-h-9 items-center gap-1.5 rounded-lg px-2.5 text-xs font-semibold text-amber-800 hover:bg-amber-500/15 dark:text-amber-300"
-      >
-        <NotebookPen className="h-3.5 w-3.5" />
-        Add note
-      </button>
-    )}
   </div>
 );
 

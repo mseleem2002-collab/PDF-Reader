@@ -613,7 +613,7 @@ export const PreferencesHub: React.FC<PreferencesHubProps> = ({
   );
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+    <div className="preferences-hub flex min-h-0 flex-1 flex-col overflow-hidden">
       {/* Top Hub Controls: Live Search + Standard/Advanced Toggle */}
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-4 py-2.5">
         <div className="relative min-w-[200px] flex-1">
@@ -1279,10 +1279,10 @@ export const PreferencesHub: React.FC<PreferencesHubProps> = ({
               <label className="flex items-center justify-between rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-3 py-2.5">
                 <div>
                   <span className="block text-xs font-semibold text-[var(--text-primary)]">
-                    Enable PC Relay
+                    Use the PC relay
                   </span>
                   <span className="text-[11px] text-[var(--text-muted)]">
-                    When OFF, PC Relay stays disconnected and hidden from model pickers.
+                    Off hides it from the list of models.
                   </span>
                 </div>
                 <input
@@ -1320,7 +1320,7 @@ export const PreferencesHub: React.FC<PreferencesHubProps> = ({
                 </div>
                 {relayPresence === 'offline' && (
                   <p className="mt-1 text-[11px] text-[var(--text-muted)]">
-                    Keep your dedicated Gemini relay tab open in Chrome on your PC with the MarginMD Relay extension active.
+                    Keep the Gemini relay tab open in Chrome on your PC, with the extension on.
                   </p>
                 )}
               </div>
@@ -1328,11 +1328,10 @@ export const PreferencesHub: React.FC<PreferencesHubProps> = ({
               {detectTouchDevice() ? (
                 <div className="space-y-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-3 py-2.5">
                   <p className="text-xs font-semibold text-[var(--text-primary)]">
-                    Using PC Relay From This Device
+                    Using it from this device
                   </p>
                   <p className="text-[11px] text-[var(--text-muted)]">
-                    Setup only happens once in Chrome on your PC. Here, just turn ON Enable PC Relay
-                    and make sure the Pairing Key matches your PC (synced automatically via Cloud Sync).
+                    Set it up once, in Chrome on your PC. Here, only switch it on. The key comes by itself when you are signed in.
                   </p>
                   <button
                     type="button"
@@ -1381,10 +1380,10 @@ export const PreferencesHub: React.FC<PreferencesHubProps> = ({
               {/* Pairing Token */}
               <div className="space-y-1.5">
                 <label className="block text-xs font-semibold text-[var(--text-primary)]">
-                  Pairing Key
+                  Pairing key
                 </label>
                 <p className="text-[11px] text-[var(--text-muted)]">
-                  Shared automatically via Cloud Sync. Your PC and iPad must use the same key.
+                  Your PC and iPad must have the same key. Signing in shares it by itself.
                 </p>
                 <div className="flex items-center gap-1.5">
                   <input
@@ -1482,7 +1481,7 @@ export const PreferencesHub: React.FC<PreferencesHubProps> = ({
               <div className="space-y-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)] p-3">
                 <div>
                   <p className="text-xs font-semibold text-[var(--text-primary)]">
-                    Gemini Chat Mode on PC
+                    How chats open in Gemini on the PC
                   </p>
                   <p className="text-[11px] text-[var(--text-muted)]">
                     Controls how incoming prompts open on gemini.google.com so your personal chats stay untouched.
@@ -1567,7 +1566,7 @@ export const PreferencesHub: React.FC<PreferencesHubProps> = ({
                     </label>
                     <label className="space-y-1 text-xs">
                       <span className="block font-medium text-[var(--text-secondary)]">
-                        Rotate Thread Every N Jobs
+                        Start a new chat after this many questions
                       </span>
                       <div className="flex items-center gap-1">
                         {[1, 5, 10].map((n) => (
@@ -1706,7 +1705,7 @@ export const PreferencesHub: React.FC<PreferencesHubProps> = ({
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <label className="space-y-1 text-xs">
                   <span className="block font-medium text-[var(--text-secondary)]">
-                    Default Gemini Model
+                    Gemini model
                   </span>
                   <select
                     value={normalizeRelayPick(prefs.activeRelayModel)}
@@ -1739,7 +1738,7 @@ export const PreferencesHub: React.FC<PreferencesHubProps> = ({
 
                 <label className="space-y-1 text-xs">
                   <span className="block font-medium text-[var(--text-secondary)]">
-                    Default Thinking Level
+                    Thinking
                   </span>
                   {prefs.activeRelayModel === 'gemini_auto' || prefs.activeRelayModel === 'my_tiers' ? (
                     <select
@@ -1815,7 +1814,7 @@ export const PreferencesHub: React.FC<PreferencesHubProps> = ({
 
                 <label className="space-y-1 text-xs sm:col-span-2">
                   <span className="block font-medium text-[var(--text-secondary)]">
-                    Auto-Prune Completed Jobs
+                    Delete finished questions after
                   </span>
                   <select
                     value={prefs.pcRelay.pruneRetentionHours}
@@ -2082,7 +2081,7 @@ export const PreferencesHub: React.FC<PreferencesHubProps> = ({
               {/* Custom URL-Prefill Targets */}
               <div className="space-y-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)] p-3">
                 <p className="text-xs font-semibold text-[var(--text-primary)]">
-                  Custom URL-Prefill Web AI Targets
+                  Add another AI website
                 </p>
                 {prefs.externalBridge.customTargets.map((t) => (
                   <div
@@ -2143,7 +2142,7 @@ export const PreferencesHub: React.FC<PreferencesHubProps> = ({
               <div className="space-y-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)] p-3 text-xs">
                 <div className="flex items-center justify-between">
                   <span className="font-semibold text-[var(--text-primary)]">
-                    Prompt Wrapper Contents
+                    What is copied with your question
                   </span>
                   <button
                     type="button"
@@ -2743,8 +2742,6 @@ export const PreferencesHub: React.FC<PreferencesHubProps> = ({
             <div className="space-y-4">
               {renderSectionHeader('Selecting & Pencil', 'What the finger and the Pencil do when you mark words.', 'selection')}
 
-              <DeviceSwitches title="Drawing and note extras" ids={['pencil', 'stamps', 'penHelpers', 'moveInk', 'noteTables']} />
-
               {/* Selection, Swipe & Highlight Workflow Automation */}
               <div className="space-y-2.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)] p-3 text-xs">
                 <p className="font-semibold text-[var(--text-primary)]">
@@ -2933,6 +2930,8 @@ export const PreferencesHub: React.FC<PreferencesHubProps> = ({
                   })}
                 </div>
               </div>
+
+              <DeviceSwitches title="Drawing and note extras" ids={['pencil', 'stamps', 'penHelpers', 'moveInk', 'noteTables']} />
 
               {/* PDF Text Selection (iPad & Touch) */}
               <div
@@ -3334,7 +3333,7 @@ function ImageSearchPreferences({ value, relay, onChange }: {
   return (
     <div className="space-y-4 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)] p-4 text-xs">
       <div className="flex flex-wrap gap-3 text-[11px] text-[var(--text-secondary)]" role="status">
-        {[['Serper proxy', status], ['PC Relay', relay]].map(([name, state]) => (
+        {[['Serper', status], ['PC relay', relay]].map(([name, state]) => (
           <span key={name} className="inline-flex items-center gap-1.5">
             <span className={`h-2 w-2 rounded-full ${['Ready', 'online'].includes(state) ? 'bg-emerald-500' : 'bg-amber-500'}`} />
             {name} · {state}
@@ -3342,7 +3341,7 @@ function ImageSearchPreferences({ value, relay, onChange }: {
         ))}
       </div>
       <label className="flex items-center justify-between gap-2">
-        Primary provider
+        Search with
         <select className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1.5"
           value={value.primary} onChange={e => onChange({ ...value, primary: e.target.value === 'pc_relay' ? 'pc_relay' : 'serper' })}>
           <option value="serper">Serper</option>
@@ -3350,7 +3349,7 @@ function ImageSearchPreferences({ value, relay, onChange }: {
         </select>
       </label>
       <label className="flex items-center justify-between gap-2">
-        Fall back to the other provider if the primary fails or is offline
+        Try the other one if it fails
         <input type="checkbox" className="h-4 w-4 shrink-0 accent-[#0f766e]" checked={value.autoFallback}
           onChange={e => onChange({ ...value, autoFallback: e.target.checked })} />
       </label>
@@ -3365,8 +3364,7 @@ function ImageSearchPreferences({ value, relay, onChange }: {
         </div>
       </div>
       <p className="text-[11px] text-[var(--text-muted)]">
-        PC Relay 1.4.1 or later returns up to the selected count for free, including 24 or 36.
-        Serper caps each search at 10 images for 1 credit. Requests for 11 or more cost 2 credits.
+        The PC relay is free for any number. Serper uses 1 credit for 10 pictures, and 2 credits for more.
       </p>
       {(['searchLayout', 'viewerLayout'] as const).map(key => (
         <label key={key} className="flex flex-wrap items-center justify-between gap-2">

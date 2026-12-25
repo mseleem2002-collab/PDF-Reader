@@ -1249,6 +1249,26 @@ export const ChatComposer = React.memo(
                 </div>
               )}
             </div>
+
+            {apiThinkingLevels.length > 0 && onSelectThinking && (
+              <label className="flex max-w-[42%] shrink-0 items-center self-stretch gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-2 text-[10.5px] text-[var(--text-secondary)]">
+                <span className="shrink-0 font-semibold text-[var(--text-muted)] max-[420px]:hidden">Thinking</span>
+                <select
+                  id="chat-api-thinking-select"
+                  aria-label="Thinking level"
+                  value={effectiveDirectThinking}
+                  onChange={(e) => onSelectThinking(e.target.value as ThinkingSelection)}
+                  className="min-w-0 flex-1 bg-transparent font-medium text-[var(--text-primary)] focus:outline-none max-sm:text-base"
+                >
+                  <option value="auto">{autoThinkingLabel}</option>
+                  {apiThinkingLevels.map((level) => (
+                    <option key={level} value={level}>
+                      {formatThinkingLabel(level)}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
           </div>
 
           {/* Active Chain Indicator (when Auto Chain is selected) OR Side-by-Side Model/Thinking Controls */}
@@ -1380,26 +1400,6 @@ export const ChatComposer = React.memo(
                 )}
               </div>
             )
-          )}
-
-          {apiThinkingLevels.length > 0 && onSelectThinking && (
-            <label className="mb-1.5 flex min-h-9 items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-2 text-[10.5px] text-[var(--text-secondary)]">
-              <span className="shrink-0 font-semibold text-[var(--text-muted)]">Thinking</span>
-              <select
-                id="chat-api-thinking-select"
-                aria-label="Thinking level"
-                value={effectiveDirectThinking}
-                onChange={(e) => onSelectThinking(e.target.value as ThinkingSelection)}
-                className="min-w-0 flex-1 bg-transparent font-medium text-[var(--text-primary)] focus:outline-none max-sm:text-base"
-              >
-                <option value="auto">{autoThinkingLabel}</option>
-                {apiThinkingLevels.map((level) => (
-                  <option key={level} value={level}>
-                    {formatThinkingLabel(level)}
-                  </option>
-                ))}
-              </select>
-            </label>
           )}
 
           {/* Compact Auto-Growing Input Box */}

@@ -82,9 +82,9 @@ export function standardLayout(shown?: ToolbarVisibilitySettings): BarLayout {
       ...emptyZones(),
       topLeft: ['library', 'overview', 'threads', 'topic'],
       topMiddle: ['pages', 'zoom', 'highlight', 'draw', 'note', 'search', 'eye', 'more'],
-      topRight: ['relay', 'open', 'export', 'import', 'theme', 'sync', 'settings'],
-      menu: ['input', 'ocr', 'turn'],
-      hidden: ['view', 'modes', 'presets'],
+      topRight: ['relay', 'sync', 'settings'],
+      menu: ['ocr', 'turn', 'theme', 'open', 'export', 'import'],
+      hidden: ['input', 'view', 'modes', 'presets'],
     },
     float: { x: 0.5, y: 1, vertical: false },
     ink: { dock: 'top', place: { x: 0.5, y: 0.02, vertical: false }, parts: all(INK_PARTS), tools: all(INK_TOOL_IDS) },
@@ -151,8 +151,8 @@ export const READY_LAYOUTS: ReadonlyArray<{ id: string; name: string; help: stri
       l.zones = {
         ...emptyZones(),
         float: ['threads', 'pages', 'highlight', 'draw', 'more'],
-        menu: ['library', 'overview', 'zoom', 'note', 'search', 'eye', 'topic', 'open', 'theme', 'sync', 'settings', 'input', 'ocr', 'turn'],
-        hidden: ['view', 'relay', 'export', 'import', 'modes', 'presets'],
+        menu: ['library', 'overview', 'zoom', 'note', 'search', 'eye', 'topic', 'open', 'theme', 'sync', 'settings', 'ocr', 'turn'],
+        hidden: ['input', 'view', 'relay', 'export', 'import', 'modes', 'presets'],
       };
       l.ink.dock = 'float';
       return l;

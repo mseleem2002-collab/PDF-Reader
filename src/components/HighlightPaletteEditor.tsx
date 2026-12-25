@@ -14,10 +14,10 @@ interface HighlightPaletteEditorProps {
 }
 
 const LEVEL_META = [
-  { depth: 0, code: 'L0', title: 'Base Highlight', subtitle: 'Primary passage highlight' },
-  { depth: 1, code: 'L1', title: 'Nested Level 1', subtitle: 'Highlight inside L0' },
-  { depth: 2, code: 'L2', title: 'Nested Level 2', subtitle: 'Highlight inside L1' },
-  { depth: 3, code: 'L3', title: 'Nested Level 3', subtitle: 'Highlight inside L2' },
+  { depth: 0, code: 'L0', title: 'A highlight', subtitle: 'Primary passage highlight' },
+  { depth: 1, code: 'L1', title: 'Inside another', subtitle: 'Highlight inside L0' },
+  { depth: 2, code: 'L2', title: 'Two deep', subtitle: 'Highlight inside L1' },
+  { depth: 3, code: 'L3', title: 'Three deep', subtitle: 'Highlight inside L2' },
 ] as const;
 
 function buildPreviewSpanStyle(resolved: ResolvedHighlightStyle): React.CSSProperties {
@@ -100,11 +100,10 @@ export const HighlightPaletteEditor: React.FC<HighlightPaletteEditorProps> = ({
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
           <p className="text-xs font-semibold text-[var(--text-primary)]">
-            Highlight &amp; Nested Highlight Palette
+            Colours of AI highlights
           </p>
           <p className="text-[11px] text-[var(--text-muted)]">
-            Customize base (<span className="font-mono-code">L0</span>) and nested (
-            <span className="font-mono-code">L1–L3</span>) colors, opacities, and nested accents.
+            One colour for a highlight, and others for highlights made inside it.
           </p>
         </div>
         <button

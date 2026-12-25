@@ -16,6 +16,7 @@ import {
   EyeOff,
   GripHorizontal,
   Image as ImageIcon,
+  Ellipsis,
   Layers,
   List,
   Loader2,
@@ -113,7 +114,7 @@ import { useBoards } from '../lib/bookNoteStore';
 import { ThreadBoards } from './ThreadBoards';
 import { ExcerptFixer, type FixExcerpt } from './ExcerptFixer';
 import { ThreadImages } from './ThreadImages';
-import { NewNote, NoteCard, ThreadViewBar, type ThreadView } from './ThreadNotes';
+import { AddNoteButton, NewNote, NoteCard, ThreadViewBar, type ThreadView } from './ThreadNotes';
 import type { UpdateImages } from '../lib/imageSearch';
 import { ContextPreview, ContextToggle } from './ContextPreview';
 import { SideQuestionPanel } from './SideQuestionPanel';
@@ -542,6 +543,7 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
   const [isChatLogOpen, setIsChatLogOpen] = useState(false);
   const [isFilterOpen, setIsFilterOpen] = useState(false);
   const [isAutoSendMenuOpen, setIsAutoSendMenuOpen] = useState(false);
+  const [isMoreOpen, setIsMoreOpen] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [lightboxImageUrl, setLightboxImageUrl] = useState<string | null>(null);
   const [isResizing, setIsResizing] = useState(false);
@@ -1682,12 +1684,12 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
                     className="h-1.5 w-1.5 rounded-full"
                     style={{ backgroundColor: threadColor.accent }}
                   />
-                  <span>L{threadDepth}</span>
+                  {threadDepth > 0 && <span>L{threadDepth}</span>}
                 </span>
                 <button
                   type="button"
                   onClick={() => onJumpToPdfHighlight?.(thread)}
-                  title="Jump to this highlight in the PDF viewer"
+                  title="Go to this highlight on the page"
                   className="inline-flex min-w-0 items-center gap-1 truncate text-xs font-semibold text-[var(--text-primary)] hover:text-[var(--accent)]"
                 >
                   <span className="min-w-0 text-left leading-tight">
@@ -1717,7 +1719,7 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
                       setIsChatLogOpen((v) => !v);
                       setIsFilterOpen(false);
                     }}
-                    title="Chat Log — jump directly to any turn"
+                    title="List of the questions, to jump to one"
                     className={`inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-[10.5px] font-medium transition-colors ${
                       isChatLogOpen
                         ? 'bg-[var(--accent-soft)] text-[var(--accent)] ring-1 ring-[var(--accent)]/35'
@@ -1738,7 +1740,7 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
                       setIsFilterOpen((v) => !v);
                       setIsChatLogOpen(false);
                     }}
-                    title="Filter replies by Mode and/or Provider/Model"
+                    title="Show only some answers, by Mode or model"
                     className={`inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-[10.5px] font-medium transition-colors ${
                       isFilterOpen || isFiltering
                         ? 'bg-[var(--accent-soft)] text-[var(--accent)] ring-1 ring-[var(--accent)]/35'
@@ -1757,41 +1759,66 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
                   </button>
                 )}
 
-                <button
-                  type="button"
-                  id="popup-context-badge"
-                  onPointerDown={blurActiveInput}
-                  aria-expanded={isContextOpen}
-                  aria-controls="popup-context-inspector"
-                  onClick={toggleContext}
-                  title={activeContext?.summaryBadge ?? 'Toggle AI Context preview and PDF shading'}
-                  className={`inline-flex items-center gap-1 rounded-md border px-1.5 py-1 text-[10px] font-medium transition-colors ${
-                    isContextOpen
-                      ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
-                      : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--accent)] hover:text-[var(--accent)]'
-                  }`}
-                >
-                  <Layers className="h-3 w-3 shrink-0" />
-                  <span className="hidden xl:inline">Context</span>
-                </button>
-
-                {/* Auto-send on new highlight menu (supports Off or any preset) */}
-                <div className="relative">
+                {layoutMode === 'sidebar' && (
                   <button
                     type="button"
-                    id="popup-autosend-btn"
-                    data-autosend-mode={settings.autoSendOnNewHighlight}
-                    onClick={() => setIsAutoSendMenuOpen((v) => !v)}
-                    title="Auto-run preset on new highlight"
-                    className={`inline-flex items-center gap-0.5 rounded-md px-1.5 py-1 text-[10.5px] font-semibold transition-colors ${
-                      settings.autoSendOnNewHighlight !== 'off'
-                        ? 'bg-[var(--accent-soft)] text-[var(--accent)] ring-1 ring-[var(--accent)]/35'
+                    id="popup-wide-toggle-btn"
+                    aria-pressed={isWideMode}
+                    onClick={handleToggleWide}
+                    title={isWideMode ? 'Make the chat narrower' : 'Make the chat wider'}
+                    className={`rounded-md p-1.5 transition-colors ${
+                      isWideMode
+                        ? 'bg-[var(--accent-soft)] text-[var(--accent)]'
                         : 'text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]'
                     }`}
                   >
-                    <Zap className="h-3 w-3 shrink-0" />
+                    {isWideMode ? (
+                      <Minimize2 className="h-3.5 w-3.5" />
+                    ) : (
+                      <Maximize2 className="h-3.5 w-3.5" />
+                    )}
                   </button>
+                )}
 
+                {/* What is used now and then */}
+                <div className="relative">
+                  <button
+                    type="button"
+                    id="popup-more-btn"
+                    aria-label="More"
+                    title="More"
+                    aria-expanded={isMoreOpen}
+                    onClick={() => setIsMoreOpen((v) => !v)}
+                    className="relative rounded-md p-1.5 text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
+                  >
+                    <Ellipsis className="h-4 w-4" />
+                    {thread.isHidden && <span className="absolute top-0.5 right-0.5 h-2 w-2 rounded-full bg-amber-500" />}
+                  </button>
+                  {isMoreOpen && (
+                    <>
+                      <div className="fixed inset-0 z-40" onClick={() => setIsMoreOpen(false)} aria-hidden="true" />
+                      <div id="popup-more-menu" className="animate-popup-in absolute top-full right-0 z-50 mt-1.5 w-60 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-1.5 shadow-xl" onClick={() => setIsMoreOpen(false)}>
+                        <button type="button" id="popup-toggle-hide-highlight-btn" aria-pressed={Boolean(thread.isHidden)} onClick={() => onToggleHideThread(thread.id)} className="flex min-h-10 w-full items-center gap-2.5 rounded-lg px-2.5 text-left text-xs text-[var(--text-primary)] hover:bg-[var(--bg-subtle)]">
+                          {thread.isHidden ? <Eye className="h-4 w-4 text-[var(--accent)]" /> : <EyeOff className="h-4 w-4 text-[var(--accent)]" />}
+                          {thread.isHidden ? 'Show this highlight on the page' : 'Hide this highlight on the page'}
+                        </button>
+                        {!isSlideOverDrawer && (
+                          <button type="button" id="popup-dock-toggle-btn" onClick={onToggleDock} className="flex min-h-10 w-full items-center gap-2.5 rounded-lg px-2.5 text-left text-xs text-[var(--text-primary)] hover:bg-[var(--bg-subtle)]">
+                            {isDocked ? <PictureInPicture2 className="h-4 w-4 text-[var(--accent)]" /> : <PanelRight className="h-4 w-4 text-[var(--accent)]" />}
+                            {isDocked ? 'Move to a floating window' : 'Fix beside the page'}
+                          </button>
+                        )}
+                        <button type="button" id="popup-autosend-btn" data-autosend-mode={settings.autoSendOnNewHighlight} onClick={() => setIsAutoSendMenuOpen(true)} className="flex min-h-10 w-full items-center gap-2.5 rounded-lg px-2.5 text-left text-xs text-[var(--text-primary)] hover:bg-[var(--bg-subtle)]">
+                          <Zap className="h-4 w-4 text-[var(--accent)]" />
+                          Ask by itself: {presets.find((p) => p.id === settings.autoSendOnNewHighlight)?.label ?? 'off'}
+                        </button>
+                        <button type="button" id="popup-delete-btn" onClick={() => setConfirmDelete(true)} className="flex min-h-10 w-full items-center gap-2.5 rounded-lg px-2.5 text-left text-xs text-red-600 hover:bg-red-500/10 dark:text-red-400">
+                          <Trash2 className="h-4 w-4" />
+                          Delete this highlight and chat
+                        </button>
+                      </div>
+                    </>
+                  )}
                   {isAutoSendMenuOpen && (
                     <>
                       <div
@@ -1805,11 +1832,11 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
                         className="animate-popup-in absolute top-full right-0 z-50 mt-1.5 max-h-64 w-56 overflow-y-auto rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-1.5 shadow-xl"
                       >
                         <p className="px-2 py-1 text-[10px] font-semibold tracking-wide text-[var(--text-muted)] uppercase">
-                          Auto-run preset on highlight
+                          For each new highlight, ask by itself
                         </p>
                         {(
                           [
-                            { id: 'off', label: 'Off (wait for Send)' },
+                            { id: 'off', label: 'Off' },
                             ...presets.filter((p) => !p.hidden).map((p) => ({
                               id: p.id,
                               label: p.label,
@@ -1841,72 +1868,6 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
                   )}
                 </div>
 
-                {/* Individual Hide / Show Highlight */}
-                <button
-                  type="button"
-                  id="popup-toggle-hide-highlight-btn"
-                  aria-pressed={Boolean(thread.isHidden)}
-                  onClick={() => onToggleHideThread(thread.id)}
-                  title={thread.isHidden ? 'Show highlight on PDF' : 'Hide highlight on PDF'}
-                  className={`rounded-md p-1.5 transition-colors ${
-                    thread.isHidden
-                      ? 'bg-amber-500/15 text-amber-700 hover:bg-amber-500/25 dark:text-amber-300'
-                      : 'text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]'
-                  }`}
-                >
-                  {thread.isHidden ? (
-                    <EyeOff className="h-3.5 w-3.5" />
-                  ) : (
-                    <Eye className="h-3.5 w-3.5" />
-                  )}
-                </button>
-
-                {layoutMode === 'sidebar' && (
-                  <button
-                    type="button"
-                    id="popup-wide-toggle-btn"
-                    aria-pressed={isWideMode}
-                    onClick={handleToggleWide}
-                    title={isWideMode ? 'Restore standard sidebar width' : 'Expand sidebar wider'}
-                    className={`rounded-md p-1.5 transition-colors ${
-                      isWideMode
-                        ? 'bg-[var(--accent-soft)] text-[var(--accent)]'
-                        : 'text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]'
-                    }`}
-                  >
-                    {isWideMode ? (
-                      <Minimize2 className="h-3.5 w-3.5" />
-                    ) : (
-                      <Maximize2 className="h-3.5 w-3.5" />
-                    )}
-                  </button>
-                )}
-
-                {!isSlideOverDrawer && (
-                  <button
-                    type="button"
-                    id="popup-dock-toggle-btn"
-                    onClick={onToggleDock}
-                    title={isDocked ? 'Switch to floating popup' : 'Dock as sidebar'}
-                    className="rounded-md p-1.5 text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
-                  >
-                    {isDocked ? (
-                      <PictureInPicture2 className="h-3.5 w-3.5" />
-                    ) : (
-                      <PanelRight className="h-3.5 w-3.5" />
-                    )}
-                  </button>
-                )}
-
-                <button
-                  type="button"
-                  id="popup-delete-btn"
-                  onClick={() => setConfirmDelete((v) => !v)}
-                  title="Delete highlight and conversation"
-                  className="rounded-md p-1.5 text-[var(--text-secondary)] transition-colors hover:bg-red-500/10 hover:text-red-600 dark:hover:text-red-400"
-                >
-                  <Trash2 className="h-3.5 w-3.5" />
-                </button>
                 <button
                   type="button"
                   id="popup-close-btn"
@@ -2027,7 +1988,7 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
                     />
                   )}
                   <span className="shrink-0">
-                    {thread.type === 'box' ? 'Captured Region' : 'Excerpt'}
+                    {thread.type === 'box' ? 'Picture' : 'Excerpt'}
                   </span>
                   {Array.isArray(thread.extraAreas) && thread.extraAreas.length > 0 && (
                     <span
@@ -2099,26 +2060,16 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
                     ) : (
                       <ScanText className="h-2.5 w-2.5" />
                     )}
-                    <span>Vision OCR</span>
+                    <span>Read text</span>
                   </button>
                 )}
 
-                {onJumpToPdfHighlight && (
-                  <button
-                    type="button"
-                    onClick={() => onJumpToPdfHighlight(thread)}
-                    title={thread.lessonAnchor ? 'Show this highlight in Compare' : 'Scroll PDF to this highlight & pulse'}
-                    className="inline-flex shrink-0 items-center gap-0.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--accent)] hover:border-[var(--accent)]"
-                  >
-                    <MapPin className="h-2.5 w-2.5" />
-                    <span>{thread.lessonAnchor ? '📗' : 'PDF'}</span>
-                  </button>
-                )}
               </div>
 
               <ThreadImages key={thread.id} id={thread.id} excerpt={effectiveExcerpt || thread.contextSnapshot?.topic || ''}
                 library={thread.imageLibrary} preferences={prefs} presence={relayPresence} onUpdate={onUpdateImages}>
                 <ThreadBoards threadId={thread.id} page={thread.pageNumber} start={prefs.notes.boardPaper} />
+                {!isWritingNote && <AddNoteButton onClick={() => setIsAddingNote(true)} />}
               </ThreadImages>
 
               {/* Compact Appended Areas Chips (always visible when extraAreas exist, with 1-tap remove ×) */}
@@ -2493,13 +2444,7 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
               </div>
             )}
 
-            <ThreadViewBar
-              view={view}
-              noteCount={notes.length}
-              writing={isWritingNote}
-              onChangeView={setView}
-              onAddNote={() => setIsAddingNote(true)}
-            />
+            {(notes.length > 0 || view !== 'all') && <ThreadViewBar view={view} noteCount={notes.length} onChangeView={setView} />}
 
             {/* Independent Mode & Provider/Model Filter Panel */}
             {isFilterOpen && turnVisibility.totalReplies > 0 && (
@@ -2704,10 +2649,8 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
                         </div>
                       )}
                       <p className="text-xs leading-relaxed text-[var(--text-secondary)]">
-                        Ask anything about this{' '}
-                        {thread.type === 'box' ? 'diagram/region' : 'passage'}. Context includes
-                        this selection, bounded surrounding text, and{' '}
-                        {activeContext?.pageRangeLabel ?? `Page ${thread.pageNumber}`}.
+                        Ask anything about this {thread.type === 'box' ? 'picture' : 'passage'}. The AI also
+                        gets the text around it ({activeContext?.pageRangeLabel ?? `page ${thread.pageNumber}`}).
                       </p>
                       {canBePlain && (
                         <button

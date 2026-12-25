@@ -1281,18 +1281,42 @@ body:has(.board-full) [data-image-window][data-floating="true"] {
   width: 19px;
   height: 19px;
 }
+/* The More menu: two tidy columns of plain rows. Groups and anything open take the whole width. */
 #pdf-tools-menu .bar-menu {
-  display: flex;
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   align-items: center;
-  gap: 8px;
+  gap: 2px;
 }
-#pdf-tools-menu .bar-menu > button {
-  display: inline-flex;
-  min-height: 36px;
+#pdf-tools-menu .bar-menu > :not(button, .relative),
+#pdf-tools-menu .bar-menu > :has(> .bar-pop) {
+  grid-column: 1 / -1;
+}
+#pdf-tools-menu .bar-menu > button,
+#pdf-tools-menu .bar-menu > .relative > button:not([id$='-ocr-pill']) {
+  display: flex;
+  width: 100%;
+  min-height: 40px;
   align-items: center;
-  gap: 6px;
+  justify-content: flex-start;
+  gap: 8px;
+  border: 0;
+  border-radius: 8px;
+  background: none;
+  padding: 6px 10px;
+  color: var(--text-primary);
   font-size: 12px;
+}
+#pdf-tools-menu .bar-menu > button:hover,
+#pdf-tools-menu .bar-menu > .relative > button:not([id$='-ocr-pill']):hover {
+  background: var(--bg-subtle);
+}
+#pdf-tools-menu .bar-menu > button > svg,
+#pdf-tools-menu .bar-menu > .relative > button:not([id$='-ocr-pill']) > svg:first-child {
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+  color: var(--accent);
 }
 #pdf-tools-menu .bar-pop {
   position: static;
@@ -1413,8 +1437,8 @@ body:has(.board-full) [data-image-window][data-floating="true"] {
   right: calc(100% + 6px);
   left: auto;
 }
-#pdf-tools-menu .bar-menu > :has(> #toolbar-topic-pill) {
-  flex: 1 1 100%;
+#pdf-tools-menu .bar-menu > :is(:has(> #toolbar-topic-pill), :has(> [id$='-ocr-pill'])) {
+  grid-column: 1 / -1;
 }
 
 /* Nothing left in the top bar: the page gets its room, down to the clock of the iPad */
@@ -1424,4 +1448,39 @@ body:has(.board-full) [data-image-window][data-floating="true"] {
 }
 .reading-toolbar[data-empty] > * {
   display: none;
+}
+
+/* Every on/off control in Settings and the menus looks the same: a small switch */
+:is(.preferences-hub, .bar-pop) input[type='checkbox'] {
+  position: relative;
+  width: 36px;
+  height: 20px;
+  flex-shrink: 0;
+  appearance: none;
+  border-radius: 999px;
+  background: var(--border-strong);
+  cursor: pointer;
+  transition: background-color 0.15s;
+}
+:is(.preferences-hub, .bar-pop) input[type='checkbox']::after {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 16px;
+  height: 16px;
+  border-radius: 999px;
+  background: #fff;
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.25);
+  content: '';
+  transition: transform 0.15s;
+}
+:is(.preferences-hub, .bar-pop) input[type='checkbox']:checked {
+  background: #0f766e;
+}
+:is(.preferences-hub, .bar-pop) input[type='checkbox']:checked::after {
+  transform: translateX(16px);
+}
+:is(.preferences-hub, .bar-pop) input[type='checkbox']:disabled {
+  cursor: default;
+  opacity: 0.45;
 }

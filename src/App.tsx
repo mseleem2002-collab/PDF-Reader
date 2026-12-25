@@ -5153,8 +5153,8 @@ export function App() {
       setSettings((prev) => ({ ...prev, autoSendOnNewHighlight: mode }));
       showToast(
         mode === 'off'
-          ? 'Auto-run preset on highlight: Off'
-          : `Auto-run preset on highlight: ${getPresetLabels([mode], presets)[0] || mode}`
+          ? 'Ask by itself: Off'
+          : `Ask by itself: ${getPresetLabels([mode], presets)[0] || mode}`
       );
     },
     [presets, showToast]
@@ -5361,7 +5361,7 @@ export function App() {
       },
     }));
   // Without a book there is nothing to arrange, only the few buttons that open one
-  const zones = fitZones(pdfState ? layout : { ...layout, zones: standardLayout().zones, tidy: false }, toolbarWidth);
+  const zones = fitZones(pdfState ? layout : { ...layout, zones: { ...standardLayout().zones, topRight: ['theme', 'sync', 'settings'] }, tidy: false }, toolbarWidth);
   const sidebarOnLeft = settings.preferences.sidebarPosition === 'left';
 
   const renderTopicPill = () => {
@@ -5792,12 +5792,13 @@ export function App() {
               }}
               disabled={areHighlightsLocked}
               title={locked ? `${title} · Pencil locked (finger scrolls & taps links)` : title}
-              className="inline-flex items-center gap-1 rounded-l-md py-1 pr-1 pl-1.5 text-xs font-medium whitespace-nowrap disabled:opacity-35"
+              className="inline-flex items-center gap-1 rounded-l-md px-1.5 py-1 text-xs font-medium whitespace-nowrap disabled:opacity-35"
             >
               <Icon className={`h-3.5 w-3.5 ${amber ? 'text-amber-600 dark:text-amber-400' : ''}`} />
               <span className={`bar-label ${wideToolbar || (!append && phoneToolbar) ? '' : 'hidden'}`}>{label}</span>
             </button>
-            {pencilAvailable && <button
+            {/* One padlock, beside the tool in use. Four of them crowded the bar. */}
+            {pencilAvailable && selected && <button
               type="button"
               id={`${append ? 'append-' : ''}mode-pencil-lock-${id}`}
               aria-pressed={locked}
@@ -5939,7 +5940,7 @@ export function App() {
         id="toolbar-toggle-highlights-btn"
         aria-expanded={isEyeMenuOpen}
         onClick={() => setIsEyeMenuOpen((v) => !v)}
-        title="Visibility: Highlights, Margin Badges, AI Context Shading & Connector Lines"
+        title="Show or hide highlights, drawings and badges"
         className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border px-2 py-1 text-xs font-medium ${
           hideAllHighlights || !settings.preferences.showThreadBadges
             ? 'border-amber-500/50 bg-amber-500/15 text-amber-800 dark:text-amber-200'
@@ -5953,7 +5954,7 @@ export function App() {
         ) : (
           <Eye className="h-3.5 w-3.5 shrink-0" />
         )}
-        <span className={`bar-label ${narrowToolbar ? '' : 'hidden'}`}>Visibility</span>
+        <span className={`bar-label ${narrowToolbar ? '' : 'hidden'}`}>Show or hide</span>
         <ChevronDown className="h-3 w-3 opacity-70" />
       </button>
       {isEyeMenuOpen && (
@@ -6034,7 +6035,7 @@ export function App() {
             <div className="my-1 border-t border-[var(--border-subtle)]" />
             <div className="space-y-1.5 px-2 py-1">
               <span className="block text-[10.5px] font-semibold text-[var(--text-muted)]">
-                Connector Lines
+                Lines from words to badges
               </span>
               <div
                 role="group"
@@ -6092,7 +6093,7 @@ export function App() {
       className={PLAIN_BUTTON}
     >
       {settings.theme === 'dark' ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
-      <span className="bar-label hidden">{settings.theme === 'dark' ? 'Light' : 'Dark'}</span>
+      <span className="bar-label hidden">{settings.theme === 'dark' ? 'Light mode' : 'Dark mode'}</span>
     </button>
   );
 
@@ -6286,11 +6287,11 @@ export function App() {
       type="button"
       id="toolbar-export-btn"
       onClick={() => void handleExportBackup()}
-      title="Export All Threads (.json)"
+      title="Save your chats, highlights and notes to a file"
       className={PLAIN_BUTTON}
     >
       <Download className="h-4 w-4" />
-      <span className="bar-label hidden">Export</span>
+      <span className="bar-label hidden">Save backup</span>
     </button>
   );
 
@@ -6299,11 +6300,11 @@ export function App() {
       type="button"
       id="toolbar-import-btn"
       onClick={() => toolbarImportRef.current?.click()}
-      title="Import / Merge Threads (.json)"
+      title="Add chats, highlights and notes from a file"
       className={PLAIN_BUTTON}
     >
       <Upload className="h-4 w-4" />
-      <span className="bar-label hidden">Import</span>
+      <span className="bar-label hidden">Load backup</span>
     </button>
   );
 
@@ -6411,7 +6412,7 @@ export function App() {
               {renderPendingPill('left')}
             </div>
             <p className="px-2 py-1 text-[10px] font-semibold tracking-wide text-[var(--text-muted)] uppercase">
-              Text on this page
+              The text of this page
             </p>
             <button
               type="button"
@@ -6858,11 +6859,11 @@ export function App() {
                   <BookOpen className="h-6 w-6" />
                 </div>
                 <h1 className="font-serif-brand text-2xl font-semibold tracking-tight text-[var(--text-primary)]">
-                  MarginMD Study Reader
+                  MarginMD
                 </h1>
                 <p className="mt-2 text-sm leading-relaxed text-[var(--text-secondary)]">
-                  Open any medical textbook or guideline PDF. Highlight text, swipe with Apple
-                  Pencil, or box diagrams to start persistent multi-provider AI study threads.
+                  Open a textbook, mark a passage, and ask about it. Your highlights, notes and
+                  drawings stay on the page.
                 </p>
 
                 <div
@@ -6880,10 +6881,10 @@ export function App() {
                 >
                   <FileUp className="mx-auto h-7 w-7 text-[var(--accent)]" />
                   <p className="mt-2.5 text-sm font-semibold text-[var(--text-primary)]">
-                    {isLoadingPdf ? 'Opening PDF…' : 'Choose a PDF or drag & drop it here'}
+                    {isLoadingPdf ? 'Opening PDF…' : 'Choose a PDF, or drop it here'}
                   </p>
                   <p className="mt-1 text-xs text-[var(--text-muted)]">
-                    Cached privately in IndexedDB so your PDF reopens at your exact page.
+                    It stays on this device and opens again at the same page.
                   </p>
                 </div>
 
@@ -6893,16 +6894,15 @@ export function App() {
                   </p>
                 )}
 
-                <div className="mt-5 flex flex-wrap items-center justify-center gap-3 text-xs text-[var(--text-muted)]">
+                <div className="mt-5 flex flex-wrap items-center justify-center gap-x-4 gap-y-1 text-xs text-[var(--text-muted)] [&>button]:min-h-9">
                   <button
                     type="button"
                     onClick={() => setIsCloudSyncOpen(true)}
                     className="inline-flex items-center gap-1 font-medium text-[var(--accent)] underline underline-offset-2"
                   >
                     <Cloud className="h-3.5 w-3.5" />
-                    <span>{cloudUser?.email ? `Cloud Sync (${cloudUser.email})` : 'Cloud Sync / Sign In'}</span>
+                    <span>{cloudUser?.email ? `Synced as ${cloudUser.email}` : 'Sign in to sync'}</span>
                   </button>
-                  <span>·</span>
                   <button
                     type="button"
                     onClick={() => {
@@ -6911,15 +6911,14 @@ export function App() {
                     }}
                     className="font-medium text-[var(--accent)] underline underline-offset-2"
                   >
-                    {hasAnyConfiguredApiKey(settings) ? 'API Providers Configured' : 'Configure AI API Keys'}
+                    {hasAnyConfiguredApiKey(settings) ? 'AI models' : 'Set up the AI'}
                   </button>
-                  <span>·</span>
                   <button
                     type="button"
                     onClick={() => toolbarImportRef.current?.click()}
                     className="font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                   >
-                    Import Backup (.json)
+                    Load a backup
                   </button>
                 </div>
               </div>
@@ -7002,7 +7001,7 @@ export function App() {
               {ocrRangeForced ? 'Read several pages again' : 'Read several pages'}
             </h3>
             <p className="text-xs text-[var(--text-muted)]">
-              Runs Tesseract.js locally in a Web Worker and caches selectable text in IndexedDB.
+              This is done on your device, for free. The words are kept, so each page is read once.
             </p>
             <div className="grid grid-cols-2 gap-2 text-xs">
               <label className="space-y-1">

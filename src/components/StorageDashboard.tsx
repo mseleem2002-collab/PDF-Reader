@@ -62,21 +62,21 @@ export const StorageDashboard: React.FC<Props> = ({ pcRelay, onChangeRetention, 
 
   const pruneVersions = async () => {
     const n = data?.extraVersions.count ?? 0;
-    if (n === 0) return setNote('No extra versions to prune.');
-    if (!window.confirm(`Delete ${n} non-active version(s) across ${data?.extraVersions.affectedMessages} message(s)?`)) return;
+    if (n === 0) return setNote('There are no older answers to delete.');
+    if (!window.confirm(`Delete ${n} older answer(s)? The one shown in each chat stays.`)) return;
     const r = await pruneAllNonActiveMessageVersions();
-    await afterCleanup(`Pruned ${r.prunedVersions} version(s).`);
+    await afterCleanup(`Deleted ${r.prunedVersions} older answer(s).`);
   };
   const clearJobs = async () => {
     const n = data?.relayJobs.completedRows ?? 0;
-    if (n === 0) return setNote('No completed relay jobs to clear.');
-    if (!window.confirm(`Delete ${n} completed/failed relay job(s)?`)) return;
+    if (n === 0) return setNote('There are no finished questions to delete.');
+    if (!window.confirm(`Delete ${n} finished or failed relay question(s)? Your chats keep their answers.`)) return;
     const removed = await clearCompletedRelayJobsAction(pcRelay.pairingToken);
-    await afterCleanup(`Cleared ${removed} relay job(s).`);
+    await afterCleanup(`Deleted ${removed} relay question(s).`);
   };
   const clearImages = async () => {
     const n = data?.images.localBlobCount ?? 0;
-    if (n === 0) return setNote('No local cached images.');
+    if (n === 0) return setNote('There are no pictures to remove.');
     if (!window.confirm(`Remove ${n} local image(s) (${formatBytes(data?.images.localBlobBytes)})? Cloud copies stay intact.`)) return;
     const r = await clearLocalCachedImages({ onlyCloudBacked: false });
     await afterCleanup(`Removed ${r.removedBlobs} image(s), freed ${formatBytes(r.bytesFreed)}.`);
@@ -92,7 +92,7 @@ export const StorageDashboard: React.FC<Props> = ({ pcRelay, onChangeRetention, 
       <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)] p-3">
         <div className="flex items-center justify-between">
           <p className="text-xs font-semibold">
-            Browser storage: {formatBytes(data?.browserUsageBytes)} / {formatBytes(data?.browserQuotaBytes)}
+            Used on this device: {formatBytes(data?.browserUsageBytes)} of {formatBytes(data?.browserQuotaBytes)}
           </p>
           <button type="button" onClick={() => void refresh()} disabled={busy} className="inline-flex items-center gap-1 text-[11px] text-[var(--accent)]">
             <RefreshCw className={`h-3 w-3 ${busy ? 'animate-spin' : ''}`} /> Refresh
@@ -107,24 +107,24 @@ export const StorageDashboard: React.FC<Props> = ({ pcRelay, onChangeRetention, 
 
       {data && (
         <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
-          <Card title="PDFs" value={formatBytes(data.pdfs.bytes)} sub={`${data.pdfs.count} file(s)`} />
+          <Card title="Books" value={formatBytes(data.pdfs.bytes)} sub={`${data.pdfs.count} on this device`} />
           <Card
             title="Images"
             value={formatBytes(data.images.totalLocalBytes)}
-            sub={`${data.images.localBlobCount} blob · ${data.images.legacyInlineCount} inline · ${data.images.cloudUrlCount} cloud`}
+            sub={`${data.images.localBlobCount + data.images.legacyInlineCount} here · ${data.images.cloudUrlCount} in the cloud`}
           />
           <Card title="Messages" value={formatBytes(data.messages.estimatedBytes)} sub={`${data.messages.messageCount} in ${data.messages.threadCount} threads`} />
-          <Card title="Extra saved versions" value={formatBytes(data.extraVersions.estimatedBytes)} sub={`${data.extraVersions.count} version(s)`} />
+          <Card title="Older answers" value={formatBytes(data.extraVersions.estimatedBytes)} sub={`${data.extraVersions.count} kept after Regenerate`} />
           <Card
-            title="Relay jobs"
+            title="PC relay questions"
             value={data.relayJobs.available ? formatBytes(data.relayJobs.estimatedBytes) : 'n/a'}
-            sub={data.relayJobs.available ? `${data.relayJobs.totalRows} rows · ${data.relayJobs.completedRows} finished` : 'Sign in / pair relay'}
+            sub={data.relayJobs.available ? `${data.relayJobs.completedRows} of ${data.relayJobs.totalRows} finished` : 'Sign in to see'}
           />
         </div>
       )}
 
       <label className="flex items-center justify-between gap-2 text-xs">
-        <span className="font-medium text-[var(--text-secondary)]">Auto-delete finished relay jobs after</span>
+        <span className="font-medium text-[var(--text-secondary)]">Delete finished PC relay questions after</span>
         <select
           value={pcRelay.pruneRetentionHours}
           onChange={(e) => onChangeRetention(Number(e.target.value) as BridgeJobRetentionHours)}
@@ -140,13 +140,13 @@ export const StorageDashboard: React.FC<Props> = ({ pcRelay, onChangeRetention, 
 
       <div className="flex flex-wrap gap-2">
         <button type="button" onClick={() => void pruneVersions()} className="rounded-lg border border-[var(--border-strong)] px-3 py-1.5 text-xs font-medium hover:border-[var(--accent)]">
-          Prune non-active message versions{data ? ` (${data.extraVersions.count})` : ''}
+          Delete older answers{data ? ` (${data.extraVersions.count})` : ''}
         </button>
         <button type="button" onClick={() => void clearJobs()} className="rounded-lg border border-[var(--border-strong)] px-3 py-1.5 text-xs font-medium hover:border-[var(--accent)]">
-          Clear completed relay jobs{data?.relayJobs.available ? ` (${data.relayJobs.completedRows})` : ''}
+          Delete finished relay questions{data?.relayJobs.available ? ` (${data.relayJobs.completedRows})` : ''}
         </button>
         <button type="button" onClick={() => void clearImages()} className="rounded-lg border border-[var(--border-strong)] px-3 py-1.5 text-xs font-medium hover:border-[var(--accent)]">
-          Clear local cached images{data ? ` (${data.images.localBlobCount})` : ''}
+          Remove pictures from this device{data ? ` (${data.images.localBlobCount})` : ''}
         </button>
       </div>
       {note && <p className="text-[11px] text-[var(--text-muted)]">{note}</p>}

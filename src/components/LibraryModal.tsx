@@ -68,11 +68,10 @@ export const SavedPdfList: React.FC<SavedPdfListProps> = ({
     return (
       <div className="rounded-xl border border-dashed border-[var(--border-subtle)] px-4 py-6 text-center">
         <p className="text-xs font-medium text-[var(--text-secondary)]">
-          No cached PDFs in your browser library yet
+          No books yet
         </p>
         <p className="mt-1 text-[11px] text-[var(--text-muted)]">
-          PDFs you open are saved automatically in IndexedDB so they reopen right where you left
-          off.
+          A book you open is kept on this device and opens again where you left off.
         </p>
       </div>
     );
@@ -146,7 +145,7 @@ export const SavedPdfList: React.FC<SavedPdfListProps> = ({
                     setAlsoDeleteThreads(false);
                   }
                 }}
-                title="Remove cached PDF from browser storage"
+                title="Remove this book from the device"
                 className="shrink-0 rounded-lg p-1.5 text-[var(--text-muted)] transition-colors hover:bg-red-500/10 hover:text-red-600 dark:hover:text-red-400"
                 aria-label={`Delete ${pdf.name} from library`}
               >
@@ -157,7 +156,7 @@ export const SavedPdfList: React.FC<SavedPdfListProps> = ({
             {isConfirming && (
               <div className="border-t border-red-200/80 bg-red-50/80 px-3 py-2.5 text-xs text-red-950 dark:border-red-900/50 dark:bg-red-950/40 dark:text-red-100">
                 <p className="leading-snug font-medium">
-                  Remove cached PDF file ({formatFileSize(pdf.size)}) to free browser storage?
+                  Remove this book ({formatFileSize(pdf.size)}) from this device to free space?
                 </p>
                 <p className="mt-0.5 text-[11px] opacity-80">
                   Your saved highlights and chats stay intact (and JSON-exportable) unless you check
@@ -270,13 +269,13 @@ export const LibraryModal: React.FC<LibraryModalProps> = ({
                 id="library-modal-title"
                 className="truncate text-base font-semibold text-[var(--text-primary)]"
               >
-                Saved PDF Library
+                Library
               </h2>
               <p className="flex items-center gap-1.5 text-xs text-[var(--text-muted)]">
                 <HardDrive className="h-3 w-3 shrink-0" />
                 <span className="truncate">
                   {pdfs.length} {pdfs.length === 1 ? 'PDF' : 'PDFs'} · {formatFileSize(totalBytes)}{' '}
-                  cached in IndexedDB
+                  on this device
                 </span>
               </p>
             </div>
