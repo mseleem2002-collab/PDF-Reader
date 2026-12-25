@@ -2,19 +2,22 @@ import React, { useMemo, useRef, useState } from 'react';
 import {
   Activity,
   BookCopy,
-  BookOpen,
   CheckCircle2,
+  ChevronRight,
   ClipboardCopy,
   Cloud,
   Cpu,
   Download,
-  HardDrive,
-  Images,
   ExternalLink,
+  HardDrive,
+  Highlighter,
+  Images,
   Layers,
+  LayoutDashboard,
   MessageSquare,
-  MessageSquarePlus,
   Minus,
+  NotebookPen,
+  PenTool,
   Plus,
   Radio,
   RotateCcw,
@@ -25,6 +28,7 @@ import {
   Trash2,
   Upload,
 } from 'lucide-react';
+import { PageViewPicker } from './ZoomBar';
 import {
   CONTEXT_EXTENT_STOPS,
   clampContextMaxChars,
@@ -103,18 +107,21 @@ import { PresetManagerPanel, type PresetManagerPanelProps } from './PresetManage
 import { FallbackChainEditor, ProvidersManager } from './ProvidersManager';
 
 export type PreferencesSectionId =
-  | 'apis'
-  | 'limits'
-  | 'fallback'
-  | 'pc_relay'
-  | 'image_search'
-  | 'external_bridge'
-  | 'presets_modes'
-  | 'side_questions'
-  | 'chat_display'
-  | 'pdf_layout'
+  | 'screen'
+  | 'highlights'
+  | 'selection'
+  | 'notes'
   | 'ocr'
   | 'passmed'
+  | 'chat_display'
+  | 'answers'
+  | 'presets_modes'
+  | 'image_search'
+  | 'apis'
+  | 'pc_relay'
+  | 'fallback'
+  | 'limits'
+  | 'external_bridge'
   | 'account_backup'
   | 'storage';
 
@@ -146,102 +153,145 @@ export interface PreferencesHubProps {
   getExportableModes: () => Promise<StudyMode[]>;
 }
 
+const GROUPS = ['Reading', 'Chat', 'AI models', 'Your data'] as const;
+
 interface SectionMeta {
   id: PreferencesSectionId;
+  group: (typeof GROUPS)[number];
   label: string;
+  /** Other words people may search for */
   keywords: string;
   icon: React.ReactNode;
 }
 
 const SECTIONS: SectionMeta[] = [
   {
-    id: 'storage',
-    label: 'Storage & Cleanup',
-    keywords: 'storage cleanup images versions relay jobs prune quota disk cache',
-    icon: <HardDrive className="h-3.5 w-3.5" />,
+    id: 'screen',
+    group: 'Reading',
+    label: 'Screen & pages',
+    keywords: 'arrange interface rearrange buttons toolbar bar drawing bar move floating hide icons layout page two pages book zoom fit sharpness retina blurry reading filter warm sepia dimmed dark sidebar left right',
+    icon: <LayoutDashboard className="h-3.5 w-3.5" />,
   },
   {
-    id: 'apis',
-    label: 'APIs, Pipeline & Prompts',
-    keywords: 'api key provider gemini openrouter groq openai claude anthropic deepseek xai mistral ollama streaming reasoning thinking context radius brief addendum temperature tokens vision',
-    icon: <Cpu className="h-3.5 w-3.5" />,
+    id: 'highlights',
+    group: 'Reading',
+    label: 'Highlights',
+    keywords: 'palette hex color colour opacity nested accent semantic label band block plain margin badges gutter connector lines dot count',
+    icon: <Highlighter className="h-3.5 w-3.5" />,
   },
   {
-    id: 'limits',
-    label: 'Limits & Usage',
-    keywords: 'quota rate limit rpm rpd tokens openrouter credit reset timezone counters health',
-    icon: <Activity className="h-3.5 w-3.5" />,
+    id: 'selection',
+    group: 'Reading',
+    label: 'Selecting & Pencil',
+    keywords: 'apple pencil lock finger swipe text box snap column table spaces auto open touch word paint tap range double tap block stabilization native extraction default tool auto-run preset',
+    icon: <PenTool className="h-3.5 w-3.5" />,
   },
   {
-    id: 'fallback',
-    label: 'Fallback Agent Chain',
-    keywords: 'fallback failover 503 429 529 5xx timeout retry chain backup',
-    icon: <ShieldAlert className="h-3.5 w-3.5" />,
-  },
-  {
-    id: 'pc_relay',
-    label: 'PC Remote Relay',
-    keywords: 'pc relay chrome extension gemini web pairing token presence queue prune bridge',
-    icon: <Radio className="h-3.5 w-3.5" />,
-  },
-  {
-    id: 'image_search',
-    label: 'Google Image Search',
-    keywords: 'serper pc relay images provider fallback results',
-    icon: <Images className="h-3.5 w-3.5" />,
-  },
-  {
-    id: 'external_bridge',
-    label: 'External App Bridge',
-    keywords: 'copy prompt paste reply bridge chatgpt claude perplexity gemini app split view prefill',
-    icon: <ExternalLink className="h-3.5 w-3.5" />,
-  },
-  {
-    id: 'presets_modes',
-    label: 'Presets & Modes',
-    keywords: 'presets custom prompt edit reorder hide override modes mrcp tutor lens',
-    icon: <Sparkles className="h-3.5 w-3.5" />,
-  },
-  {
-    id: 'side_questions',
-    label: 'Side Questions & Quoting',
-    keywords: 'side question floating docked sidebar quote reply selection',
-    icon: <MessageSquarePlus className="h-3.5 w-3.5" />,
-  },
-  {
-    id: 'chat_display',
-    label: 'Chat Behavior & Display',
-    keywords: 'scroll delivery pill sticky addressing footer metadata density font chime toast drawer brief web search',
-    icon: <MessageSquare className="h-3.5 w-3.5" />,
-  },
-  {
-    id: 'pdf_layout',
-    label: 'PDF, Highlights & Layout',
-    keywords: 'palette hex color opacity nested accent model preview semantic label sharpness retina hidpi ultra balanced ai context shading reading filter warm dimmed dark split sidebar left right zoom toolbar badges gutter connector notes note whiteboard board topic preview mnemonic swipe apple pencil lock text box snap column containment spaces auto open ipad touch word paint tap range double tap block text stabilization box native extraction ocr',
-    icon: <BookOpen className="h-3.5 w-3.5" />,
+    id: 'notes',
+    group: 'Reading',
+    label: 'Notes & whiteboards',
+    keywords: 'note whiteboard board topic preview mnemonic badge picture overlap background paper drawing',
+    icon: <NotebookPen className="h-3.5 w-3.5" />,
   },
   {
     id: 'ocr',
-    label: 'OCR',
-    keywords: 'ocr scanned image tesseract language english german arabic vision box cache',
+    group: 'Reading',
+    label: 'Scanned pages',
+    keywords: 'ocr scanned image tesseract language english german arabic vision box cache read text',
     icon: <ScanText className="h-3.5 w-3.5" />,
   },
   {
     id: 'passmed',
+    group: 'Reading',
     label: 'PassMedicine Compare',
     keywords: 'passmedicine essentials mrcp lesson compare extra cards volume printed page',
     icon: <BookCopy className="h-3.5 w-3.5" />,
   },
   {
+    id: 'chat_display',
+    group: 'Chat',
+    label: 'Chat',
+    keywords: 'scroll delivery pill sticky addressing footer metadata density font size chime sound toast drawer brief web search side question floating docked quote reply selection',
+    icon: <MessageSquare className="h-3.5 w-3.5" />,
+  },
+  {
+    id: 'answers',
+    group: 'Chat',
+    label: 'Answers',
+    keywords: 'streaming reasoning thinking depth context radius window surrounding brief addendum instruction temperature tokens triage tiers escalation',
+    icon: <Sparkles className="h-3.5 w-3.5" />,
+  },
+  {
+    id: 'presets_modes',
+    group: 'Chat',
+    label: 'Presets & Modes',
+    keywords: 'presets custom prompt edit reorder hide override modes mrcp tutor lens remember',
+    icon: <Layers className="h-3.5 w-3.5" />,
+  },
+  {
+    id: 'image_search',
+    group: 'Chat',
+    label: 'Image search',
+    keywords: 'google serper pc relay images pictures provider fallback results',
+    icon: <Images className="h-3.5 w-3.5" />,
+  },
+  {
+    id: 'apis',
+    group: 'AI models',
+    label: 'Models & keys',
+    keywords: 'api key provider gemini openrouter groq openai claude anthropic deepseek xai mistral ollama default model vision',
+    icon: <Cpu className="h-3.5 w-3.5" />,
+  },
+  {
+    id: 'pc_relay',
+    group: 'AI models',
+    label: 'PC relay',
+    keywords: 'pc relay chrome extension gemini web pairing token presence queue prune bridge free tiers',
+    icon: <Radio className="h-3.5 w-3.5" />,
+  },
+  {
+    id: 'fallback',
+    group: 'AI models',
+    label: 'Backup models',
+    keywords: 'fallback failover 503 429 529 5xx timeout retry chain backup busy',
+    icon: <ShieldAlert className="h-3.5 w-3.5" />,
+  },
+  {
+    id: 'limits',
+    group: 'AI models',
+    label: 'Limits & usage',
+    keywords: 'quota rate limit rpm rpd tokens openrouter credit reset timezone counters health',
+    icon: <Activity className="h-3.5 w-3.5" />,
+  },
+  {
+    id: 'external_bridge',
+    group: 'AI models',
+    label: 'Other AI apps',
+    keywords: 'external copy prompt paste reply bridge chatgpt claude perplexity gemini app split view prefill',
+    icon: <ExternalLink className="h-3.5 w-3.5" />,
+  },
+  {
     id: 'account_backup',
-    label: 'Cloud Sync & Backup',
-    keywords: 'supabase account sync sign in export import json settings threads reset',
+    group: 'Your data',
+    label: 'Sync & backup',
+    keywords: 'supabase cloud account sync sign in export import json settings threads reset defaults',
     icon: <Cloud className="h-3.5 w-3.5" />,
+  },
+  {
+    id: 'storage',
+    group: 'Your data',
+    label: 'Storage',
+    keywords: 'storage cleanup images versions relay jobs prune quota disk cache space full',
+    icon: <HardDrive className="h-3.5 w-3.5" />,
   },
 ];
 
+/** Settings opens where it was left */
+let lastSection: PreferencesSectionId = 'screen';
+
 export const PreferencesHub: React.FC<PreferencesHubProps> = ({
-  initialSection = 'apis',
+  initialSection,
+  onArrange,
   onStorageCleanupComplete,
   settings,
   cloudSync,
@@ -261,7 +311,11 @@ export const PreferencesHub: React.FC<PreferencesHubProps> = ({
   getExportablePresets,
   getExportableModes,
 }) => {
-  const [activeSection, setActiveSection] = useState<PreferencesSectionId>(initialSection);
+  const [activeSection, showSection] = useState<PreferencesSectionId>(initialSection ?? lastSection);
+  const setActiveSection = (id: PreferencesSectionId) => {
+    lastSection = id;
+    showSection(id);
+  };
   const [searchQuery, setSearchQuery] = useState('');
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [presetsSubTab, setPresetsSubTab] = useState<'presets' | 'modes'>('presets');
@@ -328,6 +382,9 @@ export const PreferencesHub: React.FC<PreferencesHubProps> = ({
     });
   };
 
+  /** A search also finds what is normally tucked away */
+  const advanced = showAdvanced || searchQuery.trim() !== '';
+
   const filteredSections = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     if (!q) return SECTIONS;
@@ -338,7 +395,7 @@ export const PreferencesHub: React.FC<PreferencesHubProps> = ({
 
   const effectiveSection = filteredSections.some((s) => s.id === activeSection)
     ? activeSection
-    : (filteredSections[0]?.id ?? 'apis');
+    : (filteredSections[0]?.id ?? activeSection);
 
   const visionAgents = useMemo(
     () => agentOptions.filter((a) => a.category === 'api' && a.supportsVision),
@@ -348,7 +405,7 @@ export const PreferencesHub: React.FC<PreferencesHubProps> = ({
   const handleResetSection = (sectionId: PreferencesSectionId) => {
     const def = getDefaultPreferences(settings.apiKey, settings.selectedModel, settings.availableModels);
     switch (sectionId) {
-      case 'apis':
+      case 'answers':
         updatePrefs({ pipeline: getDefaultPipelineSettings() });
         break;
       case 'limits':
@@ -366,12 +423,6 @@ export const PreferencesHub: React.FC<PreferencesHubProps> = ({
       case 'external_bridge':
         updatePrefs({ externalBridge: def.externalBridge });
         break;
-      case 'side_questions':
-        updatePrefs({
-          replySelectionAction: def.replySelectionAction,
-          defaultSideQuestionLayout: def.defaultSideQuestionLayout,
-        });
-        break;
       case 'chat_display':
         updatePrefs({
           newReplyScrollBehavior: def.newReplyScrollBehavior,
@@ -385,30 +436,40 @@ export const PreferencesHub: React.FC<PreferencesHubProps> = ({
           chatDensity: def.chatDensity,
           completionToast: def.completionToast,
           completionChime: def.completionChime,
+          replySelectionAction: def.replySelectionAction,
+          defaultSideQuestionLayout: def.defaultSideQuestionLayout,
         });
         break;
-      case 'pdf_layout':
+      case 'screen':
+        updatePrefs({
+          defaultZoomMode: def.defaultZoomMode,
+          pdfReadingFilter: def.pdfReadingFilter,
+          pdfRenderSharpness: def.pdfRenderSharpness,
+          showAiContextOnPage: def.showAiContextOnPage,
+          defaultSplitWidth: def.defaultSplitWidth,
+        });
+        break;
+      case 'highlights':
+        updatePrefs({
+          palette: getDefaultHighlightPalette(),
+          highlightLooks: def.highlightLooks,
+          showThreadBadges: def.showThreadBadges,
+          badgePlacement: def.badgePlacement,
+          badgeSize: def.badgeSize,
+          badgeStyle: def.badgeStyle,
+          badgeConnector: def.badgeConnector,
+        });
+        break;
+      case 'notes':
+        updatePrefs({ notes: def.notes });
+        break;
+      case 'selection':
         onUpdateSettings({
           ...settings,
           swipeInputMode: 'touch-and-pen',
           preferences: {
             ...prefs,
-            palette: getDefaultHighlightPalette(),
-            notes: def.notes,
-            pdfRenderSharpness: def.pdfRenderSharpness,
-            showAiContextOnPage: def.showAiContextOnPage,
             pencilOnlyModes: getDefaultPencilOnlyModes('touch-and-pen'),
-            pdfReadingFilter: def.pdfReadingFilter,
-            defaultSplitWidth: def.defaultSplitWidth,
-            sidebarPosition: def.sidebarPosition,
-            defaultZoomMode: def.defaultZoomMode,
-            modePersistence: def.modePersistence,
-            toolbarVisibility: def.toolbarVisibility,
-            showThreadBadges: def.showThreadBadges,
-            badgePlacement: def.badgePlacement,
-            badgeSize: def.badgeSize,
-            badgeStyle: def.badgeStyle,
-            badgeConnector: def.badgeConnector,
             defaultSelectionTool: def.defaultSelectionTool,
             swipeSnapSensitivity: def.swipeSnapSensitivity,
             tableColumnContainment: def.tableColumnContainment,
@@ -431,7 +492,7 @@ export const PreferencesHub: React.FC<PreferencesHubProps> = ({
       default:
         break;
     }
-    setStatusNotice({ ok: true, text: 'Section reset to defaults.' });
+    setStatusNotice({ ok: true, text: 'This page is back to its defaults.' });
   };
 
   const handleResetAllDefaults = () => {
@@ -445,6 +506,8 @@ export const PreferencesHub: React.FC<PreferencesHubProps> = ({
         ...def,
         // Keep configured provider keys intact during preference reset
         providers: prefs.providers,
+        // Layouts the reader made and named are work, not settings
+        interface: { saved: prefs.interface.saved },
         updatedAt: Date.now(),
       },
     });
@@ -533,14 +596,14 @@ export const PreferencesHub: React.FC<PreferencesHubProps> = ({
         <h3 className="text-sm font-semibold text-[var(--text-primary)]">{title}</h3>
         <p className="text-[11px] text-[var(--text-muted)]">{subtitle}</p>
       </div>
-      {sectionId && sectionId !== 'presets_modes' && sectionId !== 'account_backup' && (
+      {sectionId && (
         <button
           type="button"
           onClick={() => handleResetSection(sectionId)}
           className="inline-flex items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-2 py-1 text-[10.5px] font-medium text-[var(--text-secondary)] hover:border-amber-500 hover:text-amber-600"
         >
           <RotateCcw className="h-3 w-3" />
-          Reset section
+          Reset this page
         </button>
       )}
     </div>
@@ -557,36 +620,16 @@ export const PreferencesHub: React.FC<PreferencesHubProps> = ({
             id="preferences-search-input"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Search any preference (e.g. temperature, OCR, palette, relay, fallback)…"
-            className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] py-1.5 pr-3 pl-8 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none"
+            placeholder="Search settings, such as Pencil, colour or zoom"
+            className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] min-h-9 pr-3 pl-8 text-base sm:text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none"
           />
         </div>
 
-        <div className="flex items-center gap-1 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] p-0.5 text-[11px]">
-          <button
-            type="button"
-            onClick={() => setShowAdvanced(false)}
-            className={`rounded-md px-2.5 py-1 font-medium transition-colors ${
-              !showAdvanced
-                ? 'bg-[#0f766e] text-white'
-                : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-            }`}
-          >
-            Standard
-          </button>
-          <button
-            type="button"
-            id="preferences-advanced-toggle"
-            onClick={() => setShowAdvanced(true)}
-            className={`rounded-md px-2.5 py-1 font-medium transition-colors ${
-              showAdvanced
-                ? 'bg-[#0f766e] text-white'
-                : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-            }`}
-          >
-            Advanced
-          </button>
-        </div>
+        <label className="flex min-h-9 cursor-pointer items-center gap-2 px-1 text-xs text-[var(--text-secondary)]">
+          <input type="checkbox" id="preferences-advanced-toggle" checked={showAdvanced} onChange={(e) => setShowAdvanced(e.target.checked)}
+            className="h-4 w-4 accent-[#0f766e]" />
+          Show advanced
+        </label>
       </div>
 
       {statusNotice && (
@@ -609,30 +652,39 @@ export const PreferencesHub: React.FC<PreferencesHubProps> = ({
 
       {/* Split Navigation + Content Area */}
       <div className="flex min-h-0 flex-1 flex-col overflow-hidden md:flex-row">
-        {/* Section Sidebar */}
-        <nav
-          aria-label="Preferences sections"
-          className="flex shrink-0 gap-1 overflow-x-auto border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-2 md:w-52 md:flex-col md:overflow-y-auto md:border-r md:border-b-0"
-        >
-          {filteredSections.map((sec) => {
-            const active = effectiveSection === sec.id;
-            return (
-              <button
-                key={sec.id}
-                type="button"
-                data-pref-nav={sec.id}
-                onClick={() => setActiveSection(sec.id)}
-                className={`inline-flex shrink-0 items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-medium transition-colors ${
-                  active
-                    ? 'bg-[var(--accent-soft)] text-[var(--accent)]'
-                    : 'text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]'
-                }`}
-              >
-                <span className="shrink-0">{sec.icon}</span>
-                <span className="truncate">{sec.label}</span>
-              </button>
+        {/* On a phone one list to choose from, elsewhere all of them down the side */}
+        <div className="shrink-0 border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-2 md:hidden">
+          <select aria-label="Settings page" value={effectiveSection} onChange={(e) => setActiveSection(e.target.value as PreferencesSectionId)}
+            className="min-h-10 w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 text-base font-medium text-[var(--text-primary)]">
+            {GROUPS.map((group) => (
+              <optgroup key={group} label={group}>
+                {filteredSections.filter((s) => s.group === group).map((s) => <option key={s.id} value={s.id}>{s.label}</option>)}
+              </optgroup>
+            ))}
+          </select>
+        </div>
+        <nav aria-label="Settings pages" className="hidden w-52 shrink-0 overflow-y-auto border-r border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-2 md:block">
+          {GROUPS.map((group) => {
+            const sections = filteredSections.filter((s) => s.group === group);
+            return sections.length > 0 && (
+              <div key={group} className="mb-2">
+                <p className="px-2.5 pt-1.5 pb-1 text-[11px] font-semibold text-[var(--text-muted)]">{group}</p>
+                {sections.map((sec) => (
+                  <button key={sec.id} type="button" data-pref-nav={sec.id} aria-current={effectiveSection === sec.id ? 'page' : undefined}
+                    onClick={() => setActiveSection(sec.id)}
+                    className={`flex min-h-9 w-full items-center gap-2 rounded-lg px-2.5 text-left text-xs font-medium transition-colors ${
+                      effectiveSection === sec.id
+                        ? 'bg-[var(--accent-soft)] text-[var(--accent)]'
+                        : 'text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]'
+                    }`}>
+                    <span className="shrink-0">{sec.icon}</span>
+                    <span className="truncate">{sec.label}</span>
+                  </button>
+                ))}
+              </div>
             );
           })}
+          {filteredSections.length === 0 && <p className="p-2.5 text-xs text-[var(--text-muted)]">Nothing found.</p>}
         </nav>
 
         {/* Active Section Body */}
@@ -641,15 +693,14 @@ export const PreferencesHub: React.FC<PreferencesHubProps> = ({
           {effectiveSection === 'apis' && (
             <div className="space-y-4">
               {renderSectionHeader(
-                'APIs, Pipeline & Prompts',
-                'Configure multi-API providers, default chat & Vision OCR agents, streaming, reasoning, and context radius.',
-                'apis'
+                'Models & keys',
+                'The AI services you use, and which one answers first.'
               )}
 
               <ProvidersManager
                 providers={prefs.providers}
                 syncApiKeysToCloud={prefs.syncApiKeysToCloud}
-                showAdvanced={showAdvanced}
+                showAdvanced={advanced}
                 onChangeProviders={(providers) => updatePrefs({ providers })}
                 onToggleSyncKeys={(syncApiKeysToCloud) => updatePrefs({ syncApiKeysToCloud })}
               />
@@ -658,7 +709,7 @@ export const PreferencesHub: React.FC<PreferencesHubProps> = ({
               <div className="grid grid-cols-1 gap-3 border-t border-[var(--border-subtle)] pt-4 sm:grid-cols-2">
                 <label className="space-y-1 text-xs">
                   <span className="block font-semibold text-[var(--text-primary)]">
-                    Default Chat Agent
+                    Model for chats
                   </span>
                   <select
                     value={prefs.activeAgentId}
@@ -675,7 +726,7 @@ export const PreferencesHub: React.FC<PreferencesHubProps> = ({
 
                 <label className="space-y-1 text-xs">
                   <span className="block font-semibold text-[var(--text-primary)]">
-                    Dedicated Vision OCR Agent
+                    Model for reading pictures and scans
                   </span>
                   <select
                     value={prefs.visionAgentId}
@@ -690,12 +741,18 @@ export const PreferencesHub: React.FC<PreferencesHubProps> = ({
                   </select>
                 </label>
               </div>
+            </div>
+          )}
+
+          {effectiveSection === 'answers' && (
+            <div className="space-y-4">
+              {renderSectionHeader('Answers', 'How long, how deep, and how much of the page the AI gets to see.', 'answers')}
 
               {/* Pipeline Controls */}
-              <div className="space-y-3 border-t border-[var(--border-subtle)] pt-4">
+              <div className="space-y-3">
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                   <label className="flex items-center justify-between rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-3 py-2 text-xs">
-                    <span className="font-medium text-[var(--text-primary)]">Live Token Streaming</span>
+                    <span className="font-medium text-[var(--text-primary)]">Show the answer while it is being written</span>
                     <input
                       type="checkbox"
                       checked={prefs.pipeline.streamingEnabled}
@@ -710,7 +767,7 @@ export const PreferencesHub: React.FC<PreferencesHubProps> = ({
 
                   <label className="space-y-1 text-xs">
                     <span className="block font-medium text-[var(--text-secondary)]">
-                      Reasoning Depth Preference
+                      How deeply it thinks
                     </span>
                     <select
                       value={prefs.pipeline.reasoningPreference}
@@ -724,10 +781,10 @@ export const PreferencesHub: React.FC<PreferencesHubProps> = ({
                       }
                       className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-subtle)] px-2.5 py-1.5 text-xs text-[var(--text-primary)]"
                     >
-                      <option value="low_on_brief">Low on Brief only (default)</option>
-                      <option value="auto">Auto — preserve model default depth</option>
-                      <option value="low">Low (faster, concise)</option>
-                      <option value="high">High (deep reasoning)</option>
+                      <option value="low_on_brief">Less for brief answers (default)</option>
+                      <option value="auto">As the model decides</option>
+                      <option value="low">Low: faster</option>
+                      <option value="high">High: slower and deeper</option>
                     </select>
                   </label>
                 </div>
@@ -765,11 +822,10 @@ export const PreferencesHub: React.FC<PreferencesHubProps> = ({
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <div>
                           <p className="text-xs font-semibold text-[var(--text-primary)]">
-                            PDF Context Window
+                            How much of the page is sent
                           </p>
                           <p className="text-[11px] text-[var(--text-muted)]">
-                            Controls how much surrounding PDF text is sent with each question
-                            (cleanly snapped to sentence/paragraph boundaries).
+                            The text around your highlight that goes with each question.
                           </p>
                         </div>
                         <span
@@ -856,14 +912,14 @@ export const PreferencesHub: React.FC<PreferencesHubProps> = ({
                         </div>
                       </div>
 
-                      {/* Editable Max Character Cap Slider + Input */}
+                      {/* Editable Most letters to send Slider + Input */}
                       <div className="space-y-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2">
                         <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
                           <label
                             htmlFor="settings-context-max-chars-input"
                             className="font-medium text-[var(--text-secondary)]"
                           >
-                            Max Character Cap
+                            Most letters to send
                           </label>
                           <div className="flex items-center gap-2">
                             <input
@@ -901,7 +957,7 @@ export const PreferencesHub: React.FC<PreferencesHubProps> = ({
                         <div className="flex items-center justify-between font-mono-code text-[10px] text-[var(--text-muted)]">
                           <span>
                             {isHighlightOnly
-                              ? 'Disabled in Highlight only mode'
+                              ? 'Not used with Highlight only'
                               : `${stopMeta.minChars.toLocaleString()} chars`}
                           </span>
                           <span>
@@ -917,7 +973,7 @@ export const PreferencesHub: React.FC<PreferencesHubProps> = ({
 
                 <label className="block space-y-1 text-xs">
                   <span className="block font-medium text-[var(--text-secondary)]">
-                    Editable Brief Mode Instruction
+                    What Brief tells the AI
                   </span>
                   <textarea
                     rows={3}
@@ -933,7 +989,7 @@ export const PreferencesHub: React.FC<PreferencesHubProps> = ({
 
                 <label className="block space-y-1 text-xs">
                   <span className="block font-medium text-[var(--text-secondary)]">
-                    Optional Global System Addendum (applied across all Modes)
+                    Extra instruction for every answer, in all Modes
                   </span>
                   <textarea
                     rows={2}
@@ -948,10 +1004,10 @@ export const PreferencesHub: React.FC<PreferencesHubProps> = ({
                   />
                 </label>
 
-                {showAdvanced && (
+                {advanced && (
                   <div className="space-y-3 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-subtle)] p-3">
                     <p className="text-[10.5px] font-semibold tracking-wide text-[var(--accent)] uppercase">
-                      Advanced Sampling &amp; Output Caps
+                      Advanced
                     </p>
                     <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                       <label className="space-y-1 text-xs">
@@ -971,7 +1027,7 @@ export const PreferencesHub: React.FC<PreferencesHubProps> = ({
                           className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs text-[var(--text-primary)]"
                         >
                           <option value="default">Model default</option>
-                          <option value="strict">Strict Factual (0.1)</option>
+                          <option value="strict">Strict (0.1)</option>
                           <option value="balanced">Balanced (0.5)</option>
                           <option value="custom">Custom</option>
                         </select>
@@ -1000,7 +1056,7 @@ export const PreferencesHub: React.FC<PreferencesHubProps> = ({
 
                       <label className="space-y-1 text-xs">
                         <span className="block font-medium text-[var(--text-secondary)]">
-                          Max Output Tokens (optional)
+                          Longest answer, in tokens (optional)
                         </span>
                         <input
                           type="number"
@@ -1033,12 +1089,12 @@ export const PreferencesHub: React.FC<PreferencesHubProps> = ({
                   agentOptions={agentOptions}
                   onChange={(smartRouter) => updatePrefs({ smartRouter })}
                 />
-                {/* Smart Auto Router — Direct APIs Tier Mapping */}
+                {advanced && (
                 <div className="space-y-2.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)] p-3">
                   <div className="flex items-center justify-between gap-2">
                     <div>
                       <p className="text-xs font-semibold text-[var(--text-primary)]">
-                        AI Triage Tier Mapping (Direct APIs)
+                        Models for quick, standard and deep questions
                       </p>
                       <p className="text-[11px] text-[var(--text-muted)]">
                         Thinking applies when an API model is on Auto by question. The models here are used
@@ -1143,6 +1199,7 @@ export const PreferencesHub: React.FC<PreferencesHubProps> = ({
                     })}
                   </div>
                 </div>
+                )}
               </div>
             </div>
           )}
@@ -1150,8 +1207,8 @@ export const PreferencesHub: React.FC<PreferencesHubProps> = ({
           {effectiveSection === 'storage' && (
             <div className="space-y-4">
               {renderSectionHeader(
-                'Storage & Cleanup',
-                'Live storage estimate, breakdown, and one-click cleanup.'
+                'Storage',
+                'What takes up room on this device, and how to free it.'
               )}
               <StorageDashboard
                 pcRelay={prefs.pcRelay}
@@ -1165,8 +1222,8 @@ export const PreferencesHub: React.FC<PreferencesHubProps> = ({
           {effectiveSection === 'limits' && (
             <div className="space-y-4">
               {renderSectionHeader(
-                'Limits & Usage Dashboard',
-                'Live provider rate-limit headers, OpenRouter credit status, and local daily counters.',
+                'Limits & usage',
+                'What each AI service still allows today, and what you have used.',
                 'limits'
               )}
               <LimitsDashboard
@@ -1181,8 +1238,8 @@ export const PreferencesHub: React.FC<PreferencesHubProps> = ({
           {effectiveSection === 'fallback' && (
             <div className="space-y-4">
               {renderSectionHeader(
-                'Fallback Agent Chain',
-                'Automatically fail over across backup providers/models or PC Relay on transient errors.',
+                'Backup models',
+                'Which model answers when the one you chose is busy or fails.',
                 'fallback'
               )}
               <FallbackChainEditor
@@ -1195,8 +1252,8 @@ export const PreferencesHub: React.FC<PreferencesHubProps> = ({
 
           {effectiveSection === 'image_search' && (
             <div className="space-y-4">
-              {renderSectionHeader('Google Image Search',
-                'Review the excerpt before searching. Only the editable query goes to the search provider.',
+              {renderSectionHeader('Image search',
+                'You can change the words before searching. Only those words are sent.',
                 'image_search')}
               <ImageSearchPreferences
                 value={prefs.imageSearch}
@@ -1210,8 +1267,8 @@ export const PreferencesHub: React.FC<PreferencesHubProps> = ({
           {effectiveSection === 'pc_relay' && (
             <div className="space-y-4">
               {renderSectionHeader(
-                'PC Relay (Gemini Web)',
-                'Route prompts through Gemini Web on your PC so you can use your Pro web plan alongside Direct APIs.',
+                'PC relay',
+                'Your PC asks Gemini for you, in your own Gemini plan. It is free.',
                 'pc_relay'
               )}
 
@@ -1888,7 +1945,7 @@ export const PreferencesHub: React.FC<PreferencesHubProps> = ({
                 </div>
               </div>
 
-              {showAdvanced && (
+              {advanced && (
                 <div className="space-y-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)] p-3 text-xs">
                   <p className="font-semibold text-[var(--text-primary)]">Relay Prompt Wrapper</p>
                   <div className="flex flex-wrap gap-3">
@@ -1972,14 +2029,14 @@ export const PreferencesHub: React.FC<PreferencesHubProps> = ({
           {effectiveSection === 'external_bridge' && (
             <div className="space-y-4">
               {renderSectionHeader(
-                'External App Bridge (1-Tap Copy / Paste)',
-                'Use Gemini App, ChatGPT, Claude, Perplexity, or custom web AI tabs with instant clipboard copy & paste-back.',
+                'Other AI apps',
+                'Copy a question into another AI app, and paste its answer back here.',
                 'external_bridge'
               )}
 
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <label className="space-y-1 text-xs">
-                  <span className="block font-medium text-[var(--text-secondary)]">Visibility</span>
+                  <span className="block font-medium text-[var(--text-secondary)]">Show these apps</span>
                   <select
                     value={prefs.externalBridge.visibility}
                     onChange={(e) =>
@@ -1992,17 +2049,17 @@ export const PreferencesHub: React.FC<PreferencesHubProps> = ({
                     }
                     className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-subtle)] px-2.5 py-1.5 text-xs text-[var(--text-primary)]"
                   >
-                    <option value="always">Always show in Agent Picker</option>
-                    <option value="errors_only">Show on API errors only (503/429)</option>
-                    <option value="hide">Hide completely</option>
+                    <option value="always">Always in the list of models</option>
+                    <option value="errors_only">Only when a model fails</option>
+                    <option value="hide">Never</option>
                   </select>
                 </label>
 
                 <label className="flex items-center justify-between rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-3 py-2 text-xs">
                   <span>
-                    <strong className="block text-[var(--text-primary)]">Split View Mode</strong>
+                    <strong className="block text-[var(--text-primary)]">Copy without opening a tab</strong>
                     <span className="text-[10.5px] text-[var(--text-muted)]">
-                      Copy to clipboard only (don&apos;t open new browser tab)
+                      For when the other app is beside this one
                     </span>
                   </span>
                   <input
@@ -2158,7 +2215,7 @@ export const PreferencesHub: React.FC<PreferencesHubProps> = ({
                     Include formatting rules
                   </label>
                 </div>
-                {showAdvanced && (
+                {advanced && (
                   <textarea
                     rows={5}
                     value={prefs.externalBridge.wrapper.template}
@@ -2182,7 +2239,7 @@ export const PreferencesHub: React.FC<PreferencesHubProps> = ({
             <div className="space-y-4">
               {renderSectionHeader(
                 'Presets & Modes',
-                'Customize global question presets (including per-preset overrides) and independent tutor Modes.'
+                'Presets are the ready-made questions. A Mode sets the style of every answer.'
               )}
               <div className="flex items-center gap-1 rounded-lg bg-[var(--bg-subtle)] p-1 text-xs">
                 <button
@@ -2212,58 +2269,25 @@ export const PreferencesHub: React.FC<PreferencesHubProps> = ({
               {presetsSubTab === 'presets' ? (
                 <PresetManagerPanel {...presetManager} />
               ) : (
+                <>
+                <label className="space-y-1 text-xs">
+                  <span className="block font-medium text-[var(--text-secondary)]">
+                    When you change the Mode
+                  </span>
+                  <select
+                    value={prefs.modePersistence}
+                    onChange={(e) =>
+                      updatePrefs({ modePersistence: e.target.value as 'per_pdf' | 'global' })
+                    }
+                    className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-subtle)] px-2.5 py-1.5 text-xs text-[var(--text-primary)]"
+                  >
+                    <option value="per_pdf">Keep it for that book only (default)</option>
+                    <option value="global">Use it for all books</option>
+                  </select>
+                </label>
                 <ModesManagerPanel {...modesManager} />
+                </>
               )}
-            </div>
-          )}
-
-          {/* 7. Side Questions & Quoting */}
-          {effectiveSection === 'side_questions' && (
-            <div className="space-y-4">
-              {renderSectionHeader(
-                'Side Questions & Quoting',
-                'Control what happens when you highlight text inside any AI reply.',
-                'side_questions'
-              )}
-
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                <label className="space-y-1 text-xs">
-                  <span className="block font-medium text-[var(--text-secondary)]">
-                    AI Reply Selection Action
-                  </span>
-                  <select
-                    value={prefs.replySelectionAction}
-                    onChange={(e) =>
-                      updatePrefs({
-                        replySelectionAction: e.target.value as ReplySelectionActionPref,
-                      })
-                    }
-                    className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-subtle)] px-2.5 py-1.5 text-xs text-[var(--text-primary)]"
-                  >
-                    <option value="both">Show both buttons (default)</option>
-                    <option value="side">Always open side question</option>
-                    <option value="quote">Always quote in chat</option>
-                  </select>
-                </label>
-
-                <label className="space-y-1 text-xs">
-                  <span className="block font-medium text-[var(--text-secondary)]">
-                    Default Side-Question Layout
-                  </span>
-                  <select
-                    value={prefs.defaultSideQuestionLayout}
-                    onChange={(e) =>
-                      updatePrefs({
-                        defaultSideQuestionLayout: e.target.value as SideQuestionLayoutPref,
-                      })
-                    }
-                    className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-subtle)] px-2.5 py-1.5 text-xs text-[var(--text-primary)]"
-                  >
-                    <option value="docked">Docked sidebar (with ← Back)</option>
-                    <option value="floating">Floating window (sheet on iPad)</option>
-                  </select>
-                </label>
-              </div>
             </div>
           )}
 
@@ -2271,15 +2295,15 @@ export const PreferencesHub: React.FC<PreferencesHubProps> = ({
           {effectiveSection === 'chat_display' && (
             <div className="space-y-4">
               {renderSectionHeader(
-                'Chat Behavior, Display & Notifications',
-                'Tune scroll stability, message footers, preset drawer, density, and completion cues.',
+                'Chat',
+                'How the chat looks and behaves.',
                 'chat_display'
               )}
 
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <label className="space-y-1 text-xs">
                   <span className="block font-medium text-[var(--text-secondary)]">
-                    New-Reply Scroll Behavior
+                    When an answer arrives
                   </span>
                   <select
                     value={prefs.newReplyScrollBehavior}
@@ -2290,14 +2314,14 @@ export const PreferencesHub: React.FC<PreferencesHubProps> = ({
                     }
                     className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-subtle)] px-2.5 py-1.5 text-xs text-[var(--text-primary)]"
                   >
-                    <option value="preserve_pill">Preserve scroll + delivery pill (default)</option>
-                    <option value="auto_scroll">Auto-scroll to reply start</option>
+                    <option value="preserve_pill">Stay where I am and tell me (default)</option>
+                    <option value="auto_scroll">Go to the start of it</option>
                   </select>
                 </label>
 
                 <label className="space-y-1 text-xs">
                   <span className="block font-medium text-[var(--text-secondary)]">
-                    Preset Drawer Behavior
+                    Preset buttons
                   </span>
                   <select
                     value={prefs.presetDrawerBehavior}
@@ -2308,14 +2332,14 @@ export const PreferencesHub: React.FC<PreferencesHubProps> = ({
                     }
                     className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-subtle)] px-2.5 py-1.5 text-xs text-[var(--text-primary)]"
                   >
-                    <option value="auto_collapse">Auto-collapse on active thread (default)</option>
-                    <option value="keep_expanded">Keep expanded</option>
+                    <option value="auto_collapse">Fold away once a chat has started (default)</option>
+                    <option value="keep_expanded">Always open</option>
                   </select>
                 </label>
 
                 <label className="space-y-1 text-xs">
                   <span className="block font-medium text-[var(--text-secondary)]">
-                    Chat Density / Font Scale
+                    Text size and spacing
                   </span>
                   <select
                     value={prefs.chatDensity}
@@ -2340,7 +2364,7 @@ export const PreferencesHub: React.FC<PreferencesHubProps> = ({
                       }
                       className="accent-[#0f766e]"
                     />
-                    Sticky &ldquo;Addressing&rdquo; headers
+                    Keep the question in view above its answer
                   </label>
                   <label className="flex items-center gap-2">
                     <input
@@ -2351,7 +2375,7 @@ export const PreferencesHub: React.FC<PreferencesHubProps> = ({
                       }
                       className="accent-[#0f766e]"
                     />
-                    Default Brief Mode ON
+                    Start with Brief on
                   </label>
                   <label className="flex items-center gap-2">
                     <input
@@ -2360,13 +2384,13 @@ export const PreferencesHub: React.FC<PreferencesHubProps> = ({
                       onChange={(e) => updatePrefs({ defaultWebSearch: e.target.checked })}
                       className="accent-[#0f766e]"
                     />
-                    Default Web Search ON
+                    Start with web search on
                   </label>
                 </div>
               </div>
 
               <div className="space-y-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)] p-3 text-xs">
-                <p className="font-semibold text-[var(--text-primary)]">Message Footer Metadata</p>
+                <p className="font-semibold text-[var(--text-primary)]">Shown under each answer</p>
                 <div className="flex flex-wrap gap-3">
                   <label className="flex items-center gap-1.5">
                     <input
@@ -2384,7 +2408,7 @@ export const PreferencesHub: React.FC<PreferencesHubProps> = ({
                       onChange={(e) => updatePrefs({ footerShowModel: e.target.checked })}
                       className="accent-[#0f766e]"
                     />
-                    Provider / Model
+                    Model
                   </label>
                   <label className="flex items-center gap-1.5">
                     <input
@@ -2393,7 +2417,7 @@ export const PreferencesHub: React.FC<PreferencesHubProps> = ({
                       onChange={(e) => updatePrefs({ footerShowTimestamp: e.target.checked })}
                       className="accent-[#0f766e]"
                     />
-                    Timestamp
+                    Time
                   </label>
                   <label className="flex items-center gap-1.5">
                     <input
@@ -2402,7 +2426,7 @@ export const PreferencesHub: React.FC<PreferencesHubProps> = ({
                       onChange={(e) => updatePrefs({ footerShowBrief: e.target.checked })}
                       className="accent-[#0f766e]"
                     />
-                    Brief badge
+                    Brief
                   </label>
                 </div>
               </div>
@@ -2415,7 +2439,7 @@ export const PreferencesHub: React.FC<PreferencesHubProps> = ({
                     onChange={(e) => updatePrefs({ completionToast: e.target.checked })}
                     className="accent-[#0f766e]"
                   />
-                  Background / Relay completion toast banner
+                  Show a message when an answer is ready
                 </label>
                 <label className="flex items-center gap-1.5">
                   <input
@@ -2424,30 +2448,108 @@ export const PreferencesHub: React.FC<PreferencesHubProps> = ({
                     onChange={(e) => updatePrefs({ completionChime: e.target.checked })}
                     className="accent-[#0f766e]"
                   />
-                  Soft completion chime
+                  Play a soft sound when an answer is ready
+                </label>
+              </div>
+
+              <p className="border-t border-[var(--border-subtle)] pt-4 text-xs font-semibold text-[var(--text-primary)]">When you mark words in an answer</p>
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <label className="space-y-1 text-xs">
+                  <span className="block font-medium text-[var(--text-secondary)]">
+                    What it offers
+                  </span>
+                  <select
+                    value={prefs.replySelectionAction}
+                    onChange={(e) =>
+                      updatePrefs({
+                        replySelectionAction: e.target.value as ReplySelectionActionPref,
+                      })
+                    }
+                    className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-subtle)] px-2.5 py-1.5 text-xs text-[var(--text-primary)]"
+                  >
+                    <option value="both">Show both buttons (default)</option>
+                    <option value="side">Always open side question</option>
+                    <option value="quote">Always quote in chat</option>
+                  </select>
+                </label>
+
+                <label className="space-y-1 text-xs">
+                  <span className="block font-medium text-[var(--text-secondary)]">
+                    Side questions open
+                  </span>
+                  <select
+                    value={prefs.defaultSideQuestionLayout}
+                    onChange={(e) =>
+                      updatePrefs({
+                        defaultSideQuestionLayout: e.target.value as SideQuestionLayoutPref,
+                      })
+                    }
+                    className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-subtle)] px-2.5 py-1.5 text-xs text-[var(--text-primary)]"
+                  >
+                    <option value="docked">In the chat, with a Back button</option>
+                    <option value="floating">In a window of their own</option>
+                  </select>
                 </label>
               </div>
             </div>
           )}
 
           {/* 9. PDF, Reading Comfort, Highlights & Layout */}
-          {effectiveSection === 'pdf_layout' && (
+          {effectiveSection === 'screen' && (
             <div className="space-y-4">
-              {renderSectionHeader(
-                'PDF, Reading Comfort, Highlights & Layout',
-                'Customize highlight palette, Retina PDF sharpness, independent PDF canvas filter, per-mode Apple Pencil locks, and layout.',
-                'pdf_layout'
-              )}
+              {renderSectionHeader('Screen & pages', 'Where the buttons lie, and how the pages look.', 'screen')}
 
-              {/* Feature 3: Highlight & Nested Highlight Palette + Sticky Live Model Piece Preview */}
-              <HighlightPaletteEditor
-                palette={prefs.palette}
-                onChange={(palette) => updatePrefs({ palette })}
-              />
+              <button type="button" id="pref-arrange-screen" onClick={onArrange}
+                className="flex w-full items-center gap-3 rounded-xl border border-[var(--accent)]/50 bg-[var(--accent-soft)] p-3 text-left text-xs hover:border-[var(--accent)]">
+                <LayoutDashboard className="h-5 w-5 shrink-0 text-[var(--accent)]" />
+                <span className="min-w-0 flex-1">
+                  <strong className="block text-sm text-[var(--text-primary)]">Arrange the screen</strong>
+                  <span className="text-[var(--text-secondary)]">Move, reorder or hide every button. Put the drawing bar on any side, or let it float.</span>
+                </span>
+                <ChevronRight className="h-4 w-4 shrink-0 text-[var(--accent)]" />
+              </button>
 
-              <HighlightLooks prefs={prefs} onChange={(highlightLooks) => updatePrefs({ highlightLooks })} />
+              <div className="space-y-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)] p-3 text-xs">
+                <p className="font-semibold text-[var(--text-primary)]">Page layout on this device</p>
+                <PageViewPicker />
+              </div>
 
-              <NoteOptions notes={prefs.notes} onChange={(notes) => updatePrefs({ notes })} />
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <label className="space-y-1 text-xs">
+                  <span className="block font-medium text-[var(--text-secondary)]">
+                    A book opens with
+                  </span>
+                  <select
+                    value={prefs.defaultZoomMode}
+                    onChange={(e) =>
+                      updatePrefs({ defaultZoomMode: e.target.value as DefaultZoomMode })
+                    }
+                    className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-subtle)] px-2.5 py-1.5 text-xs text-[var(--text-primary)]"
+                  >
+                    <option value="fit_width">The page as wide as the screen (default)</option>
+                    <option value="fit_page">The whole page in view</option>
+                    <option value="remember">The zoom you used last</option>
+                  </select>
+                </label>
+
+                <label className="space-y-1 text-xs">
+                  <span className="block font-medium text-[var(--text-secondary)]">
+                    Page colour
+                  </span>
+                  <select
+                    value={prefs.pdfReadingFilter}
+                    onChange={(e) =>
+                      updatePrefs({ pdfReadingFilter: e.target.value as PdfReadingFilter })
+                    }
+                    className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-subtle)] px-2.5 py-1.5 text-xs text-[var(--text-primary)]"
+                  >
+                    <option value="original">As printed</option>
+                    <option value="soft_warm">Warm</option>
+                    <option value="dimmed">Dimmed</option>
+                    <option value="smart_dark">Dark</option>
+                  </select>
+                </label>
+              </div>
 
               {/* Feature 1: Crisp Retina PDF Rendering Quality + Feature 2: AI Context Shading */}
               <div className="space-y-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)] p-3 text-xs">
@@ -2455,10 +2557,10 @@ export const PreferencesHub: React.FC<PreferencesHubProps> = ({
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div>
                       <p className="font-semibold text-[var(--text-primary)]">
-                        PDF Render Sharpness
+                        Sharpness of the page
                       </p>
                       <p className="text-[11px] text-[var(--text-muted)]">
-                        Controls HiDPI/Retina canvas supersampling with an iPad Safari-safe pixel ceiling.
+                        Sharper pages use more memory. Choose Balanced if the app reloads by itself.
                       </p>
                     </div>
                   </div>
@@ -2472,17 +2574,17 @@ export const PreferencesHub: React.FC<PreferencesHubProps> = ({
                         {
                           id: 'balanced',
                           label: 'Balanced',
-                          detail: 'Up to 1.5× · 6 MP cap (lowest memory)',
+                          detail: 'Least memory',
                         },
                         {
                           id: 'sharp',
-                          label: 'Sharp (Retina)',
-                          detail: '2–2.5× · 12 MP cap (iPad default)',
+                          label: 'Sharp',
+                          detail: 'Best for an iPad (default)',
                         },
                         {
                           id: 'ultra',
                           label: 'Ultra',
-                          detail: '2.5–3× · 15 MP cap (maximum crispness)',
+                          detail: 'Sharpest, most memory',
                         },
                       ] as ReadonlyArray<{
                         id: PdfRenderSharpness;
@@ -2516,10 +2618,10 @@ export const PreferencesHub: React.FC<PreferencesHubProps> = ({
                 <div className="flex items-start justify-between gap-3 border-t border-[var(--border-subtle)] pt-2.5">
                   <div className="min-w-0 flex-1">
                     <p className="font-medium text-[var(--text-primary)]">
-                      Show AI context shading on book
+                      Shade what the AI gets to see
                     </p>
                     <p className="mt-0.5 text-[10.5px] leading-snug text-[var(--text-muted)]">
-                      Shades the exact surrounding text window sent to AI underneath the active highlight (also 1-tap toggleable in the Eye menu and Excerpt header).
+                      Marks the text around your highlight that is sent with the question.
                     </p>
                   </div>
                   <button
@@ -2545,88 +2647,201 @@ export const PreferencesHub: React.FC<PreferencesHubProps> = ({
                   </button>
                 </div>
               </div>
+            </div>
+          )}
 
-              {/* Reading Filter & Workspace Layout */}
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                <label className="space-y-1 text-xs">
-                  <span className="block font-medium text-[var(--text-secondary)]">
-                    PDF Canvas Reading Filter (separate from UI theme)
-                  </span>
-                  <select
-                    value={prefs.pdfReadingFilter}
-                    onChange={(e) =>
-                      updatePrefs({ pdfReadingFilter: e.target.value as PdfReadingFilter })
-                    }
-                    className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-subtle)] px-2.5 py-1.5 text-xs text-[var(--text-primary)]"
-                  >
-                    <option value="original">Original (crisp paper white)</option>
-                    <option value="soft_warm">Soft Warm (sepia eye comfort)</option>
-                    <option value="dimmed">Dimmed (low glare)</option>
-                    <option value="smart_dark">Smart Dark (inverted dark pages)</option>
-                  </select>
-                </label>
+          {effectiveSection === 'highlights' && (
+            <div className="space-y-4">
+              {renderSectionHeader('Highlights', 'Colours, looks, and the badges in the margin.', 'highlights')}
 
-                <label className="space-y-1 text-xs">
-                  <span className="block font-medium text-[var(--text-secondary)]">
-                    Chat Sidebar Position
-                  </span>
-                  <select
-                    value={prefs.sidebarPosition}
-                    onChange={(e) =>
-                      updatePrefs({ sidebarPosition: e.target.value as 'right' | 'left' })
-                    }
-                    className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-subtle)] px-2.5 py-1.5 text-xs text-[var(--text-primary)]"
-                  >
-                    <option value="right">Right (default)</option>
-                    <option value="left">Left</option>
-                  </select>
-                </label>
+              <HighlightPaletteEditor
+                palette={prefs.palette}
+                onChange={(palette) => updatePrefs({ palette })}
+              />
 
-                <label className="space-y-1 text-xs">
-                  <span className="block font-medium text-[var(--text-secondary)]">
-                    Default Zoom Mode
-                  </span>
-                  <select
-                    value={prefs.defaultZoomMode}
-                    onChange={(e) =>
-                      updatePrefs({ defaultZoomMode: e.target.value as DefaultZoomMode })
-                    }
-                    className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-subtle)] px-2.5 py-1.5 text-xs text-[var(--text-primary)]"
-                  >
-                    <option value="fit_width">Fit Width (default)</option>
-                    <option value="fit_page">Fit Page</option>
-                    <option value="remember">Remember per PDF</option>
-                  </select>
-                </label>
+              <HighlightLooks prefs={prefs} onChange={(highlightLooks) => updatePrefs({ highlightLooks })} />
 
-                <label className="space-y-1 text-xs">
-                  <span className="block font-medium text-[var(--text-secondary)]">
-                    Mode Persistence
+              {/* Margin Badges */}
+              <div className="space-y-2.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)] p-3 text-xs">
+                <div className="flex items-center justify-between">
+                  <span className="font-semibold text-[var(--text-primary)]">
+                    Badges in the margin
                   </span>
-                  <select
-                    value={prefs.modePersistence}
-                    onChange={(e) =>
-                      updatePrefs({ modePersistence: e.target.value as 'per_pdf' | 'global' })
-                    }
-                    className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-subtle)] px-2.5 py-1.5 text-xs text-[var(--text-primary)]"
-                  >
-                    <option value="per_pdf">Remember per PDF (default)</option>
-                    <option value="global">Global default across PDFs</option>
-                  </select>
-                </label>
+                  <label className="flex items-center gap-1.5">
+                    <input
+                      type="checkbox"
+                      checked={prefs.showThreadBadges}
+                      onChange={(e) => updatePrefs({ showThreadBadges: e.target.checked })}
+                      className="accent-[#0f766e]"
+                    />
+                    Visible
+                  </label>
+                </div>
+                <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                  <label className="space-y-1">
+                    <span className="block text-[10.5px] text-[var(--text-muted)]">Placement</span>
+                    <select
+                      value={prefs.badgePlacement}
+                      onChange={(e) =>
+                        updatePrefs({ badgePlacement: e.target.value as BadgePlacement })
+                      }
+                      className="w-full rounded border border-[var(--border-strong)] bg-[var(--bg-surface)] px-1.5 py-1 text-[11px]"
+                    >
+                      <option value="margin_gutter">In the margin</option>
+                      <option value="edge_pin">At the edge</option>
+                    </select>
+                  </label>
+                  <label className="space-y-1">
+                    <span className="block text-[10.5px] text-[var(--text-muted)]">Size</span>
+                    <select
+                      value={prefs.badgeSize}
+                      onChange={(e) => updatePrefs({ badgeSize: e.target.value as BadgeSize })}
+                      className="w-full rounded border border-[var(--border-strong)] bg-[var(--bg-surface)] px-1.5 py-1 text-[11px]"
+                    >
+                      <option value="compact">Compact</option>
+                      <option value="standard">Standard</option>
+                    </select>
+                  </label>
+                  <label className="space-y-1">
+                    <span className="block text-[10.5px] text-[var(--text-muted)]">Style</span>
+                    <select
+                      value={prefs.badgeStyle}
+                      onChange={(e) => updatePrefs({ badgeStyle: e.target.value as BadgeStyle })}
+                      className="w-full rounded border border-[var(--border-strong)] bg-[var(--bg-surface)] px-1.5 py-1 text-[11px]"
+                    >
+                      <option value="count">Number of messages</option>
+                      <option value="dot">Dot</option>
+                    </select>
+                  </label>
+                  <label className="space-y-1">
+                    <span className="block text-[10.5px] text-[var(--text-muted)]">Line to the highlight</span>
+                    <select
+                      value={prefs.badgeConnector}
+                      onChange={(e) =>
+                        updatePrefs({ badgeConnector: e.target.value as BadgeConnectorBehavior })
+                      }
+                      className="w-full rounded border border-[var(--border-strong)] bg-[var(--bg-surface)] px-1.5 py-1 text-[11px]"
+                    >
+                      <option value="hover_tap">For the open one</option>
+                      <option value="off">Off</option>
+                      <option value="always">Always</option>
+                    </select>
+                  </label>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {effectiveSection === 'selection' && (
+            <div className="space-y-4">
+              {renderSectionHeader('Selecting & Pencil', 'What the finger and the Pencil do when you mark words.', 'selection')}
+
+              {/* Selection, Swipe & Highlight Workflow Automation */}
+              <div className="space-y-2.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)] p-3 text-xs">
+                <p className="font-semibold text-[var(--text-primary)]">
+                  When you mark words
+                </p>
+                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                  <label className="space-y-1">
+                    <span className="block text-[10.5px] text-[var(--text-muted)]">Tool to start with</span>
+                    <select
+                      value={prefs.defaultSelectionTool}
+                      onChange={(e) =>
+                        updatePrefs({ defaultSelectionTool: e.target.value as SelectionMode })
+                      }
+                      className="w-full rounded border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2 py-1 text-[11px]"
+                    >
+                      <option value="text">Text</option>
+                      <option value="swipe">Swipe</option>
+                      <option value="textbox">Text Box</option>
+                      <option value="box">Box</option>
+                    </select>
+                  </label>
+                  <label className="space-y-1">
+                    <span className="block text-[10.5px] text-[var(--text-muted)]">
+                      How firmly Swipe keeps to the line
+                    </span>
+                    <select
+                      value={prefs.swipeSnapSensitivity}
+                      onChange={(e) =>
+                        updatePrefs({
+                          swipeSnapSensitivity: e.target.value as SwipeSnapSensitivity,
+                        })
+                      }
+                      className="w-full rounded border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2 py-1 text-[11px]"
+                    >
+                      <option value="low">Low</option>
+                      <option value="medium">Medium (default)</option>
+                      <option value="high">High</option>
+                    </select>
+                  </label>
+                </div>
+
+                <div className="grid grid-cols-1 gap-2 pt-1 sm:grid-cols-2">
+                  <label className="flex items-center gap-2">
+                    <input
+                      type="checkbox"
+                      checked={prefs.tableColumnContainment}
+                      onChange={(e) => updatePrefs({ tableColumnContainment: e.target.checked })}
+                      className="accent-[#0f766e]"
+                    />
+                    Stay inside one cell of a table
+                  </label>
+                  <label className="flex items-center gap-2">
+                    <input
+                      type="checkbox"
+                      checked={prefs.normalizeSelectionSpaces}
+                      onChange={(e) => updatePrefs({ normalizeSelectionSpaces: e.target.checked })}
+                      className="accent-[#0f766e]"
+                    />
+                    Add spaces missing after full stops
+                  </label>
+                  <label className="flex items-center gap-2">
+                    <input
+                      type="checkbox"
+                      checked={prefs.autoOpenSidebarOnHighlight}
+                      onChange={(e) =>
+                        updatePrefs({ autoOpenSidebarOnHighlight: e.target.checked })
+                      }
+                      className="accent-[#0f766e]"
+                    />
+                    Open the chat for a new highlight
+                  </label>
+                  <label className="flex items-center gap-2">
+                    <span className="shrink-0 text-[11px] text-[var(--text-secondary)]">
+                      Ask by itself:
+                    </span>
+                    <select
+                      value={settings.autoSendOnNewHighlight}
+                      onChange={(e) =>
+                        onUpdateSettings({ ...settings, autoSendOnNewHighlight: e.target.value })
+                      }
+                      className="min-w-0 flex-1 rounded border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2 py-1 text-[11px]"
+                    >
+                      <option value="off">Off (default)</option>
+                      {presets
+                        .filter((p) => !p.hidden)
+                        .map((p) => (
+                          <option key={p.id} value={p.id}>
+                            {p.label}
+                          </option>
+                        ))}
+                    </select>
+                  </label>
+                </div>
               </div>
 
-              {/* Feature 5: Per-Mode Apple Pencil Lock */}
+              {/* Feature 5: Only the Pencil marks words */}
               <div
                 id="pdf-pencil-lock-card"
                 className="space-y-2.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)] p-3 text-xs"
               >
                 <div>
                   <p className="font-semibold text-[var(--text-primary)]">
-                    Per-Mode Apple Pencil Lock
+                    Only the Pencil marks words
                   </p>
                   <p className="text-[11px] text-[var(--text-muted)]">
-                    Finger scrolls &amp; taps links; Apple Pencil &amp; desktop mouse highlight.
+                    With a lock on, a finger scrolls and follows links. The Pencil and a mouse still mark.
                   </p>
                 </div>
 
@@ -2636,22 +2851,22 @@ export const PreferencesHub: React.FC<PreferencesHubProps> = ({
                       {
                         key: 'text',
                         label: 'Text mode',
-                        desc: 'Blocks finger text selection while scrolling',
+                        desc: 'A finger never selects words by accident',
                       },
                       {
                         key: 'swipe',
                         label: 'Swipe mode',
-                        desc: 'Finger scrolls natively; Pencil swipes',
+                        desc: 'The Pencil swipes over words',
                       },
                       {
                         key: 'textbox',
                         label: 'Text Box mode',
-                        desc: 'Finger scrolls natively; Pencil selects text in a rectangle',
+                        desc: 'The Pencil draws round the words',
                       },
                       {
                         key: 'box',
                         label: 'Box mode',
-                        desc: 'Finger scrolls natively; Pencil draws box',
+                        desc: 'The Pencil draws a box for a picture',
                       },
                     ] as ReadonlyArray<{
                       key: keyof PencilOnlyModes;
@@ -2710,75 +2925,6 @@ export const PreferencesHub: React.FC<PreferencesHubProps> = ({
                 </div>
               </div>
 
-              {/* Margin Badges */}
-              <div className="space-y-2.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)] p-3 text-xs">
-                <div className="flex items-center justify-between">
-                  <span className="font-semibold text-[var(--text-primary)]">
-                    Margin-Docked Comment / Thread Badges
-                  </span>
-                  <label className="flex items-center gap-1.5">
-                    <input
-                      type="checkbox"
-                      checked={prefs.showThreadBadges}
-                      onChange={(e) => updatePrefs({ showThreadBadges: e.target.checked })}
-                      className="accent-[#0f766e]"
-                    />
-                    Visible
-                  </label>
-                </div>
-                <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-                  <label className="space-y-1">
-                    <span className="block text-[10.5px] text-[var(--text-muted)]">Placement</span>
-                    <select
-                      value={prefs.badgePlacement}
-                      onChange={(e) =>
-                        updatePrefs({ badgePlacement: e.target.value as BadgePlacement })
-                      }
-                      className="w-full rounded border border-[var(--border-strong)] bg-[var(--bg-surface)] px-1.5 py-1 text-[11px]"
-                    >
-                      <option value="margin_gutter">Right gutter</option>
-                      <option value="edge_pin">Edge pin</option>
-                    </select>
-                  </label>
-                  <label className="space-y-1">
-                    <span className="block text-[10.5px] text-[var(--text-muted)]">Size</span>
-                    <select
-                      value={prefs.badgeSize}
-                      onChange={(e) => updatePrefs({ badgeSize: e.target.value as BadgeSize })}
-                      className="w-full rounded border border-[var(--border-strong)] bg-[var(--bg-surface)] px-1.5 py-1 text-[11px]"
-                    >
-                      <option value="compact">Compact</option>
-                      <option value="standard">Standard</option>
-                    </select>
-                  </label>
-                  <label className="space-y-1">
-                    <span className="block text-[10.5px] text-[var(--text-muted)]">Style</span>
-                    <select
-                      value={prefs.badgeStyle}
-                      onChange={(e) => updatePrefs({ badgeStyle: e.target.value as BadgeStyle })}
-                      className="w-full rounded border border-[var(--border-strong)] bg-[var(--bg-surface)] px-1.5 py-1 text-[11px]"
-                    >
-                      <option value="count">Message count</option>
-                      <option value="dot">Minimal dot</option>
-                    </select>
-                  </label>
-                  <label className="space-y-1">
-                    <span className="block text-[10.5px] text-[var(--text-muted)]">Connector Lines</span>
-                    <select
-                      value={prefs.badgeConnector}
-                      onChange={(e) =>
-                        updatePrefs({ badgeConnector: e.target.value as BadgeConnectorBehavior })
-                      }
-                      className="w-full rounded border border-[var(--border-strong)] bg-[var(--bg-surface)] px-1.5 py-1 text-[11px]"
-                    >
-                      <option value="hover_tap">Active only</option>
-                      <option value="off">Off</option>
-                      <option value="always">Always</option>
-                    </select>
-                  </label>
-                </div>
-              </div>
-
               {/* PDF Text Selection (iPad & Touch) */}
               <div
                 id="pdf-text-selection-ipad-card"
@@ -2786,10 +2932,10 @@ export const PreferencesHub: React.FC<PreferencesHubProps> = ({
               >
                 <div>
                   <p className="font-semibold text-[var(--text-primary)]">
-                    PDF Text Selection (iPad &amp; Touch)
+                    Marking words with a finger or the Pencil
                   </p>
                   <p className="text-[11px] text-[var(--text-muted)]">
-                    Independently toggle each touch, Apple Pencil, and Box text selection upgrade.
+                    Leave these on unless marking misbehaves.
                   </p>
                 </div>
 
@@ -2799,33 +2945,33 @@ export const PreferencesHub: React.FC<PreferencesHubProps> = ({
                       {
                         key: 'smartWordPaintSwipe',
                         id: 'pref-toggle-smart-word-paint-swipe',
-                        title: 'Smart Word-Paint Swipe',
+                        title: 'Swipe whole words',
                         description:
-                          'Upgrades Swipe mode to tolerant word-level painting in visual reading order.',
+                          'Swipe marks whole words in reading order, even when your hand strays a little.',
                         checked: prefs.smartWordPaintSwipe,
                       },
                       {
                         key: 'tapRangeAndDoubleTapBlock',
                         id: 'pref-toggle-tap-range-double-tap-block',
-                        title: 'Tap-Start → Tap-End & Double-Tap Block',
+                        title: 'Tap the first and the last word',
                         description:
-                          'Works in Swipe mode: tap first word then last word to select a range without dragging; double-tap a line, bullet, or cell to grab that block.',
+                          'In Swipe, marks all in between without dragging. Double-tap marks a whole line, bullet or cell.',
                         checked: prefs.tapRangeAndDoubleTapBlock,
                       },
                       {
                         key: 'ipadNativeTextStabilization',
                         id: 'pref-toggle-ipad-native-text-stabilization',
-                        title: 'iPad Native Text Stabilization (T Text)',
+                        title: 'Steadier selection in Text mode',
                         description:
-                          'Stops Safari text-layer inflation, whitespace selection jumps, and toolbar-tap selection loss.',
+                          'Stops the selection from jumping or vanishing on the iPad.',
                         checked: prefs.ipadNativeTextStabilization,
                       },
                       {
                         key: 'boxNativeTextExtraction',
                         id: 'pref-toggle-box-native-text-extraction',
-                        title: 'Box Native Text Extraction (Fast, Skip OCR When Text Exists)',
+                        title: 'Box uses the text of the book',
                         description:
-                          'Extracts embedded PDF text inside a Box crop in visual row-by-row order instead of waiting for Vision OCR when selectable text is present.',
+                          'Faster than having the AI read the picture. Scans are still read by the AI.',
                         checked: prefs.boxNativeTextExtraction,
                       },
                     ] as const
@@ -2864,172 +3010,14 @@ export const PreferencesHub: React.FC<PreferencesHubProps> = ({
                   ))}
                 </div>
               </div>
+            </div>
+          )}
 
-              {/* Selection, Swipe & Highlight Workflow Automation */}
-              <div className="space-y-2.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)] p-3 text-xs">
-                <p className="font-semibold text-[var(--text-primary)]">
-                  Selection, Swipe Ergonomics &amp; Highlight Automation
-                </p>
-                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-                  <label className="space-y-1">
-                    <span className="block text-[10.5px] text-[var(--text-muted)]">Default Tool</span>
-                    <select
-                      value={prefs.defaultSelectionTool}
-                      onChange={(e) =>
-                        updatePrefs({ defaultSelectionTool: e.target.value as SelectionMode })
-                      }
-                      className="w-full rounded border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2 py-1 text-[11px]"
-                    >
-                      <option value="text">Text</option>
-                      <option value="swipe">Swipe</option>
-                      <option value="textbox">Text Box</option>
-                      <option value="box">Box</option>
-                    </select>
-                  </label>
-                  <label className="space-y-1">
-                    <span className="block text-[10.5px] text-[var(--text-muted)]">
-                      Swipe Line-Snap Sensitivity
-                    </span>
-                    <select
-                      value={prefs.swipeSnapSensitivity}
-                      onChange={(e) =>
-                        updatePrefs({
-                          swipeSnapSensitivity: e.target.value as SwipeSnapSensitivity,
-                        })
-                      }
-                      className="w-full rounded border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2 py-1 text-[11px]"
-                    >
-                      <option value="low">Low</option>
-                      <option value="medium">Medium (default)</option>
-                      <option value="high">High</option>
-                    </select>
-                  </label>
-                </div>
+          {effectiveSection === 'notes' && (
+            <div className="space-y-4">
+              {renderSectionHeader('Notes & whiteboards', 'How notes and boards open and look on the page.', 'notes')}
 
-                <div className="grid grid-cols-1 gap-2 pt-1 sm:grid-cols-2">
-                  <label className="flex items-center gap-2">
-                    <input
-                      type="checkbox"
-                      checked={prefs.tableColumnContainment}
-                      onChange={(e) => updatePrefs({ tableColumnContainment: e.target.checked })}
-                      className="accent-[#0f766e]"
-                    />
-                    Table-column containment (lock drags inside cell)
-                  </label>
-                  <label className="flex items-center gap-2">
-                    <input
-                      type="checkbox"
-                      checked={prefs.normalizeSelectionSpaces}
-                      onChange={(e) => updatePrefs({ normalizeSelectionSpaces: e.target.checked })}
-                      className="accent-[#0f766e]"
-                    />
-                    Normalize missing punctuation spaces
-                  </label>
-                  <label className="flex items-center gap-2">
-                    <input
-                      type="checkbox"
-                      checked={prefs.autoOpenSidebarOnHighlight}
-                      onChange={(e) =>
-                        updatePrefs({ autoOpenSidebarOnHighlight: e.target.checked })
-                      }
-                      className="accent-[#0f766e]"
-                    />
-                    Auto-open sidebar on new highlight
-                  </label>
-                  <label className="flex items-center gap-2">
-                    <span className="shrink-0 text-[11px] text-[var(--text-secondary)]">
-                      Auto-run preset:
-                    </span>
-                    <select
-                      value={settings.autoSendOnNewHighlight}
-                      onChange={(e) =>
-                        onUpdateSettings({ ...settings, autoSendOnNewHighlight: e.target.value })
-                      }
-                      className="min-w-0 flex-1 rounded border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2 py-1 text-[11px]"
-                    >
-                      <option value="off">Off (default)</option>
-                      {presets
-                        .filter((p) => !p.hidden)
-                        .map((p) => (
-                          <option key={p.id} value={p.id}>
-                            {p.label}
-                          </option>
-                        ))}
-                    </select>
-                  </label>
-                </div>
-              </div>
-
-              {/* Toolbar Declutter */}
-              <div className="space-y-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)] p-3 text-xs">
-                <p className="font-semibold text-[var(--text-primary)]">Toolbar Declutter</p>
-                <div className="flex flex-wrap gap-3">
-                  <label className="flex items-center gap-1.5">
-                    <input
-                      type="checkbox"
-                      checked={prefs.toolbarVisibility.showTopicPill}
-                      onChange={(e) =>
-                        updatePrefs({
-                          toolbarVisibility: {
-                            ...prefs.toolbarVisibility,
-                            showTopicPill: e.target.checked,
-                          },
-                        })
-                      }
-                      className="accent-[#0f766e]"
-                    />
-                    Topic pill
-                  </label>
-                  <label className="flex items-center gap-1.5">
-                    <input
-                      type="checkbox"
-                      checked={prefs.toolbarVisibility.showZoomControls}
-                      onChange={(e) =>
-                        updatePrefs({
-                          toolbarVisibility: {
-                            ...prefs.toolbarVisibility,
-                            showZoomControls: e.target.checked,
-                          },
-                        })
-                      }
-                      className="accent-[#0f766e]"
-                    />
-                    Zoom controls
-                  </label>
-                  <label className="flex items-center gap-1.5">
-                    <input
-                      type="checkbox"
-                      checked={prefs.toolbarVisibility.showHighlightsToggle}
-                      onChange={(e) =>
-                        updatePrefs({
-                          toolbarVisibility: {
-                            ...prefs.toolbarVisibility,
-                            showHighlightsToggle: e.target.checked,
-                          },
-                        })
-                      }
-                      className="accent-[#0f766e]"
-                    />
-                    Eye / visibility menu
-                  </label>
-                  <label className="flex items-center gap-1.5">
-                    <input
-                      type="checkbox"
-                      checked={prefs.toolbarVisibility.showExportImport}
-                      onChange={(e) =>
-                        updatePrefs({
-                          toolbarVisibility: {
-                            ...prefs.toolbarVisibility,
-                            showExportImport: e.target.checked,
-                          },
-                        })
-                      }
-                      className="accent-[#0f766e]"
-                    />
-                    Export / Import icons
-                  </label>
-                </div>
-              </div>
+              <NoteOptions notes={prefs.notes} onChange={(notes) => updatePrefs({ notes })} />
             </div>
           )}
 
@@ -3037,18 +3025,18 @@ export const PreferencesHub: React.FC<PreferencesHubProps> = ({
           {effectiveSection === 'ocr' && (
             <div className="space-y-4">
               {renderSectionHeader(
-                'Hybrid OCR (Scanned & Mixed Pages)',
-                'Lazy client-side Tesseract worker + Vision OCR for Box highlights. Zero overhead on normal readable PDFs.',
+                'Scanned pages',
+                'Pages that are only a picture have no words to mark until they are read.',
                 'ocr'
               )}
 
               <label className="flex items-center justify-between rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-3 py-2.5 text-xs">
                 <div>
                   <span className="block font-semibold text-[var(--text-primary)]">
-                    Auto-OCR detected scanned pages
+                    Read scanned pages by itself
                   </span>
                   <span className="text-[11px] text-[var(--text-muted)]">
-                    Default OFF. Only triggers when PDF.js finds fewer than 20 non-whitespace characters.
+                    Free, on this device. Takes a few seconds for each page.
                   </span>
                 </div>
                 <input
@@ -3066,7 +3054,7 @@ export const PreferencesHub: React.FC<PreferencesHubProps> = ({
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <label className="space-y-1 text-xs">
                   <span className="block font-medium text-[var(--text-secondary)]">
-                    Tesseract Language Pack
+                    Language of the book
                   </span>
                   <select
                     value={prefs.ocr.languagePack}
@@ -3085,7 +3073,7 @@ export const PreferencesHub: React.FC<PreferencesHubProps> = ({
 
                 <label className="space-y-1 text-xs">
                   <span className="block font-medium text-[var(--text-secondary)]">
-                    Box Highlight Vision OCR Trigger
+                    When the AI reads a Box highlight
                   </span>
                   <select
                     value={prefs.ocr.boxVisionTrigger}
@@ -3099,8 +3087,8 @@ export const PreferencesHub: React.FC<PreferencesHubProps> = ({
                     }
                     className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-subtle)] px-2.5 py-1.5 text-xs text-[var(--text-primary)]"
                   >
-                    <option value="auto_sparse">Auto on sparse text (default)</option>
-                    <option value="manual_only">Manual only (via Force Vision OCR button)</option>
+                    <option value="auto_sparse">When it has little text of its own (default)</option>
+                    <option value="manual_only">Only when I ask</option>
                   </select>
                 </label>
               </div>
@@ -3108,10 +3096,10 @@ export const PreferencesHub: React.FC<PreferencesHubProps> = ({
               <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-3 py-2.5 text-xs">
                 <div>
                   <p className="font-semibold text-[var(--text-primary)]">
-                    Local OCR Cache {activePdfName ? `(${activePdfName})` : ''}
+                    Pages read so far {activePdfName ? `(${activePdfName})` : ''}
                   </p>
                   <p className="text-[11px] text-[var(--text-muted)]">
-                    {ocrCachedPageCount} page{ocrCachedPageCount === 1 ? '' : 's'} cached locally in IndexedDB.
+                    {ocrCachedPageCount} page{ocrCachedPageCount === 1 ? '' : 's'} kept on this device.
                   </p>
                 </div>
                 <button
@@ -3121,7 +3109,7 @@ export const PreferencesHub: React.FC<PreferencesHubProps> = ({
                   className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs font-medium text-[var(--text-secondary)] hover:border-red-400 hover:text-red-600 disabled:opacity-40"
                 >
                   <Trash2 className="h-3.5 w-3.5" />
-                  Clear OCR cache
+                  Forget them
                 </button>
               </div>
             </div>
@@ -3174,8 +3162,8 @@ export const PreferencesHub: React.FC<PreferencesHubProps> = ({
           {effectiveSection === 'account_backup' && (
             <div className="space-y-5">
               {renderSectionHeader(
-                'Cloud Sync, Settings Portability & Backup',
-                'Sign in to Supabase Cloud Sync, export/import settings JSON, backup highlight threads, or reset defaults.'
+                'Sync & backup',
+                'Keep your devices the same, and keep a copy for yourself.'
               )}
 
               <CloudSyncPanel {...cloudSync} idPrefix="settings-cloud" />
@@ -3184,10 +3172,10 @@ export const PreferencesHub: React.FC<PreferencesHubProps> = ({
               <div className="space-y-2.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)] p-3 text-xs">
                 <div>
                   <p className="font-semibold text-[var(--text-primary)]">
-                    Settings, Presets &amp; Modes JSON Export / Import
+                    Copy of your settings
                   </p>
                   <p className="text-[11px] text-[var(--text-muted)]">
-                    Exports preferences, edited/custom presets, modes, custom highlight palette, and fallback chain.
+                    Settings, your presets and Modes, colours and backup models.
                   </p>
                 </div>
                 <label className="flex items-center gap-1.5 text-[11px] text-[var(--text-secondary)]">
@@ -3197,7 +3185,7 @@ export const PreferencesHub: React.FC<PreferencesHubProps> = ({
                     onChange={(e) => setIncludeKeysInExport(e.target.checked)}
                     className="accent-[#0f766e]"
                   />
-                  Include API keys in exported JSON (OFF by default)
+                  Include API keys. Anyone with the file could then use them
                 </label>
                 <div className="flex flex-wrap gap-2">
                   <button
@@ -3206,7 +3194,7 @@ export const PreferencesHub: React.FC<PreferencesHubProps> = ({
                     className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 py-1.5 text-xs font-medium text-[var(--text-primary)] hover:border-[var(--accent)]"
                   >
                     <Download className="h-3.5 w-3.5" />
-                    Export Settings (.json)
+                    Save settings to a file
                   </button>
                   <button
                     type="button"
@@ -3214,7 +3202,7 @@ export const PreferencesHub: React.FC<PreferencesHubProps> = ({
                     className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 py-1.5 text-xs font-medium text-[var(--text-primary)] hover:border-[var(--accent)]"
                   >
                     <Upload className="h-3.5 w-3.5" />
-                    Import Settings (.json)
+                    Load settings from a file
                   </button>
                   <input
                     ref={settingsImportRef}
@@ -3228,7 +3216,7 @@ export const PreferencesHub: React.FC<PreferencesHubProps> = ({
 
               {/* Threads Backup */}
               <div className="space-y-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)] p-3 text-xs">
-                <p className="font-semibold text-[var(--text-primary)]">Highlight Threads Backup</p>
+                <p className="font-semibold text-[var(--text-primary)]">Copy of your chats, highlights and notes</p>
                 <div className="flex flex-wrap gap-2">
                   <button
                     type="button"
@@ -3237,7 +3225,7 @@ export const PreferencesHub: React.FC<PreferencesHubProps> = ({
                     className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 py-1.5 text-xs font-medium text-[var(--text-primary)] hover:border-[var(--accent)]"
                   >
                     <Download className="h-3.5 w-3.5" />
-                    Export All Threads (.json)
+                    Save to a file
                   </button>
                   <button
                     type="button"
@@ -3246,7 +3234,7 @@ export const PreferencesHub: React.FC<PreferencesHubProps> = ({
                     className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 py-1.5 text-xs font-medium text-[var(--text-primary)] hover:border-[var(--accent)]"
                   >
                     <Upload className="h-3.5 w-3.5" />
-                    Import / Merge Threads (.json)
+                    Add from a file
                   </button>
                   <input
                     ref={threadsImportRef}
@@ -3273,10 +3261,10 @@ export const PreferencesHub: React.FC<PreferencesHubProps> = ({
               <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-red-300/60 bg-red-50/60 p-3 text-xs dark:border-red-900/50 dark:bg-red-950/25">
                 <div>
                   <p className="font-semibold text-red-900 dark:text-red-200">
-                    Reset All Preferences to Defaults
+                    Reset all settings
                   </p>
                   <p className="text-[11px] text-red-800/80 dark:text-red-300/80">
-                    Restores all Preferences sections to factory defaults while keeping your saved API keys and highlight threads.
+                    Your API keys, chats, highlights and saved screen layouts stay.
                   </p>
                 </div>
                 {confirmGlobalReset ? (

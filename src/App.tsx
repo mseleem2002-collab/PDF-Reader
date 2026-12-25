@@ -486,7 +486,7 @@ export function App() {
   const [isSidebarOpen, setIsSidebarOpen] = useState(false);
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [settingsInitialSection, setSettingsInitialSection] =
-    useState<PreferencesSectionId>('apis');
+    useState<PreferencesSectionId | undefined>('apis');
   const [isModesManagerOpen, setIsModesManagerOpen] = useState(false);
   const [isPresetManagerOpen, setIsPresetManagerOpen] = useState(false);
   const [isArranging, setIsArranging] = useState(false);
@@ -6184,10 +6184,11 @@ export function App() {
       type="button"
       id="open-settings-btn"
       onClick={() => {
-        setSettingsInitialSection('apis');
+        // Where it was left, unless there is no way to ask the AI yet
+        setSettingsInitialSection(hasAnyConfiguredApiKey(settings) || settings.preferences.pcRelay.enabled ? undefined : 'apis');
         setIsSettingsOpen(true);
       }}
-      title="Preferences, Multi-API, Limits, Fallback, Presets & OCR"
+      title="Settings"
       className="relative inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-2 py-1.5 text-xs font-medium whitespace-nowrap text-[var(--text-primary)] hover:border-[var(--accent)] lg:px-2.5"
     >
       <Settings className="h-3.5 w-3.5 shrink-0" />

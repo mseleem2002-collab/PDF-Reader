@@ -44,11 +44,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 id="settings-modal-title"
                 className="text-base font-semibold text-[var(--text-primary)]"
               >
-                MarginMD Preferences &amp; Settings
+                Settings
               </h2>
-              <p className="text-xs text-[var(--text-muted)]">
-                Local-first IndexedDB storage · Optional Supabase sync across devices
-              </p>
             </div>
           </div>
           <button

@@ -46,6 +46,7 @@ Env vars: `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY` (public, built into t
 | `src/components/usePageZoom.ts`, `ZoomBar.tsx` | Zooming the page itself. Two fingers only stretch it, then it is drawn sharply once at the end. It ignores the Pencil and the palm, and takes back whatever the first finger had begun. The zoom bar never scrolls away: on narrow screens it floats on the page |
 | `src/lib/pageView.ts`, `src/components/usePageTurns.ts` | Page layouts (scroll, one page, two pages, open book), kept per device in localStorage, and turning pages by key, wheel or finger |
 | `src/lib/ocr.ts`, `ocrImage.ts`, `ocrText.ts` | Reading scanned pages: about 300 dpi, even background, levelled, columns found, one Tesseract worker kept for a range, `cancelOcr` stops at once. Joined words at line ends are found again by `findOcrWord`. "Enhance with Vision" keeps the places Tesseract found |
+| `src/lib/layout.ts`, `src/components/InterfaceEditor.tsx`, `BarZone.tsx`, `useBarPops.ts` | "Arrange the screen": where every button lies, kept for each kind of device in `preferences.interface`. See below |
 | `src/components/PresetIcon.tsx` | One icon for each built-in preset. No two may look alike |
 | `src/components/PdfViewer.tsx`, `PdfPage.tsx` | PDF rendering, highlights, Pencil input |
 | `src/lib/pdfTextOrganizer.ts`, `src/lib/smallCaps.ts` | Organized text: headings, bullets, tables, line joining. The book stores small-capital headings in a muddled case, so `readSmallCaps` takes the real case from the letter size |
@@ -56,6 +57,10 @@ Env vars: `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY` (public, built into t
 | `src/lib/boards.ts`, `src/components/BoardWindow.tsx`, `useBoardView.ts`, `BoardPreview.tsx`, `ThreadBoards.tsx` | Whiteboards: shapes and trimming, the window with its options and zoom map, moving and zooming, previews, and the row in a chat. `noteDock.tsx` is the column that notes and boards share |
 | `src/components/ChatPopup.tsx`, `ChatMessageBubble.tsx` | Thread window and Markdown answers |
 | `api/` | Vercel functions: AI proxy and image search, both for signed-in users only (`api/_auth.ts`) |
+
+**Arranging the screen (built, December 2026).** `barItem` in `App.tsx` draws a button wherever its zone is. To add a button: its id in `BAR_ITEMS`, its place in `standardLayout`, its name in `ITEMS` of `InterfaceEditor.tsx`, and a case in `barItem`. `readLayout` keeps every button in exactly one place, drops unknown ones, and never lets More or Settings disappear. `fitZones` keeps the top bar on one line by sending spare buttons to More. A menu that opens from a bar needs the class `bar-pop`, so `useBarPops` keeps it on the screen, and a name beside an icon needs `bar-label`. Never put a CSS `transform` on a bar: its menus are placed against the window. Floating bars move inside `#bar-room`. `InkToolbar` scrolls the page by its height only when it lies on top.
+
+**Settings** has four groups: Reading, Chat, AI models, Your data. Use plain words there. Page layout is per device, the rest syncs.
 
 To add a setting: add it to `PreferencesConfig`, its default in `getDefaultPreferences`, its merge in `mergePreferencesWithDefaults`, and its control in `PreferencesHub.tsx`. When you change preferences in code, set `updatedAt: Date.now()`, because the newest copy wins when devices sync.
 

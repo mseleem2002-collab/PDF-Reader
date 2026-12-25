@@ -92,10 +92,10 @@ export const LimitsDashboard: React.FC<LimitsDashboardProps> = ({
             }
             className="h-3.5 w-3.5 accent-[#0f766e]"
           />
-          <span>Show quota health dots in Agent Picker</span>
+          <span>Show a dot for what is left in the list of models</span>
         </label>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <select
             value={limits.dailyResetTimezone}
             onChange={(e) =>
@@ -117,7 +117,7 @@ export const LimitsDashboard: React.FC<LimitsDashboardProps> = ({
             className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-subtle)] px-2.5 py-1 text-[11px] font-medium text-[var(--text-secondary)] hover:border-red-400 hover:text-red-600"
           >
             <RotateCcw className="h-3 w-3" />
-            Reset local counters
+            Set counters to zero
           </button>
           <button
             type="button"
@@ -125,7 +125,7 @@ export const LimitsDashboard: React.FC<LimitsDashboardProps> = ({
             className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-subtle)] px-2.5 py-1 text-[11px] font-medium text-[var(--text-secondary)] hover:border-[var(--accent)]"
           >
             <RotateCcw className="h-3 w-3" />
-            Reset Cooldowns
+            Forget waiting times
           </button>
         </div>
       </div>

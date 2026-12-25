@@ -395,11 +395,10 @@ export const FallbackChainEditor: React.FC<FallbackChainEditorProps> = ({
       <label className="flex items-center justify-between rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-3 py-2">
         <div>
           <span className="block text-xs font-semibold text-[var(--text-primary)]">
-            Auto-Failover (ON / OFF)
+            Use a backup model
           </span>
           <span className="text-[11px] text-[var(--text-muted)]">
-            ON: walks the chain below on 429, timeout, 5xx or relay failure. OFF: only the selected model
-            runs; on failure you see the exact error plus a 1-tap Try Next in Chain button.
+            On: when a model is busy or fails, the next one below answers. Off: you see the error, with a button to try the next.
           </span>
         </div>
         <input

@@ -115,10 +115,9 @@ export const FailoverEntriesEditor: React.FC<Props> = ({ fallback, agentOptions,
     <div className="space-y-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)] p-3">
       <div className="flex items-center justify-between gap-2">
         <div>
-          <p className="text-xs font-semibold text-[var(--text-primary)]">Auto-Failover Chain (free-first)</p>
+          <p className="text-xs font-semibold text-[var(--text-primary)]">Order of the backups</p>
           <p className="text-[11px] text-[var(--text-muted)]">
-            Walked top-to-bottom in Auto Chain or on 429, timeout, network/5xx, or PC Relay offline/failure.
-            Incompatible models (vision, web search) and offline PC Relay are skipped instantly.
+            Tried from the top. Any that cannot do the job, or are offline, are skipped.
           </p>
         </div>
         <button
@@ -131,7 +130,7 @@ export const FailoverEntriesEditor: React.FC<Props> = ({ fallback, agentOptions,
       </div>
 
       <label className="flex items-center justify-between text-[11px] text-[var(--text-secondary)]">
-        <span>Skip Gemini Free API when Web Search is ON</span>
+        <span>Skip the free Gemini key when web search is on</span>
         <input
           type="checkbox"
           checked={fallback.skipFreeGeminiOnWebSearch ?? false}
@@ -352,7 +351,7 @@ export const FailoverEntriesEditor: React.FC<Props> = ({ fallback, agentOptions,
           }}
           className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-subtle)] px-2 py-1 text-[11px] font-medium"
         >
-          Reset Cooldowns
+          Forget waiting times
         </button>
         {cooldownNote && <span className="text-[11px] text-[var(--text-muted)]">{cooldownNote}</span>}
       </div>
