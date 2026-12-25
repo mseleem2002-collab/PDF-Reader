@@ -132,6 +132,26 @@ export function strokePath(points: readonly number[]): string {
 /** How thick a fountain stroke is at this pressure, as a share of its width. Handwriting is mostly 10 to 50. */
 const nibShare = (pressure: number) => 0.25 + 0.75 * (pressure / 50) ** 0.8;
 
+/** Half the thickness at one point, averaged with its neighbours, so the edge does not ripple */
+export function nibRadius(points: readonly number[], width: number, i: number): number {
+  let sum = 0;
+  let weight = 0;
+  for (let k = Math.max(0, i - 2); k <= Math.min(points.length / 3 - 1, i + 2); k++) {
+    const w = 3 - Math.abs(k - i);
+    sum += points[k * 3 + 2] * w;
+    weight += w;
+  }
+  return (nibShare(sum / weight) * width) / 2;
+}
+
+/** What `invert(1) hue-rotate(180deg)` makes of a colour */
+export function invertedColor(hex: string): string {
+  if (!/^#[0-9a-f]{6}$/i.test(hex)) return hex;
+  const [r, g, b] = [1, 3, 5].map((i) => 255 - parseInt(hex.slice(i, i + 2), 16));
+  const mix = (x: number, y: number, z: number) => Math.round(Math.min(255, Math.max(0, x * r + y * g + z * b)));
+  return `rgb(${mix(-0.574, 1.43, 0.144)}, ${mix(0.426, 0.43, 0.144)}, ${mix(0.426, 1.43, -0.856)})`;
+}
+
 interface NibPoint {
   x: number;
   y: number;
@@ -142,18 +162,7 @@ interface NibPoint {
 /** The same curve as `strokePath`, as points close enough together to look round, with the thickness at each */
 function nibPoints(points: readonly number[], width: number, isEven: boolean): NibPoint[] {
   const n = points.length / 3;
-  const half = Array.from({ length: n }, (_, i) => {
-    if (isEven) return width / 2;
-    // Averaged with its neighbours, so the edge does not ripple
-    let sum = 0;
-    let weight = 0;
-    for (let k = Math.max(0, i - 2); k <= Math.min(n - 1, i + 2); k++) {
-      const w = 3 - Math.abs(k - i);
-      sum += points[k * 3 + 2] * w;
-      weight += w;
-    }
-    return (nibShare(sum / weight) * width) / 2;
-  });
+  const half = Array.from({ length: n }, (_, i) => (isEven ? width / 2 : nibRadius(points, width, i)));
   const out: NibPoint[] = [];
   const push = (x: number, y: number, r: number) => {
     const last = out[out.length - 1];
@@ -272,6 +281,15 @@ export function strokeLook(
         ...(dash === 'dash' ? { strokeDasharray: `${width * 4} ${width * 3}` } : {}),
         ...(dash === 'dot' ? { strokeDasharray: `0.1 ${width * 2.4}` } : {}),
       };
+}
+
+const looks = new WeakMap<InkStroke, ReturnType<typeof strokeLook>>();
+
+/** The same for a saved stroke, worked out once. A changed stroke is always a new object. */
+export function savedLook(stroke: InkStroke): ReturnType<typeof strokeLook> {
+  let look = looks.get(stroke);
+  if (!look) looks.set(stroke, (look = strokeLook(stroke)));
+  return look;
 }
 
 /** Builds the same path as `strokePath` while the pen moves, without redoing the whole line each time. */

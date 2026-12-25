@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ArrowDownToLine, ArrowLeftToLine, ArrowRightToLine, ArrowUpToLine, Images, LayoutTemplate, MapPin, Maximize2, Minimize2, Minus, PenLine, Plus, Trash2, X, type LucideIcon } from 'lucide-react';
 import { BOARD_COLORS, BOARD_PAPERS, BOARD_SHAPES, addSpace, boardLook, boardSize, paperStyle, rememberBoard, reshapeBoard, shapeOfBoard, typedOn, type BoardArea, type BoardSide } from '../lib/boards';
 import type { BoardInfo, BoardPaper, BookNote } from '../lib/bookNotes';
@@ -185,6 +185,8 @@ export const BoardWindow: React.FC<{
   const dock = useDockWidth(panel, side);
   const [showsOptions, setShowsOptions] = useState(false);
   const strokes = usePageInk(BOARD_PAGE);
+  // The small map may be a moment behind the pen
+  const mapStrokes = useDeferredValue(strokes);
   const pictures = boardPictures(note);
   // Above the keyboard there is no room for the map and the zoom buttons beside the words
   const isTyping = useInkTyping() !== null;
@@ -331,9 +333,9 @@ export const BoardWindow: React.FC<{
             <div
               data-board
               className="absolute top-0 left-0 isolate bg-[var(--bg-surface)] shadow-md ring-1 ring-[var(--border-strong)]"
-              style={{ width: size.w * view.drawn, height: size.h * view.drawn, transform: view.transform, transformOrigin: '0 0', ...paperStyle(board.paper, look, view.drawn, -size.x * view.drawn, -size.y * view.drawn) }}
+              style={{ width: size.w * view.drawn, height: size.h * view.drawn, transform: view.transform, willChange: 'transform', transformOrigin: '0 0', ...paperStyle(board.paper, look, view.drawn, -size.x * view.drawn, -size.y * view.drawn) }}
             >
-              <BoardPictures pictures={pictures} images={images} size={size} px={view.drawn} isLocked={isDrawing} onOpen={openLarge} />
+              <BoardPictures pictures={pictures} images={images} size={size} px={view.drawn} near={view.near} isLocked={isDrawing} onOpen={openLarge} />
               <Ink
                 moving={images.moving}
                 pageNumber={BOARD_PAGE}
@@ -383,7 +385,7 @@ export const BoardWindow: React.FC<{
             <PaperButtons value={board.paper} onPick={pickPaper} className="bg-[var(--bg-surface)] shadow-md ring-1 ring-[var(--border-strong)]" />
           </div>
         )}
-        {view.zoom > 1.05 && !isTyping && <BoardMap size={size} strokes={strokes} pictures={pictures} seen={view.seen} look={look} onShow={view.show} />}
+        {view.zoom > 1.05 && !isTyping && <BoardMap size={size} strokes={mapStrokes} pictures={pictures} seen={view.seen} look={look} onShow={view.show} />}
       </div>
       <footer className="note-foot flex shrink-0 items-center gap-2 border-t border-[var(--border-subtle)] py-0.5 pr-1 pl-1.5">
         <button type="button" data-board-show title="Show where this belongs in the book"

@@ -60,11 +60,17 @@ export const BoardPictures: React.FC<{
   px: number;
   /** Nothing is moved while drawing */
   isLocked: boolean;
+  /** What is near the screen. Zoomed far in, the other pictures would only take memory. */
+  near: InkBox;
   onOpen: (picture: PlacedPicture) => void;
-}> = ({ pictures, ...props }) =>
-  pictures.map((picture) => <BoardPicture key={picture.block.id} picture={picture} {...props} />);
+}> = ({ pictures, near, ...props }) =>
+  pictures.map((picture) => {
+    const { box } = picture;
+    const isNear = box.right >= near.left && box.left <= near.right && box.bottom >= near.top && box.top <= near.bottom;
+    return (isNear || props.images.held?.block.id === picture.block.id) && <BoardPicture key={picture.block.id} picture={picture} {...props} />;
+  });
 
-const BoardPicture: React.FC<Omit<React.ComponentProps<typeof BoardPictures>, 'pictures'> & { picture: PlacedPicture }> = ({
+const BoardPicture: React.FC<Omit<React.ComponentProps<typeof BoardPictures>, 'pictures' | 'near'> & { picture: PlacedPicture }> = ({
   picture, images, size, px, isLocked, onOpen,
 }) => {
   const { block } = picture;

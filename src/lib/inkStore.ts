@@ -135,7 +135,7 @@ function saveNewer(strokes: readonly InkStroke[], dirty: boolean): Promise<InkSt
     }
     return saved;
   })).then((saved) => {
-    for (const board of new Set(saved.map((s) => s.pdf))) if (previews.has(board)) void loadPreview(board);
+    for (const board of new Set(saved.map((s) => s.pdf))) if (previews.has(board)) refreshPreview(board);
     return saved;
   });
 }
@@ -165,6 +165,14 @@ async function loadPreview(board: string): Promise<void> {
   const saved = await withDb((db) => db.getAllFromIndex('strokes', 'by-pdf', board)).catch(() => []);
   previews.set(board, saved.filter((s) => !s.deleted).sort((a, b) => a.createdAt - b.createdAt || (a.id < b.id ? -1 : 1)));
   emit();
+}
+
+/** While a board is being drawn on, its small preview waits for a pause. Reading all its ink after every stroke would make the next one lag. */
+let previewTimer: number | undefined;
+function refreshPreview(board: string): void {
+  window.clearTimeout(previewTimer);
+  if (board === openBoard) previewTimer = window.setTimeout(() => void loadPreview(board), 4000);
+  else void loadPreview(board);
 }
 
 /** The saved drawing of a note that need not be open. `undefined` until it has been read; null asks for nothing. */
@@ -252,7 +260,9 @@ export const boardInkNow = (): readonly InkStroke[] => pages.get(BOARD_PAGE) ?? 
 
 export function closeInkBoard(): void {
   if (!openBoard) return;
+  const closed = openBoard;
   openBoard = null;
+  if (previews.has(closed)) refreshPreview(closed);
   onBoardInk = null;
   for (const stroke of known.values()) if (isBoard(stroke.page)) known.delete(stroke.id);
   for (const page of [...pages.keys()]) if (isBoard(page)) pages.delete(page);

@@ -11,6 +11,7 @@ import {
   isLassoed,
   LivePath,
   shiftStroke,
+  savedLook,
   strokeLook,
   tapeBetween,
   tenth,
@@ -21,6 +22,7 @@ import {
   type InkShift,
   type InkStroke,
 } from '../lib/ink';
+import { LiveInk } from '../lib/liveInk';
 import { InkText, InkTextEditor } from './InkText';
 import { readyShape, recognizeShape, shapesFrom, type Shape } from '../lib/inkShapes';
 import { frameOf, isShape, lineEnds, resizeInk, rotateInk, snapTurn, withEnds, type Frame, type Side } from '../lib/inkFrame';
@@ -81,7 +83,7 @@ const StrokePath = React.memo<{
   ({ stroke, pieces, fading, shift }) => {
     const look = useMemo(
       () => ({
-        ...strokeLook(stroke),
+        ...savedLook(stroke),
         ...(pieces ? { d: pieces.map((points) => strokeLook({ ...stroke, points }).d).join('') } : {}),
       }),
       [stroke, pieces]
@@ -218,8 +220,8 @@ export const InkLayer: React.FC<InkLayerProps> = ({ pageNumber, aspect, pageWidt
   const [cuts, setCuts] = useState<Cuts>(NO_CUTS);
   /** Where the selection is being dragged. The strokes themselves change once, when it is dropped. */
   const [shift, setShift] = useState<InkShift | null>(null);
-  const livePen = useRef<SVGPathElement | null>(null);
-  const liveMarker = useRef<SVGPathElement | null>(null);
+  const live = useRef<SVGPathElement | null>(null);
+  const canvases = useRef<HTMLDivElement | null>(null);
 
   const svg = {
     viewBox: view ? `${view.left} ${view.top} ${view.right - view.left} ${view.bottom - view.top}` : `0 0 ${across} ${across * aspect}`,
@@ -273,8 +275,13 @@ export const InkLayer: React.FC<InkLayerProps> = ({ pageNumber, aspect, pageWidt
           style={{ ...place, opacity: MARKER_OPACITY, mixBlendMode: inverted ? 'screen' : 'multiply' }}
         >
           {draw(markers)}
-          <path ref={liveMarker} />
         </svg>
+        {input && (
+          <div ref={canvases} data-ink-live className="absolute z-[1] size-0">
+            <canvas className="absolute top-0 left-0 hidden max-w-none" />
+            <canvas width={1} height={1} className="absolute top-0 left-0 max-w-none will-change-transform" />
+          </div>
+        )}
         {/* Light ink on a note needs an edge to be seen over a white picture */}
         <div
           className={view ? 'absolute top-0 left-0 size-0' : 'absolute inset-0'}
@@ -286,7 +293,6 @@ export const InkLayer: React.FC<InkLayerProps> = ({ pageNumber, aspect, pageWidt
               <React.Fragment key={i}>
                 <svg {...svg} className={svgClass} style={place}>
                   {draw(run)}
-                  {i === runs.length - 1 && <path ref={livePen} />}
                 </svg>
                 {last?.text && !(isTyping && typing.stroke.id === last.id) && (
                   <InkText
@@ -299,6 +305,12 @@ export const InkLayer: React.FC<InkLayerProps> = ({ pageNumber, aspect, pageWidt
             );
           })}
         </div>
+        {/* Shapes, tape and the lasso's loop while they are drawn, apart from the saved ink, which would be painted again with every move */}
+        {input && (
+          <svg {...svg} className={svgClass} style={{ ...place, zIndex: 1, filter: inverted ? 'invert(1) hue-rotate(180deg)' : undefined }}>
+            <path ref={live} />
+          </svg>
+        )}
       </div>
       {/* Above the highlighter's own surface, so a tap reaches the tape in every mode, and below the chat badges */}
       <div
@@ -338,7 +350,9 @@ export const InkLayer: React.FC<InkLayerProps> = ({ pageNumber, aspect, pageWidt
           shift={shift}
           onShift={setShift}
           onDrafts={setDrafts}
-          live={input.tool === 'marker' ? liveMarker : livePen}
+          inverted={inverted}
+          live={live}
+          canvases={canvases}
           onErasing={setErasing}
           onCuts={setCuts}
           onTapHighlight={onTapHighlight}
@@ -410,7 +424,10 @@ const InkSurface: React.FC<{
   shift: InkShift | null;
   onShift: (shift: InkShift | null) => void;
   onDrafts: (strokes: readonly InkStroke[]) => void;
+  inverted: boolean;
   live: React.RefObject<SVGPathElement | null>;
+  /** Where pen and marker lines are drawn until they are saved */
+  canvases: React.RefObject<HTMLDivElement | null>;
   onErasing: (ids: ReadonlySet<string>) => void;
   onCuts: (cuts: Cuts) => void;
   onTapHighlight: InkLayerProps['onTapHighlight'];
@@ -418,10 +435,11 @@ const InkSurface: React.FC<{
   getWords: InkLayerProps['getWords'];
   avoid: InkLayerProps['avoid'];
   isTyping: boolean;
-}> = ({ pageNumber, input, visible, strokes, selected, across, corner, view, aspect, pageWidth, shift, onShift, onDrafts, live, onErasing, onCuts, onTapHighlight, onNotify, getWords, avoid, isTyping }) => {
+}> = ({ pageNumber, input, visible, strokes, selected, across, corner, view, aspect, pageWidth, shift, onShift, onDrafts, inverted, live, canvases, onErasing, onCuts, onTapHighlight, onNotify, getWords, avoid, isTyping }) => {
   const ringRef = useRef<HTMLDivElement | null>(null);
   const surfaceRef = useRef<HTMLDivElement | null>(null);
   const gestureRef = useRef<Gesture | null>(null);
+  const liveInk = useRef<LiveInk | null>(null);
   const holdTimer = useRef<number | undefined>(undefined);
   const { fingerDraws } = input;
   /** The edges, in ink units */
@@ -457,6 +475,8 @@ const InkSurface: React.FC<{
   const paintLive = (points: readonly number[]) => {
     const el = live.current;
     if (!el) return;
+    // On a layer of its own only while something is drawn, because that takes memory
+    el.ownerSVGElement?.style.setProperty('will-change', 'transform');
     const look = strokeLook(
       input.tool === 'lasso'
         ? { color: LASSO_COLOR, width: 14, points, dash: 'dash' }
@@ -471,7 +491,7 @@ const InkSurface: React.FC<{
     el.setAttribute('stroke-width', String(look.strokeWidth));
     el.setAttribute('stroke-dasharray', input.tool === 'lasso' ? '50 40' : 'strokeDasharray' in look ? String(look.strokeDasharray) : 'none');
     el.setAttribute('stroke-linecap', 'round');
-    el.setAttribute('opacity', '1');
+    el.setAttribute('opacity', input.tool === 'marker' ? String(MARKER_OPACITY) : '1');
   };
 
   /** See-through while it is being pulled, so the reader can see what it will cover */
@@ -536,9 +556,38 @@ const InkSurface: React.FC<{
   };
 
   /** The lasso's line only grows at the end, so its path need not be worked out again on every move */
-  const paintNext = (g: Gesture) => {
-    if (g.kind === 'lasso') live.current?.setAttribute('d', g.path.d);
-    else paintLive(g.path.points);
+  const paintLasso = (g: Gesture) => {
+    live.current?.setAttribute('d', g.path.d);
+  };
+
+  /** Gets the canvas ready over the part of the page that is on screen */
+  const startLine = (g: Gesture, seen: DOMRect) => {
+    const holder = canvases.current;
+    if (!holder) return;
+    const around = holder.closest('[data-board-stage], [data-note-scroll]')?.getBoundingClientRect();
+    const left = Math.max(seen.left, 0, around?.left ?? 0);
+    const top = Math.max(seen.top, 0, around?.top ?? 0);
+    const right = Math.min(seen.right, window.innerWidth, around?.right ?? Infinity);
+    const bottom = Math.min(seen.bottom, window.innerHeight, around?.bottom ?? Infinity);
+    // The page can be a pixel or two wider than `pageWidth`, and saved ink fills all of it. `k` is only not 1 while it is stretched.
+    const own = surfaceRef.current?.offsetWidth || g.box.width;
+    const k = Math.abs(own - g.box.width) < 1.5 ? 1 : own / g.box.width;
+    liveInk.current ??= new LiveInk(holder);
+    liveInk.current.begin({
+      left: (left - g.box.left) * k, top: (top - g.box.top) * k, width: Math.max(1, right - left) * k, height: Math.max(1, bottom - top) * k,
+      px: (g.box.width * k) / across, color: input.color, thickness: input.width, isEven: input.tool !== 'fountain', isMarker: input.tool === 'marker',
+      inverted, opacity: input.tool === 'marker' ? MARKER_OPACITY : 1,
+    });
+  };
+
+  /** Where the browser expects the pen a moment from now, so the line keeps up with it. Never saved. */
+  const pointsAhead = (g: Gesture, e: PointerEvent): number[] => {
+    if (g.pointerType !== 'pen') return [];
+    const scale = across / g.box.width;
+    const pressure = g.path.points.at(-1) ?? 50;
+    return (e.getPredictedEvents?.() ?? [])
+      .filter((p) => p.timeStamp - e.timeStamp <= 17 && Math.hypot(p.clientX - e.clientX, p.clientY - e.clientY) < 24)
+      .flatMap((p) => [(p.clientX - g.box.left) * scale, (p.clientY - g.box.top) * scale, pressure]);
   };
 
   /** Starts the wait again each time the pen moves on from where it rested */
@@ -549,7 +598,9 @@ const InkSurface: React.FC<{
     holdTimer.current = window.setTimeout(() => {
       if (gestureRef.current !== g) return;
       g.shape = recognizeShape(g.path.points);
-      if (g.shape) paintLive(g.shape.points);
+      if (!g.shape) return;
+      liveInk.current?.hide();
+      paintLive(g.shape.points);
     }, HOLD_MS);
   };
 
@@ -558,6 +609,8 @@ const InkSurface: React.FC<{
     gestureRef.current = null;
     delete surfaceRef.current?.dataset.inkBusy;
     live.current?.setAttribute('d', '');
+    live.current?.ownerSVGElement?.style.removeProperty('will-change');
+    liveInk.current?.end();
     onErasing(new Set());
     onCuts(NO_CUTS);
     onShift(null);
@@ -817,7 +870,11 @@ const InkSurface: React.FC<{
     if (kind === 'lasso') clearInkSelection();
     addPoint(g, e.nativeEvent, true);
     // A click may be meant for a highlight, so the mouse's dot waits until it moves or lifts
-    paintLive(e.pointerType === 'mouse' || kind === 'lasso' ? [] : g.path.points);
+    if (kind === 'lasso') paintLive([]);
+    else {
+      startLine(g, seen);
+      if (e.pointerType !== 'mouse') liveInk.current?.draw(g.path.points);
+    }
   };
 
   const handleMove = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -855,13 +912,14 @@ const InkSurface: React.FC<{
       else if (visible) touchAlong(g, point);
     }
     if (g.kind === 'cut') onCuts(new Map(g.cuts));
-    if (g.kind === 'lasso' && g.moved) paintNext(g);
+    if (g.kind === 'lasso' && g.moved) paintLasso(g);
     if (g.kind !== 'draw') return;
     const fromRest = Math.hypot(e.clientX - g.restX, e.clientY - g.restY);
     if (g.shape && fromRest <= UNSNAP_PIXELS) return;
+    if (g.shape) live.current?.setAttribute('d', '');
     g.shape = null;
     if (input.holdForShape && fromRest > HOLD_PIXELS) waitForHold(g, e.clientX, e.clientY);
-    paintNext(g);
+    liveInk.current?.draw(g.path.points, pointsAhead(g, e.nativeEvent));
   };
 
   const finish = (g: Gesture) => {
