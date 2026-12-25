@@ -181,7 +181,7 @@ const SECTIONS: SectionMeta[] = [
     id: 'highlights',
     group: 'Reading',
     label: 'Highlights',
-    keywords: 'palette hex color colour opacity nested accent semantic label band block plain margin badges gutter connector lines dot count',
+    keywords: 'palette hex color colour opacity nested accent semantic label band block plain margin badges beside gutter connector lines dot count',
     icon: <Highlighter className="h-3.5 w-3.5" />,
   },
   {
@@ -467,6 +467,7 @@ export const PreferencesHub: React.FC<PreferencesHubProps> = ({
           palette: getDefaultHighlightPalette(),
           highlightLooks: def.highlightLooks,
           showThreadBadges: def.showThreadBadges,
+          showSideNoteBadges: def.showSideNoteBadges,
           badgePlacement: def.badgePlacement,
           badgeSize: def.badgeSize,
           badgeStyle: def.badgeStyle,
@@ -2536,7 +2537,7 @@ export const PreferencesHub: React.FC<PreferencesHubProps> = ({
                 <PageViewPicker />
               </div>
 
-              <DeviceSwitches title="Pages" ids={['pageOverview', 'pageTurn', 'pageChats', 'fullScreen', 'backgroundPdf']} />
+              <DeviceSwitches title="Pages" ids={['pageOverview', 'pageTurn', 'pageChats', 'fullScreen', 'halfScreen', 'backgroundPdf']} />
 
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <label className="space-y-1 text-xs">
@@ -2690,8 +2691,9 @@ export const PreferencesHub: React.FC<PreferencesHubProps> = ({
               <div className="space-y-2.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)] p-3 text-xs">
                 <div className="flex items-center justify-between">
                   <span className="font-semibold text-[var(--text-primary)]">
-                    Badges in the margin
+                    Badges beside the page
                   </span>
+                  <span className="flex items-center gap-4">
                   <label className="flex items-center gap-1.5">
                     <input
                       type="checkbox"
@@ -2699,8 +2701,18 @@ export const PreferencesHub: React.FC<PreferencesHubProps> = ({
                       onChange={(e) => updatePrefs({ showThreadBadges: e.target.checked })}
                       className="accent-[#0f766e]"
                     />
-                    Visible
+                    Chats
                   </label>
+                  <label className="flex items-center gap-1.5">
+                    <input
+                      type="checkbox"
+                      checked={prefs.showSideNoteBadges}
+                      onChange={(e) => updatePrefs({ showSideNoteBadges: e.target.checked })}
+                      className="accent-[#0f766e]"
+                    />
+                    Notes
+                  </label>
+                  </span>
                 </div>
                 <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
                   <label className="space-y-1">

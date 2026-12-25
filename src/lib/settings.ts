@@ -498,6 +498,7 @@ export function getDefaultPreferences(
     },
     interface: { saved: [] },
     showThreadBadges: true,
+    showSideNoteBadges: true,
     badgePlacement: 'margin_gutter',
     badgeSize: 'compact',
     badgeStyle: 'count',
@@ -1261,6 +1262,8 @@ export function mergePreferencesWithDefaults(
       books: raw.passmed?.books ?? def.passmed.books,
     },
     recycleBinDays: readBinDays(raw.recycleBinDays),
+    // One switch was for both before
+    showSideNoteBadges: typeof raw.showSideNoteBadges === 'boolean' ? raw.showSideNoteBadges : raw.showThreadBadges !== false,
     notes: {
       badgeTap: raw.notes?.badgeTap === 'preview' ? 'preview' : 'open',
       badgeKinds: raw.notes?.badgeKinds === true,

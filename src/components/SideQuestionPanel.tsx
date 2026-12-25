@@ -1,4 +1,4 @@
-import { FullButton } from './FullButton';
+import { FullButton, HalfButton } from './FullButton';
 import { formatMoment } from '../lib/time';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -93,6 +93,7 @@ interface SideQuestionPanelProps {
   relayPresence: RelayPresenceStatus;
   onToggleLayout: () => void;
   onToggleSplit?: () => void;
+  onHalf?: () => void;
   onBackToMain: () => void;
   onClose: () => void;
   onJumpToParentQuote: () => void;
@@ -142,6 +143,7 @@ export const SideQuestionPanel: React.FC<SideQuestionPanelProps> = ({
   relayPresence,
   onToggleLayout,
   onToggleSplit,
+  onHalf,
   onBackToMain,
   onClose,
   onJumpToParentQuote,
@@ -419,6 +421,7 @@ export const SideQuestionPanel: React.FC<SideQuestionPanelProps> = ({
             </button>
           )}
 
+          {layout === 'docked' && !isSplitMode && onHalf && <HalfButton onHalf={onHalf} />}
           {layout === 'docked' && !isSplitMode && <FullButton panel="chat" className="max-sm:hidden" />}
 
           {/* 1-tap Dock to sidebar / Pop out window toggle */}

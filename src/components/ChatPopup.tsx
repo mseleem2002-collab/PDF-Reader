@@ -1,4 +1,4 @@
-import { FullButton } from './FullButton';
+import { FullButton, HalfButton } from './FullButton';
 import { useFullPanel } from '../lib/fullPanel';
 import { ImageViewerLayout } from '../lib/imageViewerLayout';
 import { ImageViewer } from './ImageViewer';
@@ -279,6 +279,8 @@ interface ChatPopupProps {
   } | null;
   isDocked: boolean;
   sidebarWidth: number;
+  /** Gives the chat and the book the same width, less `extra` for a side chat that stands beside the chat */
+  onHalf: (extra?: number) => void;
   onChangeSidebarWidth: (width: number) => void;
   onToggleDock: () => void;
   onSwitchThread?: (threadId: string) => void;
@@ -451,6 +453,7 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
   focusMessageRequest = null,
   isDocked,
   sidebarWidth,
+  onHalf,
   onChangeSidebarWidth,
   onToggleDock,
   onSwitchThread,
@@ -1631,6 +1634,7 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
                 setSideQuestionLayout('floating');
               }}
               onToggleSplit={() => setIsSideSplitMode((v) => !v)}
+              onHalf={isSlideOverDrawer ? undefined : () => onHalf()}
               onBackToMain={handleBackFromDockedSideQuestion}
               onClose={handleBackFromDockedSideQuestion}
               onJumpToParentQuote={jumpToSideSource}
@@ -1793,6 +1797,7 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
                   </button>
                 )}
 
+                {!isSlideOverDrawer && <HalfButton onHalf={() => onHalf(showDockedSideSplit ? 340 : 0)} />}
                 <FullButton panel="chat" className="max-sm:hidden" />
 
                 {/* What is used now and then */}

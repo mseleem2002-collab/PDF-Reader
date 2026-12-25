@@ -231,8 +231,8 @@ export interface HighlightThread {
   notes?: ThreadNote[];
   lessonAnchor?: LessonAnchor;
   replyAnchor?: ReplyAnchor;
-  /** Set on a page chat: where it stands on the page (0..1), instead of highlighted words. `whole`: about the page as a whole. */
-  spot?: { x: number; y: number; whole?: true };
+  /** Set on a page chat: where it stands on the page (0..1), instead of highlighted words. `whole`: about the page as a whole. `size`: of its button, where 1 is the usual one. */
+  spot?: { x: number; y: number; whole?: true; size?: number };
   /** Set while this is a plain highlight: no AI chat, and a colour the reader picked. */
   plain?: { color: string };
   imageLibrary?: ImageLibrary;
@@ -838,7 +838,10 @@ export interface PreferencesConfig {
   interface: InterfaceSettings;
 
   /** Badges & Selection */
+  /** Beside the page: chats */
   showThreadBadges: boolean;
+  /** Beside the page: notes on a highlight */
+  showSideNoteBadges: boolean;
   badgePlacement: BadgePlacement;
   badgeSize: BadgeSize;
   badgeStyle: BadgeStyle;

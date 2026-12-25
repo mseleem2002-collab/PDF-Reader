@@ -14,8 +14,8 @@ export interface BookNote {
   page: number;
   title: string;
   place: 'spot' | 'page' | 'topic';
-  /** The badge's centre, as fractions of the page */
-  spot?: { x: number; y: number };
+  /** The badge's centre, as fractions of the page, and its own size, where 1 is the usual one */
+  spot?: { x: number; y: number; size?: number };
   /** The topic as the reader worded it. Kept for every note, because its card shows it. */
   topic?: string;
   /** The heading it was made under. A renamed topic is still recognized by it. */

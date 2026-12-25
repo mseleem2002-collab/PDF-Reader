@@ -6,6 +6,7 @@ const TEXTS: Record<DeviceSwitch, readonly [name: string, help: string]> = {
   pageOverview: ['Page overview', 'Small pictures of all pages, the contents and your bookmarks, on the full screen.'],
   pageTurn: ['Turn pages on their side', 'For tables and figures printed sideways. The button is Turn page, in the More menu (the three dots).'],
   fullScreen: ['Full screen button', 'On chats, notes, pictures, the threads list and PassMedicine Compare. Whiteboards always have it.'],
+  halfScreen: ['Half and half button', 'On chats. Gives the chat and the book the same width. You can still drag the edge between them.'],
   pencil: ['Pencil', 'A grey pencil with grain. Press for a darker line, or hold it at a slant to shade.'],
   stamps: ['Stamps', 'Tap to place a star, a tick, “Must know” or your own words.'],
   penHelpers: ['Straight lines and My pens', 'Both are under More in the drawing bar. My pens keeps your favourites one tap away.'],

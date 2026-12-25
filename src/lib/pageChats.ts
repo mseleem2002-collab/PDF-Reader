@@ -29,6 +29,17 @@ export function pageChatTarget(thread: HighlightThread, beside?: string): string
 export interface Spot {
   x: number;
   y: number;
+  /** How large its button is, where 1 is the usual size */
+  size?: number;
 }
+
+const SIZES = [0.6, 0.8, 1, 1.25, 1.5, 1.8, 2.2];
+export const spotSize = ({ size }: Spot): number => (typeof size === 'number' && size > 0 ? Math.min(SIZES.at(-1)!, Math.max(SIZES[0], size)) : 1);
+/** The next size up or down, or null at the end */
+export const nextSize = (spot: Spot, step: 1 | -1): number | null => {
+  const now = spotSize(spot);
+  return (step > 0 ? SIZES.find((s) => s > now + 0.01) : SIZES.findLast((s) => s < now - 0.01)) ?? null;
+};
+
 /** Keeps a round button on the page */
 export const within = (n: number) => Math.min(0.985, Math.max(0.015, n));

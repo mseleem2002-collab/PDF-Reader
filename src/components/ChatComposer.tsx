@@ -632,7 +632,8 @@ export const ChatComposer = React.memo(
       const canSend = !isSending && (inputText.trim().length > 0 || selectedPresets.length > 0);
 
       const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
-        if (e.key === 'Enter' && !e.shiftKey) {
+        // Enter alone is a new line: the owner sends with the button
+        if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
           e.preventDefault();
           if (canSend) {
             dispatchSend();
@@ -1477,16 +1478,14 @@ export const ChatComposer = React.memo(
               </div>
 
               <div className="flex shrink-0 items-center gap-2">
-                <span className="hidden text-[10px] text-[var(--text-muted)] sm:inline">
-                  Enter
-                </span>
                 <button
                   type="button"
                   id="chat-send-btn"
                   disabled={!canSend}
                   onClick={() => dispatchSend()}
-                  className="inline-flex h-7 w-7 items-center justify-center rounded-lg bg-[#0f766e] text-white transition-colors hover:bg-[#0d645d] disabled:cursor-not-allowed disabled:opacity-40"
+                  className="inline-flex h-9 w-9 touch-manipulation items-center justify-center rounded-lg bg-[#0f766e] text-white transition-colors hover:bg-[#0d645d] disabled:cursor-not-allowed disabled:opacity-40"
                   aria-label="Send message"
+                  title="Send (Ctrl or Cmd + Enter)"
                 >
                   <Send className="h-3.5 w-3.5" />
                 </button>

@@ -80,6 +80,8 @@ let openId: string | null = null;
 /** What waits for a tap on the page: a new note, a note that gets a badge, or a page chat */
 let placing: { noteId?: string; chat?: true } | null = null;
 let preview: NotePreviewAt | null = null;
+/** While set, the badges of notes and page chats can be moved and resized. Otherwise they stay where they are. `id` is the one chosen. */
+let arranging: { id: string | null } | null = null;
 const listeners = new Set<() => void>();
 
 function emit(): void {
@@ -140,6 +142,7 @@ export const useNoteSync = () => useSyncExternalStore(subscribe, syncNow);
 export const useOpenNote = () => useSyncExternalStore(subscribe, () => (openId && known.get(openId)) || null);
 export const useIsNoteOpen = () => useSyncExternalStore(subscribe, () => openId !== null);
 export const usePlacingNote = () => useSyncExternalStore(subscribe, () => placing);
+export const useArrangingBadges = () => useSyncExternalStore(subscribe, () => arranging);
 export const useNotePreview = () => useSyncExternalStore(subscribe, () => preview);
 
 // --- Device storage ---
@@ -226,6 +229,7 @@ export function openBookNotes(pdf: string | null): void {
   known = new Map();
   unsaved = new Set();
   placing = null;
+  arranging = null;
   refresh();
   void loadOpenPdf().then(syncBookNotes);
 }
@@ -560,6 +564,18 @@ export function openThreadNote(thread: HighlightThread, note: ThreadNote, paper?
 export function placeNote(next: typeof placing): void {
   placing = next;
   preview = null;
+  arranging = null;
+  emit();
+}
+
+/** Starts and ends the mode in which badges can be moved, or chooses another one in it */
+export function arrangeBadges(next: typeof arranging): void {
+  if (next?.id === arranging?.id && Boolean(next) === Boolean(arranging)) return;
+  if (next) {
+    placing = null;
+    preview = null;
+  }
+  arranging = next;
   emit();
 }
 

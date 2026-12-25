@@ -20,6 +20,7 @@ export const PageChatPin: React.FC<{
   const count = thread.messages.length;
   return (
     <PagePin
+      id={thread.id}
       spot={thread.spot!}
       label={title === PAGE_CHAT ? PAGE_CHAT : `${PAGE_CHAT}: ${title.slice(0, 120)}`}
       idle={idle}

@@ -29,6 +29,7 @@ import {
   MessageCircle,
   MessageSquareText,
   Moon,
+  Move,
   MoreHorizontal,
   Pencil,
   PenLine,
@@ -103,6 +104,9 @@ import {
   openBookNotes,
   openNote,
   placeNote,
+  arrangeBadges,
+  changeNote,
+  useArrangingBadges,
   restoreBookNote,
   setNoteMirror,
   syncBookNotes,
@@ -118,6 +122,8 @@ import {
 import type { InkTool } from './lib/ink';
 import { useInkTools } from './lib/inkTools';
 import { UnifiedSearchPanel } from './components/UnifiedSearchPanel';
+import { useBookSearch } from './components/useBookSearch';
+import { ArrangeBadgesBanner } from './components/ArrangeBadgesBanner';
 import {
   AiPipelineError,
   dispatchAiPipeline,
@@ -269,16 +275,7 @@ import {
   type PDFDocumentProxy,
   getThreadBoundingBox,
 } from './lib/pdf';
-import {
-  createPdfTextSearchCache,
-  runProgressivePdfSearch,
-  searchAnnotationsInstant,
-  searchBookNotes,
-  type PdfSearchMatch,
-  type PdfTextSearchCache,
-  type SearchScope,
-  type UnifiedSearchResult,
-} from './lib/pdfSearch';
+import { type FindHit } from './lib/findAll';
 import {
   formatUserMessagePreview,
   getBuiltInPresetDefault,
@@ -533,26 +530,6 @@ export function App() {
 
   // Unified Search (PDF / Annotations / Both)
   const [isSearchOpen, setIsSearchOpen] = useState(false);
-  const [searchQuery, setSearchQuery] = useState('');
-  const [searchScope, setSearchScope] = useState<SearchScope>('both');
-  const [pdfSearchState, setPdfSearchState] = useState<{
-    query: string;
-    fingerprint: string;
-    matches: PdfSearchMatch[];
-    scannedPages: number;
-    totalPages: number;
-    truncated: boolean;
-    isScanning: boolean;
-  }>({
-    query: '',
-    fingerprint: '',
-    matches: [],
-    scannedPages: 0,
-    totalPages: 0,
-    truncated: false,
-    isScanning: false,
-  });
-  const [activeSearchResultId, setActiveSearchResultId] = useState<string | null>(null);
   const [focusMessageRequest, setFocusMessageRequest] = useState<{
     threadId: string;
     /** A message, or one of the reader's notes */
@@ -564,7 +541,6 @@ export function App() {
     nonce: number;
   } | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
-  const pdfSearchCacheRef = useRef<PdfTextSearchCache | null>(null);
   const lastIgnoredCmdFAtRef = useRef<number>(0);
 
   const [storedModes, setStoredModes] = useState<StudyMode[]>([]);
@@ -1630,8 +1606,6 @@ export function App() {
       const freshCache = createPdfContextCache();
       pdfOutlineRef.current = outline;
       pdfContextCacheRef.current = freshCache;
-      pdfSearchCacheRef.current = createPdfTextSearchCache(fingerprint);
-      setActiveSearchResultId(null);
       setFocusMessageRequest(null);
       setAppendTargetThreadId(null);
       setIsErasing(false);
@@ -2723,11 +2697,14 @@ export function App() {
         return;
       }
       clearUnread(thread.id);
+      const isOpening = !activeThreadIdRef.current;
       revealHighlight(thread);
       setActiveThreadId(thread.id);
       setFocusMessageRequest({ threadId: thread.id, ...target, nonce: Date.now() });
       setOverlappingThreadIds([]);
       window.setTimeout(() => {
+        // The page gets narrower when a chat opens beside it, which stops the first scroll halfway
+        if (isOpening) viewerRef.current?.scrollToHighlight(thread);
         const anchor = viewerRef.current?.getAnchorForThread(thread) ?? null;
         setPopupAnchor(anchor);
       }, 260);
@@ -2829,181 +2806,69 @@ export function App() {
   const { links, choosing, stopChoosing, picture, setPicture } = useLinkBook(linkBook);
   const linked = useLinked();
 
-  // --- Unified Search (PDF / Annotations / Both) ---
-  const trimmedSearchQuery = searchQuery.trim();
-  const wantsPdfSearch =
-    isSearchOpen && Boolean(pdfState) && trimmedSearchQuery.length > 0 && searchScope !== 'annotations';
-
-  const annotationSearchMatches = useMemo(() => {
-    if (!isSearchOpen || !trimmedSearchQuery || searchScope === 'pdf') return [];
-    return [
-      ...searchAnnotationsInstant(threads, trimmedSearchQuery, listedSideQuestions),
-      ...searchBookNotes(listedNotes, trimmedSearchQuery),
-    ].sort((a, b) => a.pageNumber - b.pageNumber);
-  }, [isSearchOpen, trimmedSearchQuery, searchScope, threads, listedSideQuestions, listedNotes]);
-
-  useEffect(() => {
-    if (!wantsPdfSearch || !pdfState) return;
-
-    const controller = new AbortController();
-    const fp = pdfState.fingerprint;
-    const totalPages = pdfState.numPages;
-
-    if (!pdfSearchCacheRef.current || pdfSearchCacheRef.current.fingerprint !== fp) {
-      pdfSearchCacheRef.current = createPdfTextSearchCache(fp);
-    }
-    const cache = pdfSearchCacheRef.current;
-
-    const debounceTimer = window.setTimeout(() => {
-      if (controller.signal.aborted) return;
-      setPdfSearchState({
-        query: trimmedSearchQuery,
-        fingerprint: fp,
-        matches: [],
-        scannedPages: 0,
-        totalPages,
-        truncated: false,
-        isScanning: true,
-      });
-
-      void runProgressivePdfSearch({
-        pdfDoc: pdfState.doc,
-        query: trimmedSearchQuery,
-        cache,
-        ocrTextByPage,
-        signal: controller.signal,
-        onProgress: (progress) => {
-          if (controller.signal.aborted) return;
-          setPdfSearchState({
-            query: trimmedSearchQuery,
-            fingerprint: fp,
-            matches: progress.matches,
-            scannedPages: progress.scannedPages,
-            totalPages: progress.totalPages,
-            truncated: progress.truncated,
-            isScanning: !progress.done,
-          });
-        },
-      });
-    }, 120);
-
-    return () => {
-      window.clearTimeout(debounceTimer);
-      controller.abort();
-    };
-  }, [wantsPdfSearch, pdfState, trimmedSearchQuery, ocrTextByPage]);
-
-  const effectivePdfSearchMatches = useMemo(() => {
-    if (
-      !wantsPdfSearch ||
-      !pdfState ||
-      pdfSearchState.query !== trimmedSearchQuery ||
-      pdfSearchState.fingerprint !== pdfState.fingerprint
-    ) {
-      return [];
-    }
-    return pdfSearchState.matches;
-  }, [wantsPdfSearch, pdfState, pdfSearchState, trimmedSearchQuery]);
-
-  const isPdfSearchScanning =
-    wantsPdfSearch &&
-    Boolean(pdfState) &&
-    (pdfSearchState.query !== trimmedSearchQuery ||
-      pdfSearchState.fingerprint !== pdfState?.fingerprint ||
-      pdfSearchState.isScanning);
-
-  const effectivePdfScannedPages =
-    pdfState &&
-    pdfSearchState.query === trimmedSearchQuery &&
-    pdfSearchState.fingerprint === pdfState.fingerprint
-      ? pdfSearchState.scannedPages
-      : 0;
-
-  const effectivePdfTruncated =
-    pdfState &&
-    pdfSearchState.query === trimmedSearchQuery &&
-    pdfSearchState.fingerprint === pdfState.fingerprint
-      ? pdfSearchState.truncated
-      : false;
-
-  const combinedSearchResults = useMemo<UnifiedSearchResult[]>(() => {
-    if (searchScope === 'pdf') return effectivePdfSearchMatches;
-    if (searchScope === 'annotations') return annotationSearchMatches;
-    return [...annotationSearchMatches, ...effectivePdfSearchMatches];
-  }, [searchScope, annotationSearchMatches, effectivePdfSearchMatches]);
-
-  const activePdfSearchMatch = useMemo<{
-    pageNumber: number;
-    matchIndexOnPage: number;
-  } | null>(() => {
-    if (!wantsPdfSearch || !activeSearchResultId) return null;
-    const found = effectivePdfSearchMatches.find((m) => m.id === activeSearchResultId);
-    if (!found) return null;
-    return { pageNumber: found.pageNumber, matchIndexOnPage: found.matchIndexOnPage };
-  }, [wantsPdfSearch, activeSearchResultId, effectivePdfSearchMatches]);
-
-  const handleSelectSearchResult = useCallback(
-    (result: UnifiedSearchResult) => {
-      setActiveSearchResultId(result.id);
-      if (result.kind === 'pdf') {
-        viewerRef.current?.scrollToPage(result.pageNumber);
+  // --- Search ---
+  const openPicture = links.open;
+  const openFound = useCallback(
+    (hit: FindHit, query: string) => {
+      if (hit.picture && hit.holderId) {
+        openPicture({ kind: 'image', id: hit.holderId, url: hit.picture.imageUrl });
         return;
       }
-      if (result.kind === 'note') {
-        openNoteFromList(result.note);
+      if (hit.note && !hit.thread) {
+        openNoteFromList(hit.note);
+        return;
+      }
+      if (!hit.thread) {
+        viewerRef.current?.scrollToPage(hit.page);
         return;
       }
 
-      const target = threadsRef.current.find((t) => t.id === result.threadId) ?? result.thread;
+      const target = threadsRef.current.find((t) => t.id === hit.thread!.id) ?? hit.thread;
+      const isNote = hit.kind === 'note';
       if (target.plain) {
-        showPlain(target, result.source === 'note' ? result.messageId : undefined);
+        showPlain(target, isNote ? hit.messageId : undefined);
         return;
       }
       clearUnread(target.id);
+      const isOpening = !activeThreadIdRef.current;
       revealHighlight(target);
       setActiveThreadId(target.id);
       setOverlappingThreadIds([]);
       window.setTimeout(() => {
+        // As from the threads list
+        if (isOpening) viewerRef.current?.scrollToHighlight(target);
         const anchor = viewerRef.current?.getAnchorForThread(target) ?? null;
         setPopupAnchor(anchor);
       }, 260);
-      if (result.messageId || result.sideQuestionId) {
+      if (hit.messageId || hit.sideId) {
         setFocusMessageRequest({
           threadId: target.id,
-          messageId: result.messageId,
-          isNote: result.source === 'note',
-          sideQuestionId: result.sideQuestionId,
-          query: searchQuery.trim(),
+          messageId: hit.messageId,
+          isNote,
+          sideQuestionId: hit.sideId,
+          query,
           nonce: Date.now(),
         });
       }
     },
-    [setActiveThreadId, clearUnread, searchQuery, revealHighlight, showPlain, openNoteFromList]
+    [setActiveThreadId, clearUnread, revealHighlight, showPlain, openNoteFromList, openPicture]
   );
-
-  const handleStepSearchResult = useCallback(
-    (delta: -1 | 1) => {
-      if (combinedSearchResults.length === 0) return;
-      const curIdx = activeSearchResultId
-        ? combinedSearchResults.findIndex((r) => r.id === activeSearchResultId)
-        : -1;
-      const nextIdx =
-        curIdx === -1
-          ? delta > 0
-            ? 0
-            : combinedSearchResults.length - 1
-          : (curIdx + delta + combinedSearchResults.length) % combinedSearchResults.length;
-      const target = combinedSearchResults[nextIdx];
-      if (target) {
-        handleSelectSearchResult(target);
-      }
-    },
-    [combinedSearchResults, activeSearchResultId, handleSelectSearchResult]
-  );
+  const search = useBookSearch({
+    isOpen: isSearchOpen,
+    pdf: pdfState,
+    ocrTextByPage,
+    threads,
+    sides: listedSideQuestions,
+    notes: bookNotes,
+    boards,
+    linked,
+    bookmarks: settings.preferences.bookmarks,
+    onOpen: openFound,
+    onPage: (page) => viewerRef.current?.scrollToPage(page),
+  });
 
   const handleCloseSearch = useCallback(() => {
     setIsSearchOpen(false);
-    setActiveSearchResultId(null);
   }, []);
 
   // Global Cmd/Ctrl + F shortcut: opens Unified Search, safely ignoring first press inside other inputs
@@ -3569,6 +3434,36 @@ export function App() {
   const isNoteFullScreen = useIsNoteOpen() && (isPhoneWidth || full === 'note');
   // A badge that is about to be placed must be seen
   if (placingNote && !placingNote.chat && !noteSettings.showBadges) setNoteSettings({ showBadges: true });
+  const arrangingBadges = useArrangingBadges();
+  const startArranging = () => {
+    setIsEyeMenuOpen(false);
+    setIsErasing(false);
+    setIsDrawing(false);
+    setFullPanel(null);
+    if (!noteSettings.showBadges) setNoteSettings({ showBadges: true });
+    arrangeBadges({ id: null });
+  };
+  const badgeSpot = (id: string) => bookNotes.find((n) => n.id === id)?.spot ?? threads.find((t) => t.id === id)?.spot;
+  /** The chat and the book get the same width. The edge between them can still be dragged. */
+  const splitInHalf = (extra = 0) => {
+    // First beside the book, if the chat floats or fills the screen, so that the real widths are measured
+    setIsPopupDocked(true);
+    setFullPanel(null);
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      const width = (selector: string) => document.querySelector(selector)?.getBoundingClientRect().width ?? 0;
+      const room = width('#bar-room') + width('[data-chat-layout="sidebar"]');
+      if (room > 0) setSidebarWidth(Math.round(room / 2) - extra);
+    }));
+  };
+  const resizeBadge = (id: string, size: number) => {
+    const note = bookNotes.find((n) => n.id === id);
+    if (note?.spot) {
+      changeNote(id, { spot: { ...note.spot, size } });
+      return;
+    }
+    const chat = threads.find((t) => t.id === id);
+    if (chat?.spot) handlePlaceChat(chat.pageNumber, { ...chat.spot, size }, id);
+  };
   const startPageChat = () => {
     if (placingNote?.chat) {
       placeNote(null);
@@ -5582,6 +5477,7 @@ export function App() {
   const pageBadgePrefs = useMemo<PageBadgePreferences>(
     () => ({
       showThreadBadges: settings.preferences.showThreadBadges,
+      showSideNoteBadges: settings.preferences.showSideNoteBadges,
       badgePlacement: settings.preferences.badgePlacement,
       badgeSize: settings.preferences.badgeSize,
       badgeStyle: settings.preferences.badgeStyle,
@@ -5592,6 +5488,7 @@ export function App() {
     }),
     [
       settings.preferences.showThreadBadges,
+      settings.preferences.showSideNoteBadges,
       settings.preferences.badgePlacement,
       settings.preferences.badgeSize,
       settings.preferences.badgeStyle,
@@ -6243,7 +6140,7 @@ export function App() {
         onClick={() => setIsEyeMenuOpen((v) => !v)}
         title="Show or hide highlights, drawings and badges"
         className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border px-2 py-1 text-xs font-medium ${
-          hideAllHighlights || !settings.preferences.showThreadBadges
+          hideAllHighlights
             ? 'border-amber-500/50 bg-amber-500/15 text-amber-800 dark:text-amber-200'
             : settings.preferences.showAiContextOnPage
               ? 'border-sky-500/50 bg-sky-500/12 text-sky-700 dark:text-sky-300'
@@ -6280,16 +6177,6 @@ export function App() {
                 className="accent-[#0f766e]"
               />
             </label>
-            <label className="flex cursor-pointer items-center justify-between rounded-lg px-2.5 py-1.5 hover:bg-[var(--bg-subtle)]">
-              <span>Show note badges</span>
-              <input
-                type="checkbox"
-                id="eye-note-badges"
-                checked={noteSettings.showBadges}
-                onChange={(e) => setNoteSettings({ showBadges: e.target.checked })}
-                className="accent-[#0f766e]"
-              />
-            </label>
             {liftedTape.size > 0 && (
               <button
                 type="button"
@@ -6299,24 +6186,6 @@ export function App() {
                 Cover all tape again ({liftedTape.size})
               </button>
             )}
-            <label className="flex cursor-pointer items-center justify-between rounded-lg px-2.5 py-1.5 hover:bg-[var(--bg-subtle)]">
-              <span>Show margin badges</span>
-              <input
-                type="checkbox"
-                checked={settings.preferences.showThreadBadges}
-                onChange={(e) =>
-                  setSettings((prev) => ({
-                    ...prev,
-                    preferences: {
-                      ...prev.preferences,
-                      showThreadBadges: e.target.checked,
-                      updatedAt: Date.now(),
-                    },
-                  }))
-                }
-                className="accent-[#0f766e]"
-              />
-            </label>
             <label
               htmlFor="eye-ai-context-shading-toggle"
               className="flex cursor-pointer items-center justify-between rounded-lg px-2.5 py-1.5 hover:bg-[var(--bg-subtle)]"
@@ -6333,6 +6202,49 @@ export function App() {
                 className="accent-[#0f766e]"
               />
             </label>
+            <div className="my-1 border-t border-[var(--border-subtle)]" />
+            <span className="block px-2.5 pt-1 text-[10.5px] font-semibold text-[var(--text-muted)]">Badges beside the page</span>
+            {(
+              [
+                ['showThreadBadges', 'Chats'],
+                ['showSideNoteBadges', 'Notes'],
+              ] as const
+            ).map(([key, label]) => (
+              <label key={key} className="flex min-h-9 cursor-pointer items-center justify-between rounded-lg px-2.5 py-1 hover:bg-[var(--bg-subtle)]">
+                <span>{label}</span>
+                <input
+                  type="checkbox"
+                  id={`eye-side-${key}`}
+                  checked={settings.preferences[key]}
+                  onChange={(e) =>
+                    setSettings((prev) => ({
+                      ...prev,
+                      preferences: { ...prev.preferences, [key]: e.target.checked, updatedAt: Date.now() },
+                    }))
+                  }
+                />
+              </label>
+            ))}
+            <span className="block px-2.5 pt-1 text-[10.5px] font-semibold text-[var(--text-muted)]">Badges on the page</span>
+            <label className="flex min-h-9 cursor-pointer items-center justify-between rounded-lg px-2.5 py-1 hover:bg-[var(--bg-subtle)]">
+              <span>Notes</span>
+              <input
+                type="checkbox"
+                id="eye-note-badges"
+                checked={noteSettings.showBadges}
+                onChange={(e) => setNoteSettings({ showBadges: e.target.checked })}
+              />
+            </label>
+            <button
+              type="button"
+              id="eye-arrange-badges"
+              aria-pressed={Boolean(arrangingBadges)}
+              onClick={startArranging}
+              className="flex min-h-9 w-full items-center gap-2 rounded-lg px-2.5 text-left text-[var(--accent)] hover:bg-[var(--bg-subtle)]"
+            >
+              <Move className="h-3.5 w-3.5" />
+              Move or resize note and chat badges
+            </button>
             <div className="my-1 border-t border-[var(--border-subtle)]" />
             <div className="space-y-1.5 px-2 py-1">
               <span className="block text-[10.5px] font-semibold text-[var(--text-muted)]">
@@ -6534,8 +6446,8 @@ export function App() {
       type="button"
       id="toolbar-search-btn"
       aria-expanded={isSearchOpen}
-      aria-label="Search PDF and annotations"
-      title="Search PDF & Annotations (Cmd/Ctrl+F)"
+      aria-label="Search"
+      title="Search the book and everything you made in it (Cmd/Ctrl+F)"
       onClick={() => {
         setIsSearchOpen((prev) => {
           const next = !prev;
@@ -6806,6 +6718,7 @@ export function App() {
       isDocked={isPopupDocked}
       sidebarWidth={sidebarWidth}
       onChangeSidebarWidth={setSidebarWidth}
+      onHalf={splitInHalf}
       onToggleDock={() => setIsPopupDocked((v) => !v)}
       onSwitchThread={(threadId) => {
         clearUnread(threadId);
@@ -7053,8 +6966,8 @@ export function App() {
               badgePrefs={pageBadgePrefs}
               selectionPrefs={pageSelectionPrefs}
               defaultPageSize={pdfState.defaultPageSize}
-              searchHighlightQuery={wantsPdfSearch ? trimmedSearchQuery : ''}
-              activeSearchMatch={activePdfSearchMatch}
+              searchWords={search.pageWords}
+              activeSearchMatch={search.activeMatch}
               onCurrentPageChange={setCurrentPage}
               onZoom={handleZoom}
               onContainerSizeChange={handleViewSize}
@@ -7079,30 +6992,18 @@ export function App() {
               <NotesHere notes={standaloneNotes} page={currentPage} topics={pageTopics} side={sidebarOnLeft ? 'left' : 'right'} />
             )}
 
-            <UnifiedSearchPanel
-              isOpen={isSearchOpen}
-              query={searchQuery}
-              scope={searchScope}
-              inputRef={searchInputRef}
-              pdfMatches={effectivePdfSearchMatches}
-              annotationMatches={annotationSearchMatches}
-              activeResultId={activeSearchResultId}
-              isScanningPdf={isPdfSearchScanning}
-              scannedPages={effectivePdfScannedPages}
-              totalPages={pdfState.numPages}
-              pdfTruncated={effectivePdfTruncated}
-              onQueryChange={(next) => {
-                setSearchQuery(next);
-                setActiveSearchResultId(null);
-              }}
-              onScopeChange={(next) => {
-                setSearchScope(next);
-                setActiveSearchResultId(null);
-              }}
-              onSelectResult={handleSelectSearchResult}
-              onStepResult={handleStepSearchResult}
-              onClose={handleCloseSearch}
-            />
+            <ArrangeBadgesBanner spotOf={badgeSpot} onResize={resizeBadge} />
+            {isSearchOpen && (
+              <UnifiedSearchPanel
+                search={search}
+                inputRef={searchInputRef}
+                currentPage={currentPage}
+                totalPages={pdfState.numPages}
+                outline={pdfState.outline}
+                colorNames={settings.preferences.plainColorNames}
+                onClose={handleCloseSearch}
+              />
+            )}
 
             {/* Temporary ← Return pill after jumping to a PDF quote */}
             {pdfReturnScrollTop !== null && (

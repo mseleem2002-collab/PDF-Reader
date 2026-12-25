@@ -33,6 +33,7 @@ import {
   type PageSelectionPreferences,
 } from './PdfPage';
 import type { NoteBadgePrefs } from './NotePageLayer';
+import type { SearchWords } from '../lib/searchWords';
 import { SelectionActionBar } from './SelectionActionBar';
 import type { HighlighterKind } from '../lib/plainHighlights';
 import { pagesInRow, rowOfPage, type PageView } from '../lib/pageView';
@@ -88,7 +89,7 @@ interface PdfViewerProps {
   badgePrefs: PageBadgePreferences;
   selectionPrefs: PageSelectionPreferences;
   defaultPageSize: { width: number; height: number };
-  searchHighlightQuery?: string;
+  searchWords?: SearchWords | null;
   activeSearchMatch?: { pageNumber: number; matchIndexOnPage: number } | null;
   onCurrentPageChange: (page: number) => void;
   /** The reader zoomed with two fingers, the wheel or `zoomTo` */
@@ -178,7 +179,7 @@ export const PdfViewer = React.forwardRef<PdfViewerHandle, PdfViewerProps>(
       badgePrefs,
       selectionPrefs,
       defaultPageSize,
-      searchHighlightQuery = '',
+      searchWords = null,
       activeSearchMatch = null,
       onCurrentPageChange,
       onZoom,
@@ -694,7 +695,7 @@ export const PdfViewer = React.forwardRef<PdfViewerHandle, PdfViewerProps>(
                   selectionPrefs={selectionPrefs}
                   // Decides if badges fit beside the page. Beside the left one is the right one.
                   viewportWidth={pair.length === 1 ? viewportWidth : side === 0 ? 1 : viewportWidth - Math.floor(shownSize(pair[0]).width * scale) - PAGE_GAP}
-                  searchHighlightQuery={searchHighlightQuery}
+                  searchWords={searchWords}
                   activeSearchMatchIndexOnPage={
                     activeSearchMatch && activeSearchMatch.pageNumber === pageNumber
                       ? activeSearchMatch.matchIndexOnPage

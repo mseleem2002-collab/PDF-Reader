@@ -60,7 +60,7 @@ export const NoteOptions: React.FC<{ notes: NoteSettings; onChange: (notes: Note
     <div data-note-badge-size className="flex flex-wrap items-center justify-between gap-2">
       <div className="min-w-0 flex-1 basis-52">
         <p className="font-medium text-[var(--text-primary)]">Badge size</p>
-        <p className="text-[11px] text-[var(--text-muted)]">How large a note's badge is on the page. A small one is as easy to tap</p>
+        <p className="text-[11px] text-[var(--text-muted)]">For all notes on the page. To change only one, hold its badge</p>
       </div>
       <SizeSlider key={notes.badgeScale} label="Badge size" hideLabel value={notes.badgeScale * 100} range={[40, 150]}
         preview={(v) => (

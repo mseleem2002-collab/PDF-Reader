@@ -417,6 +417,26 @@ export async function inkOf(pdf: string, noteIds: readonly string[]): Promise<In
   return all.flat().filter((s) => !s.deleted).map(({ dirty: _dirty, ...s }) => s);
 }
 
+/** The pages that are drawn on, and the words typed there and on whiteboards, for searching. Words under tape stay secret. */
+export async function readInkWords(pdf: string, boardIds: readonly string[]) {
+  const pages = new Map<number, { text: string; at: number }>();
+  const typed = new Map<string, string>();
+  const covered = new Set<string>();
+  const add = (text: string, more?: string) => (more ? `${text} ${more}`.trim() : text);
+  for (const stroke of await inkOf(pdf, boardIds)) {
+    const place = stroke.pdf === pdf ? `page:${stroke.page}` : stroke.pdf;
+    if (stroke.nib === 'tape') covered.add(place);
+    if (stroke.pdf !== pdf) {
+      typed.set(place, add(typed.get(place) ?? '', stroke.text));
+      continue;
+    }
+    const page = pages.get(stroke.page) ?? { text: '', at: 0 };
+    pages.set(stroke.page, { text: add(page.text, stroke.text), at: Math.max(page.at, stroke.updatedAt) });
+  }
+  for (const [page, words] of pages) if (covered.has(`page:${page}`)) pages.set(page, { ...words, text: '' });
+  return { pages, boards: new Map(boardIds.map((id) => [id, covered.has(boardKey(id)) ? '' : (typed.get(boardKey(id)) ?? '')])) };
+}
+
 /** The ones that are still erased */
 export async function erasedNow(strokes: readonly InkStroke[]): Promise<InkStroke[]> {
   const saved = await withDb((db) => Promise.all(strokes.map((s) => db.get('strokes', s.id))));

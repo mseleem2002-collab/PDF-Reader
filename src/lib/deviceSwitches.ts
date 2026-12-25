@@ -19,6 +19,8 @@ const DEFAULTS = {
   pageTurn: true,
   /** The full-screen button on what stands beside the book */
   fullScreen: true,
+  /** The button that gives the chat and the book the same width */
+  halfScreen: true,
 } as const satisfies Record<string, boolean>;
 
 export type DeviceSwitch = keyof typeof DEFAULTS;

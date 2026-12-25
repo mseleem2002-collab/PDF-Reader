@@ -3,6 +3,7 @@ import { countReadable, looksMisread } from '../lib/ocrText';
 import { textOfItems } from '../lib/ocr';
 import { Loader2, MessageSquare, NotebookPen, Sparkles } from 'lucide-react';
 import { computeMarginBadgeLayout } from '../lib/badgeLayout';
+import { findTerms, fold, MOST_ON_PAGE, type SearchWords } from '../lib/searchWords';
 import {
   computeThreadArea,
   buildTokenFromHex,
@@ -97,6 +98,7 @@ export interface AnchorBox {
 
 export interface PageBadgePreferences {
   showThreadBadges: boolean;
+  showSideNoteBadges: boolean;
   badgePlacement: BadgePlacement;
   badgeSize: BadgeSize;
   badgeStyle: BadgeStyle;
@@ -148,7 +150,8 @@ interface PdfPageProps {
   badgePrefs: PageBadgePreferences;
   selectionPrefs: PageSelectionPreferences;
   viewportWidth?: number;
-  searchHighlightQuery?: string;
+  /** The words of the search, all of whose places on the page are marked */
+  searchWords?: SearchWords | null;
   activeSearchMatchIndexOnPage?: number | null;
   onPageMeasured: (pageNumber: number, width: number, height: number) => void;
   onPageTextDensityDetected?: (pageNumber: number, readableChars: number, misread: boolean) => void;
@@ -454,16 +457,16 @@ const HighlightOverlaysLayer: React.FC<HighlightOverlaysLayerProps> = React.memo
     );
 
     const badgeLayout = useMemo(() => {
-      if (!badgePrefs.showThreadBadges || primaryPageThreads.length === 0) return [];
+      const { showThreadBadges: chats, showSideNoteBadges: notes } = badgePrefs;
+      if ((!chats && !notes) || primaryPageThreads.length === 0) return [];
       return computeMarginBadgeLayout({
-        threads: primaryPageThreads.filter((t) => !t.plain || liveNotes(t).length > 0),
+        threads: primaryPageThreads.filter((t) => (chats && !t.plain) || (notes && liveNotes(t).length > 0)),
         pageWidthPx: displayWidth,
         pageHeightPx: displayHeight,
         badgeSize: badgePrefs.badgeSize,
       });
     }, [
-      badgePrefs.showThreadBadges,
-      badgePrefs.badgeSize,
+      badgePrefs,
       primaryPageThreads,
       displayWidth,
       displayHeight,
@@ -715,8 +718,7 @@ const HighlightOverlaysLayer: React.FC<HighlightOverlaysLayerProps> = React.memo
         {/* Box Regions, Margin Connector Lines & Docked Thread Badges (z-28, above capture layers) */}
         <div className="pointer-events-none absolute inset-0 z-[28]">
           {/* Subtle SVG Connector Lines linking margin-docked badges to highlights */}
-          {badgePrefs.showThreadBadges &&
-            badgePrefs.badgeConnector !== 'off' &&
+          {badgePrefs.badgeConnector !== 'off' &&
             badgeLayout.length > 0 && (
               <svg
                 aria-hidden="true"
@@ -796,7 +798,7 @@ const HighlightOverlaysLayer: React.FC<HighlightOverlaysLayerProps> = React.memo
           })}
 
           {/* Right-Margin Gutter Docked Comment / Thread Badges (Zero overlap with body text) */}
-          {badgePrefs.showThreadBadges &&
+          {badgeLayout.length > 0 &&
             badgeLayout.map((item) => {
               const { thread } = item;
               const isActive = thread.id === activeThreadId;
@@ -804,8 +806,9 @@ const HighlightOverlaysLayer: React.FC<HighlightOverlaysLayerProps> = React.memo
               const isUnread = unreadThreadIds.has(thread.id);
               const depth = resolveThreadDepth(thread);
               const { color } = styleOf(thread, depth, highlightPalette);
-              const msgCount = thread.messages.length;
-              const noteCount = liveNotes(thread).length;
+              // What is switched off is not counted either
+              const msgCount = badgePrefs.showThreadBadges ? thread.messages.length : 0;
+              const noteCount = badgePrefs.showSideNoteBadges ? liveNotes(thread).length : 0;
               const isMinimalDot = badgePrefs.badgeStyle === 'dot';
               const isStandardSize = badgePrefs.badgeSize === 'standard';
 
@@ -925,7 +928,7 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
     badgePrefs,
     selectionPrefs,
     viewportWidth = 900,
-    searchHighlightQuery = '',
+    searchWords = null,
     activeSearchMatchIndexOnPage = null,
     onPageMeasured,
     onPageTextDensityDetected,
@@ -1305,8 +1308,7 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
 
     // 2a. Compute non-mutating overlay rects for Unified Search matches on the visible text layer
     useEffect(() => {
-      const trimmed = searchHighlightQuery.trim().replace(/\s+/g, ' ').toLowerCase();
-      if (!trimmed || !isVisible || !mountTextLayer) {
+      if (!searchWords || !isVisible || !mountTextLayer) {
         return;
       }
 
@@ -1346,7 +1348,7 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
                   offsets.push(i);
                 }
               } else {
-                chars.push(ch.toLowerCase());
+                chars.push(fold(ch));
                 nodes.push(currentNode);
                 offsets.push(i);
               }
@@ -1362,13 +1364,10 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
         }
 
         const boxes: Array<{ matchIndex: number; rects: NormalizedRect[] }> = [];
-        let cursor = 0;
-        let matchIdx = 0;
-        while (cursor <= haystack.length - trimmed.length && matchIdx < 40) {
-          const found = haystack.indexOf(trimmed, cursor);
-          if (found === -1) break;
+        const places = findTerms(haystack, searchWords, MOST_ON_PAGE);
+        for (const [matchIdx, [found, length]] of places.entries()) {
           let sIdx = found;
-          let eIdx = found + trimmed.length - 1;
+          let eIdx = found + length - 1;
           while (sIdx <= eIdx && !nodes[sIdx]) sIdx += 1;
           while (eIdx >= sIdx && !nodes[eIdx]) eIdx -= 1;
 
@@ -1385,15 +1384,13 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
               // Ignore range errors on detached nodes
             }
           }
-          matchIdx += 1;
-          cursor = found + Math.max(1, trimmed.length);
         }
 
         setSearchMatchBoxes(boxes);
       });
 
       return () => cancelAnimationFrame(frameId);
-    }, [searchHighlightQuery, textLayerRenderTick, scale, isVisible, mountTextLayer, ocrPage]);
+    }, [searchWords, textLayerRenderTick, scale, isVisible, mountTextLayer, ocrPage]);
 
     // Smoothly scroll the active search match into view when navigating to a PDF result
     useEffect(() => {
@@ -2778,7 +2775,7 @@ export const PdfPage: React.FC<PdfPageProps> = React.memo(
         />
 
         {/* Unified Search Match Highlight Overlay (pointer-events-none, non-mutating) */}
-        {searchHighlightQuery.trim().length > 0 &&
+        {searchWords &&
           isVisible &&
           mountTextLayer &&
           searchMatchBoxes.length > 0 && (

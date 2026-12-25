@@ -24,6 +24,7 @@ const Badge: React.FC<{ note: BookNote; prefs: NoteBadgePrefs; isOpen: boolean; 
   const mark = prefs.badgeKinds ? NOTE_MARKS.find((m) => m.id === note.mark) : undefined;
   return (
     <PagePin
+      id={note.id}
       spot={note.spot ?? { x: 0.5, y: 0.5 }}
       label={`${mark?.label ?? 'Note'}${note.title ? `: ${note.title}` : ''}`}
       idle={idle}
