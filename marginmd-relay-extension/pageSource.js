@@ -11,7 +11,8 @@
   if (window.__MARGINMD_PAGE_SOURCE__) return;
   window.__MARGINMD_PAGE_SOURCE__ = true;
 
-  const ANSWER_URL = /StreamGenerate|BardFrontendService|batchexecute/;
+  // The older page, the newer page, and a third way that is in Google's code but was not seen in use.
+  const ANSWER_URL = /StreamGenerate|\/graphql\/|:streamGenerate/;
   const KEEP = 6;
   const MAX_CHARS = 6_000_000;
   /** Functions that give what each of the latest requests has received so far. */
@@ -72,9 +73,10 @@
       let body = '';
       try { body = read() || ''; } catch { continue; }
       if (!body || body.length > MAX_CHARS) continue;
-      for (const line of body.split('\n')) {
-        if (!/^\s*[[{]/.test(line)) continue;
-        try { collect(JSON.parse(line), found); } catch { /* A line still arriving. */ }
+      // Every text in the reply, whichever way it is laid out and even while it is still arriving.
+      for (const [literal] of body.matchAll(/"(?:[^"\\]|\\.)*"/g)) {
+        if (literal.length < 22) continue;
+        try { collect(JSON.parse(literal), found); } catch { /* Not a complete text. */ }
       }
     }
     // An answer is sent again and again as it grows, so the longest texts are the complete ones.

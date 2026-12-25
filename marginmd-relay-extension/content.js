@@ -28,8 +28,11 @@
   const submittedJobIds = new Set();
   const lockedSendMetaByJobId = new Map();
 
+  // Google serves two versions of the page. The newer one has no <model-response> element.
+  const MODEL_TURN = 'model-response, [data-test-id="model-response"]';
+
   const RESPONSE_WRAPPER_FALLBACKS = [
-    'model-response',
+    MODEL_TURN,
     '.response-container',
     'article[data-turn="model"]',
     '[data-message-author-role="model"]',
@@ -418,7 +421,7 @@
       if (modelBtn && (modelBtn === btn || modelBtn.contains(btn) || btn.contains(modelBtn))) {
         return false;
       }
-      if (btn.closest('model-thoughts, .thoughts-container, model-response')) return false;
+      if (btn.closest(`model-thoughts, .thoughts-container, ${MODEL_TURN}`)) return false;
       const txt = cleanLabel(
         extractVisibleTextWithoutIcons(btn) || btn.getAttribute('aria-label') || '',
         ''
@@ -494,7 +497,7 @@
     }
     const candidates = queryAllVisible(selectors && selectors.activeThinkingLabel);
     for (const el of candidates) {
-      if (el.closest('model-thoughts, .thoughts-container, model-response')) continue;
+      if (el.closest(`model-thoughts, .thoughts-container, ${MODEL_TURN}`)) continue;
       const vis = normalizeThinkingDisplay(extractVisibleTextWithoutIcons(el));
       if (vis) return vis;
       const aria = normalizeThinkingDisplay(el.getAttribute('aria-label') || '');
@@ -2144,13 +2147,15 @@
   // A Temporary Chat has no rating buttons, only redo, copy and "more" under the answer.
   const FINISHED_LABEL = /^(?:good response|bad response|redo|regenerate|retry|try again|copy(?: response)?|(?:show )?more(?: options)?)\b/i;
   // Copy buttons inside the answer (code, tables, pictures) can appear while it is being written.
-  const INSIDE_ANSWER = 'user-query, message-content, .markdown, .model-response-text, code-block, table-block, generated-image, single-image';
+  const INSIDE_ANSWER = 'user-query, message-content, .markdown, .model-response-text, code-block, table-block, generated-image, single-image, [data-stream-block], [data-testid$="-code-block"]';
 
   /** Gemini adds its button row only once a turn has completely finished. */
   function isTurnFinished(wrapper) {
     const root = resolveTurnRoot(wrapper);
+    const status = root.getAttribute('data-turn-status');
+    if (status) return status === 'settled';
     const parent = root.parentElement;
-    const scope = parent && parent.querySelectorAll('model-response').length === 1 ? parent : root;
+    const scope = parent && parent.querySelectorAll(MODEL_TURN).length === 1 ? parent : root;
     return Array.from(scope.querySelectorAll('button')).some((button) =>
       !button.closest(INSIDE_ANSWER) && FINISHED_LABEL.test(controlLabel(button)) && isElementVisible(button));
   }
@@ -2169,7 +2174,7 @@
     const stopBtn = queryFirstVisible(selectors && selectors.stopButton);
     if (stopBtn) return true;
     const streamingIndicators = queryAllVisible(
-      '[data-is-streaming="true"], .response-streaming, mat-progress-bar, mat-spinner, mat-progress-spinner, [role="progressbar"], .stop-icon, .loading-spinner, .thinking-indicator, .avatar-spinner, bard-avatar.thinking'
+      '[data-is-streaming="true"], [data-turn-status="pending"], [data-turn-status="streaming"], .response-streaming, mat-progress-bar, mat-spinner, mat-progress-spinner, [role="progressbar"], .stop-icon, .loading-spinner, .thinking-indicator, .avatar-spinner, bard-avatar.thinking'
     );
     if (streamingIndicators.length > 0) return true;
     return false;
@@ -2301,7 +2306,7 @@
   }
 
   function mermaidHeader(el) {
-    return /mermaid/i.test(el.localName) || el.matches('[data-test-id*="mermaid" i], .mermaid-card') ||
+    return /mermaid/i.test(el.localName) || el.matches('[data-test-id*="mermaid" i], [data-testid="mermaid-code-block"], .mermaid-card') ||
       /^mermaid(?: diagram)?$/i.test(el.getAttribute('aria-label') || '') ||
       Array.prototype.some.call(el.childNodes, (child) =>
         child.nodeType === Node.TEXT_NODE && /^mermaid$/i.test(child.textContent.trim()));
@@ -2323,6 +2328,7 @@
 
   /** The title of the card Gemini puts around an SVG it wrote, not the word SVG in a sentence. */
   function svgHeader(el) {
+    if (el.matches('[data-testid="svg-code-block"]')) return true;
     if (el.localName === 'svg' || el.closest(CONTROL) ||
         el.matches('strong, b, em, i, a, code, pre, li, td, th, h1, h2, h3, h4, h5, h6')) return false;
     return /^svg(?: (?:diagram|image|preview|code))?$/i.test(el.getAttribute('aria-label') || '') ||
@@ -2359,6 +2365,12 @@
   const CARD_KINDS = [
     { lang: 'mermaid', isHeader: mermaidHeader, read: mermaidSource },
     { lang: 'svg', isHeader: svgHeader, read: (elements) => svgSources(elements)[0] || '' },
+    // Gemini shows JSON, YAML and folder lists as a tree that can be folded.
+    {
+      lang: 'tree',
+      isHeader: (el) => el.matches('[data-testid="json-yaml-tree-view"], [data-testid="directory-tree-view"], [data-testid="directory-tree-code-block"]'),
+      read: (elements) => elements.filter((el) => el.matches('pre')).map((el) => (el.textContent || '').trim()).find(Boolean) || '',
+    },
   ];
   const CODE_TAB = /^(?:view |show )?(?:svg |source )?code$/i;
   const PICTURE_TAB = /^(?:view |show )?(?:diagram|preview|image|svg|visual)$/i;
@@ -2474,14 +2486,16 @@
   }
 
   function copyAnswerButton(turnRoot) {
+    const marked = turnRoot.querySelector('[data-testid="response-copy-button"]');
+    if (marked) return marked.getAttribute('aria-haspopup') ? null : marked;
     const parent = turnRoot.parentElement;
-    const scope = parent && parent.querySelectorAll('model-response').length === 1 ? parent : turnRoot;
+    const scope = parent && parent.querySelectorAll(MODEL_TURN).length === 1 ? parent : turnRoot;
     return Array.from(scope.querySelectorAll('button')).find((button) => !button.closest(INSIDE_ANSWER) &&
       isElementVisible(button) && isControl(button, /^copy(?: response| answer)?$/i));
   }
 
   async function originalAnswer(turnRoot, shown) {
-    const cards = turnElements(turnRoot).some((el) => svgHeader(el) || mermaidHeader(el));
+    const cards = turnElements(turnRoot).some((el) => CARD_KINDS.some((kind) => kind.isHeader(el)));
     const fromPage = matchingSource(askPage('requests') || [], shown);
     if (fromPage && (!cards || /^\s*(?:`{3}|~{3})/m.test(fromPage))) return fromPage;
     // Only a card is all there is on the page: there are no words to compare, but this button belongs to this answer.
@@ -2549,6 +2563,14 @@
     return [...first, ...blocks.flatMap((block, i) => [block.raw, ...added[i]])].join('\n\n');
   }
 
+  /** True while an element holds nothing to read but the title of a card. */
+  function onlyTitle(card) {
+    const words = turnElements(card).filter((el) => !el.closest(CONTROL) && !el.closest('[aria-hidden="true"], svg, mat-icon'))
+      .flatMap((el) => Array.from(el.childNodes)).filter((node) => node.nodeType === Node.TEXT_NODE)
+      .map((node) => plainOf(node.textContent || '')).join('');
+    return /^(?:mermaid|svg)?$/.test(words);
+  }
+
   /**
    * Finds Gemini's Mermaid and SVG cards and their code: on the page, in the original answer, behind the
    * Code tab, or behind the card's own Copy button. A card without code is listed in `unread`.
@@ -2560,9 +2582,13 @@
     const boundary = (el) => !el || el === wrapper || el.matches('.markdown, .markdown-main-panel, message-content');
     const originals = markdownBlocks(original).filter((block) => block.code !== undefined);
     for (const { lang, isHeader, read } of CARD_KINDS) {
-      const waiting = [...originals.filter((block) => block.lang === lang).map((block) => block.code),
+      const waiting = [...originals.filter((block) => (lang === 'tree'
+        ? !/^(?:mermaid|svg)$/.test(block.lang) : block.lang === lang)).map((block) => block.code),
         ...(lang === 'svg' ? seenSvg : [])];
       // Code that can be read elsewhere on the page belongs to that place, not to a card without code.
+      const label = (card, code) => (lang !== 'tree' ? lang
+        : originals.find((block) => block.code === code)?.lang ??
+          (card.querySelector('[data-testid="code-block-header-label"]')?.textContent || '').trim().toLowerCase());
       const readable = elements.filter((el) => el.matches('pre, code, .cm-content, .view-lines, textarea'))
         .map((el) => plainOf(el.value || el.textContent || '')).filter((text) => text.length > 20);
       const hidden = () => waiting.findIndex((code) => {
@@ -2583,13 +2609,17 @@
         // prose container that happens to mention Mermaid or SVG.
         const shown = chain.find((card) => read(turnElements(card)));
         if (shown) {
-          cards.set(shown, { lang, source: known(read(turnElements(shown))) });
+          const source = known(read(turnElements(shown)));
+          cards.set(shown, { lang: label(shown, source), source });
           continue;
         }
         if (header.matches('strong, b, em, i, a, code, li, td, th, h1, h2, h3, h4, h5, h6')) continue;
         const next = hidden();
         if (next >= 0) {
-          cards.set(header, { lang, source: waiting.splice(next, 1)[0] });
+          const source = waiting.splice(next, 1)[0];
+          // The card's own picture or frame belongs to it, so it must not arrive a second time.
+          const whole = chain.filter((card) => card === header || onlyTitle(card)).at(-1);
+          cards.set(whole, { lang: label(whole, source), source });
           continue;
         }
         const outer = chain.at(-1) || header;
@@ -2597,7 +2627,7 @@
         let source = '';
         const code = parts.find((el) => isControl(el, CODE_TAB));
         const diagram = parts.find((el) => isControl(el, PICTURE_TAB));
-        if (code && (diagram || lang === 'svg')) {
+        if (code && (diagram || lang !== 'mermaid')) {
           try {
             code.click();
             for (let i = 0; i < 12 && !source; i++) {
@@ -2614,12 +2644,14 @@
         if (!source) {
           const text = await pressCopy(parts.find((el) => isControl(el, /^copy(?: code| diagram| svg)?$/i)));
           const block = markdownBlocks(cleanSource(text)).find((part) => part.lang === lang);
-          source = block?.code || '';
+          source = block?.code || (lang === 'tree' ? text.trim() : '');
         }
         if (source) {
-          cards.set(outer, { lang, source });
+          const whole = chain.filter((card) => card === header || onlyTitle(card)).at(-1);
+          cards.set(whole, { lang: label(whole, source), source });
           continue;
         }
+        if (lang === 'tree') continue;
         const names = parts.filter((el) => el.matches(CONTROL)).map(controlLabel).filter(Boolean);
         if (names.length || outer.localName.includes('-') || lang === 'mermaid') {
           unread.push(`${lang}, ${outer.localName}: ${[...new Set(names)].slice(0, 6).join(', ').slice(0, 120) || 'no buttons'}`);
@@ -2700,7 +2732,7 @@
     );
     if (turnContainer && turnContainer !== wrapper) {
       // Never expand into an ancestor that wraps multiple turns on reused sessions.
-      const modelResponses = turnContainer.querySelectorAll('model-response');
+      const modelResponses = turnContainer.querySelectorAll(MODEL_TURN);
       if (modelResponses.length <= 1) {
         return turnContainer;
       }
@@ -3422,6 +3454,7 @@
       return true;
     }
     if (el.getAttribute('aria-hidden') === 'true') return true;
+    if (el.matches('[data-hide-from-message-actions], [data-testid="code-block-header-label"], [role="status"]')) return true;
     if (
       el.classList.contains('code-block-decoration') ||
       el.classList.contains('code-block-header') ||
@@ -3521,10 +3554,10 @@
       '';
     if (attrLang.trim()) return attrLang.trim().toLowerCase();
 
-    const wrapper = preEl.closest('code-block, .code-block');
+    const wrapper = preEl.closest('code-block, .code-block, [data-stream-block]');
     if (wrapper) {
       const labelEl = wrapper.querySelector(
-        '.code-block-decoration span, .code-block-header span, [data-test-id*="language"], .language-label'
+        '.code-block-decoration span, .code-block-header span, [data-test-id*="language"], .language-label, [data-testid="code-block-header-label"]'
       );
       if (labelEl) {
         const raw = (labelEl.textContent || '').trim().toLowerCase();
@@ -3672,6 +3705,7 @@
       const codeEl = el.querySelector('code');
       const rawCode = (codeEl ? codeEl.textContent : el.textContent) || '';
       const trimmedCode = rawCode.replace(/\r\n/g, '\n').replace(/\n$/, '');
+      if (!trimmedCode.trim()) return '';
       // Gemini may label an SVG as XML or HTML, or not at all.
       const lang = /^\s*(?:<\?xml[^>]*>\s*)?<svg[\s>][\s\S]*<\/svg>\s*$/i.test(trimmedCode)
         ? 'svg' : detectCodeBlockLanguage(el, codeEl);
