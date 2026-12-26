@@ -23,6 +23,7 @@ export function pageChatTarget(thread: HighlightThread, beside?: string): string
       ? `They placed it beside this line, so begin there when the question does not say which part it is about: "${beside}"`
       : 'It is about the page as a whole.',
     'Where an instruction speaks of the highlighted text, use the part of the page that the question is about.',
+    'Begin with the answer and match its length to the question: a short question needs a few sentences or bullets, and no section on something it did not ask.',
   ].join('\n');
 }
 

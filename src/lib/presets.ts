@@ -274,7 +274,7 @@ const BUILT_IN_PRESET_SPECS: readonly BuiltInPresetSpec[] = [
     label: 'Memory hook',
     group: 'exam',
     prompt: (t) =>
-      `Give one memory aid for ${t}: a mnemonic, a pattern, or a simple rule, whichever fits best. It must be easier to recall than the facts themselves, so initials that spell nothing do not count. Show exactly what each part stands for, in a few words and without explaining the mechanism. Prefer a well-known one, and say so if you made it up. Do not bend the facts to fit it.`,
+      `Give one memory aid for ${t}. Use a well-known mnemonic if there is one. Otherwise make up a short, vivid phrase or rhyme, or a real word whose letters stand for the facts, and say that you made it up. It must be quick to say aloud and cover every item. Sorting the items into groups or listing their initials is not a memory aid. Then show what each part stands for, in a few words and without explaining the mechanism. Do not bend the facts to fit it.`,
   },
   {
     id: 'test_me',
