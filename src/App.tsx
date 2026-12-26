@@ -135,6 +135,7 @@ import {
 } from './lib/aiPipeline';
 import {
   deletePdfInCloud,
+  fetchPlaceFromCloud,
   getCurrentCloudUser,
   performFullCloudSync,
   pushPdfReadingStateToCloud,
@@ -415,6 +416,9 @@ interface LoadedPdfState {
   name: string;
   numPages: number;
   initialPage: number;
+  initialY: number;
+  /** When the place it opened at was chosen */
+  placeAt: number;
   defaultPageSize: { width: number; height: number };
   outline: OutlineEntry[];
 }
@@ -486,6 +490,8 @@ export function App() {
   const [currentPage, setCurrentPage] = useState(1);
   /** The page last saved for the open book */
   const keptPlace = useRef<{ book: object; page: number; at: number; isSent: boolean } | null>(null);
+  /** Done once it is known where the other device was */
+  const placeCheck = useRef<Promise<void>>(Promise.resolve());
   const [pageInputDraft, setPageInputDraft] = useState<string | null>(null);
   const [manualScale, setManualScale] = useState(1.2);
   /** Follows the width of the window, or shows whole pages. null keeps the size the reader chose. */
@@ -1593,6 +1599,8 @@ export function App() {
       restoreZoom?: number | null;
       restoreModeId?: string;
       showReconnectToast?: boolean;
+      placeAt?: number;
+      spot?: { page: number; y: number };
     }) => {
       const {
         buffer,
@@ -1602,6 +1610,8 @@ export function App() {
         restoreZoom = null,
         restoreModeId,
         showReconnectToast = true,
+        placeAt = 0,
+        spot,
       } = params;
 
       if (activeLoadingTaskRef.current) {
@@ -1634,6 +1644,8 @@ export function App() {
         name,
         numPages: doc.numPages,
         initialPage: clampedPage,
+        initialY: spot?.page === clampedPage && Number.isFinite(spot.y) ? spot.y : 0,
+        placeAt,
         defaultPageSize: { width: vp.width, height: vp.height },
         outline,
       });
@@ -1735,6 +1747,9 @@ export function App() {
           restoreZoom,
           restoreModeId,
           showReconnectToast: true,
+          // New here: whatever place the other device has is the right one
+          placeAt: existingRecord ? (existingRecord.pageAt ?? existingRecord.lastOpenedAt) : 0,
+          spot: existingRecord?.lastSpot,
         });
 
         const pdfRecordToSave = {
@@ -1751,6 +1766,11 @@ export function App() {
           createdAt: existingRecord?.createdAt ?? now,
         };
         const saveResult = await savePdfRecord(pdfRecordToSave);
+        // Saving a large book takes a while, and the reader may have gone on meanwhile
+        const kept = keptPlace.current;
+        if (kept?.book === pdfStateRef.current && pdfStateRef.current?.fingerprint === fingerprint && kept.at > pdfRecordToSave.pageAt) {
+          updatePdfReadingState(fingerprint, { lastPage: kept.page, pageAt: kept.at });
+        }
         void pushPdfToCloud(pdfRecordToSave, { uploadBinary: true });
 
         if (saveResult.saved) {
@@ -1809,6 +1829,8 @@ export function App() {
           restoreZoom: record.lastZoom,
           restoreModeId: record.lastModeId,
           showReconnectToast: !options?.silent,
+          placeAt: record.pageAt ?? record.lastOpenedAt,
+          spot: record.lastSpot,
         });
 
         setLastOpenedPdfFingerprint(record.pdfFingerprint);
@@ -1855,7 +1877,7 @@ export function App() {
     if (!pdfState) return;
     const fp = pdfState.fingerprint;
     const nextZoom = chosenFit ? null : manualScale;
-    if (keptPlace.current?.book !== pdfState) keptPlace.current = { book: pdfState, page: pdfState.initialPage, at: 0, isSent: true };
+    if (keptPlace.current?.book !== pdfState) keptPlace.current = { book: pdfState, page: pdfState.initialPage, at: pdfState.placeAt, isSent: true };
     const kept = keptPlace.current;
     // Only a page the reader went to is news for the other device. Opening the book here is not, or its old place would win.
     if (kept.page !== currentPage) {
@@ -1868,10 +1890,61 @@ export function App() {
       updatePdfReadingState(fp, { lastZoom: nextZoom });
       if (kept.isSent) return;
       kept.isSent = true;
-      void pushPdfReadingStateToCloud(fp, { lastPage: currentPage, lastZoom: nextZoom, pageAt: kept.at });
+      const { at } = kept;
+      // First look where the other device was, or that place would be overwritten unseen
+      void placeCheck.current.then(() => pushPdfReadingStateToCloud(fp, { lastPage: currentPage, lastZoom: nextZoom, pageAt: at }));
     }, 450);
     return () => window.clearTimeout(timer);
   }, [pdfState, currentPage, chosenFit, manualScale]);
+
+  const handleSpotChange = useCallback((page: number, y: number) => {
+    const book = pdfStateRef.current;
+    if (book) updatePdfReadingState(book.fingerprint, { lastSpot: { page, y: Math.round(y * 1000) / 1000 } });
+  }, []);
+
+  /** Goes on where the other device stopped: when a book opens, and when the reader comes back to the app */
+  useEffect(() => {
+    if (!pdfState) return;
+    let isGone = false;
+    let hiddenAt = 0;
+    const look = async () => {
+      const before = keptPlace.current?.book === pdfState ? { ...keptPlace.current } : { page: pdfState.initialPage, at: pdfState.placeAt };
+      const other = await Promise.race([
+        fetchPlaceFromCloud(pdfState.fingerprint),
+        new Promise<null>((done) => window.setTimeout(done, 8000, null)),
+      ]);
+      const kept = keptPlace.current;
+      if (isGone || !other || other.at <= before.at || kept?.book !== pdfState) return;
+      const page = Math.max(1, Math.min(pdfState.numPages, other.page));
+      const go = (to: number) => viewerRef.current?.scrollToPage(to);
+      if (page === kept.page) return;
+      // Never pull the page away from someone who is already reading or in a chat
+      if (kept.page !== before.page || activeThreadIdRef.current) {
+        showToast(`On your other device you were on page ${page}.`, { actionLabel: 'Go there', durationMs: 10000, onAction: () => go(page) });
+        return;
+      }
+      const from = kept.page;
+      kept.page = page;
+      kept.at = other.at;
+      kept.isSent = true;
+      updatePdfReadingState(pdfState.fingerprint, { lastPage: page, pageAt: other.at });
+      go(page);
+      showToast(`Page ${page}, where you were on your other device.`, { actionLabel: `Back to ${from}`, durationMs: 8000, onAction: () => go(from) });
+    };
+    const start = () => {
+      placeCheck.current = look().catch(() => {});
+    };
+    start();
+    const onVisible = () => {
+      if (document.visibilityState === 'hidden') hiddenAt = Date.now();
+      else if (hiddenAt && Date.now() - hiddenAt > 2000) start();
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      isGone = true;
+      document.removeEventListener('visibilitychange', onVisible);
+    };
+  }, [pdfState, showToast]);
 
   /** Brings something back from the recycle bin. Fails with a sentence for the reader. */
   const handleRestoreDeleted = useCallback(
@@ -6996,6 +7069,8 @@ export function App() {
               view={pageView}
               fingerTurns={ink.input ? !ink.fingerDraws : (selectionMode === 'text' && !isErasing) || pencilOnlyModes[selectionMode]}
               initialPage={pdfState.initialPage}
+              initialY={pdfState.initialY}
+              onSpotChange={handleSpotChange}
               selectionMode={selectionMode}
               swipeInputMode={pencilAvailable ? settings.swipeInputMode : 'touch-and-pen'}
               pdfRenderSharpness={settings.preferences.pdfRenderSharpness}

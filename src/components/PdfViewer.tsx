@@ -70,6 +70,9 @@ interface PdfViewerProps {
   /** One finger is free to turn pages, because no tool uses it */
   fingerTurns: boolean;
   initialPage?: number;
+  /** Where on that page the top of the screen lay, in parts of its height */
+  initialY?: number;
+  onSpotChange?: (page: number, y: number) => void;
   selectionMode: SelectionMode;
   swipeInputMode: SwipeInputMode;
   pencilOnlyModes: PencilOnlyModes;
@@ -129,6 +132,18 @@ const PAGE_MARGIN_BOTTOM = 20;
 const SCROLL_TOP_PADDING = 24;
 /** The longest a smooth scroll takes */
 const SMOOTH_MS = 1200;
+
+/** How far below the top of the screen lies the page that counts as the current one */
+const probeOf = (container: HTMLElement) => Math.min(container.clientHeight * 0.35, 280);
+
+/** The scroll height for a place. On a screen of another shape the same spot must not make a neighbouring page the current one. */
+function scrollTopFor(goal: { page: number; y: number; above: number; stays?: boolean }, { tops, heights }: PageLayoutMetrics, container: HTMLElement): number {
+  const top = tops[goal.page - 1];
+  const height = heights[goal.page - 1];
+  const wanted = top + goal.y * height - goal.above;
+  const probe = probeOf(container);
+  return Math.max(0, goal.stays ? Math.max(top - probe + 8, Math.min(top + height - probe - 8, wanted)) : wanted);
+}
 /** Between two pages side by side */
 export const PAGE_GAP = 6;
 
@@ -164,6 +179,8 @@ export const PdfViewer = React.forwardRef<PdfViewerHandle, PdfViewerProps>(
       view,
       fingerTurns,
       initialPage = 1,
+      initialY = 0,
+      onSpotChange,
       selectionMode,
       swipeInputMode,
       pencilOnlyModes,
@@ -275,7 +292,7 @@ export const PdfViewer = React.forwardRef<PdfViewerHandle, PdfViewerProps>(
     });
     const isAdjustingScaleRef = useRef(false);
     /** Where a smooth scroll is going */
-    const goalRef = useRef<{ page: number; y: number; above: number; until: number } | null>(null);
+    const goalRef = useRef<{ page: number; y: number; above: number; until: number; stays?: boolean } | null>(null);
     const shownView = useRef(view);
 
     useEffect(() => {
@@ -306,8 +323,8 @@ export const PdfViewer = React.forwardRef<PdfViewerHandle, PdfViewerProps>(
         if (turns || shownView.current !== view) return;
         const goal = goalRef.current;
         if (goal && performance.now() < goal.until) {
-          container.scrollTop = Math.max(0, layoutMetrics.tops[goal.page - 1] + goal.y * layoutMetrics.heights[goal.page - 1] - goal.above);
-          goalRef.current = null;
+          container.scrollTop = scrollTopFor(goal, layoutMetrics, container);
+          if (!goal.stays) goalRef.current = null;
           return;
         }
         const top = container.scrollTop + SCROLL_TOP_PADDING;
@@ -326,6 +343,11 @@ export const PdfViewer = React.forwardRef<PdfViewerHandle, PdfViewerProps>(
         isAdjustingScaleRef.current = false;
       };
       if (keepPlace()) return stop;
+      const opening = goalRef.current;
+      if (opening?.stays && performance.now() < opening.until) {
+        container.scrollTop = scrollTopFor(opening, layoutMetrics, container);
+        return stop;
+      }
 
       const anchorPage = Math.max(1, Math.min(numPages, activePageRef.current));
       const oldTop = prev.metrics.tops[anchorPage - 1] ?? SCROLL_TOP_PADDING;
@@ -522,7 +544,7 @@ export const PdfViewer = React.forwardRef<PdfViewerHandle, PdfViewerProps>(
       if (!container || numPages <= 0) return;
 
       const metrics = layoutMetricsRef.current;
-      const probeY = container.scrollTop + Math.min(container.clientHeight * 0.35, 280);
+      const probeY = container.scrollTop + probeOf(container);
       const row = rowOfPage(findPageAtScrollY(metrics, probeY, numPages), view);
       // Of two pages side by side, the one the reader last touched or jumped to stays the current one
       const bestPage = rowOfPage(activePageRef.current, view) === row ? activePageRef.current : pagesInRow(row, view, numPages)[0];
@@ -531,6 +553,15 @@ export const PdfViewer = React.forwardRef<PdfViewerHandle, PdfViewerProps>(
       setActivePage((prev) => (prev === bestPage ? prev : bestPage));
       onCurrentPageChange(bestPage);
     }, [scrollContainerRef, numPages, onCurrentPageChange, turns, view]);
+
+    // A page that turns out taller moves the next one without any scrolling
+    useEffect(() => {
+      const id = requestAnimationFrame(() => {
+        const goal = goalRef.current;
+        if (!goal || performance.now() >= goal.until) updateActivePageFromScroll();
+      });
+      return () => cancelAnimationFrame(id);
+    }, [layoutMetrics, updateActivePageFromScroll]);
 
     useEffect(() => {
       const container = scrollContainerRef.current;
@@ -542,8 +573,16 @@ export const PdfViewer = React.forwardRef<PdfViewerHandle, PdfViewerProps>(
       };
 
       let rafId = 0;
+      let spotTimer = 0;
+      const tellSpot = () => {
+        const page = activePageRef.current;
+        const { tops, heights } = layoutMetricsRef.current;
+        if (!turns) onSpotChange?.(page, (container.scrollTop + SCROLL_TOP_PADDING - tops[page - 1]) / heights[page - 1]);
+      };
       const onScroll = () => {
         if (isAdjustingScaleRef.current) return;
+        window.clearTimeout(spotTimer);
+        spotTimer = window.setTimeout(tellSpot, 300);
         if (rafId) return;
         rafId = requestAnimationFrame(() => {
           rafId = 0;
@@ -553,9 +592,10 @@ export const PdfViewer = React.forwardRef<PdfViewerHandle, PdfViewerProps>(
 
       const initId = requestAnimationFrame(() => {
         const target = initialRestoreTargetRef.current;
-        if (!turns && !userScrolledRef.current && target > 1 && target <= numPages) {
-          const targetTop = layoutMetricsRef.current.tops[target - 1] ?? 0;
-          container.scrollTop = Math.max(0, targetTop - SCROLL_TOP_PADDING);
+        if (!turns && !userScrolledRef.current && target <= numPages && (target > 1 || initialY > 0)) {
+          // Pages are measured only once they are drawn, so the spot is held for a moment
+          goalRef.current = { page: target, y: initialY, above: SCROLL_TOP_PADDING, until: performance.now() + 2500, stays: true };
+          container.scrollTop = scrollTopFor(goalRef.current, layoutMetricsRef.current, container);
         }
         updateActivePageFromScroll();
       });
@@ -568,13 +608,14 @@ export const PdfViewer = React.forwardRef<PdfViewerHandle, PdfViewerProps>(
       return () => {
         cancelAnimationFrame(initId);
         if (rafId) cancelAnimationFrame(rafId);
+        window.clearTimeout(spotTimer);
         container.removeEventListener('wheel', markUserScrolled);
         container.removeEventListener('touchstart', markUserScrolled);
         container.removeEventListener('pointerdown', markUserScrolled);
         container.removeEventListener('scroll', onScroll);
         window.removeEventListener('resize', onScroll);
       };
-    }, [scrollContainerRef, updateActivePageFromScroll, pdfDoc, numPages, turns]);
+    }, [scrollContainerRef, updateActivePageFromScroll, pdfDoc, numPages, turns, initialY, onSpotChange]);
 
     const navigateToPage = useCallback(
       (pageNumber: number) => {

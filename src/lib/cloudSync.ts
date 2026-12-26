@@ -597,6 +597,25 @@ export async function pushPdfReadingStateToCloud(
   }
 }
 
+/** Where the book was last read, on whichever device that was. Null when it is not known. */
+export async function fetchPlaceFromCloud(pdfFingerprint: string): Promise<{ page: number; at: number } | null> {
+  try {
+    const supabase = getSupabaseClient();
+    const auth = await getSignedInUser();
+    if (!supabase || !auth) return null;
+    const { data } = await supabase
+      .from('pdf_documents')
+      .select('last_page, last_opened_at')
+      .eq('user_id', auth.userId)
+      .eq('pdf_fingerprint', pdfFingerprint)
+      .is('deleted_at', null)
+      .maybeSingle();
+    return data?.last_page ? { page: data.last_page, at: data.last_opened_at } : null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Best-effort removal of a PDF (and optionally its threads) from Supabase cloud storage & tables.
  */

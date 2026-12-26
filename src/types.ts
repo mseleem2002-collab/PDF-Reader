@@ -948,6 +948,8 @@ export interface StoredPdfRecord {
   lastPage: number;
   /** When the reader last went to another page here, or took over a page from another device. Opening the book does not count. */
   pageAt?: number;
+  /** Where on that page the top of the screen lay, in parts of its height. On this device only. */
+  lastSpot?: { page: number; y: number };
   lastZoom: number | null;
   lastModeId?: string;
   lastOpenedAt: number;

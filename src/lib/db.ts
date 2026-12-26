@@ -487,6 +487,7 @@ export function updatePdfReadingState(
   updates: {
     lastPage?: number;
     pageAt?: number;
+    lastSpot?: { page: number; y: number };
     lastZoom?: number | null;
     lastModeId?: string;
     lastOpenedAt?: number;
