@@ -39,7 +39,11 @@ export function subjectLine(subject: string): string {
 }
 
 export const QUESTION_FOCUS =
-  'Answer exactly what the question asks, and begin with that answer. The highlighted text shows what the question is about, and the page around it is only background. If the answer is not in the book, give it from your own knowledge instead of explaining the passage.';
+  'Answer exactly what the question asks, and begin with that answer. The highlighted text shows what the question is about, and the page around it is only background. If the answer is not in the book, give it from your own knowledge instead of explaining the passage. Match the length to the question: a short question needs a few sentences or bullets, and no section on something it did not ask.';
 
 export const HIGHLIGHT_FOCUS =
   'The subject is the highlighted text itself, so deal with everything it names. Use the page around it only to see what it refers to: do not explain or retell the rest of the page. Go wider only where the instruction itself asks for it.';
+
+/** Modes may add an extra line, such as an exam point, but only when no preset was chosen. The AI cannot know that by itself. */
+export const PRESET_FOCUS =
+  'A preset is active, so give only what is asked for here. Stop when that is done, and add no exam point, advice or other closing extra.';

@@ -20,7 +20,7 @@ import type {
   ThinkingLevel,
   ThinkingSelection,
 } from '../types';
-import { BRIEF_MODE_DIRECTIVE } from './modes';
+import { BRIEF_MODE_DIRECTIVE, modeForMessage } from './modes';
 import { pageChatTarget } from './pageChats';
 import { getEffectiveThreadExcerpt } from './pdfTextOrganizer';
 import { backgroundNote } from './promptFocus';
@@ -443,7 +443,10 @@ export function buildStaticSystemInstruction(params: {
   presets?: readonly string[];
   hasQuotedText?: boolean;
 }): string {
-  const sections: string[] = [params.modePrompt.trim(), CORE_FORMATTING_RULES];
+  const sections: string[] = [
+    modeForMessage(params.modePrompt.trim(), Boolean(params.presets?.length), params.briefMode),
+    CORE_FORMATTING_RULES,
+  ];
   if (params.pipeline.globalSystemAddendum.trim()) {
     sections.push(params.pipeline.globalSystemAddendum.trim());
   }

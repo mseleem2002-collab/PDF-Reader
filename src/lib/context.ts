@@ -287,6 +287,12 @@ function normalizeRawPageTextWithMap(raw: string): { plainText: string; rawToPla
   };
 }
 
+/** The arrows and dots of a list often come out of a PDF as "Â". One character for one, so places in the text stay right. */
+function readListMark(str: string, startsLine: boolean): string {
+  const text = startsLine ? str.replace(/^(\s*)Â(?=\s|$)/, '$1•') : str;
+  return text.replace(/Â(?=\s|$)/g, ' ');
+}
+
 /**
  * Extracts normalized (0..1 top-left) text items + readable plain text for a single PDF page.
  * Cached per loaded PDF for fast repeated lookups.
@@ -308,6 +314,8 @@ async function getPageLayout(
   const chunks: string[] = [];
   let rawLen = 0;
   let lastRawY: number | null = null;
+  // Where the last piece of a small-capital heading ended: its next letters belong to the same word
+  let smallCapsEnd: number | null = null;
 
   const pushChunk = (s: string) => {
     if (!s) return;
@@ -321,12 +329,20 @@ async function getPageLayout(
   const smallCaps = readSmallCaps(textContent.items);
   for (const [index, rawItem] of textContent.items.entries()) {
     if (!('str' in rawItem)) continue;
-    const str = smallCaps.get(index) ?? rawItem.str;
     const rawTransform = Array.isArray(rawItem.transform) ? rawItem.transform : [1, 0, 0, 1, 0, 0];
     const rawY = rawTransform[5];
+    const isNewLine = lastRawY !== null && Math.abs(rawY - lastRawY) > 5;
+    const startsLine = isNewLine || chunks.length === 0 || chunks[chunks.length - 1].endsWith('\n');
+    const str = readListMark(smallCaps.get(index) ?? rawItem.str, startsLine);
+    const continuesWord =
+      smallCapsEnd !== null && smallCaps.has(index) &&
+      Math.abs(rawTransform[4] - smallCapsEnd) < Math.abs(rawTransform[3]) * 0.12;
+    smallCapsEnd = smallCaps.has(index) ? rawTransform[4] + (rawItem.width ?? 0) : null;
 
-    if (lastRawY !== null && Math.abs(rawY - lastRawY) > 5) {
+    if (isNewLine) {
       pushChunk('\n');
+    } else if (continuesWord) {
+      // No space inside a word
     } else if (chunks.length > 0 && str && !str.startsWith(' ')) {
       const prev = chunks[chunks.length - 1];
       if (prev && !prev.endsWith('\n') && !prev.endsWith(' ')) {
@@ -603,7 +619,7 @@ function buildNormalizedIndex(raw: string): { norm: string; toOrig: number[] } {
       continue;
     }
 
-    if (/\s/.test(ch)) {
+    if (/[\s•]/.test(ch)) {
       if (!prevWasSpace && chars.length > 0) {
         chars.push(' ');
         toOrig.push(i);
@@ -622,7 +638,8 @@ function buildNormalizedIndex(raw: string): { norm: string; toOrig: number[] } {
 function normalizeNeedle(text: string): string {
   return text
     .replace(/-\s*\n\s*/g, '')
-    .replace(/\s+/g, ' ')
+    .replace(/Â(?=\s|$)/g, ' ')
+    .replace(/[\s•]+/g, ' ')
     .trim()
     .toLowerCase();
 }

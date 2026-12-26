@@ -6,11 +6,11 @@ import type {
   ResolvedStudyContext,
 } from '../types';
 import { CORE_FORMATTING_RULES } from './aiPipeline';
-import { BRIEF_MODE_DIRECTIVE } from './modes';
+import { BRIEF_MODE_DIRECTIVE, modeForMessage } from './modes';
 import { pageChatTarget } from './pageChats';
 import { getEffectiveThreadExcerpt } from './pdfTextOrganizer';
 import { backgroundNote } from './promptFocus';
-import { formatUserTurnForApi } from './presets';
+import { formatUserTurnForApi, presetsToApply } from './presets';
 import { getAllExternalTargets } from './settings';
 
 const SAFE_PREFILL_URL_MAX_CHARS = 1850;
@@ -75,7 +75,7 @@ export function compileWrappedPrompt(params: {
   } = params;
 
   const modeBlock = wrapper.includeActiveMode
-    ? `### Active Study Lens (${modeName})\n${modePrompt.trim()}`
+    ? `### Active Study Lens (${modeName})\n${modeForMessage(modePrompt.trim(), Boolean(presetsToApply(presets, userText)?.length), briefMode)}`
     : '';
   const formattingBlock = wrapper.includeFormattingRules ? CORE_FORMATTING_RULES : '';
   const surroundingParts: string[] = [];

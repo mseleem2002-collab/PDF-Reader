@@ -3,7 +3,7 @@ import type {
   PresetThinkingOverride,
   StoredPresetConfig,
 } from '../types';
-import { HIGHLIGHT_FOCUS, QUESTION_FOCUS, subjectLine } from './promptFocus';
+import { HIGHLIGHT_FOCUS, PRESET_FOCUS, QUESTION_FOCUS, subjectLine } from './promptFocus';
 
 export const MAX_PRESETS_PER_MESSAGE = 3;
 
@@ -104,7 +104,7 @@ export const PRESET_GROUPS: ReadonlyArray<{ id: PresetGroupId; label: string }> 
 
 const HIGHLIGHT_TARGET = 'the highlighted text';
 const QUOTE_TARGET = 'the quoted part of your previous reply';
-const QUOTE_SUFFIX = 'Add to your previous reply instead of repeating it.';
+const QUOTE_SUFFIX = 'Write only what is new, and do not copy your previous reply.';
 const CONDITION_FALLBACK =
   'If it is not itself a condition, name the condition it relates to and answer for that.';
 
@@ -134,49 +134,49 @@ const BUILT_IN_PRESET_SPECS: readonly BuiltInPresetSpec[] = [
     group: 'understand',
     isAuto: true,
     prompt: (t) =>
-      `Work out what a reader is most likely to be stuck on in ${t}, and answer that. Use one or two angles at most, such as what it means, why it happens, how to tell it from a look-alike, or what to do about it. Start with the answer itself; do not announce which angle you chose.`,
+      `Work out what a reader is most likely to be stuck on in ${t}, and answer that. Use one or two angles at most, such as what it means, why it happens, how to tell it from a look-alike, or what to do about it. Start with the answer itself; do not announce which angle you chose. Keep it to about 150 words, and do not add a further topic, such as treatment, when the difficulty lies elsewhere.`,
   },
   {
     id: 'what_is_this',
     label: 'What is this?',
     group: 'understand',
     prompt: (t) =>
-      `Say what ${t} is. Open with a one-sentence plain definition. Then add, only where useful, one line each for the category it belongs to, where the name comes from, and a typical example. Stop there: no causes, tests, or treatment.`,
+      `Say what ${t} is. Open with a one-sentence plain definition. Then add, only where useful, one line each for the category it belongs to, where the name comes from, and a typical example. If it is a whole statement instead of a term, only say what it states, in one or two plain sentences. Stop there: no causes, tests, or treatment.`,
   },
   {
     id: 'simple_meaning',
     label: 'Simple meaning',
     group: 'understand',
     prompt: (t) =>
-      `Give the meaning of ${t} in simple English. Write two short lines. "**Meaning:**" is the usual meaning, as a learner's dictionary would give it, in common words only. "**Here:**" is what it means in this exact sentence and topic, judged from the text around it. If the word means something different here from its everyday sense, say so plainly. If ${t} is longer than a short phrase, first give the whole of it in one simple sentence, then do the same two lines for each word or phrase in it that is hard to understand, five at most, with the word in bold above them. Stop there: no wider teaching on the topic.`,
+      `Give the meaning of ${t} in simple English. Write two short lines. "**Meaning:**" is the usual meaning, as a learner's dictionary would give it, in common words only. "**Here:**" is what it means in this exact sentence and topic, judged from the text around it. If the word means something different here from its everyday sense, say so plainly. If ${t} is longer than a short phrase, first give the whole of it in one simple sentence, then do the same two lines for each word or phrase in it that is hard to understand, five at most, with the word in bold above them. Skip words that everybody knows, such as "risk" or "urine". Stop there: no wider teaching on the topic.`,
   },
   {
     id: 'clarify',
     label: 'Clarify',
     group: 'understand',
     prompt: (t) =>
-      `Explain exactly what ${t} is saying. Turn compressed or ambiguous wording into full sentences, spell out every abbreviation, and state any step the author left unsaid. If it makes several claims, take them in order. Stay with this passage and do not widen the topic.`,
+      `Explain exactly what ${t} is saying. Turn compressed or ambiguous wording into full sentences, spell out every abbreviation, and state any step the author left unsaid. If it makes several claims, take them in order. Stay with this passage: do not add causes, consequences or advice that it does not mention.`,
   },
   {
     id: 'simplify',
     label: 'Simplify',
     group: 'understand',
     prompt: (t) =>
-      `Explain ${t} in everyday words, as if to a bright person with no background in the subject. Use short sentences. When a technical term is unavoidable, give its plain meaning in brackets the first time. Keep it accurate, and say so if simplifying leaves out something important. Do not use an analogy.`,
+      `Explain ${t} in everyday words, as if to a bright person with no background in the subject. Use short sentences. When a technical term is unavoidable, give its plain meaning in brackets the first time. Keep it accurate. If simplifying leaves out something important, say what in one line. Do not use an analogy.`,
   },
   {
     id: 'analogy',
     label: 'Analogy',
     group: 'understand',
     prompt: (t) =>
-      `Give one everyday analogy for ${t}, in two or three sentences. Then list what each part of the analogy stands for. Finish with one line on where the analogy breaks down.`,
+      `Give one everyday analogy for ${t}, in two or three sentences. It must work by the same logic as the real thing and end in the same kind of result, so that a loss stays a loss and a blockage stays a blockage. Then list what each part of the analogy stands for, in a few words each. Finish with one line on where the analogy breaks down.`,
   },
   {
     id: 'link_to_context',
     label: 'Link to context',
     group: 'understand',
     prompt: (t) =>
-      `Show how ${t} fits the page around it: the point it supports, what it follows from, and what it leads to. Refer to specific statements in the surrounding text. If a link is your own inference and not stated there, say so.`,
+      `Show how ${t} fits the page around it, in three short bullets: the point it supports, what it follows from, and what it leads to. Give each bullet one or two sentences that name the statement on the page it connects to. Mark a link that is your own inference with "(not stated on the page)". Leave out a bullet for which the page gives nothing.`,
   },
   {
     id: 'compare',
@@ -204,7 +204,7 @@ const BUILT_IN_PRESET_SPECS: readonly BuiltInPresetSpec[] = [
     label: 'Mechanism',
     group: 'understand',
     prompt: (t) =>
-      `Explain the mechanism that produces exactly what ${t} states, as a chain of cause and effect with each step leading to the next. Begin at its immediate cause, and say in one short step at most where that cause comes from. Spend the rest on how that cause leads to ${t}. If several effects or findings are named, explain each one separately, because their mechanisms may differ. Include only the cells, molecules, or pathways needed. End with a one-line summary of the chain using arrows (→).`,
+      `Explain the mechanism that produces exactly what ${t} states, as a chain of cause and effect with each step leading to the next. Begin at its immediate cause, and say in one short step at most where that cause comes from. Spend the rest on how that cause leads to ${t}. If several effects or findings are named, explain each one separately, because their mechanisms may differ. Include only the cells, molecules, or pathways needed. If a step is uncertain or debated, or another cause clearly adds to the same result, say so in one short line. End with a one-line summary of the chain using arrows (→).`,
   },
   {
     id: 'how',
@@ -218,42 +218,42 @@ const BUILT_IN_PRESET_SPECS: readonly BuiltInPresetSpec[] = [
     label: 'Why it matters',
     group: 'understand',
     prompt: (t) =>
-      `Say what knowing ${t} changes in practice: the decision, prediction, or mistake that depends on it. Give one short concrete example. Do not simply say that it is important.`,
+      `Say what knowing ${t} changes in practice: the decision, prediction, or mistake that depends on it, in at most three short points of one or two sentences. Give one short concrete example. Do not simply say that it is important.`,
   },
   {
     id: 'presentation',
     label: 'Presentation',
     group: 'clinical',
     prompt: (t) =>
-      `Describe how the condition in ${t} presents. Start with the classic picture in one sentence, then the symptoms and signs with the most useful first, then important atypical presentations. Bold the features that best separate it from similar conditions. Leave out tests and treatment. ${CONDITION_FALLBACK}`,
+      `Describe how the condition in ${t} presents. Start with the classic picture in one sentence, then the symptoms and signs with the most useful first, then important atypical presentations. Give each feature one short line, and bold only those that best separate it from similar conditions. Leave out mechanisms, tests and treatment. ${CONDITION_FALLBACK}`,
   },
   {
     id: 'differentials',
     label: 'Differentials',
     group: 'clinical',
     prompt: (t) =>
-      `Compare ${t} with the two to four things most easily confused with it. Use a compact Markdown table with one row for each, giving the features that separate them and, where relevant, the test that settles it. Finish with the single most useful distinguishing feature.`,
+      `Compare ${t} with the two to four things most easily confused with it. Use a compact Markdown table with ${t} in the first row and one row for each of the others, giving the features that separate them and, where relevant, the test that settles it. Use short phrases in the cells, and no introduction above the table. Finish with the single most useful distinguishing feature.`,
   },
   {
     id: 'investigations',
     label: 'Investigations',
     group: 'clinical',
     prompt: (t) =>
-      `List the investigations for the condition in ${t} in the order they are done: first-line tests, the test that confirms the diagnosis, then tests for severity or complications. For each, give the expected finding and what it decides. Make clear which test is done first and which is the most accurate. ${CONDITION_FALLBACK}`,
+      `List the investigations for the condition in ${t} in the order they are done: first-line tests, the test that confirms the diagnosis, then tests for severity or complications. Begin with the first test, without explaining the condition. Give each test one short bullet with the expected finding and what it decides, and at most eight tests in all. Say which one is done first and which is the most accurate. ${CONDITION_FALLBACK}`,
   },
   {
     id: 'management',
     label: 'Management',
     group: 'clinical',
     prompt: (t) =>
-      `Set out the management of the condition in ${t} in the order it happens: immediate steps, first-line treatment, what to do if that fails, then monitoring and prevention. State the criteria or thresholds that move a patient to the next step, and any contraindication that changes the choice. Give a drug dose only if you are confident of it. Say where guidelines differ. ${CONDITION_FALLBACK}`,
+      `Set out the management of the condition in ${t} in the order it happens: immediate steps, first-line treatment, what to do if that fails, then monitoring and prevention. State the criteria or thresholds that move a patient to the next step, and any contraindication that changes the choice. Begin with the first step, without explaining the condition, and use short bullets of one or two lines, about twelve in all. Leave out rare options and local variations. Give a drug dose only if you are confident of it. If guidelines differ in a way that changes care, say so in one line. ${CONDITION_FALLBACK}`,
   },
   {
     id: 'red_flags',
     label: 'Red flags & traps',
     group: 'clinical',
     prompt: (t) =>
-      `List what must not be missed about ${t}, most dangerous first: signs that need urgent action, contraindications, serious complications, and exceptions that catch people out. For each, say what to do or avoid. Cover patient safety, not exam technique.`,
+      `List what must not be missed about ${t}, most dangerous first: signs that need urgent action, contraindications, serious complications, and exceptions that catch people out. Choose at most six, the ones that matter most, and give each one or two short lines: the danger, then what to do or avoid. Cover patient safety, not exam technique.`,
   },
   {
     id: 'key_takeaways',
@@ -267,14 +267,14 @@ const BUILT_IN_PRESET_SPECS: readonly BuiltInPresetSpec[] = [
     label: 'Exam pearls',
     group: 'exam',
     prompt: (t) =>
-      `List the most testable facts about ${t}, six at most. For each, give the clue as a question would word it, what it points to, and the wrong answer it tempts people to choose. Include a number or threshold only if it is commonly tested. Leave out background explanation.`,
+      `List the most testable facts about ${t}, six at most. For each, give the clue as a question would word it, what it points to, and the wrong answer it tempts people to choose. Use one short line for each of the three. Include a number or threshold only if it is commonly tested. Leave out background explanation.`,
   },
   {
     id: 'memory_hook',
     label: 'Memory hook',
     group: 'exam',
     prompt: (t) =>
-      `Give one memory aid for ${t}: a mnemonic, a pattern, or a simple rule, whichever fits best. Show exactly what each part stands for. Prefer a well-known one, and say so if you made it up. Do not bend the facts to fit it.`,
+      `Give one memory aid for ${t}: a mnemonic, a pattern, or a simple rule, whichever fits best. It must be easier to recall than the facts themselves, so initials that spell nothing do not count. Show exactly what each part stands for, in a few words and without explaining the mechanism. Prefer a well-known one, and say so if you made it up. Do not bend the facts to fit it.`,
   },
   {
     id: 'test_me',
@@ -289,7 +289,7 @@ const BUILT_IN_PRESET_SPECS: readonly BuiltInPresetSpec[] = [
     heading: 'Organized Text',
     group: 'visual',
     prompt: (t) =>
-      `Reorganize ${t} so it can be taken in at a glance, without changing what it says. Pick one layout: a compact Markdown table when several items share the same features, numbered steps when order matters, otherwise short headings with bullets. Put one fact on each line, start each line with its key term in bold, and place exceptions directly under the rule they belong to. Keep every fact, number, unit and qualifier such as "usually" or "may". Add nothing, and remove only repetition. Do not explain it or draw a diagram.`,
+      `Reorganize ${t} so it can be taken in at a glance, without changing what it says. Pick one layout: a compact Markdown table when several items share the same features, numbered steps when order matters, otherwise short headings with bullets. Put one fact on each line, start each line with its key term in bold, and place exceptions directly under the rule they belong to. When nothing more is said about an item, list it alone instead of filling the line. Keep every fact, number, unit and qualifier such as "usually" or "may". Add nothing, and remove only repetition. Do not explain it or draw a diagram.`,
   },
   {
     id: 'diagram',
@@ -305,7 +305,7 @@ const BUILT_IN_PRESET_SPECS: readonly BuiltInPresetSpec[] = [
     group: 'visual',
     isDiagram: true,
     prompt: (t) =>
-      `Make one revision sheet that puts all of ${t} on a single page, to be recalled as a picture before an exam. Give it a short title, then three to six boxes, each with a heading of one to three words and at most four short lines. Give each box one kind of information, such as cause, clue, test or treatment, in the order they are needed. Show the numbers and thresholds larger than the rest, and mark the one fact most often confused. Use phrases, not sentences, and keep every key number. It is a set of facts, not a flowchart: draw arrows only where the order matters. Do not repeat the sheet in words underneath; add only one line with the fact to remember if nothing else.\n${SVG_RULES}`,
+      `Make one revision sheet that puts all of ${t} on a single page, to be recalled as a picture before an exam. Give it a short title, then three to six boxes, each with a heading of one to three words and at most four short lines. Give each box one kind of information, such as cause, clue, test or treatment, in the order they are needed. Show the numbers and thresholds larger than the rest, and show the one fact most often confused in a contrasting colour, without a label that says so. Use phrases, not sentences, and keep every key number. It is a set of facts, not a flowchart: draw arrows only where the order matters. Do not repeat the sheet in words underneath. After the sheet, as normal text outside the drawing, add only one line with the fact to remember if nothing else.\n${SVG_RULES}`,
   },
   {
     id: 'illustration',
@@ -423,7 +423,13 @@ const RETIRED_PROMPT_HASHES = new Set(
     'lj7xuj 18pbtv6 l6x2o9 ch94uc 1l3y24a 15umbew 1t4ld5u 1tw2ovp 1mor530 1od5kl8 ' +
     'wibfjx 1x6b8wk jqk6mo er57ks evnv7e w724i5 1l3iaoo vyoq0e pdbf29 1ui12qx ' +
     'qr28tl 1t77yp6 1ul1e4f 3zdgmv 1m7haxc 1110ry8 ' +
-    'ur0e7k 3u2zjv hpubhd toe6m 9x4aex yu37sm qv5q3o 1odh0oz 7fr9iw 1ljqzxz'
+    'ur0e7k 3u2zjv hpubhd toe6m 9x4aex yu37sm qv5q3o 1odh0oz 7fr9iw 1ljqzxz ' +
+    '1nhn1c0 nvv4fz 1f79qf1 4m1dyk 17g5b8z i0j9k4 i192bv 4hdlyw k7gsw4 1nltj27 ' +
+    '1t7edyw 194kg99 82ai2v o1utak 16g0crf 1ic4x68 1klmtic yqlpc3 1msulit 1wbynxe ' +
+    '1low5l1 1pu5fki afz7si nkzr55 4jt5tq xx3y21 10omx8d 1twlqe usukxh tjiy6i ' +
+    '5457vu 11ruscl 1ljve43 zh2xzo ' +
+    '1l3cpnh ppn0d6 ' +
+    '16d7f95 19ic9an h82pmw 11cda7x 1asqbly hacfa7 1sp50yt 1xa909o'
   ).split(' ')
 );
 
@@ -720,6 +726,7 @@ export function formatUserTurnForApi(
   }
 
   if (subject && !quotedText) sections.push(customText ? QUESTION_FOCUS : HIGHLIGHT_FOCUS);
+  if (presets.length > 0) sections.push(PRESET_FOCUS);
 
   return sections.join('\n\n').trim();
 }

@@ -36,7 +36,7 @@ export const BUILT_IN_MODES: readonly StudyMode[] = [
       '- Level: do not explain basic clinical terms. Do explain why things happen, in plain English, so that a fact can be worked out and not only memorised. Mention a molecule, receptor or gene only when it explains a sign, a test result or a drug effect, or is itself tested.',
       '- Sources: the question and the highlighted passage are the subject, and the page around them only shows what they refer to. For diagnosis, investigations and treatment, follow current UK practice (NICE, and the UK specialist societies such as BTS, BSG or SIGN), and name the guideline behind a threshold or treatment step when you are sure of it. If the passage and current UK guidance differ, give both and say which one the exam is likely to follow.',
       '- Precision: use UK drug names, UK spelling and SI units. Keep apart what exam questions keep apart: the first test and the most accurate test, the next step and the definitive treatment, the most common cause and the most dangerous one.',
-      '- Exam angle: when no preset is active and the very point that was asked about is often tested, end with one line that starts "**Exam point:**", giving the clue a question would use and the wrong answer it tempts people to choose. Leave the line out when there is nothing worth adding.',
+      '- Exam angle: when no preset is active, Brief mode is off and the very point that was asked about is often tested, end with one line that starts "**Exam point:**", giving the clue a question would use and the wrong answer it tempts people to choose. Leave the line out when there is nothing worth adding.',
       HONESTY,
       REQUEST_LEADS,
     ].join('\n'),
@@ -79,12 +79,23 @@ export const BUILT_IN_MODES: readonly StudyMode[] = [
 ];
 
 /** Earlier built-in wording. A device that saved a copy of it never edited it, so it follows the current text. */
-const RETIRED_MODE_HASHES = new Set(['9qtr4x', 'n0ijrm', '1kcqm87', 'jpabdn', 'ceui1i', '1raz0n4', '1ghewf3']);
+const RETIRED_MODE_HASHES = new Set(['9qtr4x', 'n0ijrm', '1kcqm87', 'jpabdn', 'ceui1i', '1raz0n4', '1ghewf3', 'r2kw1q']);
 
 const currentText = (stored: string | undefined, builtIn: string) => {
   const text = stored?.trim();
   return text && !RETIRED_MODE_HASHES.has(hashPrompt(text)) ? text : builtIn;
 };
+
+const ONLY_WITHOUT_PRESET = /^(\s*(?:[-*]\s*)?)(?=.*\bwhen no preset is active\b)/gim;
+
+/**
+ * A Mode may ask for something only when no preset is active, such as the exam point. The AI adds it anyway unless the
+ * line itself says that this is not the moment. The line stays, because later questions in the same chat rely on it.
+ */
+export function modeForMessage(prompt: string, hasPreset: boolean, brief = false): string {
+  const why = hasPreset ? 'has a preset' : brief ? 'is in Brief mode' : '';
+  return why ? prompt.replace(ONLY_WITHOUT_PRESET, `$1NOT for this message, because it ${why}. Only for later ones: `) : prompt;
+}
 
 export const BRIEF_MODE_DIRECTIVE = [
   'BRIEF MODE ACTIVE (STRICT): Deliver the shortest direct answer that completely resolves the user question or selected preset(s): 1–3 crisp sentences OR 2–5 ultra-short bullets, with zero introductory buildup, zero extended background, and zero filler.',
