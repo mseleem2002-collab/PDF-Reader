@@ -18,7 +18,7 @@ export function threadTitle(thread: HighlightThread, otherwise = thread.type ===
 /** Stands where the highlighted words would be in the prompt. The page itself follows as the context. */
 export function pageChatTarget(thread: HighlightThread, beside?: string): string {
   return [
-    `Nothing is highlighted. The reader opened a chat about page ${thread.pageNumber}, whose text is given below as the context.`,
+    `Nothing is highlighted. The reader opened a chat about page ${thread.pageNumber}, whose text is given here as the context.`,
     beside
       ? `They placed it beside this line, so begin there when the question does not say which part it is about: "${beside}"`
       : 'It is about the page as a whole.',

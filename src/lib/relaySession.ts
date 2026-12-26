@@ -8,6 +8,8 @@ export interface RelayTurn {
   /** Exactly the turns before the question, including for an older upgrade. */
   history: ChatMessage[];
   question: ChatMessage | undefined;
+  /** What the chat is about, said again with every follow-up so that a long chat does not drift */
+  subject?: string;
   replyMessageId: string;
   isUpgrade: boolean;
   studyLens: string;
@@ -50,7 +52,7 @@ export async function buildRelaySession(turn: RelayTurn, settings: PcRelaySettin
     briefMode: turn.briefMode,
     useWebSearch: turn.useWebSearch,
     expectsImage,
-    followUp: turn.question ? formatUserTurnForApi(turn.question) : '',
+    followUp: turn.question ? formatUserTurnForApi({ ...turn.question, subject: turn.subject }) : '',
     sessionMode: settings.sessionMode,
     upgradeBehavior: settings.upgradeBehavior,
     chatMode: settings.partitionMode,

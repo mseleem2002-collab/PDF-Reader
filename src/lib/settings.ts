@@ -254,17 +254,31 @@ export const BUILT_IN_EXTERNAL_TARGETS: readonly ExternalBridgeTarget[] = [
   },
 ];
 
+/** The page first and the highlight next to the request, because what stands last weighs most */
 export const DEFAULT_PROMPT_WRAPPER_TEMPLATE = [
   '{{mode_block}}',
   '{{formatting_block}}',
+  '{{surrounding_block}}',
   '### Highlighted Passage (Page {{page_number}} · {{topic}})',
   '"""',
   '{{highlight}}',
   '"""',
-  '{{surrounding_block}}',
   '### Request',
   '{{question}}',
 ].join('\n\n');
+
+/** Devices keep a full copy of the template. One that is still the earlier default follows the current one. */
+const EARLIER_WRAPPER_TEMPLATE =
+  '{{mode_block}} {{formatting_block}} ### Highlighted Passage (Page {{page_number}} · {{topic}}) """ {{highlight}} """ {{surrounding_block}} ### Request {{question}}';
+
+function currentWrapper(stored: Partial<PromptWrapperConfig> | undefined, def: PromptWrapperConfig): PromptWrapperConfig {
+  const wrapper = { ...def, ...stored };
+  const plain = (wrapper.template ?? '')
+    .replace(/^### Surrounding Context[^\n]*\n\s*(?=\{\{surrounding_block\}\})/m, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return plain === EARLIER_WRAPPER_TEMPLATE ? { ...wrapper, template: def.template } : wrapper;
+}
 
 export function getDefaultPromptWrapper(): PromptWrapperConfig {
   return {
@@ -1018,10 +1032,7 @@ export function mergePreferencesWithDefaults(
       raw.pcRelay?.pruneRetentionHours !== undefined
         ? normalizeBridgeRetentionHours(raw.pcRelay.pruneRetentionHours)
         : def.pcRelay.pruneRetentionHours,
-    wrapper: {
-      ...def.pcRelay.wrapper,
-      ...(raw.pcRelay?.wrapper ?? {}),
-    },
+    wrapper: currentWrapper(raw.pcRelay?.wrapper, def.pcRelay.wrapper),
   };
 
   const externalBridge = {
@@ -1030,10 +1041,7 @@ export function mergePreferencesWithDefaults(
     customTargets: Array.isArray(raw.externalBridge?.customTargets)
       ? raw.externalBridge.customTargets
       : [],
-    wrapper: {
-      ...def.externalBridge.wrapper,
-      ...(raw.externalBridge?.wrapper ?? {}),
-    },
+    wrapper: currentWrapper(raw.externalBridge?.wrapper, def.externalBridge.wrapper),
   };
 
   const legacyNestedOp =

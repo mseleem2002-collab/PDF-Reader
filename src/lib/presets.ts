@@ -3,6 +3,7 @@ import type {
   PresetThinkingOverride,
   StoredPresetConfig,
 } from '../types';
+import { HIGHLIGHT_FOCUS, QUESTION_FOCUS, subjectLine } from './promptFocus';
 
 export const MAX_PRESETS_PER_MESSAGE = 3;
 
@@ -203,7 +204,7 @@ const BUILT_IN_PRESET_SPECS: readonly BuiltInPresetSpec[] = [
     label: 'Mechanism',
     group: 'understand',
     prompt: (t) =>
-      `Trace the mechanism behind ${t} as a chain of cause and effect, from the first trigger to the final result, with each step leading to the next. Include only the cells, molecules, or pathways needed to explain the result. End with a one-line summary of the chain using arrows (→).`,
+      `Explain the mechanism that produces exactly what ${t} states, as a chain of cause and effect with each step leading to the next. Begin at its immediate cause, and say in one short step at most where that cause comes from. Spend the rest on how that cause leads to ${t}. If several effects or findings are named, explain each one separately, because their mechanisms may differ. Include only the cells, molecules, or pathways needed. End with a one-line summary of the chain using arrows (→).`,
   },
   {
     id: 'how',
@@ -422,7 +423,7 @@ const RETIRED_PROMPT_HASHES = new Set(
     'lj7xuj 18pbtv6 l6x2o9 ch94uc 1l3y24a 15umbew 1t4ld5u 1tw2ovp 1mor530 1od5kl8 ' +
     'wibfjx 1x6b8wk jqk6mo er57ks evnv7e w724i5 1l3iaoo vyoq0e pdbf29 1ui12qx ' +
     'qr28tl 1t77yp6 1ul1e4f 3zdgmv 1m7haxc 1110ry8 ' +
-    'ur0e7k 3u2zjv hpubhd toe6m 9x4aex yu37sm qv5q3o 1odh0oz'
+    'ur0e7k 3u2zjv hpubhd toe6m 9x4aex yu37sm qv5q3o 1odh0oz 7fr9iw 1ljqzxz'
   ).split(' ')
 );
 
@@ -652,12 +653,22 @@ export interface UserTurnPayloadInput {
   text: string;
   presets?: string[];
   quotedText?: string;
+  /** The words the answer is about: the highlight, or the part of an AI answer that a side chat was opened from */
+  subject?: string;
+  /** The preset instructions already stand in the system prompt */
+  presetsAbove?: boolean;
+}
+
+/** Auto asks the AI to guess the question, so it must not be sent along with a real one. */
+export function presetsToApply<T extends readonly string[] | undefined>(presets: T, text: string): T {
+  return (text.trim() ? presets?.filter((id) => resolveCanonicalPresetId(id) !== 'auto_decide') : presets) as T;
 }
 
 /**
  * Deterministically assembles the structured AI prompt from clean UI fields:
  * - Sorts multi-selected presets in exact drawer order.
  * - Instructs AI to answer sections in that exact order with matching headings.
+ * - Puts a typed question first: presets then only decide how it is answered.
  * - Directs presets at `quotedText` when asking about an excerpt from a previous AI reply.
  */
 export function formatUserTurnForApi(
@@ -666,7 +677,7 @@ export function formatUserTurnForApi(
 ): string {
   const customText = input.text.trim();
   const quotedText = input.quotedText?.trim() ?? '';
-  const orderedIds = sortPresetsChronologically(input.presets ?? [], customList).slice(
+  const orderedIds = sortPresetsChronologically(presetsToApply(input.presets ?? [], customText), customList).slice(
     0,
     MAX_PRESETS_PER_MESSAGE
   );
@@ -675,6 +686,9 @@ export function formatUserTurnForApi(
     .filter((p): p is QuestionPreset => Boolean(p));
 
   const sections: string[] = [];
+  const subject = input.subject?.trim();
+
+  if (subject && !quotedText) sections.push(subjectLine(subject));
 
   if (quotedText) {
     sections.push(
@@ -682,7 +696,16 @@ export function formatUserTurnForApi(
     );
   }
 
-  if (presets.length === 1) {
+  if (customText) {
+    sections.push(presets.length > 0 ? `The reader's question, which comes before everything else:\n${customText}` : customText);
+    if (presets.length > 0) {
+      sections.push('Answer that question in the way described here. Where the two disagree, follow the question:');
+    }
+  }
+
+  if (presets.length > 0 && input.presetsAbove) {
+    sections.push(`Apply the Active Preset Rules above to ${quotedText ? 'the quoted part' : 'the highlighted text'}.`);
+  } else if (presets.length === 1) {
     const p = presets[0];
     const instruction = quotedText ? p.quoteInstruction : p.highlightInstruction;
     sections.push(instruction);
@@ -692,17 +715,11 @@ export function formatUserTurnForApi(
       return `${idx + 1}. ### ${p.heading}\n   ${instruction}`;
     });
     sections.push(
-      `Please answer each of the following ${presets.length} angles in this EXACT order under its own matching Markdown heading (### Heading) with full teaching depth and zero repetition across sections:\n${lines.join('\n')}`
+      `Please answer each of the following ${presets.length} angles in this EXACT order under its own matching Markdown heading (### Heading). Give each only what it asks for, and repeat nothing across sections:\n${lines.join('\n')}`
     );
   }
 
-  if (customText) {
-    if (presets.length > 0) {
-      sections.push(`Additional specific question from the reader:\n${customText}`);
-    } else {
-      sections.push(customText);
-    }
-  }
+  if (subject && !quotedText) sections.push(customText ? QUESTION_FOCUS : HIGHLIGHT_FOCUS);
 
   return sections.join('\n\n').trim();
 }

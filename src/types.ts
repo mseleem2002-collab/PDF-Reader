@@ -142,6 +142,8 @@ export interface ResolvedStudyContext {
   /** The line of the page that a page chat was placed beside */
   besideSpot?: string;
   surroundingContext: string;
+  /** The same text with the highlighted words marked, for the AI only */
+  markedContext?: string;
   surroundingSource: 'text-match' | 'spatial' | 'box-region' | 'none';
   previousPageExcerpt: string;
   currentPageText: string;

@@ -23,6 +23,7 @@ import type {
 import { BRIEF_MODE_DIRECTIVE } from './modes';
 import { pageChatTarget } from './pageChats';
 import { getEffectiveThreadExcerpt } from './pdfTextOrganizer';
+import { backgroundNote } from './promptFocus';
 import {
   clampThinkingForCapability,
   estimateMessageCostUsd,
@@ -32,6 +33,7 @@ import {
 } from './modelCapabilities';
 import {
   formatUserTurnForApi,
+  presetsToApply,
   getPresetById,
   MAX_PRESETS_PER_MESSAGE,
   sortPresetsChronologically,
@@ -425,7 +427,7 @@ export function buildStaticPresetRulesBlock(
     const instr = hasQuotedText ? p.quoteInstruction : p.highlightInstruction;
     return `${idx + 1}. ### ${p.heading}\n   ${instr}`;
   });
-  return `### Active Preset Rules (${presets.length} angles — answer in this EXACT order under matching ### Headings with full teaching depth and zero repetition)\n${lines.join('\n')}`;
+  return `### Active Preset Rules (${presets.length} angles — answer in this EXACT order under matching ### Headings giving each only what it asks for, with zero repetition)\n${lines.join('\n')}`;
 }
 
 /**
@@ -478,7 +480,10 @@ export function buildDynamicContextBlock(
       : `Page ${thread.pageNumber}`;
 
   const effectiveExcerpt = getEffectiveThreadExcerpt(thread).trim();
-  const targetLines: string[] = ['### 1. SELECTED TARGET'];
+  // In a side chat the subject is the part of the AI answer, and the book's highlight only shows where it began
+  const targetLines: string[] = [
+    sideQuestionContext ? '### ORIGINAL BOOK HIGHLIGHT (background)' : '### HIGHLIGHTED TEXT (the subject)',
+  ];
   if (effectiveExcerpt) {
     targetLines.push(
       `Highlighted text on ${pageLabel}:\n"""\n${effectiveExcerpt}\n"""`
@@ -490,22 +495,20 @@ export function buildDynamicContextBlock(
       `The reader selected a specific diagram/table/region on ${pageLabel} (attached as image(s)).`
     );
   }
-  sections.push(targetLines.join('\n'));
 
   if (studyContext.contextRadius !== 'highlight_only') {
     if (studyContext.surroundingContext.trim()) {
-      sections.push(
-        `### 2. IMMEDIATE SURROUNDING CONTEXT\n"""\n${studyContext.surroundingContext.trim()}\n"""`
-      );
+      const text = (sideQuestionContext ? studyContext.surroundingContext : (studyContext.markedContext ?? studyContext.surroundingContext)).trim();
+      sections.push(`### SURROUNDING TEXT (background only)\n${backgroundNote(text)}\n"""\n${text}\n"""`);
     } else if (studyContext.usedFullPageFallback) {
       sections.push(
-        '### 2. IMMEDIATE SURROUNDING CONTEXT\n(Sparse or image-only page — rely on attached image(s) and broader lesson context.)'
+        '### SURROUNDING TEXT (background only)\n(Sparse or image-only page — rely on attached image(s) and broader lesson context.)'
       );
     }
   }
 
   const lessonLines: string[] = [
-    `### 3. BROADER LESSON CONTEXT (Topic + ${studyContext.pageRangeLabel})`,
+    `### LESSON (background only · ${studyContext.pageRangeLabel})`,
     `Topic / Lesson: ${studyContext.topic}`,
     `PDF: ${studyContext.pdfName}`,
     `Current Page: ${studyContext.pageNumber}`,
@@ -525,17 +528,18 @@ export function buildDynamicContextBlock(
       `\n[Next Page — Page ${studyContext.pageNumber + 1}]:\n"""\n${studyContext.nextPageExcerpt.trim()}\n"""`
     );
   }
-  sections.push(lessonLines.join('\n'));
+  // The page first and the subject next to the question, because what stands last weighs most
+  sections.push(lessonLines.join('\n'), targetLines.join('\n'));
 
   if (sideQuestionContext) {
     sections.push(
       [
-        '### 4. SCOPED SIDE-QUESTION CONTEXT',
+        '### PART OF AN AI ANSWER THAT THE READER HIGHLIGHTED (the subject)',
         ...sideQuestionContext.ancestorQuotes.map(
           (quote, index) => `Ancestor AI excerpt (L${index + 1}):\n"""\n${quote}\n"""`
         ),
-        `Surrounding context from the immediate parent AI reply:\n"""\n${sideQuestionContext.parentReplyExcerpt}\n"""`,
-        `Exact AI Excerpt the reader is asking about:\n"""\n${sideQuestionContext.quotedText}\n"""`,
+        `The AI answer around it, only as background:\n"""\n${sideQuestionContext.parentReplyExcerpt}\n"""`,
+        `The highlighted text, which the reader is asking about:\n"""\n${sideQuestionContext.quotedText}\n"""`,
       ].join('\n\n')
     );
   }
@@ -657,33 +661,14 @@ function assembleConversationTurns(params: {
     params.extraCropImages
   );
 
-  // When presets are already placed cleanly in the static system instruction prefix for cache hits,
-  // send only the dynamic quote + reader prompt (with a tiny directive to follow Active Preset Rules).
-  let rawTurnText: string;
-  if (params.presetsInSystemPrompt && params.presets && params.presets.length > 0) {
-    const parts: string[] = [];
-    if (params.quotedText?.trim()) {
-      parts.push(
-        `Regarding this specific part of your previous answer:\n"${params.quotedText.trim()}"\nKeep this answer grounded in the original PDF highlight and our conversation so far.`
-      );
-    }
-    if (params.userText.trim()) {
-      parts.push(
-        `Apply the Active Preset Rules above and also answer the reader's specific question:\n${params.userText.trim()}`
-      );
-    } else {
-      parts.push('Apply the Active Preset Rules above to the dynamic PDF highlight and context.');
-    }
-    rawTurnText = parts.join('\n\n');
-  } else {
-    rawTurnText = formatUserTurnForApi({
-      text: params.userText,
-      presets: params.presets,
-      quotedText: params.quotedText,
-    });
-  }
-
-  const currentTurn = rawTurnText;
+  // Presets that already stand in the system prompt (for cache hits) are only pointed at here.
+  const currentTurn = formatUserTurnForApi({
+    text: params.userText,
+    presets: params.presets,
+    quotedText: params.quotedText,
+    subject: params.sideQuestionContext?.quotedText ?? getEffectiveThreadExcerpt(params.thread),
+    presetsAbove: params.presetsInSystemPrompt,
+  });
 
   const turns: UnifiedConversationTurn[] = [];
   if (params.history.length === 0) {
@@ -2042,7 +2027,6 @@ export async function dispatchAiPipeline(
     studyContext,
     history,
     userText,
-    presets,
     quotedText,
     briefMode,
     explicitThinkingLevel,
@@ -2064,6 +2048,7 @@ export async function dispatchAiPipeline(
     executePcRelay,
   } = params;
 
+  const presets = presetsToApply(params.presets, userText);
   const prefs = settings.preferences;
   const pipeline = prefs.pipeline;
   const fallback = prefs.fallback;

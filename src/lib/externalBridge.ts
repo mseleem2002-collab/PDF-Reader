@@ -9,6 +9,7 @@ import { CORE_FORMATTING_RULES } from './aiPipeline';
 import { BRIEF_MODE_DIRECTIVE } from './modes';
 import { pageChatTarget } from './pageChats';
 import { getEffectiveThreadExcerpt } from './pdfTextOrganizer';
+import { backgroundNote } from './promptFocus';
 import { formatUserTurnForApi } from './presets';
 import { getAllExternalTargets } from './settings';
 
@@ -85,7 +86,7 @@ export function compileWrappedPrompt(params: {
       );
     }
     if (studyContext.surroundingContext.trim()) {
-      surroundingParts.push(studyContext.surroundingContext.trim());
+      surroundingParts.push((studyContext.markedContext ?? studyContext.surroundingContext).trim());
     } else if (studyContext.currentPageText.trim()) {
       surroundingParts.push(studyContext.currentPageText.trim());
     }
@@ -98,13 +99,14 @@ export function compileWrappedPrompt(params: {
   const surroundingText = surroundingParts.join('\n\n');
   const surroundingBlock =
     wrapper.includeSurroundingContext && surroundingText
-      ? `### Surrounding Context (${studyContext?.pageRangeLabel || `p. ${thread.pageNumber}`})\n"""\n${surroundingText}\n"""`
+      ? `### Surrounding Context (background only · ${studyContext?.pageRangeLabel || `p. ${thread.pageNumber}`})\n${backgroundNote(surroundingText)}\n"""\n${surroundingText}\n"""`
       : '';
 
   const assembledTurn = formatUserTurnForApi({
     text: userText,
     presets,
     quotedText,
+    subject: getEffectiveThreadExcerpt(thread),
   });
   const briefAdd = briefMode ? `\n\n${(briefInstruction || BRIEF_MODE_DIRECTIVE).trim()}` : '';
   const question = `${assembledTurn}${briefAdd}`.trim();
@@ -116,14 +118,15 @@ export function compileWrappedPrompt(params: {
   const topic = studyContext?.topic || thread.pdfName.replace(/\.pdf$/i, '');
 
   const template = wrapper.template || '{{mode_block}}\n\n{{highlight}}\n\n{{question}}';
+  // As functions, because $ has a meaning of its own in a plain replacement
   return template
-    .replaceAll('{{mode_block}}', modeBlock)
-    .replaceAll('{{formatting_block}}', formattingBlock)
-    .replaceAll('{{page_number}}', String(thread.pageNumber))
-    .replaceAll('{{topic}}', topic)
-    .replaceAll('{{highlight}}', highlight)
-    .replaceAll('{{surrounding_block}}', surroundingBlock)
-    .replaceAll('{{question}}', question)
+    .replaceAll('{{mode_block}}', () => modeBlock)
+    .replaceAll('{{formatting_block}}', () => formattingBlock)
+    .replaceAll('{{page_number}}', () => String(thread.pageNumber))
+    .replaceAll('{{topic}}', () => topic)
+    .replaceAll('{{highlight}}', () => highlight)
+    .replaceAll('{{surrounding_block}}', () => surroundingBlock)
+    .replaceAll('{{question}}', () => question)
     .replace(/\n{3,}/g, '\n\n')
     .trim();
 }

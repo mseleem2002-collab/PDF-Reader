@@ -15,6 +15,7 @@ import { mergeSameLineRects } from './hierarchy';
 import { findOcrWord } from './ocrText';
 import { readSmallCaps } from './smallCaps';
 import { PAGE_CHAT_CHARS } from './pageChats';
+import { markOnce, markRange } from './promptFocus';
 import { getThreadBoundingBox, pdfjsLib, type PDFDocumentProxy } from './pdf';
 
 export const SPARSE_PAGE_TEXT_THRESHOLD = 150;
@@ -944,6 +945,7 @@ function extractImmediateContextForArea(
   budgetChars: number
 ): {
   text: string;
+  marked?: string;
   source: 'text-match' | 'spatial' | 'box-region' | 'none';
   rects: NormalizedRect[];
 } {
@@ -1038,7 +1040,9 @@ function extractImmediateContextForArea(
       const excerpt = rawText.slice(sliceStart, sliceEnd).trim();
       if (excerpt) {
         const rects = collectRectsForPlainTextRange(layout, sliceStart, sliceEnd);
-        return { text: excerpt, source: 'text-match', rects };
+        const from = sliceStart + rawText.slice(sliceStart, sliceEnd).search(/\S/);
+        const marked = markRange(excerpt, Math.max(0, origStart - from), Math.min(excerpt.length, origEnd - from));
+        return { text: excerpt, marked, source: 'text-match', rects };
       }
     }
   }
@@ -1072,6 +1076,7 @@ function extractImmediateSurroundingContext(
   currentPageBudgetChars: number
 ): {
   text: string;
+  marked?: string;
   source: 'text-match' | 'spatial' | 'box-region' | 'none';
   rects: NormalizedRect[];
 } {
@@ -1139,9 +1144,21 @@ function extractImmediateSurroundingContext(
     }
   }
 
+  // As on the page, whatever was marked first
+  const text = blocks.sort((a, b) => a.at.y - b.at.y).map((b) => b.text).join('\n\n[…]\n\n').trim();
+  // Every area or none: one mark alone would say that the others were not highlighted
+  let marked: string | undefined = text;
+  for (const area of areaInputs) {
+    const next: string = markOnce(marked, area.text);
+    if (next === marked) {
+      marked = undefined;
+      break;
+    }
+    marked = next;
+  }
   return {
-    // As on the page, whatever was marked first
-    text: blocks.sort((a, b) => a.at.y - b.at.y).map((b) => b.text).join('\n\n[…]\n\n').trim(),
+    text,
+    marked,
     source: primarySource,
     rects: mergeSameLineRects(allRects),
   };
@@ -1305,6 +1322,7 @@ export async function buildStudyContext(params: {
       topic: pinnedTopic?.trim() || lessonTitle,
       topicSource: pinnedTopic?.trim() ? 'pinned' : 'heading',
       surroundingContext: text,
+      markedContext: markOnce(text, thread.lessonAnchor.exact),
       surroundingSource: text ? 'text-match' : 'none',
       previousPageExcerpt: '',
       currentPageText: '',
@@ -1363,6 +1381,7 @@ export async function buildStudyContext(params: {
 
   let surrounding: {
     text: string;
+    marked?: string;
     source: 'text-match' | 'spatial' | 'box-region' | 'none';
     rects: NormalizedRect[];
   } = {
@@ -1502,6 +1521,7 @@ export async function buildStudyContext(params: {
         surrounding = {
           ...surrounding,
           text: [surrounding.text, ...extraContextSegments].filter(Boolean).join('\n\n'),
+          marked: undefined,
         };
       }
     }
@@ -1557,6 +1577,7 @@ export async function buildStudyContext(params: {
     topicSource: detectedHeading.source,
     ...(spotPage?.beside ? { besideSpot: spotPage.beside } : {}),
     surroundingContext: surrounding.text,
+    ...(surrounding.marked ? { markedContext: surrounding.marked } : {}),
     surroundingSource: surrounding.source,
     previousPageExcerpt,
     currentPageText,
