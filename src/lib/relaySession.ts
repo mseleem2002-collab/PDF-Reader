@@ -7,24 +7,38 @@ export interface RelayTurn {
   messages: ChatMessage[];
   /** Exactly the turns before the question, including for an older upgrade. */
   history: ChatMessage[];
+  /** Those of the history that come from separate chats the reader brought in */
+  carried?: readonly string[];
+  /** The open Gemini chat does not hold what this question needs, so a new one gets the transcript */
+  needsNewSession?: boolean;
   question: ChatMessage | undefined;
   /** What the chat is about, said again with every follow-up so that a long chat does not drift */
   subject?: string;
   replyMessageId: string;
   isUpgrade: boolean;
+  /** Without the highlight and the page */
+  bare?: boolean;
   studyLens: string;
   briefMode: boolean;
   useWebSearch: boolean;
 }
 
-function compactTranscript(history: ChatMessage[]) {
+function transcriptOf(history: ChatMessage[], most: number) {
   const lines = history.slice(-20).map((m) => {
     const text = [m.quotedText, m.presets?.join(', '), m.text].filter(Boolean).join(' ')
       .replace(/data:image\/[^,\s]+;base64,[a-z0-9+/=]+/gi, '[image]')
       .replace(/\s+/g, ' ').trim();
     return `${m.role === 'model' ? 'Assistant' : 'Reader'}: ${text.length > 1200 ? text.slice(0, 1199) + '…' : text}`;
   });
-  return lines.join('\n').slice(-12000);
+  return lines.join('\n').slice(-most);
+}
+
+/** What was brought in from separate chats has a part of its own, so that a long chat never pushes it out */
+function compactTranscript(history: ChatMessage[], carried: readonly string[] = []) {
+  const extra = history.filter((m) => carried.includes(m.id));
+  if (extra.length === 0) return transcriptOf(history, 12000);
+  const main = transcriptOf(history.filter((m) => !carried.includes(m.id)), 7000);
+  return `From a separate chat, which the reader wants you to know as well:\n${transcriptOf(extra, 4500)}\n\nThe chat itself:\n${main}`;
 }
 
 export function relayBasePrompt(prompt: string) {
@@ -38,8 +52,8 @@ export function relayBasePrompt(prompt: string) {
 
 export async function buildRelaySession(turn: RelayTurn, settings: PcRelaySettings) {
   // A retry can leave an unanswered reader message at the end of the branch.
-  const parent = turn.messages.findLast(message => message.role === 'model');
-  const latest = !turn.isUpgrade || turn.messages.at(-1)?.id === turn.replyMessageId;
+  const parent = turn.messages.findLast(message => message.role === 'model' && !turn.carried?.includes(message.id));
+  const latest = !turn.needsNewSession && (!turn.isUpgrade || turn.messages.at(-1)?.id === turn.replyMessageId);
   const receipt = parent?.relaySession;
   const previousWasRelay = parent?.providerId === 'pc_relay' ||
     (!parent?.providerId && Boolean(receipt || parent?.agentId === 'relay:gemini_web' || parent?.costTier === 'relay'));
@@ -52,7 +66,7 @@ export async function buildRelaySession(turn: RelayTurn, settings: PcRelaySettin
     briefMode: turn.briefMode,
     useWebSearch: turn.useWebSearch,
     expectsImage,
-    followUp: turn.question ? formatUserTurnForApi({ ...turn.question, subject: turn.subject }) : '',
+    followUp: turn.question ? formatUserTurnForApi({ ...turn.question, subject: turn.subject, bare: turn.bare }) : '',
     sessionMode: settings.sessionMode,
     upgradeBehavior: settings.upgradeBehavior,
     chatMode: settings.partitionMode,
@@ -67,7 +81,7 @@ export async function buildRelaySession(turn: RelayTurn, settings: PcRelaySettin
     turnIndex: 1 + turn.history.filter((m) => m.role === 'model').length,
     isUpgrade: turn.isUpgrade,
     isLatest: latest,
-    handoffTranscript: settings.sessionMode === 'reuse_active' ? compactTranscript(turn.history) : '',
+    handoffTranscript: settings.sessionMode === 'reuse_active' ? compactTranscript(turn.history, turn.carried) : '',
   };
 }
 

@@ -60,8 +60,10 @@ import type {
   ThreadRequestState,
   UnifiedAgentOption,
 } from '../types';
+import { ChatParts } from './SeparateChatBox';
+import { useChatChoice } from './useChatChoice';
 import { ChatComposer, type ChatComposerHandle } from './ChatComposer';
-import { hasAnswerBefore } from '../lib/sameChat';
+import { hasAnswerBefore, MAIN_CHAT } from '../lib/sameChat';
 import { excerptId } from '../lib/plainHighlights';
 import { OwnWords } from './OwnWords';
 import { usePlainHighlights } from './plainHighlightContext';
@@ -237,6 +239,7 @@ export const SideQuestionPanel: React.FC<SideQuestionPanelProps> = ({
   };
 
   const composerRef = useRef<ChatComposerHandle | null>(null);
+  const chatChoice = useChatChoice(sideQuestion.messages);
   const [openedEmpty] = useState(() => sideQuestion.messages.length === 0);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   useEffect(() => {
@@ -747,7 +750,19 @@ export const SideQuestionPanel: React.FC<SideQuestionPanelProps> = ({
               highlight as scoped context.
             </p>
           ) : (
-            sideQuestion.messages.map((msg, idx) => {
+            <ChatParts
+              all={sideQuestion.messages}
+              shown={sideQuestion.messages}
+              isSending={isSending}
+              onGoOn={(chat) => {
+                chatChoice.choose(chat);
+                composerRef.current?.focus();
+              }}
+              onCarry={(chat, on) => {
+                onUpdateReply(sideQuestion.id, { ...chat.holder, carry: { on, at: Date.now() } });
+                if (on) chatChoice.choose(MAIN_CHAT);
+              }}
+              render={(msg, idx) => {
               let prevUser: ChatMessage | undefined;
               if (msg.role === 'model') {
                 for (let j = idx - 1; j >= 0; j--) {
@@ -779,7 +794,8 @@ export const SideQuestionPanel: React.FC<SideQuestionPanelProps> = ({
                     quotedText: prevUser?.quotedText,
                     briefMode: jump?.briefMode ?? msg.briefMode ?? false,
                     modeId: jump?.modeId ?? msg.modeId,
-                    contextRadiusOverride: jump?.reads,
+                    contextRadiusOverride: jump?.reads === 'none' ? undefined : jump?.reads,
+                    bare: jump?.reads ? jump.reads === 'none' : undefined,
                     agentId,
                     thinkingLevel: thinking,
                     relayModelChoice: isRelay ? relayModel : undefined,
@@ -867,7 +883,8 @@ export const SideQuestionPanel: React.FC<SideQuestionPanelProps> = ({
                   onDeleteMessage={(msgId) => onDeleteMessage(sideQuestion.id, msgId)}
                 />
               );
-            })
+              }}
+            />
           )}
 
           {streamingPreviewMsg && (
@@ -965,6 +982,8 @@ export const SideQuestionPanel: React.FC<SideQuestionPanelProps> = ({
       <ChatComposer
         ref={composerRef}
         hasMessages={sideQuestion.messages.length > 0}
+        chat={chatChoice}
+        about="excerpt"
         isSending={isSending}
         usedPresetIds={usedPresetIds}
         quotedText={null}

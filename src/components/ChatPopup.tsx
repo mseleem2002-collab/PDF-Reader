@@ -68,7 +68,7 @@ import {
   getEffectiveThreadExcerpt,
   organizeRawExcerptFallback,
 } from '../lib/pdfTextOrganizer';
-import { hasAnswerBefore } from '../lib/sameChat';
+import { hasAnswerBefore, MAIN_CHAT } from '../lib/sameChat';
 import { excerptId } from '../lib/plainHighlights';
 import { OwnWords } from './OwnWords';
 import { usePlainHighlights } from './plainHighlightContext';
@@ -112,6 +112,8 @@ import type {
   UnifiedAgentOption,
   UpgradeLadderRung,
 } from '../types';
+import { ChatParts } from './SeparateChatBox';
+import { useChatChoice } from './useChatChoice';
 import { ChatComposer, type ChatComposerHandle } from './ChatComposer';
 import { ChatMessageBubble, type QuoteJumpPayload } from './ChatMessageBubble';
 import type { ManualJumpChoice } from './AnswerFooter';
@@ -297,6 +299,7 @@ interface ChatPopupProps {
   onToggleHideThread: (threadId: string) => void;
   onDeleteMessage: (threadId: string, messageId: string) => void;
   /** Folds messages to one line each, or unfolds them */
+  onCarryChat: (threadId: string, holder: string, on: boolean) => void;
   onFoldMessages: (threadId: string, messageIds: readonly string[], on: boolean) => void;
   /** Turns a highlight with no chat into a plain one */
   onMakePlain: (threadId: string) => void;
@@ -465,6 +468,7 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
   onToggleHideThread,
   onDeleteMessage,
   onFoldMessages,
+  onCarryChat,
   onMakePlain,
   onSaveNote,
   onNewNote,
@@ -511,6 +515,7 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
   const [isSlideOverDrawer, setIsSlideOverDrawer] = useState(() => isNarrowOrPortraitViewport());
   const [isTouchDevice, setIsTouchDevice] = useState<boolean>(() => detectTouchDevice());
   const [quoteDraft, setQuoteDraft] = useState<ActiveQuoteDraft | null>(null);
+  const chatChoice = useChatChoice(thread.messages, quoteDraft?.messageId);
   const [isPreviewExpanded, setIsPreviewExpanded] = useState(false);
   const [editingExcerptThreadId, setEditingExcerptThreadId] = useState<string | null>(null);
   const [excerptDraft, setExcerptDraft] = useState('');
@@ -2767,7 +2772,19 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
                       </button>
                     </div>
                   ) : (
-                    turnVisibility.visibleMessages.map((msg, idx) => {
+                    <ChatParts
+                      all={thread.messages}
+                      shown={turnVisibility.visibleMessages}
+                      isSending={isSending}
+                      onGoOn={(chat) => {
+                        chatChoice.choose(chat);
+                        composerRef.current?.focus();
+                      }}
+                      onCarry={(chat, on) => {
+                        onCarryChat(thread.id, chat.holder.id, on);
+                        if (on) chatChoice.choose(MAIN_CHAT);
+                      }}
+                      render={(msg, idx) => {
                       let previousUserMsg: ChatMessage | undefined;
                       if (msg.role === 'model') {
                         for (let j = idx - 1; j >= 0; j--) {
@@ -2815,7 +2832,8 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
                         />
                         </React.Fragment>
                       );
-                    })
+                      }}
+                    />
                   )}
 
                   {/* Isolated Live Streaming Bubble (never re-renders completed messages!) */}
@@ -3259,6 +3277,7 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
             <ChatComposer
               ref={composerRef}
               hasMessages={thread.messages.length > 0}
+              chat={chatChoice}
               about={thread.spot ? 'page' : 'highlight'}
               isSending={isSending}
               usedPresetIds={usedPresetIds}

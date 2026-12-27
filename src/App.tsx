@@ -73,7 +73,7 @@ import type { PreferencesSectionId } from './components/PreferencesHub';
 import { SettingsModal } from './components/SettingsModal';
 import type { ManualJumpChoice } from './components/AnswerFooter';
 import { answerOrigin } from './lib/answerReport';
-import { sameChat } from './lib/sameChat';
+import { answerChat, chatFields, chatOfEach, goesBare, MAIN_CHAT, sameChat, separateChats } from './lib/sameChat';
 import { PlainHighlightBar } from './components/PlainHighlightBar';
 import { PlainHighlights } from './components/plainHighlightContext';
 import { Links } from './components/linkContext';
@@ -3277,6 +3277,21 @@ export function App() {
     [refreshSavedPdfs, setActiveThreadId, showToast, tidyAreas]
   );
 
+  /** Gives a separate chat to the main chat as well, or takes it out again. `holder` is the message this is saved on. */
+  const handleCarryChat = useCallback((threadId: string, holder: string, on: boolean) => {
+    const target = threadsRef.current.find((t) => t.id === threadId);
+    if (!target) return;
+    const at = Date.now();
+    const updated: HighlightThread = {
+      ...target,
+      updatedAt: at,
+      messages: target.messages.map((m) => (m.id === holder ? { ...m, carry: { on, at } } : m)),
+    };
+    threadsRef.current = threadsRef.current.map((t) => (t.id === threadId ? updated : t));
+    setThreads((prev) => prev.map((t) => (t.id === threadId ? updated : t)));
+    void dbSaveThread(updated).then(() => pushThreadToCloud(updated));
+  }, []);
+
   /** Folds messages to one line each, or unfolds them. The AI still gets them. */
   const handleFoldMessages = useCallback((threadId: string, messageIds: readonly string[], on: boolean) => {
     const target = threadsRef.current.find((t) => t.id === threadId);
@@ -3832,7 +3847,8 @@ export function App() {
         lastMsg.role === 'user' &&
         lastMsg.text.trim() === trimmed &&
         (lastMsg.quotedText?.trim() || undefined) === quotedText &&
-        samePresets(lastMsg.presets, chosenPresets);
+        samePresets(lastMsg.presets, chosenPresets) &&
+        (!options?.freshStart || Boolean(lastMsg.newChat));
 
       const now = Date.now();
       const freshStart = options?.freshStart;
@@ -3883,7 +3899,7 @@ export function App() {
           role: 'user',
           text: trimmed,
           timestamp: now,
-          ...(options?.freshStart && targetThread.messages.length > 0 ? { newChat: true } : {}),
+          ...chatFields(targetThread.messages, options ?? {}),
           ...(quotedText ? { quotedText } : {}),
           ...(options?.quotedMessageId ? { quotedMessageId: options.quotedMessageId } : {}),
           ...(options?.quotedPrefix ? { quotedPrefix: options.quotedPrefix } : {}),
@@ -3904,7 +3920,10 @@ export function App() {
         ? { ...savedQuestion, presets: effectivePresets }
         : savedQuestion;
       const asNewChat = freshStart || Boolean(savedQuestion?.newChat);
-      historyForAi = asNewChat ? [] : sameChat(historyForAi, savedQuestion);
+      const earlier = sameChat(historyForAi, savedQuestion);
+      const carried = asNewChat ? [] : earlier.carried;
+      historyForAi = asNewChat ? [] : earlier.history;
+      const isBare = goesBare(options?.bare ?? savedQuestion?.bare, effectivePromptText, effectivePresets);
 
       const activeExcerpt = getEffectiveThreadExcerpt(threadWithUserMsg);
       const excerpt =
@@ -3954,6 +3973,7 @@ export function App() {
             quotedText: effectiveQuotedText,
             briefMode: briefFlag,
             briefInstruction: curSettings.preferences.pipeline.briefInstruction,
+            bare: isBare,
           });
           const promptHash = hashPromptText(compiledPrompt);
           if (target) {
@@ -4135,7 +4155,7 @@ export function App() {
             });
             triageTier = await runAiQuestionTriage({
               settings: curSettings,
-              selectedText: activeExcerpt,
+              selectedText: isBare ? '' : activeExcerpt,
               userText: effectivePromptText,
               presets: effectivePresets,
               signal: controller.signal,
@@ -4144,10 +4164,10 @@ export function App() {
 
           const localClassification = classifyQuestionTier({
             briefMode: briefFlag,
-            selectedText: activeExcerpt,
+            selectedText: isBare ? '' : activeExcerpt,
             userText: effectivePromptText,
             presets: effectivePresets,
-            hasImage: Boolean(
+            hasImage: !isBare && Boolean(
               resolvedCropDataUrl || extraCropImages.length > 0 || studyContext.usedFullPageFallback
             ),
             threadDepth: historyForAi.length,
@@ -4212,7 +4232,8 @@ export function App() {
             relayRequestedThinking: routePlan.requestedRelayThinking,
             routingMode: routePlan.routingMode,
             useWebSearch,
-            requiresVision: Boolean(
+            bare: isBare,
+            requiresVision: !isBare && Boolean(
               resolvedCropDataUrl || extraCropImages.length > 0 || studyContext.usedFullPageFallback
             ),
             resolvedCropDataUrl,
@@ -4242,6 +4263,7 @@ export function App() {
                 quotedText: effectiveQuotedText,
                 briefMode: briefFlag,
                 briefInstruction: curSettings.preferences.pipeline.briefInstruction,
+                bare: isBare,
               });
               const compactSummary = buildCompactBridgePromptSummary({
                 pageNumber: threadWithUserMsg.pageNumber,
@@ -4260,6 +4282,9 @@ export function App() {
                   threadKey: `main:${threadId}`,
                   messages: targetMessageId ? targetThread.messages : historyForAi,
                   history: historyForAi,
+                  carried,
+                  needsNewSession: earlier.needsNewSession,
+                  bare: isBare,
                   question: questionForRelay,
                   subject: activeExcerpt,
                   replyMessageId,
@@ -4340,7 +4365,7 @@ export function App() {
             presets: effectivePresets,
             addressedLabel,
             origin: answerOrigin({
-              options, newChat: asNewChat, plan: routePlan, webSearch: useWebSearch, reads: effectiveContextRadius, startedAt: now, endedAt: replyTs,
+              options, newChat: asNewChat, bare: isBare, carried: carried.length > 0, plan: routePlan, webSearch: useWebSearch, reads: effectiveContextRadius, startedAt: now, endedAt: replyTs,
             }),
           };
 
@@ -4359,6 +4384,7 @@ export function App() {
               role: 'model',
               text: result.text,
               timestamp: replyTs,
+              ...answerChat(savedQuestion),
               versionId: newVersion.id,
               versions: [newVersion],
               activeVersionIndex: 0,
@@ -4624,7 +4650,8 @@ export function App() {
           quotedSuffix: previousUserMsg?.quotedSuffix ?? msg.quotedSuffix,
           briefMode: jump.briefMode ?? msg.briefMode ?? false,
           modeId: jump.modeId ?? msg.modeId,
-          contextRadiusOverride: jump.reads,
+          contextRadiusOverride: jump.reads === 'none' ? undefined : jump.reads,
+          bare: jump.reads ? jump.reads === 'none' : undefined,
           agentId: jump.agentId,
           thinkingLevel: jump.thinkingLevel,
           relayModelChoice: isRelay ? (jump.relayModelChoice ?? 'gemini_auto') : undefined,
@@ -4720,6 +4747,7 @@ export function App() {
         role: 'model',
         text: pastedReply,
         timestamp: replyTs,
+        ...answerChat(latest.messages.findLast((m) => m.role === 'user')),
         model: sourceLabel,
         modelUsed: sourceLabel,
         sourceLabel,
@@ -5033,6 +5061,7 @@ export function App() {
         : (savedSq?.messages.findLastIndex((m, i) => i < targetIdx && m.role === 'user') ?? -1);
       const unanswered =
         !targetMessageId && last?.role === 'user' && last.text === trimmed && last.quotedText === quotedText &&
+        (!options?.freshStart || Boolean(last.newChat)) &&
         (last.presets ?? []).join() === chosenPresets.join()
           ? last
           : undefined;
@@ -5061,13 +5090,18 @@ export function App() {
         role: 'user',
         text: trimmed,
         timestamp: now,
-        ...((options?.freshStart && savedSq.messages.length > 0 && !unanswered) || unanswered?.newChat ? { newChat: true } : {}),
+        ...(unanswered
+          ? { newChat: unanswered.newChat, chat: unanswered.chat, bare: unanswered.bare, carried: unanswered.carried }
+          : chatFields(savedSq.messages, options ?? {})),
         ...(quotedText ? { quotedText, quotedMessageId: options?.quotedMessageId } : {}),
         ...(chosenPresets.length > 0 ? { presets: chosenPresets } : {}),
       };
       const savedQuestion = targetMessageId ? savedSq.messages[questionIdx] : userMsg;
       const asNewChat = options?.freshStart || Boolean(savedQuestion?.newChat);
-      const sqHistory = asNewChat ? [] : sameChat(sq.messages, savedQuestion);
+      const earlier = sameChat(sq.messages, savedQuestion);
+      const sqHistory = asNewChat ? [] : earlier.history;
+      const carried = asNewChat ? [] : earlier.carried;
+      const isBare = goesBare(options?.bare ?? savedQuestion?.bare, trimmed, chosenPresets);
       const sideQuestionContext = buildSideQuestionContext(
         parentThread,
         sideQuestionTrail(sq, activeSideQuestionsRef.current)
@@ -5138,7 +5172,7 @@ export function App() {
           const parsedSqAgent = parseAgentId(requestedAgentId);
           const sqClassification = classifyQuestionTier({
             briefMode: briefFlag,
-            selectedText: effectiveSqQuote,
+            selectedText: isBare ? '' : effectiveSqQuote,
             userText: trimmed,
             presets: chosenPresets,
             hasImage: false,
@@ -5178,6 +5212,7 @@ export function App() {
             routingMode: sqRoutePlan.routingMode,
             useWebSearch,
             sideQuestionContext,
+            bare: isBare,
             disableFallback: options?.disableFallback,
             signal: controller.signal,
             onTokenDelta,
@@ -5207,6 +5242,9 @@ export function App() {
                   threadKey: `side:${parentThread.id}:${sq.id}`,
                   messages: targetMessageId ? savedSq.messages : sqHistory,
                   history: sqHistory,
+                  carried,
+                  needsNewSession: earlier.needsNewSession,
+                  bare: isBare,
                   question: userMsg,
                   subject: effectiveSqQuote,
                   replyMessageId,
@@ -5276,7 +5314,7 @@ export function App() {
             presets: chosenPresets,
             addressedLabel: trimmed || (presetLabels.length > 0 ? presetLabels.join(' · ') : undefined),
             origin: answerOrigin({
-              options, newChat: asNewChat, plan: sqRoutePlan, webSearch: useWebSearch, reads: sqCtxRadius, startedAt: now, endedAt: replyTs,
+              options, newChat: asNewChat, bare: isBare, carried: carried.length > 0, plan: sqRoutePlan, webSearch: useWebSearch, reads: sqCtxRadius, startedAt: now, endedAt: replyTs,
             }),
           };
           const modelMsg: ChatMessage = {
@@ -5285,6 +5323,7 @@ export function App() {
             role: 'model',
             text: res.text,
             timestamp: replyTs,
+            ...answerChat(savedQuestion),
             versionId: newVersion.id,
             versions: [newVersion],
             activeVersionIndex: 0,
@@ -5462,9 +5501,15 @@ export function App() {
       const parent = threadsRef.current.find((t) => t.id === sq.parentThreadId);
       if (!parent || sq.messages.length === 0) return;
       const now = Date.now();
+      // Its own separate chats stay separate, and its main chat joins the main one
+      const newIds = sq.messages.map(() => generateId());
+      const chats = chatOfEach(sq.messages);
+      const needsChat = separateChats([...parent.messages, ...sq.messages]).length > 0;
       const cloned: ChatMessage[] = sq.messages.map((m, i) => ({
         ...m,
-        id: generateId(),
+        id: newIds[i],
+        carried: undefined,
+        ...(needsChat ? { chat: newIds[sq.messages.findIndex((s) => s.id === chats[i])] ?? MAIN_CHAT } : {}),
         timestamp: now + i,
         ...(m.role === 'user' && i === 0
           ? {
@@ -6930,6 +6975,7 @@ export function App() {
       onToggleHideThread={handleToggleHideThread}
       onDeleteMessage={handleDeleteMessage}
       onFoldMessages={handleFoldMessages}
+      onCarryChat={handleCarryChat}
       onMakePlain={handleMakePlain}
       onSaveNote={handleSaveNote}
       onNewNote={handleNewThreadNote}

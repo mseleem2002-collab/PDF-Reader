@@ -39,6 +39,8 @@ export const reworkRequest = (rework: Rework, msg: ChatMessage): { text: string;
   };
 };
 
+export const READS_NOTHING = 'Nothing, only your question';
+
 export const READS: Record<ContextRadiusOption, string> = {
   highlight_only: 'Only the highlight',
   tight: 'The lines around it',
@@ -59,9 +61,11 @@ function pickedLabel(plan: ResolvedRoutePlan): string {
   return withThinking(`PC Relay · ${formatCompactModelName('', model)}`, plan.requestedRelayThinking);
 }
 
-export function answerOrigin({ options, newChat, plan, webSearch, reads, startedAt, endedAt }: {
+export function answerOrigin({ options, newChat, bare, carried, plan, webSearch, reads, startedAt, endedAt }: {
   options: SendMessageOptions | undefined;
   newChat: boolean;
+  bare: boolean;
+  carried: boolean;
   plan: ResolvedRoutePlan;
   webSearch: boolean;
   reads: ContextRadiusOption;
@@ -78,7 +82,8 @@ export function answerOrigin({ options, newChat, plan, webSearch, reads, started
     picked: pickedLabel(plan),
     webSearch,
     ...(newChat ? { newChat: true } : {}),
-    reads,
+    ...(bare ? { bare: true } : { reads }),
+    ...(carried ? { carried: true } : {}),
     tookMs: endedAt - startedAt,
   };
 }
@@ -140,10 +145,11 @@ export function answerReport(
     ['Mode', version.modeName],
     ['Preset', labels.join(', ')],
     ['Length', version.briefMode === undefined ? undefined : version.briefMode ? 'Brief' : 'Normal'],
-    ['It read', origin?.reads && READS[origin.reads]],
+    ['It read', origin?.bare ? READS_NOTHING : origin?.reads && READS[origin.reads]],
     ['Web search', origin?.webSearch === undefined ? undefined : origin.webSearch ? 'On' : 'Off'],
     ['Chat', [
       origin?.newChat && 'Without the earlier messages',
+      origin?.carried && 'With what you brought in from a separate chat',
       relaySession && `${SESSION[relaySession.sessionAction]}${why ? `, because ${why}` : ''}`,
     ].filter(Boolean).join('. ')],
     ['When', [formatMoment(version.createdAt), origin?.tookMs !== undefined && `took ${took(origin.tookMs)}`].filter(Boolean).join(', ')],

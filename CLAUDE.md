@@ -75,7 +75,7 @@ Env vars: `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY` (public, built into t
 | `src/lib/boards.ts`, `src/components/BoardWindow.tsx`, `useBoardView.ts`, `BoardPreview.tsx`, `ThreadBoards.tsx` | Whiteboards: shapes and trimming, the window with its options and zoom map, moving and zooming, previews, and the row in a chat. `noteDock.tsx` is the column that notes and boards share |
 | `src/components/ChatPopup.tsx`, `ChatMessageBubble.tsx` | Thread window and Markdown answers |
 | `src/components/AnswerFooter.tsx`, `src/lib/answerReport.ts` | The one footer under an answer. See below |
-| `src/lib/sameChat.ts` | Which earlier messages go along with a question. See "New chat" below |
+| `src/lib/sameChat.ts` | The main chat and the separate chats in a conversation, and which earlier messages go along with a question. See "New chat" below |
 | `api/` | Vercel functions: AI proxy and image search, both for signed-in users only (`api/_auth.ts`) |
 
 **Arranging the screen (built, December 2026).** `barItem` in `App.tsx` draws a button wherever its zone is. To add a button: its id in `BAR_ITEMS`, its place in `standardLayout`, its name in `ITEMS` of `InterfaceEditor.tsx`, and a case in `barItem`. `readLayout` keeps every button in exactly one place, drops unknown ones, and never lets More or Settings disappear. `fitZones` keeps the top bar on one line by sending spare buttons to More. A menu that opens from a bar needs the class `bar-pop`, so `useBarPops` keeps it on the screen, and a name beside an icon needs `bar-label`. Never put a CSS `transform` on a bar: its menus are placed against the window. Floating bars move inside `#bar-room`. `InkToolbar` scrolls the page by its height only when it lies on top.
@@ -97,7 +97,12 @@ Env vars: `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY` (public, built into t
 - Re-run asks the same question again as another version, with any model, thinking, Mode, preset, length, web search, reading range, or as a new chat. "Next stronger model" is the old Upgrade button. Anything new that can change an answer belongs here, in `ManualJumpChoice` and in `AnswerOrigin`.
 - Each version has its own `modeId`, `modeName`, `briefMode`, `presets`, `addressedLabel` and `origin`. `materializeMessageActiveVersion` copies them to the message and gives them to older versions first. A failed re-run keeps its choices in `ThreadRequestState.options`, and every retry must use them.
 
-**New chat in the question box** (December 2026). For one question only: it gets `newChat`, a line is drawn above it, and neither it nor the questions after it send what stands above (`sameChat`). A question that quotes an older answer gets the chat of that answer. On the PC it opens a new Gemini chat, in which the next questions go on.
+**New chat in the question box** (December 2026, reworked the same month because the owner wants no earlier context at all in it). One conversation holds a main chat and separate chats (`src/lib/sameChat.ts`).
+- Every message belongs to one chat (`ChatMessage.chat`, or `newChat` on the question that begins one). The switch stays on while the separate chat goes on. Off returns to the main chat, which leaves the separate one out.
+- A separate chat gets neither the main chat nor, unless "Include highlight" is ticked, the highlight and the page (`bare`, `BARE_FOCUS`). A preset always takes the highlight along (`goesBare`).
+- `ChatParts` (`SeparateChatBox.tsx`) puts a violet frame round it, with "Continue this chat" and "Bring into main chat" (`carry`, the newest `at` wins between devices). `ChatLine` in `ChatComposer.tsx` always says which chat the next question goes to.
+- On the PC, `needsNewSession` opens a new Gemini chat with a transcript whenever the open one lacks what was brought in, or holds what was taken out. The extension needs no change for this.
+- A question that quotes or reworks an answer goes to the chat of that answer. Side chats have all of this too.
 
 **Hidden messages** (December 2026). `ChatMessage.fold` folds a message to one line; the newest `at` wins between devices. The AI still gets them. A jump opens a folded message.
 

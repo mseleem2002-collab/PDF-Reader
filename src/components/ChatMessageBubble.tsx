@@ -589,13 +589,6 @@ export const ChatMessageBubble: React.FC<ChatMessageBubbleProps> = React.memo(
       presets,
     ]);
 
-    const newChatLine = msg.newChat && (
-      <div data-new-chat className="flex items-center gap-2 pt-1 text-[10.5px] text-[var(--text-muted)] select-none">
-        <span className="h-px flex-1 bg-[var(--border-strong)]" />
-        <span title="The AI was not given the messages above">New chat</span>
-        <span className="h-px flex-1 bg-[var(--border-strong)]" />
-      </div>
-    );
     const foldButton = onFold && (
       <button
         type="button"
@@ -617,7 +610,6 @@ export const ChatMessageBubble: React.FC<ChatMessageBubbleProps> = React.memo(
         .filter(Boolean).join(' · ').slice(0, 160);
       return (
         <>
-          {newChatLine}
           <button
             type="button"
             data-message-id={msg.id}
@@ -639,7 +631,6 @@ export const ChatMessageBubble: React.FC<ChatMessageBubbleProps> = React.memo(
       const orderedPresets = msg.presets ? sortPresetsChronologically(msg.presets, presets) : [];
       return (
         <>
-        {newChatLine}
         <div
           data-message-role="user"
           data-message-id={msg.id}

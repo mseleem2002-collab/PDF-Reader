@@ -685,9 +685,10 @@ function isValidThread(candidate: unknown): candidate is HighlightThread {
 function mergeMessage(prev: ChatMessage, incoming: ChatMessage): { message: ChatMessage; changed: boolean } {
   const res = mergeMessageVersions(prev, incoming);
   const fold = (incoming.fold?.at ?? 0) > (prev.fold?.at ?? 0) ? incoming.fold : prev.fold;
+  const carry = (incoming.carry?.at ?? 0) > (prev.carry?.at ?? 0) ? incoming.carry : prev.carry;
   return {
-    message: res.message.fold === fold ? res.message : { ...res.message, fold },
-    changed: res.changed || fold !== prev.fold,
+    message: res.message.fold === fold && res.message.carry === carry ? res.message : { ...res.message, fold, carry },
+    changed: res.changed || fold !== prev.fold || carry !== prev.carry,
   };
 }
 

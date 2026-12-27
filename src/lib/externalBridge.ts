@@ -60,6 +60,8 @@ export function compileWrappedPrompt(params: {
   quotedText?: string;
   briefMode?: boolean;
   briefInstruction?: string;
+  /** Only the Mode and the question, without the highlight and the page */
+  bare?: boolean;
 }): string {
   const {
     wrapper,
@@ -107,9 +109,12 @@ export function compileWrappedPrompt(params: {
     presets,
     quotedText,
     subject: getEffectiveThreadExcerpt(thread),
+    bare: params.bare,
   });
   const briefAdd = briefMode ? `\n\n${(briefInstruction || BRIEF_MODE_DIRECTIVE).trim()}` : '';
   const question = `${assembledTurn}${briefAdd}`.trim();
+
+  if (params.bare) return [modeBlock, formattingBlock, question].filter(Boolean).join('\n\n').trim();
 
   const highlight =
     getEffectiveThreadExcerpt(thread).trim() ||

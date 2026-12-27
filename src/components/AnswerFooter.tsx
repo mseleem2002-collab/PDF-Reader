@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowUpCircle, Check, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, RefreshCw, RotateCcw, Trash2 } from 'lucide-react';
-import { answerReport, READS, REWORKS, type Rework } from '../lib/answerReport';
+import { answerReport, READS, READS_NOTHING, REWORKS, type Rework } from '../lib/answerReport';
 import { getModelCapabilities } from '../lib/modelCapabilities';
 import type { QuestionPreset } from '../lib/presets';
 import {
@@ -37,7 +37,8 @@ export interface ManualJumpChoice {
   briefMode?: boolean;
   presets?: string[];
   webSearch?: boolean;
-  reads?: ContextRadiusOption;
+  /** `none`: neither the highlight nor the page */
+  reads?: ContextRadiusOption | 'none';
 }
 
 type FooterPrefs = Pick<PreferencesConfig, 'footerShowMode' | 'footerShowModel' | 'footerShowTimestamp' | 'footerShowBrief'>;
@@ -250,7 +251,7 @@ const Rerun: React.FC<AnswerFooterProps & { close: () => void }> = ({
   );
   const [modeId, setModeId] = useState(msg.modeId ?? '');
   const [presetId, setPresetId] = useState('');
-  const [reads, setReads] = useState<ContextRadiusOption | ''>('');
+  const [reads, setReads] = useState<ContextRadiusOption | 'none' | ''>('');
   const [isBrief, setIsBrief] = useState(Boolean(msg.briefMode));
   const [webSearch, setWebSearch] = useState(Boolean(active.origin?.webSearch));
   const [isFresh, setIsFresh] = useState(false);
@@ -311,9 +312,10 @@ const Rerun: React.FC<AnswerFooterProps & { close: () => void }> = ({
           </select>
         </Field>
         <Field label="What it reads">
-          <select data-rerun="reads" value={reads} onChange={(e) => setReads(e.target.value as ContextRadiusOption | '')} className={field}>
-            <option value="">As set for this chat</option>
+          <select data-rerun="reads" value={reads} onChange={(e) => setReads(e.target.value as ContextRadiusOption | 'none' | '')} className={field}>
+            <option value="">{active.origin?.bare ? 'As before' : 'As set for this chat'}</option>
             {(Object.keys(READS) as ContextRadiusOption[]).map((id) => <option key={id} value={id}>{READS[id]}</option>)}
+            {!presetId && !msg.presetsUsed?.length && <option value="none">{READS_NOTHING}</option>}
           </select>
         </Field>
       </div>
@@ -346,7 +348,7 @@ const Rerun: React.FC<AnswerFooterProps & { close: () => void }> = ({
               briefMode: isBrief,
               webSearch,
               ...(presetId ? { presets: [presetId] } : {}),
-              ...(reads ? { reads } : {}),
+              ...(reads && !(reads === 'none' && presetId) ? { reads } : {}),
               ...(hasEarlier && isFresh ? { fresh: true } : {}),
             });
           }}

@@ -42,6 +42,10 @@ export interface AnswerOrigin {
   webSearch?: boolean;
   /** Asked without the earlier messages of the chat */
   newChat?: boolean;
+  /** Asked without the highlight and the page */
+  bare?: boolean;
+  /** Messages of separate chats went along */
+  carried?: boolean;
   /** How much of the book went along */
   reads?: ContextRadiusOption;
   tookMs?: number;
@@ -104,8 +108,16 @@ export interface ChatMessage {
   quotedMessageId?: string;
   quotedPrefix?: string;
   quotedSuffix?: string;
-  /** A question asked as a new chat: neither it nor what follows gets the messages above */
+  /** A question that began a separate chat, which has the id of this message */
   newChat?: boolean;
+  /** The chat a message belongs to: `main` or the id of the question that began a separate one. See `sameChat.ts`. */
+  chat?: string;
+  /** Asked without the highlight and the page */
+  bare?: boolean;
+  /** The messages of separate chats that went along with this question of the main chat */
+  carried?: string[];
+  /** Whether the main chat gets this separate chat as well. Saved on its first message; the newest wins. */
+  carry?: { on: boolean; at: number };
   /** Folded to one line by the reader, or unfolded again. The newest wins between devices. */
   fold?: { on: boolean; at: number };
   presets?: string[];
@@ -1021,6 +1033,10 @@ export interface SendMessageOptions {
   targetMessageId?: string;
   /** Answer as if this were the first question (a question of its own then begins a new chat): no earlier messages are sent, and the PC opens a new Gemini chat */
   freshStart?: boolean;
+  /** The chat a question goes on in: `main` or the id of a separate one */
+  chat?: string;
+  /** Without the highlight and the page */
+  bare?: boolean;
   /** Semantic routing tag for version history */
   routingTag?: 'upgrade' | 'manual_jump' | 'try_next_chain';
   /** Skip these agent IDs when running Try Next in Chain */

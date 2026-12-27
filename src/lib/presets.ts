@@ -3,7 +3,7 @@ import type {
   PresetThinkingOverride,
   StoredPresetConfig,
 } from '../types';
-import { HIGHLIGHT_FOCUS, PRESET_FOCUS, QUESTION_FOCUS, subjectLine } from './promptFocus';
+import { BARE_FOCUS, HIGHLIGHT_FOCUS, PRESET_FOCUS, QUESTION_FOCUS, subjectLine } from './promptFocus';
 
 export const MAX_PRESETS_PER_MESSAGE = 3;
 
@@ -685,6 +685,8 @@ export interface UserTurnPayloadInput {
   quotedText?: string;
   /** The words the answer is about: the highlight, or the part of an AI answer that a side chat was opened from */
   subject?: string;
+  /** Neither the highlight nor the page goes along */
+  bare?: boolean;
   /** The preset instructions already stand in the system prompt */
   presetsAbove?: boolean;
 }
@@ -781,7 +783,7 @@ export function formatUserTurnForApi(
     .filter((p): p is QuestionPreset => Boolean(p));
 
   const sections: string[] = [];
-  const subject = input.subject?.trim();
+  const subject = input.bare ? undefined : input.subject?.trim();
 
   if (subject && !quotedText) sections.push(subjectLine(subject));
 
@@ -791,7 +793,7 @@ export function formatUserTurnForApi(
         quotedText.endsWith(WHOLE_ANSWER_END)
           ? `Regarding the whole of your previous answer that begins with the words below. "The quoted part" means all of that answer:`
           : 'Regarding this specific part of your previous answer:'
-      }\n"${quotedText}"\nKeep this answer grounded in the original PDF highlight and our conversation so far.`
+      }\n"${quotedText}"${input.bare ? '' : '\nKeep this answer grounded in the original PDF highlight and our conversation so far.'}`
     );
   }
 
@@ -819,6 +821,7 @@ export function formatUserTurnForApi(
   }
 
   if (subject && !quotedText) sections.push(customText ? QUESTION_FOCUS : HIGHLIGHT_FOCUS);
+  if (input.bare) sections.push(BARE_FOCUS);
   if (presets.length > 0) sections.push(PRESET_FOCUS);
 
   return sections.join('\n\n').trim();

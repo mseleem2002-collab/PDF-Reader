@@ -1,4 +1,6 @@
 import { detectTouchDevice } from '../lib/device';
+import { MAIN_CHAT } from '../lib/sameChat';
+import { NEW_CHAT, type ChatChoice } from './useChatChoice';
 import React, { useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react';
 import {
   Check,
@@ -23,6 +25,7 @@ import {
   QUESTION_PRESETS,
   getPresetGroup,
   isBarPreset,
+  presetsToApply,
   resolvePresetOverrides,
   sortPresetsChronologically,
   type PresetGroupId,
@@ -67,7 +70,8 @@ export interface ChatComposerHandle {
 interface ChatComposerProps {
   hasMessages: boolean;
   /** What the first question is about */
-  about?: 'highlight' | 'page';
+  about?: 'highlight' | 'page' | 'excerpt';
+  chat: ChatChoice;
   isSending: boolean;
   usedPresetIds: ReadonlySet<string>;
   quotedText: string | null;
@@ -210,6 +214,44 @@ function PresetGroupTabs({ groups, openGroupId, selectedIds, onOpen }: {
   );
 }
 
+/** Above the question: which chat it goes to, and what the AI will know */
+function ChatLine({ chat, about, takesHighlight }: { chat: ChatChoice; about: string; takesHighlight: boolean }) {
+  const { target, chats } = chat;
+  const small = 'min-h-9 shrink-0 rounded-full px-2 font-semibold underline underline-offset-2';
+  if (target === MAIN_CHAT) {
+    const names = (list: typeof chats) => `separate chat ${list.map((c) => c.number).join(', ')}`;
+    const isIn = chats.filter((c) => c.isBroughtIn);
+    const isOut = chats.filter((c) => !c.isBroughtIn);
+    return (
+      <p data-chat-line="main" className="px-3 pt-1.5 text-[11px] text-[var(--text-secondary)]">
+        <b className="font-semibold">Main chat</b>
+        {isIn.length > 0 && ` · with ${names(isIn)}`}
+        {isOut.length > 0 && ` · without ${names(isOut)}`}
+      </p>
+    );
+  }
+  const current = chats.find((c) => c.id === target);
+  return (
+    <div data-chat-line={current ? 'separate' : 'new'} className="flex flex-wrap items-center gap-x-2 rounded-t-xl bg-violet-500/10 px-3 text-[11px] text-violet-700 dark:text-violet-300">
+      <span className="mr-auto py-1">
+        <b className="font-semibold">{current ? `Separate chat ${current.number}` : 'New chat'}</b>{!current && ' · without the main chat'}
+      </span>
+      <label className="inline-flex min-h-9 items-center gap-1.5">
+        <input
+          type="checkbox"
+          data-with-highlight
+          className="size-4 accent-violet-600"
+          checked={takesHighlight || !chat.isBare}
+          disabled={takesHighlight}
+          onChange={(e) => chat.setBare(!e.target.checked)}
+        />
+        {takesHighlight ? `The preset needs the ${about}` : `Include ${about}`}
+      </label>
+      {current && <button type="button" data-another-chat onClick={() => chat.choose(NEW_CHAT)} className={small}>Start another</button>}
+    </div>
+  );
+}
+
 /** One tap sends the preset. Used in the bar under an answer. */
 function QuickPresetButton({ preset, disabled, onSend }: {
   preset: QuestionPreset;
@@ -245,7 +287,8 @@ export const ChatComposer = React.memo(
     (
       {
         hasMessages,
-    about = 'highlight',
+        about = 'highlight',
+        chat,
         isSending,
         usedPresetIds,
         quotedText,
@@ -285,9 +328,8 @@ export const ChatComposer = React.memo(
       const [openPresetGroup, setOpenPresetGroup] = useState<PresetGroupId>('understand');
       const [presetCapHint, setPresetCapHint] = useState(false);
       const [useWebSearch, setUseWebSearch] = useState(defaultWebSearch);
-      /** For the next question only */
-      const [wantsNewChat, setWantsNewChat] = useState(false);
-      const isNewChat = wantsNewChat && hasMessages;
+      const isNewChat = hasMessages && chat.target === NEW_CHAT;
+      const isSeparate = hasMessages && chat.target !== MAIN_CHAT;
       const [isPresetsExpanded, setIsPresetsExpanded] = useState(
         presetDrawerBehavior === 'keep_expanded'
       );
@@ -609,7 +651,6 @@ export const ChatComposer = React.memo(
         setInputText('');
         setSelectedPresets([]);
         setPresetCapHint(false);
-        setWantsNewChat(false);
         if (presetDrawerBehavior === 'auto_collapse') {
           setIsPresetsExpanded(false);
         }
@@ -618,7 +659,8 @@ export const ChatComposer = React.memo(
           ...(presetsToSend.length > 0 ? { presets: presetsToSend } : {}),
           ...(quotedText?.trim() ? { quotedText: quotedText.trim() } : {}),
           briefMode: effectiveBrief,
-          ...(isNewChat ? { freshStart: true } : {}),
+          ...(isNewChat ? { freshStart: true } : hasMessages && chat.chats.length > 0 ? { chat: chat.target } : {}),
+          ...(isSeparate ? { bare: chat.isBare } : {}),
           agentId: effectiveAgentId,
           thinkingLevel: effectiveDirectThinking,
           ...(relayOverrideMode === 'chat_bar'
@@ -1413,6 +1455,9 @@ export const ChatComposer = React.memo(
 
           {/* Compact Auto-Growing Input Box */}
           <div className="rounded-xl border border-[var(--border-strong)] bg-[var(--bg-subtle)] transition-colors focus-within:border-[var(--accent)]">
+            {hasMessages && (isSeparate || chat.chats.length > 0) && (
+              <ChatLine chat={chat} about={about} takesHighlight={Boolean(presetsToApply(selectedPresets, inputText).length)} />
+            )}
             <textarea
               ref={textareaRef}
               id="chat-input-textarea"
@@ -1429,6 +1474,8 @@ export const ChatComposer = React.memo(
                       ? `Prepare prompt to copy for ${activeAgentObj.displayName}…`
                       : isNewChat
                         ? 'Ask something new…'
+                      : isSeparate
+                        ? 'Go on in the separate chat…'
                       : hasMessages
                         ? 'Ask a follow-up…'
                         : `Ask AI about this ${about}…`
@@ -1469,18 +1516,18 @@ export const ChatComposer = React.memo(
                     type="button"
                     id="new-chat-toggle"
                     role="switch"
-                    aria-checked={isNewChat}
-                    onClick={() => setWantsNewChat((v) => !v)}
-                    title="For a brand new question: the AI is not given the messages above, and your next questions go on from this one"
+                    aria-checked={isSeparate}
+                    onClick={() => chat.choose(isSeparate ? MAIN_CHAT : NEW_CHAT)}
+                    title="On: a separate chat, in which the AI knows nothing of the main one. Off: the main chat goes on, without the separate one."
                     className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10.5px] font-medium transition-colors ${
-                      isNewChat
-                        ? 'bg-[#0f766e] text-white'
+                      isSeparate
+                        ? 'bg-violet-600 text-white'
                         : 'bg-[var(--bg-surface)] text-[var(--text-secondary)] ring-1 ring-[var(--border-subtle)] hover:text-[var(--text-primary)]'
                     }`}
                   >
                     <MessageSquarePlus className="h-3 w-3" />
                     <span>New chat</span>
-                    <span className="text-[9.5px] opacity-80">{isNewChat ? 'ON' : 'OFF'}</span>
+                    <span className="text-[9.5px] opacity-80">{isSeparate ? 'ON' : 'OFF'}</span>
                   </button>
                 )}
 

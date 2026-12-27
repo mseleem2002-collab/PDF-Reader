@@ -657,14 +657,17 @@ function assembleConversationTurns(params: {
   resolvedCropDataUrl?: string | null;
   extraCropImages?: Array<{ label: string; dataUrl: string }>;
   presetsInSystemPrompt?: boolean;
+  bare?: boolean;
 }): UnifiedConversationTurn[] {
-  const { text: contextText, images } = buildDynamicContextBlock(
-    params.thread,
-    params.studyContext,
-    params.sideQuestionContext,
-    params.resolvedCropDataUrl,
-    params.extraCropImages
-  );
+  const { text: contextText, images } = params.bare
+    ? { text: '', images: [] }
+    : buildDynamicContextBlock(
+        params.thread,
+        params.studyContext,
+        params.sideQuestionContext,
+        params.resolvedCropDataUrl,
+        params.extraCropImages
+      );
 
   // Presets that already stand in the system prompt (for cache hits) are only pointed at here.
   const currentTurn = formatUserTurnForApi({
@@ -673,19 +676,20 @@ function assembleConversationTurns(params: {
     quotedText: params.quotedText,
     subject: params.sideQuestionContext?.quotedText ?? getEffectiveThreadExcerpt(params.thread),
     presetsAbove: params.presetsInSystemPrompt,
+    bare: params.bare,
   });
 
   const turns: UnifiedConversationTurn[] = [];
   if (params.history.length === 0) {
     turns.push({
       role: 'user',
-      text: `${contextText}\n\nReader question:\n${currentTurn}`,
+      text: contextText ? `${contextText}\n\nReader question:\n${currentTurn}` : currentTurn,
       images,
     });
     return turns;
   }
 
-  let contextAttached = false;
+  let contextAttached = !contextText;
   for (const msg of params.history) {
     const turnText =
       msg.role === 'user'
@@ -1977,6 +1981,8 @@ export interface DispatchPipelineParams {
   presets?: string[];
   quotedText?: string;
   briefMode?: boolean;
+  /** Without the highlight, the page and their pictures */
+  bare?: boolean;
   explicitThinkingLevel?: 'auto' | ThinkingLevel;
   relayRequestedModel?: RelayModelChoice;
   relayRequestedThinking?: ThinkingSelection | null;
@@ -2082,6 +2088,7 @@ export async function dispatchAiPipeline(
     resolvedCropDataUrl,
     extraCropImages,
     presetsInSystemPrompt: Boolean(presets && presets.length > 0),
+    bare: params.bare,
   };
   const turns = assembleConversationTurns(turnParams);
 
