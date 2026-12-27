@@ -101,7 +101,7 @@ Env vars: `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY` (public, built into t
 
 **Hidden messages** (December 2026). `ChatMessage.fold` folds a message to one line; the newest `at` wins between devices. The AI still gets them. A jump opens a folded message.
 
-**Whose chat is open** (`openMark` in `deviceSwitches.ts`). A bar at the edge of the page marks the highlight of the open chat, and the others on that page fade. Never a line round the words.
+**Whose chat is open** (`openMark` in `deviceSwitches.ts`). The highlight of the open chat is drawn deeper (`DEEPER` in `PdfPage.tsx`), together with the smaller highlights inside it. A bar at the edge of the page and fading the others were tried, and the owner had both removed: a faded highlight inside the open one looked left out of it. Never a line round the words.
 
 **Settings** has four groups: Reading, Chat, AI models, Your data. Use plain words there. Page layout is per device, the rest syncs.
 
