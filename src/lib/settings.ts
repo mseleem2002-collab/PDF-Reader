@@ -529,6 +529,7 @@ export function getDefaultPreferences(
     ocr: getDefaultOcrSettings(),
     passmed: { enabled: false, books: {} },
     recycleBinDays: DEFAULT_BIN_DAYS,
+    simplePresets: false,
     notes: { badgeTap: 'open', badgeKinds: false, showBadges: true, badgeScale: 1, topicButton: true, pictureInk: 'inside', pictureOverlap: false, boardPaper: 'last', boardPaperInPreview: false },
     updatedAt: 0,
   };
@@ -1270,6 +1271,7 @@ export function mergePreferencesWithDefaults(
       books: raw.passmed?.books ?? def.passmed.books,
     },
     recycleBinDays: readBinDays(raw.recycleBinDays),
+    simplePresets: raw.simplePresets === true,
     // One switch was for both before
     showSideNoteBadges: typeof raw.showSideNoteBadges === 'boolean' ? raw.showSideNoteBadges : raw.showThreadBadges !== false,
     notes: {

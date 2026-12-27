@@ -16,6 +16,7 @@ import {
   X,
 } from 'lucide-react';
 import {
+  presetInstruction,
   PRESET_GROUPS,
   getPresetGroup,
   isBuiltInPresetModified,
@@ -513,7 +514,7 @@ export const PresetManagerPanel: React.FC<PresetManagerPanelProps> = ({
                     )}
                   </div>
                   <p className="mt-1 line-clamp-2 text-[11px] leading-snug text-[var(--text-secondary)]">
-                    {preset.highlightInstruction}
+                    {presetInstruction(preset, false)}
                   </p>
                 </div>
 

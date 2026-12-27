@@ -32,6 +32,8 @@ import {
   isFreeTierProvider,
 } from './modelCapabilities';
 import {
+  askPlainly,
+  presetInstruction,
   formatUserTurnForApi,
   presetsToApply,
   getPresetById,
@@ -419,12 +421,12 @@ export function buildStaticPresetRulesBlock(
 
   if (presets.length === 1) {
     const p = presets[0];
-    const instr = hasQuotedText ? p.quoteInstruction : p.highlightInstruction;
+    const instr = presetInstruction(p, hasQuotedText);
     return `### Active Preset Rule (${p.label})\n${instr}`;
   }
 
   const lines = presets.map((p, idx) => {
-    const instr = hasQuotedText ? p.quoteInstruction : p.highlightInstruction;
+    const instr = presetInstruction(p, hasQuotedText);
     return `${idx + 1}. ### ${p.heading}\n   ${instr}`;
   });
   return `### Active Preset Rules (${presets.length} angles — answer in this EXACT order under matching ### Headings giving each only what it asks for, with zero repetition)\n${lines.join('\n')}`;
@@ -2062,7 +2064,7 @@ export async function dispatchAiPipeline(
     modePrompt,
     pipeline,
     briefMode,
-    presets,
+    presets: askPlainly(userText, presets).presets,
     hasQuotedText: Boolean(quotedText?.trim()),
   });
 

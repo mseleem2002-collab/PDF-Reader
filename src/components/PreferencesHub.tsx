@@ -230,7 +230,7 @@ const SECTIONS: SectionMeta[] = [
     id: 'presets_modes',
     group: 'Chat',
     label: 'Presets & Modes',
-    keywords: 'presets custom prompt edit reorder hide override modes mrcp tutor lens remember',
+    keywords: 'presets simple short question custom prompt edit reorder hide override modes mrcp tutor lens remember',
     icon: <Layers className="h-3.5 w-3.5" />,
   },
   {
@@ -2290,7 +2290,25 @@ export const PreferencesHub: React.FC<PreferencesHubProps> = ({
                 </button>
               </div>
               {presetsSubTab === 'presets' ? (
+                <>
+                <label className="flex min-h-11 items-center justify-between gap-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-3 py-2.5">
+                  <span>
+                    <span className="block text-xs font-semibold text-[var(--text-primary)]">Simple presets</span>
+                    <span className="text-[11px] text-[var(--text-muted)]">
+                      Sends a short question, such as “Why is this so?”, as if you had typed it. Off sends detailed
+                      instructions. Drawings, Organize text, Test me and presets you wrote or edited stay as they are.
+                    </span>
+                  </span>
+                  <input
+                    type="checkbox"
+                    id="simple-presets-toggle"
+                    checked={prefs.simplePresets}
+                    onChange={(e) => updatePrefs({ simplePresets: e.target.checked })}
+                    className="h-4 w-4 shrink-0 accent-[#0f766e]"
+                  />
+                </label>
                 <PresetManagerPanel {...presetManager} />
+                </>
               ) : (
                 <>
                 <label className="space-y-1 text-xs">

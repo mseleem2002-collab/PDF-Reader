@@ -16,6 +16,7 @@ import {
   Zap,
 } from 'lucide-react';
 import {
+  presetInstruction,
   MAX_PRESETS_PER_MESSAGE,
   PRESET_GROUPS,
   QUESTION_PRESETS,
@@ -737,9 +738,7 @@ export const ChatComposer = React.memo(
             disabled={isSending}
             onClick={() => togglePreset(preset.id)}
             title={
-              quotedText
-                ? `${preset.label}: ${preset.quoteInstruction}`
-                : `${preset.label}: ${preset.highlightInstruction}`
+              `${preset.label}: ${presetInstruction(preset, Boolean(quotedText))}`
             }
             className={`inline-flex min-h-9 shrink-0 items-center gap-1 whitespace-nowrap rounded-full border px-3 py-0.5 text-[12px] font-medium transition-colors disabled:opacity-45 ${
               isSelected

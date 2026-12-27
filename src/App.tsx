@@ -287,6 +287,7 @@ import {
   MAX_PRESETS_PER_MESSAGE,
   resolveOrderedPresets,
   setActivePresetsRegistry,
+  setSimplePresets,
   sortPresetsChronologically,
   type QuestionPreset,
 } from './lib/presets';
@@ -617,11 +618,13 @@ export function App() {
     [modes, settings.activeModeId]
   );
 
+  const { simplePresets } = settings.preferences;
   const presets = useMemo(() => {
     const resolved = resolveOrderedPresets(storedPresets);
     setActivePresetsRegistry(resolved);
+    setSimplePresets(simplePresets);
     return resolved;
-  }, [storedPresets]);
+  }, [storedPresets, simplePresets]);
 
   const agentOptions = useMemo(() => buildUnifiedAgentOptions(settings), [settings]);
 

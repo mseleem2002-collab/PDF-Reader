@@ -870,6 +870,9 @@ export interface PreferencesConfig {
   /** How many days deleted things stay in the recycle bin: -1 for always, 0 for not at all */
   recycleBinDays: number;
 
+  /** Built-in presets are sent as one short question instead of their full prompt */
+  simplePresets: boolean;
+
   /** Section 12: notes on the page */
   notes: NoteSettings;
 

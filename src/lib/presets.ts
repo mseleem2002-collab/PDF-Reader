@@ -671,6 +671,73 @@ export function presetsToApply<T extends readonly string[] | undefined>(presets:
 }
 
 /**
+ * "Simple presets" (Settings, Presets & Modes): each of these is sent as this short question, exactly as if the reader
+ * had typed it. The others keep their full prompt, because the app needs their layout: the drawings, Organize text, and
+ * Test me, which hides its answers.
+ */
+const SIMPLE_QUESTIONS: Partial<Record<string, string>> = {
+  auto_decide: 'Explain this.',
+  what_is_this: 'What is this?',
+  simple_meaning: 'What does this mean in simple words?',
+  clarify: 'What exactly is this saying?',
+  simplify: 'Explain this simply, in everyday words.',
+  analogy: 'Give me an analogy for this.',
+  link_to_context: 'How does this fit with the rest of the page?',
+  compare: 'Compare these in a table.',
+  compare_prose: 'Compare these, without a table.',
+  why: 'Why is this so?',
+  mechanism: 'What is the mechanism behind this?',
+  how: 'How does this happen?',
+  why_it_matters: 'Why does this matter?',
+  presentation: 'How does this present?',
+  differentials: 'What are the differentials, and how do I tell them apart?',
+  investigations: 'What are the investigations for this?',
+  management: 'How is this managed?',
+  red_flags: 'What are the red flags and traps here?',
+  key_takeaways: 'What are the key takeaways?',
+  exam_pearls: 'What are the exam pearls here?',
+  memory_hook: 'Give me a memory hook for this.',
+} satisfies Partial<Record<BuiltInPresetId, string>>;
+
+let simplePresets = false;
+
+/** Kept in step with the reader's preference by App.tsx */
+export function setSimplePresets(on: boolean): void {
+  simplePresets = on;
+}
+
+/** The short question a preset is sent as, or nothing when it is sent in full. The reader's own wording always stays. */
+export function simpleQuestion(preset: QuestionPreset): string | undefined {
+  const builtIn = simplePresets ? BUILT_IN_PRESET_BY_ID.get(preset.id) : undefined;
+  const untouched =
+    builtIn?.highlightInstruction === preset.highlightInstruction && builtIn.quoteInstruction === preset.quoteInstruction;
+  return untouched ? SIMPLE_QUESTIONS[preset.id] : undefined;
+}
+
+/** What a preset asks for, about the highlight or about a quoted part of an answer */
+export const presetInstruction = (preset: QuestionPreset, quoted: boolean): string =>
+  simpleQuestion(preset) ?? (quoted ? preset.quoteInstruction : preset.highlightInstruction);
+
+/**
+ * With simple presets on, turns the chosen presets into typed questions. If one of them needs its full prompt they all
+ * stay presets, so that each keeps a section of its own.
+ */
+export function askPlainly(
+  text: string,
+  presets: readonly string[] | undefined,
+  customList?: readonly QuestionPreset[]
+): { text: string; presets: string[] } {
+  const chosen = sortPresetsChronologically(presetsToApply(presets, text) ?? [], customList).slice(0, MAX_PRESETS_PER_MESSAGE);
+  const questions = chosen.map((id) => {
+    const preset = getPresetById(id, customList);
+    return preset && simpleQuestion(preset);
+  });
+  return questions.every(Boolean)
+    ? { text: [text.trim(), ...questions].filter(Boolean).join('\n'), presets: [] }
+    : { text: text.trim(), presets: chosen };
+}
+
+/**
  * Deterministically assembles the structured AI prompt from clean UI fields:
  * - Sorts multi-selected presets in exact drawer order.
  * - Instructs AI to answer sections in that exact order with matching headings.
@@ -681,13 +748,10 @@ export function formatUserTurnForApi(
   input: UserTurnPayloadInput,
   customList?: readonly QuestionPreset[]
 ): string {
-  const customText = input.text.trim();
+  const asked = askPlainly(input.text, input.presets, customList);
+  const customText = asked.text;
   const quotedText = input.quotedText?.trim() ?? '';
-  const orderedIds = sortPresetsChronologically(presetsToApply(input.presets ?? [], customText), customList).slice(
-    0,
-    MAX_PRESETS_PER_MESSAGE
-  );
-  const presets = orderedIds
+  const presets = asked.presets
     .map((id) => getPresetById(id, customList))
     .filter((p): p is QuestionPreset => Boolean(p));
 
@@ -713,11 +777,11 @@ export function formatUserTurnForApi(
     sections.push(`Apply the Active Preset Rules above to ${quotedText ? 'the quoted part' : 'the highlighted text'}.`);
   } else if (presets.length === 1) {
     const p = presets[0];
-    const instruction = quotedText ? p.quoteInstruction : p.highlightInstruction;
+    const instruction = presetInstruction(p, Boolean(quotedText));
     sections.push(instruction);
   } else if (presets.length >= 2) {
     const lines = presets.map((p, idx) => {
-      const instruction = quotedText ? p.quoteInstruction : p.highlightInstruction;
+      const instruction = presetInstruction(p, Boolean(quotedText));
       return `${idx + 1}. ### ${p.heading}\n   ${instruction}`;
     });
     sections.push(
