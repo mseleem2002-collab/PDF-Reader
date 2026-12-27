@@ -28,7 +28,7 @@ export function useChatChoice(messages: readonly ChatMessage[], quotedMessageId?
     return {
       target,
       chats,
-      isBare: target !== MAIN_CHAT && (now.bare ?? (target === NEW_CHAT || isBareChat(messages, target))),
+      isBare: target !== MAIN_CHAT && (now.bare ?? isBareChat(messages, target)),
       choose: (next) => setPicked({ after, target: next }),
       setBare: (bare) => setPicked({ after, target, bare }),
     };

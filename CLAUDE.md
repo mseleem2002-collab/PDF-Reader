@@ -99,7 +99,7 @@ Env vars: `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY` (public, built into t
 
 **New chat in the question box** (December 2026, reworked the same month because the owner wants no earlier context at all in it). One conversation holds a main chat and separate chats (`src/lib/sameChat.ts`).
 - Every message belongs to one chat (`ChatMessage.chat`, or `newChat` on the question that begins one). The switch stays on while the separate chat goes on. Off returns to the main chat, which leaves the separate one out.
-- A separate chat gets neither the main chat nor, unless "Include highlight" is ticked, the highlight and the page (`bare`, `BARE_FOCUS`). A preset always takes the highlight along (`goesBare`).
+- A separate chat gets nothing of the main chat, but it does get the highlight and the page: the owner wants "Include highlight" ticked by default. Unticked is for an unrelated question (`bare`, `BARE_FOCUS`), and the next new chat begins ticked again. A preset always takes the highlight along (`goesBare`).
 - `ChatParts` (`SeparateChatBox.tsx`) puts a violet frame round it, with "Continue this chat" and "Bring into main chat" (`carry`, the newest `at` wins between devices). `ChatLine` in `ChatComposer.tsx` always says which chat the next question goes to.
 - On the PC, `needsNewSession` opens a new Gemini chat with a transcript whenever the open one lacks what was brought in, or holds what was taken out. The extension needs no change for this.
 - A question that quotes or reworks an answer goes to the chat of that answer. Side chats have all of this too.
