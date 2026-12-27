@@ -132,6 +132,11 @@ const PAGE_MARGIN_BOTTOM = 20;
 const SCROLL_TOP_PADDING = 24;
 /** The longest a smooth scroll takes */
 const SMOOTH_MS = 1200;
+/** How long the place is held after the reader comes back to the app, and after the window changed its size */
+const BACK_MS = 2500;
+const RESIZED_MS = 1000;
+/** Just after coming back the pages still change their size, so scrolling does not let go of the place yet */
+const SETTLING_MS = 700;
 
 /** How far below the top of the screen lies the page that counts as the current one */
 const probeOf = (container: HTMLElement) => Math.min(container.clientHeight * 0.35, 280);
@@ -292,7 +297,9 @@ export const PdfViewer = React.forwardRef<PdfViewerHandle, PdfViewerProps>(
     });
     const isAdjustingScaleRef = useRef(false);
     /** Where a smooth scroll is going */
-    const goalRef = useRef<{ page: number; y: number; above: number; until: number; stays?: boolean } | null>(null);
+    const goalRef = useRef<{ page: number; y: number; above: number; until: number; stays?: boolean; firmUntil?: number } | null>(null);
+    /** Where the reader last was by their own doing */
+    const placeRef = useRef<{ page: number; y: number } | null>(null);
     const shownView = useRef(view);
 
     useEffect(() => {
@@ -469,6 +476,13 @@ export const PdfViewer = React.forwardRef<PdfViewerHandle, PdfViewerProps>(
       };
       const HOLDS = ['pointerdown', 'pointerup', 'pointercancel'] as const;
       for (const name of HOLDS) window.addEventListener(name, onHold, true);
+      // A finger that left the app with a swipe may never be reported as lifted
+      const onLeave = () => {
+        if (document.visibilityState !== 'hidden') return;
+        held.clear();
+        if (isStretched) reportWidth();
+      };
+      document.addEventListener('visibilitychange', onLeave);
 
       // The edge of the chat: nothing is laid out between begin and end
       let slide: { side: 'left' | 'right'; left: number; width: number; height: number; scrollLeft: number; box: DOMRect; top: number; pages: number; pageLeft: number } | null = null;
@@ -533,6 +547,7 @@ export const PdfViewer = React.forwardRef<PdfViewerHandle, PdfViewerProps>(
       return () => {
         if (rafId) cancelAnimationFrame(rafId);
         for (const name of HOLDS) window.removeEventListener(name, onHold, true);
+        document.removeEventListener('visibilitychange', onLeave);
         setSlidingBook(null);
         ro.disconnect();
       };
@@ -544,12 +559,20 @@ export const PdfViewer = React.forwardRef<PdfViewerHandle, PdfViewerProps>(
       if (!container || numPages <= 0) return;
 
       const metrics = layoutMetricsRef.current;
+      const held = goalRef.current;
+      if (held?.stays && performance.now() < held.until) {
+        // The browser moved the book, not the reader
+        const top = scrollTopFor(held, metrics, container);
+        if (Math.abs(container.scrollTop - top) >= 2) container.scrollTop = top;
+        return;
+      }
       const probeY = container.scrollTop + probeOf(container);
       const row = rowOfPage(findPageAtScrollY(metrics, probeY, numPages), view);
       // Of two pages side by side, the one the reader last touched or jumped to stays the current one
       const bestPage = rowOfPage(activePageRef.current, view) === row ? activePageRef.current : pagesInRow(row, view, numPages)[0];
 
       activePageRef.current = bestPage;
+      placeRef.current = { page: bestPage, y: (container.scrollTop + SCROLL_TOP_PADDING - metrics.tops[bestPage - 1]) / metrics.heights[bestPage - 1] };
       setActivePage((prev) => (prev === bestPage ? prev : bestPage));
       onCurrentPageChange(bestPage);
     }, [scrollContainerRef, numPages, onCurrentPageChange, turns, view]);
@@ -563,18 +586,63 @@ export const PdfViewer = React.forwardRef<PdfViewerHandle, PdfViewerProps>(
       return () => cancelAnimationFrame(id);
     }, [layoutMetrics, updateActivePageFromScroll]);
 
+    /*
+     * While the app is in the background iPadOS gives it other sizes, for its pictures in the app switcher. The zoom
+     * then changes twice and Safari loses the place in the book, which looked like the reader going to another page.
+     * So the place is held from the moment the app is left until it has settled again.
+     */
+    useEffect(() => {
+      if (turns) return;
+      let timers: number[] = [];
+      const hold = (until: number, firmUntil?: number) => {
+        const goal = goalRef.current;
+        const place = goal && performance.now() < goal.until ? goal : placeRef.current;
+        if (!place) return;
+        goalRef.current = { above: SCROLL_TOP_PADDING, ...place, until, firmUntil, stays: true };
+        timers.forEach((id) => window.clearTimeout(id));
+        // Safari may put its own scroll position back without telling
+        timers = Number.isFinite(until) ? [0, 100, 300, 600, 1000, 1600, 2300].map((ms) => window.setTimeout(updateActivePageFromScroll, ms)) : [];
+      };
+      const onVisibility = () => {
+        const now = performance.now();
+        if (document.visibilityState === 'hidden') hold(Infinity, Infinity);
+        else if (goalRef.current?.until === Infinity) hold(now + BACK_MS, now + SETTLING_MS);
+      };
+      const onResize = () => {
+        const goal = goalRef.current;
+        if (goal && performance.now() < goal.until) return;
+        hold(performance.now() + RESIZED_MS);
+      };
+      document.addEventListener('visibilitychange', onVisibility);
+      window.addEventListener('resize', onResize);
+      return () => {
+        timers.forEach((id) => window.clearTimeout(id));
+        document.removeEventListener('visibilitychange', onVisibility);
+        window.removeEventListener('resize', onResize);
+        if (goalRef.current?.until === Infinity) goalRef.current = null;
+      };
+    }, [turns, updateActivePageFromScroll]);
+
     useEffect(() => {
       const container = scrollContainerRef.current;
       if (!container) return;
 
       const markUserScrolled = () => {
         userScrolledRef.current = true;
+        if (performance.now() < (goalRef.current?.firmUntil ?? 0)) return;
         goalRef.current = null;
+      };
+      /** A tap is not a scroll, so while the place is held only a moving finger lets go of it */
+      const onTouch = (e: Event) => {
+        const isFinger = e.type === 'touchstart' || (e as PointerEvent).pointerType !== 'mouse';
+        if (isFinger && goalRef.current?.stays && performance.now() < goalRef.current.until) userScrolledRef.current = true;
+        else markUserScrolled();
       };
 
       let rafId = 0;
       let spotTimer = 0;
       const tellSpot = () => {
+        if (goalRef.current?.stays && performance.now() < goalRef.current.until) return;
         const page = activePageRef.current;
         const { tops, heights } = layoutMetricsRef.current;
         if (!turns) onSpotChange?.(page, (container.scrollTop + SCROLL_TOP_PADDING - tops[page - 1]) / heights[page - 1]);
@@ -601,8 +669,9 @@ export const PdfViewer = React.forwardRef<PdfViewerHandle, PdfViewerProps>(
       });
 
       container.addEventListener('wheel', markUserScrolled, { passive: true });
-      container.addEventListener('touchstart', markUserScrolled, { passive: true });
-      container.addEventListener('pointerdown', markUserScrolled, { passive: true });
+      container.addEventListener('touchstart', onTouch, { passive: true });
+      container.addEventListener('touchmove', markUserScrolled, { passive: true });
+      container.addEventListener('pointerdown', onTouch, { passive: true });
       container.addEventListener('scroll', onScroll, { passive: true });
       window.addEventListener('resize', onScroll, { passive: true });
       return () => {
@@ -610,12 +679,25 @@ export const PdfViewer = React.forwardRef<PdfViewerHandle, PdfViewerProps>(
         if (rafId) cancelAnimationFrame(rafId);
         window.clearTimeout(spotTimer);
         container.removeEventListener('wheel', markUserScrolled);
-        container.removeEventListener('touchstart', markUserScrolled);
-        container.removeEventListener('pointerdown', markUserScrolled);
+        container.removeEventListener('touchstart', onTouch);
+        container.removeEventListener('touchmove', markUserScrolled);
+        container.removeEventListener('pointerdown', onTouch);
         container.removeEventListener('scroll', onScroll);
         window.removeEventListener('resize', onScroll);
       };
     }, [scrollContainerRef, updateActivePageFromScroll, pdfDoc, numPages, turns, initialY, onSpotChange]);
+
+    /** Notes where a jump goes. While the place is held, the new one is held instead. */
+    const aimAt = useCallback(
+      (goal: { page: number; y: number; above: number }) => {
+        const held = goalRef.current;
+        const now = performance.now();
+        if (turns) goalRef.current = null;
+        else if (held?.stays && now < held.until) goalRef.current = { ...held, ...goal, until: Math.max(held.until, now + SMOOTH_MS) };
+        else goalRef.current = { ...goal, until: now + SMOOTH_MS };
+      },
+      [turns]
+    );
 
     const navigateToPage = useCallback(
       (pageNumber: number) => {
@@ -629,7 +711,7 @@ export const PdfViewer = React.forwardRef<PdfViewerHandle, PdfViewerProps>(
               SCROLL_TOP_PADDING
           );
           const isLargeJump = Math.abs(clamped - activePageRef.current) > 8;
-          goalRef.current = turns ? null : { page: clamped, y: 0, above: SCROLL_TOP_PADDING, until: performance.now() + SMOOTH_MS };
+          aimAt({ page: clamped, y: 0, above: SCROLL_TOP_PADDING });
           container.scrollTo({
             top: targetTop,
             behavior: isLargeJump || turns ? 'auto' : 'smooth',
@@ -639,7 +721,7 @@ export const PdfViewer = React.forwardRef<PdfViewerHandle, PdfViewerProps>(
           onCurrentPageChange(clamped);
         }
       },
-      [scrollContainerRef, numPages, onCurrentPageChange, turns]
+      [scrollContainerRef, numPages, onCurrentPageChange, turns, aimAt]
     );
 
     const turn = useCallback(
@@ -693,7 +775,7 @@ export const PdfViewer = React.forwardRef<PdfViewerHandle, PdfViewerProps>(
         activePageRef.current = clamped;
         setActivePage(clamped);
         onCurrentPageChange(clamped);
-        goalRef.current = turns ? null : { page: clamped, y, above: Math.min(container.clientHeight * 0.28, 220), until: performance.now() + SMOOTH_MS };
+        aimAt({ page: clamped, y, above: Math.min(container.clientHeight * 0.28, 220) });
         const go = () =>
           container.scrollTo({
             top: Math.max(0, pageTop + y * pageHeight - Math.min(container.clientHeight * 0.28, 220)),
@@ -703,7 +785,7 @@ export const PdfViewer = React.forwardRef<PdfViewerHandle, PdfViewerProps>(
         if (turns) requestAnimationFrame(go);
         else go();
       },
-      [scrollContainerRef, numPages, activePage, onCurrentPageChange, turns]
+      [scrollContainerRef, numPages, activePage, onCurrentPageChange, turns, aimAt]
     );
 
     useImperativeHandle(

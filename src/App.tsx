@@ -6544,7 +6544,10 @@ export function App() {
           aria-label="Jump to page"
           value={pageInput}
           onChange={(e) => setPageInputDraft(e.target.value)}
-          onBlur={handleJumpSubmit}
+          onBlur={(e) => {
+            // Leaving the field without typing is no wish to go anywhere
+            if (pageInputDraft !== null) handleJumpSubmit(e);
+          }}
           className="w-11 rounded bg-[var(--bg-surface)] py-0.5 text-center font-mono-code text-xs text-[var(--text-primary)] ring-1 ring-[var(--border-subtle)] focus:ring-[var(--accent)] focus:outline-none"
         />
         <span className="whitespace-nowrap font-mono-code text-[11px] text-[var(--text-muted)]">
