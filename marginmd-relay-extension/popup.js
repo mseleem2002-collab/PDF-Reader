@@ -196,6 +196,7 @@ function populateForm(cfg) {
   $('default-thinking-select').value = normalizePopupThinking(cfg.defaultThinking);
   updateAutoThinkingState();
   $('allow-override-toggle').checked = cfg.allowAppOverride !== false;
+  $('keep-awake-toggle').checked = cfg.keepAwake !== false;
   $('timeout-seconds').value = String(
     Math.max(30, Math.min(300, Number(cfg.timeoutSeconds) || 120))
   );
@@ -241,6 +242,7 @@ function readFormConfig() {
     defaultModel: $('default-model-select').value,
     defaultThinking: $('default-thinking-select').value,
     allowAppOverride: $('allow-override-toggle').checked,
+    keepAwake: $('keep-awake-toggle').checked,
     timeoutSeconds: Math.max(30, Math.min(300, Number($('timeout-seconds').value) || 120)),
     modelLabels: {
       gemini_auto: $('label-gemini-auto').value.trim() || DEFAULT_MODEL_LABELS.gemini_auto,

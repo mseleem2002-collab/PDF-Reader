@@ -46,6 +46,16 @@ Google serves two versions of the page (1.6.5). The older one uses `<model-respo
 
 Before reading an answer, `extractFinalTurn` opens folded sections (`openFolded`), reads every tab (`readTabs`), opens Canvas documents (`readCanvases`) and looks into embedded pages (`readFrames`, through `chrome.scripting`, for `*.usercontent.goog`). Films and recordings become links or a line that says where to play them. `chrome.tabs.captureVisibleTab` needs access to every website, which the extension does not ask for, so nothing may depend on screenshots.
 
+## Working while the tab is hidden (1.7.0)
+
+Chrome draws nothing in a tab nobody sees and slows its timers to one a second, later one a minute. Gemini's page then stands still until the tab is opened, pictures most of all. While a job runs, `keepTabAwake` in `background.js` sends a beat 25 times a second. `beat.js` passes it on, and `awake.js` does what a frame would: it runs waiting frames and timers, tells observers what is on the screen and ends animations. The page is also told that it is visible.
+
+- Only the relay tab gets beats. Other Gemini tabs load the files, but nothing in them changes.
+- Chrome loads one file only once per page, even for two worlds. That is why `beat.js` is separate and the background worker adds `awake.js` beside `content.js`.
+- If an answer stands still for 25 seconds, `showTabBriefly` shows the tab for a moment and goes back. It does nothing in a minimized window, or in the focused one if the PC was used in the last minute (`chrome.idle`). The popup's job list then says "tab shown 1x".
+- The switch is **Keep Gemini working in the background** in the popup, on by default.
+- To test, use a tab that is really hidden. Playwright keeps every page awake, so control Chrome through its debugging port without `Emulation.setFocusEmulationEnabled`.
+
 ## The answer as Gemini shows it (1.6.3)
 
 The app must show what Gemini shows, no more and no less. `serializeNode` in `content.js` therefore keeps raised and lowered numbers (10⁹, never 109), repeats merged table cells so that values stay under their heading, keeps list numbers, and escapes characters that Markdown would read as formatting. `missingText` then compares the page with the result: anything lost is quoted under the answer as "Relay check". An answer is read again if the page changed during the reading.

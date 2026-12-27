@@ -56,7 +56,7 @@ const DEFAULT_THINKING_LABELS = {
 };
 
 const EXTENSION_VERSION =
-  (chrome.runtime && chrome.runtime.getManifest && chrome.runtime.getManifest().version) || '1.6.5';
+  (chrome.runtime && chrome.runtime.getManifest && chrome.runtime.getManifest().version) || '1.7.0';
 const PRESENCE_MARKER = '__marginmd_presence__';
 const IMAGE_MAX_WIDTH = 1400;
 const IMAGE_QUALITY = 0.82;
@@ -78,6 +78,7 @@ const DEFAULT_CONFIG = {
   defaultModel: 'pc_default',
   defaultThinking: 'pc_default',
   allowAppOverride: true,
+  keepAwake: true,
   timeoutSeconds: 120,
   selectors: DEFAULT_SELECTORS,
   modelLabels: DEFAULT_MODEL_LABELS,
@@ -576,6 +577,89 @@ async function pollQueuedJobs() {
   }
 }
 
+// ---- Keeping the hidden relay tab awake (awake.js) ----
+
+const BEAT_MS = 40;
+/** How long an answer may stand still before the tab is shown for a moment. */
+const STILL_MS = 25_000;
+let awakeTab = null;
+
+function letTabRest() {
+  awakeTab?.stop();
+  awakeTab = null;
+}
+
+/** Sends beats to the tab until `letTabRest`, also through page loads. Resolves once the page has heard one. */
+async function keepTabAwake(tabId) {
+  if (config.keepAwake === false || awakeTab?.tabId === tabId) return;
+  letTabRest();
+  // Memory Saver would otherwise throw the page away.
+  await chrome.tabs.update(tabId, { autoDiscardable: false }).catch(() => {});
+  let running = true;
+  let port = null;
+  let heard;
+  const firstBeat = new Promise((resolve) => { heard = resolve; });
+  awakeTab = { tabId, stop: () => { running = false; } };
+  void (async () => {
+    while (running) {
+      try {
+        if (!port) {
+          const next = chrome.tabs.connect(tabId, { name: 'marginmd-awake', frameId: 0 });
+          next.onMessage.addListener(() => {
+            heard();
+            // content.js needs its timers too.
+            chrome.scripting.executeScript({
+              target: { tabId }, files: ['awake.js'], injectImmediately: true,
+            }).catch(() => {});
+          });
+          next.onDisconnect.addListener(() => {
+            void chrome.runtime.lastError; // The page is loading, or is older than this extension.
+            if (port === next) port = null;
+          });
+          port = next;
+        }
+        port.postMessage(0);
+      } catch {
+        port = null;
+      }
+      await sleep(port ? BEAT_MS : 200);
+    }
+    port?.disconnect();
+  })();
+  await Promise.race([firstBeat, sleep(800)]);
+}
+
+/** The last resort for an answer that stands still: show the tab for a moment, as the reader would do by hand. */
+async function showTabBriefly(tabId) {
+  try {
+    const tab = await chrome.tabs.get(tabId);
+    const { focused, state } = await chrome.windows.get(tab.windowId);
+    if (tab.active || state === 'minimized') return false;
+    // Never in a window that somebody is using. It often keeps the focus while the reader is at the iPad.
+    if (focused && await chrome.idle.queryState(60) === 'active') return false;
+    const [before] = await chrome.tabs.query({ windowId: tab.windowId, active: true });
+    await chrome.tabs.update(tabId, { active: true });
+    await sleep(1500);
+    const [now] = await chrome.tabs.query({ windowId: tab.windowId, active: true });
+    if (before && now?.id === tabId) await chrome.tabs.update(before.id, { active: true });
+    return true;
+  } catch {
+    return false; // The tab or the window was closed.
+  }
+}
+
+async function createRelayTab(url) {
+  const tab = await chrome.tabs.create({ url, active: false });
+  await waitForTabLoadComplete(tab.id);
+  if (config.keepAwake !== false) {
+    // The first page started before it could be kept awake. The second one is prepared from its first line.
+    await keepTabAwake(tab.id);
+    await chrome.tabs.reload(tab.id).catch(() => {});
+    await sleep(300);
+  }
+  return tab;
+}
+
 // ---- Dedicated Relay Tab Isolation & Partition Modes ----
 
 function getStartUrlForPartitionMode() {
@@ -624,12 +708,12 @@ async function ensureContentScriptReady(tabId) {
     try {
       await chrome.scripting.executeScript({
         target: { tabId },
-        files: ['pageSource.js'],
+        files: ['awake.js', 'pageSource.js'],
         world: 'MAIN',
       }).catch(() => {});
       await chrome.scripting.executeScript({
         target: { tabId },
-        files: ['content.js'],
+        files: ['beat.js', 'content.js'],
       });
       await sleep(250);
       return true;
@@ -670,7 +754,7 @@ async function ensureDedicatedRelayTabForJob() {
 
   if (!tab || !tab.id) {
     const targetUrl = getStartUrlForPartitionMode();
-    const created = await chrome.tabs.create({ url: targetUrl, active: false });
+    const created = await createRelayTab(targetUrl);
     await persistConfigPatch({
       boundTabId: created.id ?? null,
       boundTabUrl: created.url || targetUrl,
@@ -755,7 +839,7 @@ async function openFreshSession(chatMode) {
   // Never reopen boundTabUrl here. It can point to another thread's conversation.
   const tab = bound
     ? await chrome.tabs.update(bound.id, { url })
-    : await chrome.tabs.create({ url, active: false });
+    : await createRelayTab(url);
   await persistConfigPatch({ boundTabId: tab.id, boundTabUrl: url, threadJobCount: 0 });
   await waitForTabLoadComplete(tab.id);
   if (!await waitForComposerReady(tab.id)) throw new Error('New Gemini chat did not load.');
@@ -792,7 +876,8 @@ async function checkSession(job, request, previous) {
     : previous.chatMode === 'bound_rotate' ? config.boundRotateEvery : 10;
   if (previous.turnCount >= Math.min(10, limit || 10)) return { reason: 'turn_cap' };
   const tab = await chrome.tabs.get(previous.tabId).catch(() => null);
-  if (!tab || !isGeminiUrl(tab.url)) return { reason: 'tab_missing' };
+  // A frozen page answers nothing, not even a question about itself.
+  if (!tab || !isGeminiUrl(tab.url) || tab.frozen || tab.discarded) return { reason: 'tab_missing' };
   // Temporary Chat has no stable URL or content-script lifetime.
   if (tab.status === 'loading') await waitForTabLoadComplete(tab.id);
   if (await ensureContentScriptReady(tab.id)) {
@@ -1523,6 +1608,9 @@ async function waitForGeminiCompletion({
   let emptyCollects = 0;
   let rereads = 0;
   const startedAt = Date.now();
+  let lastSnapshot = '';
+  let movedAt = startedAt;
+  let timesShown = 0;
 
   while (true) {
     await sleep(350);
@@ -1540,6 +1628,15 @@ async function waitForGeminiCompletion({
         return failed('NO_RESPONSE', 'The Gemini relay tab was closed before the answer was ready.');
       }
       await ensureContentScriptReady(tabId);
+    }
+
+    const snapshot = `${poll?.snapshotHash}|${poll?.isGenerating}`;
+    if (snapshot !== lastSnapshot) {
+      lastSnapshot = snapshot;
+      movedAt = Date.now();
+    } else if (config.keepAwake !== false && Date.now() - movedAt >= STILL_MS) {
+      movedAt = Date.now();
+      if (await showTabBriefly(tabId)) timesShown += 1;
     }
 
     const verdict = tracker.step(poll?.ok ? poll : null, Date.now());
@@ -1569,7 +1666,8 @@ async function waitForGeminiCompletion({
           ? '\n\n[Relay check: Gemini stopped before it showed that it had finished, so this answer may be incomplete.]' : ''}`.trim(),
         images: Array.isArray(finalPoll.images) ? finalPoll.images : [],
         imageDiagnostics: finalPoll.imageDiagnostics || null,
-        timing: `answer ${Math.round((seenAt - startedAt) / 1000)}s (${verdict.why}), read ${Math.round((Date.now() - seenAt) / 1000)}s`,
+        timing: `answer ${Math.round((seenAt - startedAt) / 1000)}s (${verdict.why}), read ${Math.round((Date.now() - seenAt) / 1000)}s${
+          timesShown ? `, tab shown ${timesShown}x` : ''}`,
         ...authoritative,
       };
     }
@@ -1624,6 +1722,8 @@ async function handleBridgeJob(job) {
       completedJobIds.add(job.id);
       return;
     }
+    const bound = await getBoundRelayTab();
+    if (bound) await keepTabAwake(bound.id);
     const plan = await prepareRelaySession(claimed, request);
     const { tab, useTemporaryChat, sessionAction } = plan;
     if (!tab || !tab.id) {
@@ -1876,6 +1976,7 @@ async function handleBridgeJob(job) {
       error: errMsg,
     });
   } finally {
+    letTabRest();
     stopJobHeartbeat();
     processingJobIds.delete(job.id);
     if (completedJobIds.size > 200) {
