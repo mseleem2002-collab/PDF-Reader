@@ -21,6 +21,8 @@ const DEFAULTS = {
   fullScreen: true,
   /** The button that gives the chat and the book the same width */
   halfScreen: true,
+  /** Shows on the page which highlight the open chat belongs to */
+  openMark: true,
 } as const satisfies Record<string, boolean>;
 
 export type DeviceSwitch = keyof typeof DEFAULTS;

@@ -682,6 +682,15 @@ function isValidThread(candidate: unknown): candidate is HighlightThread {
   );
 }
 
+function mergeMessage(prev: ChatMessage, incoming: ChatMessage): { message: ChatMessage; changed: boolean } {
+  const res = mergeMessageVersions(prev, incoming);
+  const fold = (incoming.fold?.at ?? 0) > (prev.fold?.at ?? 0) ? incoming.fold : prev.fold;
+  return {
+    message: res.message.fold === fold ? res.message : { ...res.message, fold },
+    changed: res.changed || fold !== prev.fold,
+  };
+}
+
 function mergeMessageVersions(
   prev: ChatMessage,
   incoming: ChatMessage
@@ -752,7 +761,7 @@ export function mergeThreadMessages(
       byId.set(m.id, m);
       changed = true;
     } else {
-      const res = mergeMessageVersions(prev, m);
+      const res = mergeMessage(prev, m);
       if (res.changed) {
         byId.set(m.id, res.message);
         changed = true;

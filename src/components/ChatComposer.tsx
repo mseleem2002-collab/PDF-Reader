@@ -8,6 +8,7 @@ import {
   Cpu,
   Globe,
   Layers,
+  MessageSquarePlus,
   Pencil,
   Send,
   Settings2,
@@ -284,6 +285,9 @@ export const ChatComposer = React.memo(
       const [openPresetGroup, setOpenPresetGroup] = useState<PresetGroupId>('understand');
       const [presetCapHint, setPresetCapHint] = useState(false);
       const [useWebSearch, setUseWebSearch] = useState(defaultWebSearch);
+      /** For the next question only */
+      const [wantsNewChat, setWantsNewChat] = useState(false);
+      const isNewChat = wantsNewChat && hasMessages;
       const [isPresetsExpanded, setIsPresetsExpanded] = useState(
         presetDrawerBehavior === 'keep_expanded'
       );
@@ -605,6 +609,7 @@ export const ChatComposer = React.memo(
         setInputText('');
         setSelectedPresets([]);
         setPresetCapHint(false);
+        setWantsNewChat(false);
         if (presetDrawerBehavior === 'auto_collapse') {
           setIsPresetsExpanded(false);
         }
@@ -613,6 +618,7 @@ export const ChatComposer = React.memo(
           ...(presetsToSend.length > 0 ? { presets: presetsToSend } : {}),
           ...(quotedText?.trim() ? { quotedText: quotedText.trim() } : {}),
           briefMode: effectiveBrief,
+          ...(isNewChat ? { freshStart: true } : {}),
           agentId: effectiveAgentId,
           thinkingLevel: effectiveDirectThinking,
           ...(relayOverrideMode === 'chat_bar'
@@ -1421,6 +1427,8 @@ export const ChatComposer = React.memo(
                     ? 'Add an optional custom question, or hit Send…'
                     : activeAgentObj.category === 'external'
                       ? `Prepare prompt to copy for ${activeAgentObj.displayName}…`
+                      : isNewChat
+                        ? 'Ask something new…'
                       : hasMessages
                         ? 'Ask a follow-up…'
                         : `Ask AI about this ${about}…`
@@ -1455,6 +1463,26 @@ export const ChatComposer = React.memo(
                     {!activeAgentObj.supportsWebSearch ? 'N/A' : useWebSearch ? 'ON' : 'OFF'}
                   </span>
                 </button>
+
+                {hasMessages && (
+                  <button
+                    type="button"
+                    id="new-chat-toggle"
+                    role="switch"
+                    aria-checked={isNewChat}
+                    onClick={() => setWantsNewChat((v) => !v)}
+                    title="For a brand new question: the AI is not given the messages above, and your next questions go on from this one"
+                    className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10.5px] font-medium transition-colors ${
+                      isNewChat
+                        ? 'bg-[#0f766e] text-white'
+                        : 'bg-[var(--bg-surface)] text-[var(--text-secondary)] ring-1 ring-[var(--border-subtle)] hover:text-[var(--text-primary)]'
+                    }`}
+                  >
+                    <MessageSquarePlus className="h-3 w-3" />
+                    <span>New chat</span>
+                    <span className="text-[9.5px] opacity-80">{isNewChat ? 'ON' : 'OFF'}</span>
+                  </button>
+                )}
 
                 {/* Persistent Brief Modifier toggle */}
                 <button

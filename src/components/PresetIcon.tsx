@@ -2,7 +2,7 @@ import React from 'react';
 import {
   Bookmark, BookOpenText, Cog, Columns2, Feather, FlaskConical, Footprints, GraduationCap, HeartPulse, Image, Key, LayoutDashboard, Lightbulb, Link2,
   ListChecks, ListOrdered, MessageCircleQuestionMark, Pill, Puzzle, Scale, Sparkles, SpellCheck, Split, Target, TextSearch,
-  TriangleAlert, Workflow, type LucideIcon,
+  TriangleAlert, UnfoldVertical, Workflow, type LucideIcon,
 } from 'lucide-react';
 import type { BuiltInPresetId } from '../lib/presets';
 
@@ -12,6 +12,7 @@ const ICONS: Record<BuiltInPresetId, LucideIcon> = {
   what_is_this: BookOpenText,
   simple_meaning: SpellCheck,
   clarify: TextSearch,
+  elaborate: UnfoldVertical,
   simplify: Feather,
   analogy: Puzzle,
   link_to_context: Link2,

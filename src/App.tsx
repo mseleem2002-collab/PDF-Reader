@@ -71,7 +71,9 @@ import { withPassmedBook } from './lib/passmed';
 import { PAGE_GAP, PdfViewer, type PdfViewerHandle } from './components/PdfViewer';
 import type { PreferencesSectionId } from './components/PreferencesHub';
 import { SettingsModal } from './components/SettingsModal';
-import type { ManualJumpChoice } from './components/MessageVersionControls';
+import type { ManualJumpChoice } from './components/AnswerFooter';
+import { answerOrigin } from './lib/answerReport';
+import { sameChat } from './lib/sameChat';
 import { PlainHighlightBar } from './components/PlainHighlightBar';
 import { PlainHighlights } from './components/plainHighlightContext';
 import { Links } from './components/linkContext';
@@ -3275,6 +3277,21 @@ export function App() {
     [refreshSavedPdfs, setActiveThreadId, showToast, tidyAreas]
   );
 
+  /** Folds messages to one line each, or unfolds them. The AI still gets them. */
+  const handleFoldMessages = useCallback((threadId: string, messageIds: readonly string[], on: boolean) => {
+    const target = threadsRef.current.find((t) => t.id === threadId);
+    if (!target) return;
+    const at = Date.now();
+    const updated: HighlightThread = {
+      ...target,
+      updatedAt: at,
+      messages: target.messages.map((m) => (messageIds.includes(m.id) ? { ...m, fold: { on, at } } : m)),
+    };
+    threadsRef.current = threadsRef.current.map((t) => (t.id === threadId ? updated : t));
+    setThreads((prev) => prev.map((t) => (t.id === threadId ? updated : t)));
+    void dbSaveThread(updated).then(() => pushThreadToCloud(updated));
+  }, []);
+
   const handleDeleteMessage = useCallback(
     (threadId: string, messageId: string) => {
       const target = threadsRef.current.find((t) => t.id === threadId);
@@ -3866,6 +3883,7 @@ export function App() {
           role: 'user',
           text: trimmed,
           timestamp: now,
+          ...(options?.freshStart && targetThread.messages.length > 0 ? { newChat: true } : {}),
           ...(quotedText ? { quotedText } : {}),
           ...(options?.quotedMessageId ? { quotedMessageId: options.quotedMessageId } : {}),
           ...(options?.quotedPrefix ? { quotedPrefix: options.quotedPrefix } : {}),
@@ -3880,8 +3898,13 @@ export function App() {
         historyForAi = targetThread.messages;
       }
 
-      const questionForRelay = threadWithUserMsg.messages[historyForAi.length];
-      if (freshStart) historyForAi = [];
+      const savedQuestion = threadWithUserMsg.messages[historyForAi.length];
+      // Run again with another preset: the PC must be told of that one, not of the preset in the saved question
+      const questionForRelay = savedQuestion && targetMessageId
+        ? { ...savedQuestion, presets: effectivePresets }
+        : savedQuestion;
+      const asNewChat = freshStart || Boolean(savedQuestion?.newChat);
+      historyForAi = asNewChat ? [] : sameChat(historyForAi, savedQuestion);
 
       const activeExcerpt = getEffectiveThreadExcerpt(threadWithUserMsg);
       const excerpt =
@@ -4008,6 +4031,7 @@ export function App() {
           useWebSearch,
           targetMessageId,
           freshStart,
+          options,
           streamingText: '',
           statusNotice: targetMessageId
             ? options?.routingTag === 'upgrade'
@@ -4226,7 +4250,7 @@ export function App() {
                 presets: effectivePresets,
               });
               const r = await executePcRelayJob({
-                relaySettings: options?.freshStart ? { ...curSettings.preferences.pcRelay, sessionMode: 'fresh_per_turn' } : curSettings.preferences.pcRelay,
+                relaySettings: asNewChat ? { ...curSettings.preferences.pcRelay, sessionMode: 'fresh_per_turn' } : curSettings.preferences.pcRelay,
                 presenceStatus: relayPresenceRef.current,
                 prompt: relayWrapped || compiledPrompt,
                 turn: {
@@ -4310,6 +4334,14 @@ export function App() {
             routingMode: routePlan.routingMode,
             sourceLabel: stampedSourceLabel,
             createdAt: replyTs,
+            modeId: modeIdSnapshot,
+            modeName: modeNameSnapshot,
+            briefMode: Boolean(briefFlag),
+            presets: effectivePresets,
+            addressedLabel,
+            origin: answerOrigin({
+              options, newChat: asNewChat, plan: routePlan, webSearch: useWebSearch, reads: effectiveContextRadius, startedAt: now, endedAt: replyTs,
+            }),
           };
 
           let updatedMessages: ChatMessage[];
@@ -4453,6 +4485,7 @@ export function App() {
               useWebSearch,
               targetMessageId,
               freshStart,
+              options,
               attemptedAgentIds: nextAttempted,
               errorMessage,
               errorCode,
@@ -4546,15 +4579,16 @@ export function App() {
       const isRelay = rung.targetType === 'relay';
       handleSendMessage(
         threadId,
-        previousUserMsg?.text || msg.addressedLabel || '',
-        false,
+        // Not the label of a preset, which would be sent as if it had been typed
+        previousUserMsg ? previousUserMsg.text : (msg.addressedLabel ?? ''),
+        getActiveMessageVersion(msg).origin?.webSearch ?? false,
         {
           presets: previousUserMsg?.presets ?? msg.presetsUsed,
           quotedText: previousUserMsg?.quotedText ?? msg.quotedExcerpt,
           quotedMessageId: previousUserMsg?.quotedMessageId ?? msg.quotedMessageId,
           quotedPrefix: previousUserMsg?.quotedPrefix ?? msg.quotedPrefix,
           quotedSuffix: previousUserMsg?.quotedSuffix ?? msg.quotedSuffix,
-          briefMode: msg.briefMode,
+          briefMode: msg.briefMode ?? false,
           modeId: msg.modeId,
           agentId: isRelay ? 'relay:gemini_web' : rung.agentId,
           thinkingLevel: rung.thinking,
@@ -4579,16 +4613,18 @@ export function App() {
       const isRelay = jump.agentId === 'relay:gemini_web';
       handleSendMessage(
         threadId,
-        previousUserMsg?.text || msg.addressedLabel || '',
-        false,
+        // Not the label of a preset, which would be sent as if it had been typed
+        previousUserMsg ? previousUserMsg.text : (msg.addressedLabel ?? ''),
+        jump.webSearch ?? false,
         {
-          presets: previousUserMsg?.presets ?? msg.presetsUsed,
+          presets: jump.presets ?? previousUserMsg?.presets ?? msg.presetsUsed,
           quotedText: previousUserMsg?.quotedText ?? msg.quotedExcerpt,
           quotedMessageId: previousUserMsg?.quotedMessageId ?? msg.quotedMessageId,
           quotedPrefix: previousUserMsg?.quotedPrefix ?? msg.quotedPrefix,
           quotedSuffix: previousUserMsg?.quotedSuffix ?? msg.quotedSuffix,
-          briefMode: msg.briefMode,
-          modeId: msg.modeId,
+          briefMode: jump.briefMode ?? msg.briefMode ?? false,
+          modeId: jump.modeId ?? msg.modeId,
+          contextRadiusOverride: jump.reads,
           agentId: jump.agentId,
           thinkingLevel: jump.thinkingLevel,
           relayModelChoice: isRelay ? (jump.relayModelChoice ?? 'gemini_auto') : undefined,
@@ -4647,6 +4683,7 @@ export function App() {
         skipRouter: true,
         targetMessageId: req.targetMessageId,
         freshStart: req.freshStart,
+        contextRadiusOverride: req.options?.contextRadiusOverride,
         routingTag: 'try_next_chain',
         skipAgentIds: attempted,
       });
@@ -4752,6 +4789,7 @@ export function App() {
         agentId: fallbackApi.agentId,
         targetMessageId: req.targetMessageId,
         freshStart: req.freshStart,
+        contextRadiusOverride: req.options?.contextRadiusOverride,
       });
     },
     [requestStates, agentOptions, handleSendMessage, showToast]
@@ -4978,6 +5016,7 @@ export function App() {
         0,
         MAX_PRESETS_PER_MESSAGE
       );
+      const quotedText = options?.quotedText?.trim() || undefined;
       if (!trimmed && chosenPresets.length === 0) return;
 
       const savedSq = activeSideQuestionsRef.current.find((s) => s.id === sqId);
@@ -4993,7 +5032,7 @@ export function App() {
         ? -1
         : (savedSq?.messages.findLastIndex((m, i) => i < targetIdx && m.role === 'user') ?? -1);
       const unanswered =
-        !targetMessageId && last?.role === 'user' && last.text === trimmed &&
+        !targetMessageId && last?.role === 'user' && last.text === trimmed && last.quotedText === quotedText &&
         (last.presets ?? []).join() === chosenPresets.join()
           ? last
           : undefined;
@@ -5003,7 +5042,6 @@ export function App() {
         : savedSq && unanswered
           ? { ...savedSq, messages: savedSq.messages.slice(0, -1) }
           : savedSq;
-      const sqHistory = options?.freshStart ? [] : (sq?.messages ?? []);
       const parentThread = sq
         ? threadsRef.current.find((t) => t.id === sq.parentThreadId)
         : undefined;
@@ -5023,8 +5061,13 @@ export function App() {
         role: 'user',
         text: trimmed,
         timestamp: now,
+        ...((options?.freshStart && savedSq.messages.length > 0 && !unanswered) || unanswered?.newChat ? { newChat: true } : {}),
+        ...(quotedText ? { quotedText, quotedMessageId: options?.quotedMessageId } : {}),
         ...(chosenPresets.length > 0 ? { presets: chosenPresets } : {}),
       };
+      const savedQuestion = targetMessageId ? savedSq.messages[questionIdx] : userMsg;
+      const asNewChat = options?.freshStart || Boolean(savedQuestion?.newChat);
+      const sqHistory = asNewChat ? [] : sameChat(sq.messages, savedQuestion);
       const sideQuestionContext = buildSideQuestionContext(
         parentThread,
         sideQuestionTrail(sq, activeSideQuestionsRef.current)
@@ -5127,6 +5170,7 @@ export function App() {
             history: sqHistory,
             userText: trimmed,
             presets: chosenPresets.length > 0 ? chosenPresets : undefined,
+            quotedText,
             briefMode: briefFlag,
             explicitThinkingLevel: sqRoutePlan.directThinkingLevel,
             relayRequestedModel: sqRoutePlan.requestedRelayModel,
@@ -5153,7 +5197,7 @@ export function App() {
             },
             executePcRelay: async (compiledPrompt, relaySignal, relayMeta) => {
               const r = await executePcRelayJob({
-                relaySettings: options?.freshStart ? { ...curSettings.preferences.pcRelay, sessionMode: 'fresh_per_turn' } : curSettings.preferences.pcRelay,
+                relaySettings: asNewChat ? { ...curSettings.preferences.pcRelay, sessionMode: 'fresh_per_turn' } : curSettings.preferences.pcRelay,
                 presenceStatus: relayPresenceRef.current,
                 prompt: compiledPrompt,
                 turn: {
@@ -5161,7 +5205,7 @@ export function App() {
                   briefMode: briefFlag,
                   useWebSearch,
                   threadKey: `side:${parentThread.id}:${sq.id}`,
-                  messages: targetMessageId ? savedSq.messages : sq.messages,
+                  messages: targetMessageId ? savedSq.messages : sqHistory,
                   history: sqHistory,
                   question: userMsg,
                   subject: effectiveSqQuote,
@@ -5226,6 +5270,14 @@ export function App() {
             routingMode: sqRoutePlan.routingMode,
             sourceLabel: sqSourceLabel,
             createdAt: replyTs,
+            modeId: resolvedMode.id,
+            modeName: resolvedMode.name,
+            briefMode: Boolean(briefFlag),
+            presets: chosenPresets,
+            addressedLabel: trimmed || (presetLabels.length > 0 ? presetLabels.join(' · ') : undefined),
+            origin: answerOrigin({
+              options, newChat: asNewChat, plan: sqRoutePlan, webSearch: useWebSearch, reads: sqCtxRadius, startedAt: now, endedAt: replyTs,
+            }),
           };
           const modelMsg: ChatMessage = {
             id: replyMessageId,
@@ -5233,6 +5285,10 @@ export function App() {
             role: 'model',
             text: res.text,
             timestamp: replyTs,
+            versionId: newVersion.id,
+            versions: [newVersion],
+            activeVersionIndex: 0,
+            versionUpdatedAt: replyTs,
             model: res.model,
             modelUsed: res.model,
             providerId: res.providerId,
@@ -6873,6 +6929,7 @@ export function App() {
       onDeleteThread={(id) => void handleDeleteThread(id)}
       onToggleHideThread={handleToggleHideThread}
       onDeleteMessage={handleDeleteMessage}
+      onFoldMessages={handleFoldMessages}
       onMakePlain={handleMakePlain}
       onSaveNote={handleSaveNote}
       onNewNote={handleNewThreadNote}

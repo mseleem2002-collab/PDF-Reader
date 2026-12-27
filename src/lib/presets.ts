@@ -12,6 +12,7 @@ export type BuiltInPresetId =
   | 'what_is_this'
   | 'simple_meaning'
   | 'clarify'
+  | 'elaborate'
   | 'simplify'
   | 'analogy'
   | 'link_to_context'
@@ -156,6 +157,13 @@ const BUILT_IN_PRESET_SPECS: readonly BuiltInPresetSpec[] = [
     group: 'understand',
     prompt: (t) =>
       `Explain exactly what ${t} is saying. Turn compressed or ambiguous wording into full sentences, spell out every abbreviation, and state any step the author left unsaid. If it makes several claims, take them in order. Stay with this passage: do not add causes, consequences or advice that it does not mention.`,
+  },
+  {
+    id: 'elaborate',
+    label: 'Elaborate',
+    group: 'understand',
+    prompt: (t) =>
+      `Elaborate on ${t}: first make it clear, then add to it. Begin with what it means, in one to three full sentences, with every abbreviation spelled out and any step the author skipped filled in. Then give what the text leaves out and a reader needs for a full understanding of this point: the reason behind it, the conditions or exceptions that change it, the numbers or thresholds that belong to it, and one short concrete example. Include only those that apply, each as a short bullet that starts with a **bold label**. If ${t} makes several claims, do this for each in turn. Every sentence must add a fact or clear something up: no introduction, no repetition, no remark on how important it is, and no summary. Stay on this point and do not turn it into an overview of the whole topic. Use about 250 words at most.`,
   },
   {
     id: 'simplify',
@@ -329,13 +337,13 @@ export const QUESTION_PRESETS: readonly QuestionPreset[] = BUILT_IN_PRESET_SPECS
 
 /** Shown in the unexpanded bar before the first question: a few from each stage, in preset order. */
 const STARTER_BAR_IDS: ReadonlySet<string> = new Set<BuiltInPresetId>([
-  'auto_decide', 'what_is_this', 'simple_meaning', 'clarify', 'compare', 'compare_prose', 'mechanism',
+  'auto_decide', 'what_is_this', 'simple_meaning', 'clarify', 'elaborate', 'compare', 'compare_prose', 'mechanism',
   'differentials', 'management', 'exam_pearls', 'test_me', 'diagram', 'illustration',
 ]);
 
 /** Shown in the unexpanded bar under an answer: ways to rework or check what was just explained. */
 const FOLLOW_UP_BAR_IDS: ReadonlySet<string> = new Set<BuiltInPresetId>([
-  'auto_decide', 'simple_meaning', 'simplify', 'compare', 'compare_prose', 'differentials', 'exam_pearls',
+  'auto_decide', 'simple_meaning', 'elaborate', 'simplify', 'compare', 'compare_prose', 'differentials', 'exam_pearls',
   'test_me', 'diagram', 'summary_figure', 'illustration',
 ]);
 
@@ -373,6 +381,13 @@ const PREVIOUS_ORDERS: ReadonlyArray<readonly string[]> = [
   // Before Simple meaning was added
   [
     'auto_decide', 'what_is_this', 'clarify', 'simplify', 'analogy', 'link_to_context',
+    'compare', 'compare_prose', 'why', 'mechanism', 'how', 'why_it_matters', 'presentation',
+    'differentials', 'investigations', 'management', 'red_flags', 'key_takeaways', 'exam_pearls',
+    'memory_hook', 'test_me', 'organize_text', 'diagram', 'summary_figure', 'illustration',
+  ],
+  // Before Elaborate was added
+  [
+    'auto_decide', 'what_is_this', 'simple_meaning', 'clarify', 'simplify', 'analogy', 'link_to_context',
     'compare', 'compare_prose', 'why', 'mechanism', 'how', 'why_it_matters', 'presentation',
     'differentials', 'investigations', 'management', 'red_flags', 'key_takeaways', 'exam_pearls',
     'memory_hook', 'test_me', 'organize_text', 'diagram', 'summary_figure', 'illustration',
@@ -655,6 +670,15 @@ export function resolvePresetOverrides(
   return { agentId, thinkingLevel, briefMode, useWebSearch };
 }
 
+/** A quote that ends like this stands for the whole answer it is the beginning of */
+const WHOLE_ANSWER_END = '…';
+
+/** Names an answer by its first words, for a question about all of it */
+export function quoteWholeAnswer(answer: string): string {
+  const plain = answer.replace(/[#*_`>]+/g, '').replace(/\s+/g, ' ').trim();
+  return plain && `${plain.slice(0, 140).trim()}${WHOLE_ANSWER_END}`;
+}
+
 export interface UserTurnPayloadInput {
   text: string;
   presets?: string[];
@@ -680,6 +704,7 @@ const SIMPLE_QUESTIONS: Partial<Record<string, string>> = {
   what_is_this: 'What is this?',
   simple_meaning: 'What does this mean in simple words?',
   clarify: 'What exactly is this saying?',
+  elaborate: 'Elaborate on this and make it clear, without filler.',
   simplify: 'Explain this simply, in everyday words.',
   analogy: 'Give me an analogy for this.',
   link_to_context: 'How does this fit with the rest of the page?',
@@ -762,7 +787,11 @@ export function formatUserTurnForApi(
 
   if (quotedText) {
     sections.push(
-      `Regarding this specific part of your previous answer:\n"${quotedText}"\nKeep this answer grounded in the original PDF highlight and our conversation so far.`
+      `${
+        quotedText.endsWith(WHOLE_ANSWER_END)
+          ? `Regarding the whole of your previous answer that begins with the words below. "The quoted part" means all of that answer:`
+          : 'Regarding this specific part of your previous answer:'
+      }\n"${quotedText}"\nKeep this answer grounded in the original PDF highlight and our conversation so far.`
     );
   }
 

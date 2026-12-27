@@ -2555,7 +2555,7 @@ export const PreferencesHub: React.FC<PreferencesHubProps> = ({
                 <PageViewPicker />
               </div>
 
-              <DeviceSwitches title="Pages" ids={['pageOverview', 'pageTurn', 'pageChats', 'fullScreen', 'halfScreen', 'backgroundPdf']} />
+              <DeviceSwitches title="Pages" ids={['pageOverview', 'pageTurn', 'pageChats', 'fullScreen', 'halfScreen', 'openMark', 'backgroundPdf']} />
 
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <label className="space-y-1 text-xs">

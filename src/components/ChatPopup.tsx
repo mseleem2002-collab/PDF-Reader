@@ -19,6 +19,8 @@ import {
   EyeOff,
   GripHorizontal,
   Ellipsis,
+  FoldVertical,
+  UnfoldVertical,
   Layers,
   List,
   Loader2,
@@ -66,7 +68,7 @@ import {
   getEffectiveThreadExcerpt,
   organizeRawExcerptFallback,
 } from '../lib/pdfTextOrganizer';
-import { hasAnswerBefore } from '../lib/smartRouter';
+import { hasAnswerBefore } from '../lib/sameChat';
 import { excerptId } from '../lib/plainHighlights';
 import { OwnWords } from './OwnWords';
 import { usePlainHighlights } from './plainHighlightContext';
@@ -112,7 +114,8 @@ import type {
 } from '../types';
 import { ChatComposer, type ChatComposerHandle } from './ChatComposer';
 import { ChatMessageBubble, type QuoteJumpPayload } from './ChatMessageBubble';
-import type { ManualJumpChoice } from './MessageVersionControls';
+import type { ManualJumpChoice } from './AnswerFooter';
+import { reworkRequest, type Rework } from '../lib/answerReport';
 import type { AnchorBox } from './PdfPage';
 import { useBoards } from '../lib/bookNoteStore';
 import { useLinkedItems } from './linkContext';
@@ -293,6 +296,8 @@ interface ChatPopupProps {
   onDeleteThread: (threadId: string) => void;
   onToggleHideThread: (threadId: string) => void;
   onDeleteMessage: (threadId: string, messageId: string) => void;
+  /** Folds messages to one line each, or unfolds them */
+  onFoldMessages: (threadId: string, messageIds: readonly string[], on: boolean) => void;
   /** Turns a highlight with no chat into a plain one */
   onMakePlain: (threadId: string) => void;
   onSaveNote: (threadId: string, note: ThreadNote) => void;
@@ -459,6 +464,7 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
   onDeleteThread,
   onToggleHideThread,
   onDeleteMessage,
+  onFoldMessages,
   onMakePlain,
   onSaveNote,
   onNewNote,
@@ -1416,25 +1422,22 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
     [thread.id, onSendMessage, quoteDraft, updateReplySelection, isFiltering, settings.briefMode]
   );
 
-  const handleQuickSimpler = useCallback(
-    (msgText: string) => {
+  const handleRework = useCallback(
+    (rework: Rework, msg: ChatMessage) => {
       if (isSending) return;
-      const plainSnippet = msgText.replace(/[#*_`>]+/g, '').replace(/\s+/g, ' ').trim();
-      const compactQuote =
-        plainSnippet.length > 140 ? `${plainSnippet.slice(0, 140).trim()}…` : plainSnippet;
       setQuoteDraft(null);
       updateReplySelection(null);
       if (isFiltering) {
         setPinnedAfterTimestamp((prev) => prev ?? Date.now() - 1000);
       }
-      onSendMessage(thread.id, 'Re-explain this in simpler, plain English.', false, {
-        presets: ['simplify'],
-        quotedText: compactQuote || undefined,
-        briefMode: settings.briefMode,
-      });
+      const { text, options } = reworkRequest(rework, msg);
+      onSendMessage(thread.id, text, false, options);
     },
-    [isSending, thread.id, onSendMessage, updateReplySelection, isFiltering, settings.briefMode]
+    [isSending, thread.id, onSendMessage, updateReplySelection, isFiltering]
   );
+
+  const handleFold = useCallback((id: string, on: boolean) => onFoldMessages(thread.id, [id], on), [onFoldMessages, thread.id]);
+  const foldedIds = thread.messages.filter((m) => m.fold?.on).map((m) => m.id);
 
   const handleRetryDiagram = useCallback(() => {
     if (isSending) return;
@@ -1454,7 +1457,7 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
       if (isSending || !msg.originalAgentId) return;
       onSendMessage(
         thread.id,
-        prevUserMsg?.text || msg.addressedLabel || 'Please answer again.',
+        prevUserMsg ? prevUserMsg.text : msg.addressedLabel || 'Please answer again.',
         false,
         {
           presets: prevUserMsg?.presets ?? msg.presetsUsed,
@@ -1464,6 +1467,8 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
           modeId: msg.modeId,
           agentId: msg.originalAgentId,
           disableFallback: true,
+          // Another answer to the same question, not the question a second time
+          targetMessageId: msg.id,
         }
       );
     },
@@ -1883,6 +1888,18 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
                           <button type="button" id="popup-more-filter-btn" onClick={() => { setIsFilterOpen(true); setIsChatLogOpen(false); }} className={moreItem}>
                             <SlidersHorizontal className="h-4 w-4 text-[var(--accent)]" />
                             Show only some answers
+                          </button>
+                        )}
+                        {foldedIds.length < thread.messages.length && (
+                          <button type="button" id="popup-more-fold-btn" onClick={() => onFoldMessages(thread.id, thread.messages.map((m) => m.id), true)} className={moreItem}>
+                            <FoldVertical className="h-4 w-4 text-[var(--accent)]" />
+                            Hide all messages so far
+                          </button>
+                        )}
+                        {foldedIds.length > 0 && (
+                          <button type="button" id="popup-more-unfold-btn" onClick={() => onFoldMessages(thread.id, foldedIds, false)} className={moreItem}>
+                            <UnfoldVertical className="h-4 w-4 text-[var(--accent)]" />
+                            Show hidden messages ({foldedIds.length})
                           </button>
                         )}
                         {onStartAppendArea && !isAppendTarget && (
@@ -2778,7 +2795,9 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
                           }
                           activeSideQuestionId={activeSideQuestionId}
                           displayPrefs={prefs}
-                          onQuickSimpler={handleQuickSimpler}
+                          onRework={handleRework}
+                          modes={modes}
+                          onFold={handleFold}
                           onRetryDiagram={handleRetryDiagram}
                           onDeleteMessage={handleDeleteSingleMessage}
                           onJumpToQuote={handleJumpToQuote}
@@ -2809,7 +2828,6 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
                       isStreaming={true}
                       presets={presets}
                       displayPrefs={prefs}
-                      onQuickSimpler={() => {}}
                       onRetryDiagram={() => {}}
                       onDeleteMessage={() => {}}
                     />
@@ -3176,14 +3194,21 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
                         type="button"
                         id="popup-retry-btn"
                         onClick={() =>
-                          handleSubmitFromComposer(
-                            composerRef.current?.getDraftText().trim() || errorState.promptText,
-                            errorState.useWebSearch,
-                            {
-                              presets: errorState.presets,
-                              quotedText: errorState.quotedText,
-                            }
-                          )
+                          errorState.targetMessageId
+                            ? onSendMessage(thread.id, errorState.promptText, errorState.useWebSearch, {
+                                ...errorState.options,
+                                presets: errorState.presets,
+                                briefMode: errorState.briefMode ?? false,
+                                modeId: errorState.modeId,
+                              })
+                            : handleSubmitFromComposer(
+                                composerRef.current?.getDraftText().trim() || errorState.promptText,
+                                errorState.useWebSearch,
+                                {
+                                  presets: errorState.presets,
+                                  quotedText: errorState.quotedText,
+                                }
+                              )
                         }
                         className="inline-flex items-center gap-1 rounded-md bg-amber-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-amber-700"
                       >

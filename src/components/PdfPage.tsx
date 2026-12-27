@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { countReadable, looksMisread } from '../lib/ocrText';
 import { textOfItems } from '../lib/ocr';
-import { Loader2, MessageSquare, NotebookPen, Sparkles } from 'lucide-react';
+import { Loader2, MessageCircle, MessageSquare, NotebookPen, Sparkles } from 'lucide-react';
 import { computeMarginBadgeLayout } from '../lib/badgeLayout';
 import { findTerms, fold, MOST_ON_PAGE, type SearchWords } from '../lib/searchWords';
 import {
@@ -31,6 +31,7 @@ import {
   type PdfPageLinkAnnotation,
 } from '../lib/pdf';
 import type { ThreadErase } from '../lib/eraseHighlight';
+import { useSwitches } from '../lib/deviceSwitches';
 import { liveNotes } from '../lib/notes';
 import { lookBand, type HighlighterKind } from '../lib/plainHighlights';
 import { learnGlyphWidths, measureRange, registerTextLayerRuns } from '../lib/glyphWidths';
@@ -396,6 +397,24 @@ const shareWords = (a: NormalizedRect, b: NormalizedRect) =>
   Math.min(a.x + a.width, b.x + b.width) - Math.max(a.x, b.x) > 0.004 &&
   Math.min(a.y + a.height, b.y + b.height) - Math.max(a.y, b.y) > Math.min(a.height, b.height) * 0.5;
 
+/** Beside a highlight whose chat is open, the others on the page fade this much */
+const FADED = 0.4;
+
+/** Lines that follow each other, as one stretch from top to bottom. An added area further on gets a stretch of its own. */
+function stretches(rects: readonly NormalizedRect[]): NormalizedRect[] {
+  const out: NormalizedRect[] = [];
+  for (const r of [...rects].sort((a, b) => a.y - b.y)) {
+    const last = out.at(-1);
+    if (last && r.y - (last.y + last.height) < r.height * 1.5) {
+      const right = Math.max(last.x + last.width, r.x + r.width);
+      last.height = Math.max(last.y + last.height, r.y + r.height) - last.y;
+      last.x = Math.min(last.x, r.x);
+      last.width = right - last.x;
+    } else out.push({ ...r });
+  }
+  return out;
+}
+
 interface PreparedSvgHighlight {
   thread: HighlightThread;
   depth: number;
@@ -534,6 +553,15 @@ const HighlightOverlaysLayer: React.FC<HighlightOverlaysLayerProps> = React.memo
       return list;
     }, [sortedForRender, pageNumber]);
 
+    const { openMark } = useSwitches();
+    const openThread = openMark ? sortedForRender.find((t) => t.id === activeThreadId && !t.plain) : undefined;
+    const openStretches = useMemo(
+      () => (openThread ? stretches(getThreadRectsOnPage(openThread, pageNumber)) : []),
+      [openThread, pageNumber]
+    );
+    const isFaded = (thread: HighlightThread) =>
+      openStretches.length > 0 && thread.id !== activeThreadId && thread.id !== hoveredThreadId;
+
     if (sortedForRender.length === 0) return null;
 
     // Gracefully clamp gutter badges inward when page is zoomed wider than viewport
@@ -615,7 +643,7 @@ const HighlightOverlaysLayer: React.FC<HighlightOverlaysLayerProps> = React.memo
                   data-overlapping={isOverlapping ? 'true' : undefined}
                   data-masked={maskId ? 'true' : undefined}
                   data-pending={isPending ? 'true' : undefined}
-                  opacity={groupOpacity}
+                  opacity={isFaded(thread) ? groupOpacity * FADED : groupOpacity}
                   mask={maskId ? `url(#${maskId})` : undefined}
                   className={
                     isPending
@@ -651,6 +679,7 @@ const HighlightOverlaysLayer: React.FC<HighlightOverlaysLayerProps> = React.memo
                   key={`accent-${thread.id}`}
                   data-nested-accent={nestedAccent.style}
                   data-highlight-depth={depth}
+                  opacity={isFaded(thread) ? FADED : undefined}
                   pointerEvents="none"
                 >
                   {mergedRects.map((r, idx) => {
@@ -792,8 +821,35 @@ const HighlightOverlaysLayer: React.FC<HighlightOverlaysLayerProps> = React.memo
                   borderColor: color.accent,
                   borderStyle: isActive || isHovered || depth >= 1 ? 'solid' : 'dashed',
                   boxShadow: isActive || isHovered ? `0 0 0 2px ${color.accent}` : 'none',
+                  opacity: isFaded(thread) ? FADED : undefined,
                 }}
               />
+            );
+          })}
+
+          {/* Whose chat is open: a bar at the edge of the page, never on the words */}
+          {openThread && openStretches.map((area, i) => {
+            const accent = styleOf(openThread, resolveThreadDepth(openThread), highlightPalette).color.accent;
+            // Beside the column it stands in
+            const onRight = area.x > 0.45;
+            return (
+              <div
+                key={`open-${i}`}
+                data-open-mark={openThread.id}
+                className="absolute w-1.5 rounded-full ring-1 ring-white/80"
+                style={{
+                  [onRight ? 'right' : 'left']: 5,
+                  top: area.y * displayHeight - 2,
+                  height: Math.max(20, area.height * displayHeight + 4),
+                  backgroundColor: accent,
+                }}
+              >
+                {i === 0 && !onRight && (
+                  <span className="absolute -top-1 -left-1 grid size-4.5 place-items-center rounded-full text-white shadow-sm ring-1 ring-white" style={{ backgroundColor: accent }}>
+                    <MessageCircle className="size-2.5" />
+                  </span>
+                )}
+              </div>
             );
           })}
 

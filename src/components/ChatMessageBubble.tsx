@@ -7,14 +7,13 @@ import remarkGfm from 'remark-gfm';
 import remarkMath from 'remark-math';
 import {
   CornerDownRight,
+  EyeOff,
   Download,
   ExternalLink,
   Globe,
   Maximize2,
   MessageSquarePlus,
   Quote,
-  RefreshCw,
-  Sparkles,
   Trash2,
 } from 'lucide-react';
 import {
@@ -30,6 +29,7 @@ import {
   sortPresetsChronologically,
   type QuestionPreset,
 } from '../lib/presets';
+import type { Rework } from '../lib/answerReport';
 import { rehypeSafeLineBreaks, remarkSafeLineBreaks } from '../lib/rehypeSafeBreaks';
 import { getActiveMessageVersion, getActiveVersionIndex } from '../lib/smartRouter';
 import { formatMoment } from '../lib/time';
@@ -38,12 +38,13 @@ import type {
   ChatMessage,
   PreferencesConfig,
   SideQuestionThread,
+  StudyMode,
   ThemeMode,
   UnifiedAgentOption,
   UpgradeLadderRung,
 } from '../types';
 import { LinkedRow, LinkMessageButton } from './LinkedThings';
-import { MessageVersionControls, type ManualJumpChoice } from './MessageVersionControls';
+import { AnswerFooter, type ManualJumpChoice } from './AnswerFooter';
 import { OwnWords } from './OwnWords';
 import { usePlainHighlights } from './plainHighlightContext';
 import { MermaidDiagram } from './MermaidDiagram';
@@ -81,7 +82,11 @@ interface ChatMessageBubbleProps {
     | 'footerShowTimestamp'
     | 'footerShowBrief'
   >;
-  onQuickSimpler: (msgText: string) => void;
+  /** Not given while an answer is still being written */
+  onRework?: (rework: Rework, msg: ChatMessage) => void;
+  modes?: readonly StudyMode[];
+  /** Folds the message to one line, or unfolds it */
+  onFold?: (messageId: string, on: boolean) => void;
   onRetryDiagram: () => void;
   onDeleteMessage: (messageId: string) => void;
   onJumpToQuote?: (payload: QuoteJumpPayload) => void;
@@ -106,26 +111,6 @@ interface ChatMessageBubbleProps {
 // "~5 mg to ~10 mg" means "about", so a single ~ must not cross words out.
 const REMARK_PLUGINS: Options['remarkPlugins'] = [[remarkGfm, { singleTilde: false }], remarkMath, remarkSafeLineBreaks];
 const REHYPE_PLUGINS = [rehypeKatex, rehypeSafeLineBreaks];
-
-const SESSION_LABELS = {
-  reused: 'Reused',
-  handoff_new_chat: 'New chat',
-  fresh_stateless: 'New chat',
-  upgraded_in_place: 'Upgraded in place',
-};
-
-const SESSION_REASONS = {
-  reused: '',
-  no_saved_session: 'no saved session',
-  id_mismatch: 'different reply',
-  thread_changed: 'thread changed',
-  tab_missing: 'tab unavailable',
-  no_dom_turns: 'no visible reply',
-  turn_cap: 'turn limit',
-  provider_switched: 'provider changed',
-  stateless_mode: 'fresh mode',
-  missing_metadata: 'missing session data',
-};
 
 function allowMarkdownUrl(url: string, key: string): string {
   const u = url.trim();
@@ -382,7 +367,9 @@ export const ChatMessageBubble: React.FC<ChatMessageBubbleProps> = React.memo(
     sideQuestions: allSideQuestions,
     activeSideQuestionId = null,
     displayPrefs,
-    onQuickSimpler,
+    onRework,
+    modes,
+    onFold,
     onRetryDiagram,
     onDeleteMessage,
     onJumpToQuote,
@@ -410,14 +397,16 @@ export const ChatMessageBubble: React.FC<ChatMessageBubbleProps> = React.memo(
     );
     const linkEnd: LinkEnd | undefined = linkChat && linkChatId ? { kind: linkChat, id: linkChatId, message: msg.id } : undefined;
     const [isAddressExpanded, setIsAddressExpanded] = useState(false);
+    // A jump to a folded message opens it, until the chat is closed
+    const [wasShown, setWasShown] = useState(false);
+    if (isJumpHighlighted && !wasShown) setWasShown(true);
+    if (!msg.fold?.on && wasShown && !isJumpHighlighted) setWasShown(false);
+    const isFolded = Boolean(msg.fold?.on) && !wasShown;
     const markdownRef = useRef<HTMLDivElement | null>(null);
     const hoveredMarkIdRef = useRef<string | null>(null);
 
     const showSticky = displayPrefs?.showStickyAddressingHeaders ?? true;
-    const showMode = displayPrefs?.footerShowMode ?? true;
-    const showModel = displayPrefs?.footerShowModel ?? true;
     const showTimestamp = displayPrefs?.footerShowTimestamp ?? true;
-    const showBrief = displayPrefs?.footerShowBrief ?? true;
 
     const sanitizedText = useMemo(
       () => (msg.role === 'model' ? sanitizeMedicalMarkdown(msg.text) : msg.text),
@@ -463,7 +452,7 @@ export const ChatMessageBubble: React.FC<ChatMessageBubbleProps> = React.memo(
       return () => {
         unwrapInlineHighlights(root);
       };
-    }, [msg.role, msg.id, activeVersionId, msg.versionId, sanitizedText, isStreaming, sideQuestions, activeSideQuestionId, plainMarks]);
+    }, [msg.role, msg.id, activeVersionId, msg.versionId, sanitizedText, isStreaming, sideQuestions, activeSideQuestionId, plainMarks, isFolded]);
 
     const setHoverGroupState = useCallback((markId: string | null) => {
       const root = markdownRef.current;
@@ -600,9 +589,57 @@ export const ChatMessageBubble: React.FC<ChatMessageBubbleProps> = React.memo(
       presets,
     ]);
 
+    const newChatLine = msg.newChat && (
+      <div data-new-chat className="flex items-center gap-2 pt-1 text-[10.5px] text-[var(--text-muted)] select-none">
+        <span className="h-px flex-1 bg-[var(--border-strong)]" />
+        <span title="The AI was not given the messages above">New chat</span>
+        <span className="h-px flex-1 bg-[var(--border-strong)]" />
+      </div>
+    );
+    const foldButton = onFold && (
+      <button
+        type="button"
+        data-fold-btn={msg.id}
+        onClick={() => {
+          setWasShown(false);
+          onFold(msg.id, true);
+        }}
+        title="Hide this message. One line stays, to show it again."
+        aria-label="Hide message"
+        className="grid size-9 shrink-0 touch-manipulation place-items-center rounded-lg text-[var(--text-muted)] opacity-70 transition-colors hover:bg-[var(--accent-soft)] hover:text-[var(--accent)] hover:opacity-100"
+      >
+        <EyeOff className="h-3.5 w-3.5" />
+      </button>
+    );
+
+    if (isFolded) {
+      const words = [getPresetLabels(msg.presets, presets).join(' · '), msg.text.replace(/```[\s\S]*?```/g, ' ').replace(/[#*_`>|]+/g, ' ').replace(/\s+/g, ' ').trim()]
+        .filter(Boolean).join(' · ').slice(0, 160);
+      return (
+        <>
+          {newChatLine}
+          <button
+            type="button"
+            data-message-id={msg.id}
+            data-folded={msg.role}
+            onClick={() => onFold?.(msg.id, false)}
+            className={`flex min-h-9 max-w-full touch-manipulation items-center gap-2 rounded-lg border border-dashed border-[var(--border-strong)] px-2.5 text-[11px] text-[var(--text-muted)] hover:border-[var(--accent)] hover:text-[var(--accent)] ${
+              msg.role === 'user' ? 'ml-auto w-[70%]' : 'w-full'
+            }`}
+          >
+            <EyeOff className="h-3.5 w-3.5 shrink-0" />
+            <span className="min-w-0 flex-1 truncate text-left">{words || 'Hidden message'}</span>
+            <span className="shrink-0 font-semibold">Show</span>
+          </button>
+        </>
+      );
+    }
+
     if (msg.role === 'user') {
       const orderedPresets = msg.presets ? sortPresetsChronologically(msg.presets, presets) : [];
       return (
+        <>
+        {newChatLine}
         <div
           data-message-role="user"
           data-message-id={msg.id}
@@ -623,6 +660,7 @@ export const ChatMessageBubble: React.FC<ChatMessageBubbleProps> = React.memo(
           >
             <Trash2 className="h-3.5 w-3.5" />
           </button>
+          {foldButton}
           {linkEnd && <LinkMessageButton end={linkEnd} />}
 
           <div className="flex max-w-[85%] min-w-0 flex-col items-end gap-1">
@@ -670,6 +708,7 @@ export const ChatMessageBubble: React.FC<ChatMessageBubbleProps> = React.memo(
           {linkEnd && <LinkedRow end={linkEnd} className="max-w-full" />}
           </div>
         </div>
+        </>
       );
     }
 
@@ -863,113 +902,29 @@ export const ChatMessageBubble: React.FC<ChatMessageBubbleProps> = React.memo(
 
           {linkEnd && <LinkedRow end={linkEnd} className="mt-2 border-t border-[var(--border-subtle)]/60 pt-2" />}
 
-          {!isStreaming && msg.role === 'model' && (
-            <MessageVersionControls
+          {!isStreaming && onRework && (
+            <AnswerFooter
               msg={msg}
+              modelLabel={displayProviderModel}
               isSending={isSending}
               hasEarlier={hasEarlier}
+              presets={presets}
+              modes={modes}
+              prefs={displayPrefs}
+              linkEnd={linkEnd}
+              foldButton={foldButton}
               upgradeLadder={upgradeLadder}
               upgradeLadderEnabled={upgradeLadderEnabled}
               relayEnabled={relayEnabled}
               agentOptions={agentOptions}
+              onRework={onRework}
               onSwitchVersion={onSwitchVersion}
               onKeepOnlyVersion={onKeepOnlyVersion}
-              onUpgrade={onUpgrade ? (m, rung) => onUpgrade(m, previousUserMsg, rung) : undefined}
-              onManualJump={onManualJump ? (m, jump) => onManualJump(m, previousUserMsg, jump) : undefined}
+              onUpgrade={onUpgrade && ((rung) => onUpgrade(msg, previousUserMsg, rung))}
+              onManualJump={onManualJump && ((jump) => onManualJump(msg, previousUserMsg, jump))}
+              onRetryOriginal={onRetryOriginalAgent && (() => onRetryOriginalAgent(msg, previousUserMsg))}
+              onDelete={() => onDeleteMessage(msg.id)}
             />
-          )}
-
-          {/* Assistant Footer: Mode · Provider/Model · Timestamp (+ Brief / Fallback pills) */}
-          {!isStreaming && (
-            <div
-              data-assistant-footer={msg.id}
-              className="mt-2 flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-subtle)]/60 pt-1.5 text-[10.5px] text-[var(--text-muted)] select-none"
-            >
-              <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5">
-                {showMode && msg.modeName && (
-                  <>
-                    <span
-                      data-msg-mode-name="true"
-                      className="truncate font-semibold text-[var(--text-secondary)]"
-                    >
-                      {msg.modeName}
-                    </span>
-                    {(showModel || showTimestamp) && <span aria-hidden="true">·</span>}
-                  </>
-                )}
-                {showModel && (
-                  <span data-msg-model-name="true" className="truncate font-mono-code">
-                    {displayProviderModel}
-                  </span>
-                )}
-                {isRelayMsg && msg.relaySession && (
-                  <span data-session-reason={msg.relaySession.sessionReason} className="rounded bg-[var(--bg-subtle)] px-1.5 py-0.5 text-[10px]" data-relay-session={msg.relaySession.sessionAction}>
-                    {SESSION_LABELS[msg.relaySession.sessionAction]}
-                    {msg.relaySession.sessionReason && msg.relaySession.sessionReason !== 'reused' &&
-                      ` · ${SESSION_REASONS[msg.relaySession.sessionReason]}`}
-                  </span>
-                )}
-                {showModel && showTimestamp && <span aria-hidden="true">·</span>}
-                {showTimestamp && <span className="shrink-0">{formatMoment(msg.timestamp)}</span>}
-                {showBrief && msg.briefMode && (
-                  <span
-                    data-msg-brief-badge="true"
-                    className="inline-flex shrink-0 items-center rounded-full bg-[var(--accent-soft)] px-1.5 py-0.2 text-[9.5px] font-semibold text-[var(--accent)]"
-                  >
-                    Brief
-                  </span>
-                )}
-                {msg.fallbackTriggered && activeVersionIdx === 0 && (
-                  <span
-                    data-msg-fallback-badge="true"
-                    title={`Answered via fallback (${msg.fallbackReason || 'Primary unavailable'})`}
-                    className="inline-flex shrink-0 items-center rounded-full bg-amber-500/15 px-1.5 py-0.2 text-[9.5px] font-semibold text-amber-700 dark:text-amber-300"
-                  >
-                    Fallback{msg.fallbackReason ? ` · ${msg.fallbackReason}` : ''}
-                  </span>
-                )}
-              </div>
-
-              <div className="flex shrink-0 items-center gap-1">
-                {msg.fallbackTriggered && activeVersionIdx === 0 && msg.originalAgentId && onRetryOriginalAgent && (
-                  <button
-                    type="button"
-                    disabled={isSending}
-                    onClick={() => onRetryOriginalAgent(msg, previousUserMsg)}
-                    title={`Retry with original agent (${msg.originalAgentLabel || msg.originalAgentId})`}
-                    className="inline-flex h-9 shrink-0 items-center gap-1 rounded-full border border-amber-400/70 bg-amber-50 px-3 text-[11px] font-medium text-amber-900 transition-colors hover:bg-amber-100 disabled:opacity-45 dark:border-amber-700 dark:bg-amber-950/40 dark:text-amber-200"
-                  >
-                    <RefreshCw className="h-2.5 w-2.5" />
-                    <span>{msg.originalAgentId.startsWith('relay:') ? 'Ask Gemini again' : 'Retry original'}</span>
-                  </button>
-                )}
-
-                <button
-                  type="button"
-                  data-simpler-btn={msg.id}
-                  disabled={isSending}
-                  onClick={() => onQuickSimpler(msg.text)}
-                  title="Re-explain this reply in simpler plain English"
-                  className="inline-flex h-7 shrink-0 items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 text-[10px] font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--accent)] hover:text-[var(--accent)] disabled:opacity-45"
-                >
-                  <Sparkles className="h-2.5 w-2.5" />
-                  <span>Simpler</span>
-                </button>
-
-                {linkEnd && <LinkMessageButton end={linkEnd} />}
-
-                <button
-                  type="button"
-                  data-delete-msg-btn={msg.id}
-                  onClick={() => onDeleteMessage(msg.id)}
-                  title="Delete this reply"
-                  aria-label="Delete reply"
-                  className="inline-flex h-8 w-8 min-h-[32px] min-w-[32px] shrink-0 items-center justify-center rounded-lg text-[var(--text-muted)] opacity-70 transition-colors hover:bg-red-500/10 hover:text-red-600 hover:opacity-100 active:bg-red-500/15 dark:hover:text-red-400"
-                >
-                  <Trash2 className="h-3.5 w-3.5" />
-                </button>
-              </div>
-            </div>
           )}
         </div>
       </div>

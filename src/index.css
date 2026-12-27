@@ -1508,7 +1508,7 @@ html[data-shows-note-full] [data-image-window][data-floating="true"] {
 }
 
 /* Every on/off control in Settings and the menus looks the same: a small switch */
-:is(.preferences-hub, .bar-pop) input[type='checkbox'] {
+:is(.preferences-hub, .bar-pop, .answer-footer) input[type='checkbox'] {
   position: relative;
   width: 36px;
   height: 20px;
@@ -1519,7 +1519,7 @@ html[data-shows-note-full] [data-image-window][data-floating="true"] {
   cursor: pointer;
   transition: background-color 0.15s;
 }
-:is(.preferences-hub, .bar-pop) input[type='checkbox']::after {
+:is(.preferences-hub, .bar-pop, .answer-footer) input[type='checkbox']::after {
   position: absolute;
   top: 2px;
   left: 2px;
@@ -1531,13 +1531,13 @@ html[data-shows-note-full] [data-image-window][data-floating="true"] {
   content: '';
   transition: transform 0.15s;
 }
-:is(.preferences-hub, .bar-pop) input[type='checkbox']:checked {
+:is(.preferences-hub, .bar-pop, .answer-footer) input[type='checkbox']:checked {
   background: #0f766e;
 }
-:is(.preferences-hub, .bar-pop) input[type='checkbox']:checked::after {
+:is(.preferences-hub, .bar-pop, .answer-footer) input[type='checkbox']:checked::after {
   transform: translateX(16px);
 }
-:is(.preferences-hub, .bar-pop) input[type='checkbox']:disabled {
+:is(.preferences-hub, .bar-pop, .answer-footer) input[type='checkbox']:disabled {
   cursor: default;
   opacity: 0.45;
 }

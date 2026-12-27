@@ -61,12 +61,14 @@ import type {
   UnifiedAgentOption,
 } from '../types';
 import { ChatComposer, type ChatComposerHandle } from './ChatComposer';
-import { hasAnswerBefore } from '../lib/smartRouter';
+import { hasAnswerBefore } from '../lib/sameChat';
 import { excerptId } from '../lib/plainHighlights';
 import { OwnWords } from './OwnWords';
 import { usePlainHighlights } from './plainHighlightContext';
 import { toPassage, useReplySelection, type ReplyTextSelection } from './useReplySelection';
 import { ChatMessageBubble } from './ChatMessageBubble';
+import { reworkRequest } from '../lib/answerReport';
+import type { ManualJumpChoice } from './AnswerFooter';
 
 interface SideQuestionPanelProps {
   sideQuestion: SideQuestionThread;
@@ -755,28 +757,34 @@ export const SideQuestionPanel: React.FC<SideQuestionPanelProps> = ({
                   }
                 }
               }
+              // A preset on its own is no typed question, so its label is not sent as one
+              const askedText = prevUser?.presets?.length
+                ? prevUser.text
+                : prevUser?.text || msg.addressedLabel || 'Please answer again.';
               // The same question again with another model, kept as a version of this reply.
               const rerun = (
                 agentId: string,
                 thinking: ThinkingLevel,
                 relayModel: NativeRelayModel | undefined,
                 routingTag: 'upgrade' | 'manual_jump',
-                freshStart?: boolean
+                jump?: ManualJumpChoice
               ) => {
                 const isRelay = agentId === 'relay:gemini_web';
                 onSendMessage(
                   sideQuestion.id,
-                  prevUser?.text || msg.addressedLabel || 'Please answer again.',
-                  false,
+                  askedText,
+                  jump?.webSearch ?? getActiveMessageVersion(msg).origin?.webSearch ?? false,
                   {
-                    presets: prevUser?.presets ?? msg.presetsUsed,
-                    briefMode: msg.briefMode ?? false,
-                    modeId: msg.modeId,
+                    presets: jump?.presets ?? prevUser?.presets ?? msg.presetsUsed,
+                    quotedText: prevUser?.quotedText,
+                    briefMode: jump?.briefMode ?? msg.briefMode ?? false,
+                    modeId: jump?.modeId ?? msg.modeId,
+                    contextRadiusOverride: jump?.reads,
                     agentId,
                     thinkingLevel: thinking,
                     relayModelChoice: isRelay ? relayModel : undefined,
                     relayThinkingChoice: isRelay ? normalizeNativeRelayThinking(thinking) : undefined,
-                    freshStart,
+                    freshStart: jump?.fresh,
                     skipRouter: true,
                     targetMessageId: msg.id,
                     routingTag,
@@ -814,7 +822,7 @@ export const SideQuestionPanel: React.FC<SideQuestionPanelProps> = ({
                       : rerun(rung.agentId, rung.thinking, undefined, 'upgrade')
                   }
                   onManualJump={(_msg, _question, jump) =>
-                    rerun(jump.agentId, jump.thinkingLevel, jump.relayModelChoice ?? 'gemini_auto', 'manual_jump', jump.fresh)
+                    rerun(jump.agentId, jump.thinkingLevel, jump.relayModelChoice ?? 'gemini_auto', 'manual_jump', jump)
                   }
                   msg={msg}
                   hasEarlier={hasAnswerBefore(sideQuestion.messages, msg)}
@@ -826,25 +834,25 @@ export const SideQuestionPanel: React.FC<SideQuestionPanelProps> = ({
                   isSending={isSending}
                   presets={presets}
                   displayPrefs={prefs}
-                  onQuickSimpler={() =>
-                    onSendMessage(
-                      sideQuestion.id,
-                      'Re-explain this in simpler, plain English.',
-                      false,
-                      { presets: ['simplify'], briefMode: settings.briefMode }
-                    )
-                  }
+                  modes={modes}
+                  onFold={(_id, on) => onUpdateReply(sideQuestion.id, { ...msg, fold: { on, at: Date.now() } })}
+                  onRework={(rework, answer) => {
+                    const { text, options } = reworkRequest(rework, answer);
+                    onSendMessage(sideQuestion.id, text, false, options);
+                  }}
                   onRetryOriginalAgent={(reply, question) =>
                     onSendMessage(
                       sideQuestion.id,
-                      question?.text || reply.addressedLabel || 'Please answer again.',
+                      askedText,
                       false,
                       {
                         presets: question?.presets ?? reply.presetsUsed,
                         briefMode: reply.briefMode ?? settings.briefMode,
                         modeId: reply.modeId,
+                        quotedText: question?.quotedText,
                         agentId: reply.originalAgentId,
                         disableFallback: true,
+                        targetMessageId: reply.id,
                       }
                     )
                   }
@@ -871,7 +879,6 @@ export const SideQuestionPanel: React.FC<SideQuestionPanelProps> = ({
               isStreaming={true}
               presets={presets}
               displayPrefs={prefs}
-              onQuickSimpler={() => {}}
               onRetryDiagram={() => {}}
               onDeleteMessage={() => {}}
             />

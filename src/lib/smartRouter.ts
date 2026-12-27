@@ -596,6 +596,19 @@ export function materializeMessageActiveVersion(
   activeIndex: number
 ): ChatMessage {
   const clampedIdx = Math.max(0, Math.min(versions.length - 1, activeIndex));
+  // Answers from before each kept its own Mode, length and presets had those of their message
+  versions = versions.map((v) =>
+    v.briefMode === undefined
+      ? {
+          ...v,
+          modeId: v.modeId ?? msg.modeId,
+          modeName: v.modeName ?? msg.modeName,
+          briefMode: Boolean(msg.briefMode),
+          presets: v.presets ?? msg.presetsUsed ?? [],
+          addressedLabel: v.addressedLabel ?? msg.addressedLabel,
+        }
+      : v
+  );
   const active = versions[clampedIdx];
   if (!active) return msg;
   return {
@@ -605,6 +618,11 @@ export function materializeMessageActiveVersion(
     versions,
     activeVersionIndex: clampedIdx,
     versionUpdatedAt: Date.now(),
+    modeId: active.modeId,
+    modeName: active.modeName,
+    briefMode: active.briefMode || undefined,
+    presetsUsed: active.presets?.length ? active.presets : undefined,
+    addressedLabel: active.addressedLabel,
     model: active.model,
     modelUsed: active.model,
     providerId: active.providerId ?? msg.providerId,
@@ -812,9 +830,4 @@ export function formatUpgradeRungShortLabel(rung: UpgradeLadderRung): string {
   const modelId = rung.agentId.split(':').slice(2).join(':');
   const m = formatCompactModelName(modelId);
   return `${m} (${thinkLbl})`;
-}
-
-/** Whether the AI answered anything in this chat before this message */
-export function hasAnswerBefore(messages: readonly ChatMessage[], msg: ChatMessage): boolean {
-  return msg.role === 'model' && messages.find((m) => m.role === 'model')?.id !== msg.id;
 }

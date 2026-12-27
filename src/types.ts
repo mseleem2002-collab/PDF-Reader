@@ -34,6 +34,19 @@ export interface FailoverTrailStep {
   reason: string;
 }
 
+/** How one answer came about, for the report under it */
+export interface AnswerOrigin {
+  via: 'first' | 'rerun' | 'stronger' | 'first_choice' | 'next_model';
+  /** The model that was asked for. Shown only as "You asked", never as the one that answered. */
+  picked?: string;
+  webSearch?: boolean;
+  /** Asked without the earlier messages of the chat */
+  newChat?: boolean;
+  /** How much of the book went along */
+  reads?: ContextRadiusOption;
+  tookMs?: number;
+}
+
 export interface ChatMessageVersion {
   id: string;
   provider: string;
@@ -51,6 +64,13 @@ export interface ChatMessageVersion {
   sourceLabel?: string;
   relaySession?: RelaySessionReceipt;
   createdAt: number;
+  /** Each answer to a question can have its own Mode, length and presets. Older ones get them from their message. */
+  modeId?: string;
+  modeName?: string;
+  briefMode?: boolean;
+  presets?: string[];
+  addressedLabel?: string;
+  origin?: AnswerOrigin;
 }
 
 export interface ChatMessage {
@@ -84,6 +104,10 @@ export interface ChatMessage {
   quotedMessageId?: string;
   quotedPrefix?: string;
   quotedSuffix?: string;
+  /** A question asked as a new chat: neither it nor what follows gets the messages above */
+  newChat?: boolean;
+  /** Folded to one line by the reader, or unfolded again. The newest wins between devices. */
+  fold?: { on: boolean; at: number };
   presets?: string[];
   addressedLabel?: string;
   presetsUsed?: string[];
@@ -995,7 +1019,7 @@ export interface SendMessageOptions {
   skipRouter?: boolean;
   /** Append resulting answer as a new version on an existing assistant message ID */
   targetMessageId?: string;
-  /** Answer as if this were the first question: no earlier messages are sent, and the PC opens a new Gemini chat */
+  /** Answer as if this were the first question (a question of its own then begins a new chat): no earlier messages are sent, and the PC opens a new Gemini chat */
   freshStart?: boolean;
   /** Semantic routing tag for version history */
   routingTag?: 'upgrade' | 'manual_jump' | 'try_next_chain';
@@ -1035,7 +1059,7 @@ export interface ThreadRequestState {
   quotedPrefix?: string;
   quotedSuffix?: string;
   useWebSearch: boolean;
-  /** Exactly how a side question was sent, so "Send again" repeats the same request */
+  /** Exactly how it was sent, so trying again repeats the same request */
   options?: SendMessageOptions;
   /** Assistant message ID being upgraded or manually re-run (same-message version log) */
   targetMessageId?: string;
