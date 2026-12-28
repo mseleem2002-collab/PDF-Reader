@@ -135,7 +135,7 @@ const BUILT_IN_PRESET_SPECS: readonly BuiltInPresetSpec[] = [
     group: 'understand',
     isAuto: true,
     prompt: (t) =>
-      `Work out what a reader is most likely to be stuck on in ${t}, and answer that. Use one or two angles at most, such as what it means, why it happens, how to tell it from a look-alike, or what to do about it. Start with the answer itself; do not announce which angle you chose. Keep it to about 150 words, and do not add a further topic, such as treatment, when the difficulty lies elsewhere.`,
+      `Explain ${t} to a reader who has read it and not quite understood it. Begin with one or two short sentences that say in plain words what it comes down to, with the deciding words in **bold**. Then explain the one thing in it that is hardest to understand, such as why it happens or how it differs from a look-alike, as a chain with → (at most five links of a few words each) or in a few short sentences, and no deeper into molecules than the passage goes. Do not say what readers find hard or which part you chose. Keep it under 130 words, and do not add a further topic, such as treatment, when the passage is about something else.`,
   },
   {
     id: 'what_is_this',
@@ -156,7 +156,7 @@ const BUILT_IN_PRESET_SPECS: readonly BuiltInPresetSpec[] = [
     label: 'Clarify',
     group: 'understand',
     prompt: (t) =>
-      `Explain exactly what ${t} is saying. Turn compressed or ambiguous wording into full sentences, spell out every abbreviation, and state any step the author left unsaid. If it makes several claims, take them in order. Stay with this passage: do not add causes, consequences or advice that it does not mention.`,
+      `Say again what ${t} is saying, in plain full sentences that could be read in its place. Spell out every abbreviation, and work any step the author skipped into the sentence where it belongs, without pointing out that it was missing. One claim gets a short paragraph. Several claims get one line each, in their order. Use at most about three times as many words as the passage. Stay with this passage: do not add causes, consequences or advice that it does not mention.`,
   },
   {
     id: 'elaborate',
@@ -205,7 +205,7 @@ const BUILT_IN_PRESET_SPECS: readonly BuiltInPresetSpec[] = [
     label: 'Why?',
     group: 'understand',
     prompt: (t) =>
-      `Explain why ${t} is true. Give the reason in the first sentence, then the logic that lets a reader work it out instead of memorising it. If the reason is uncertain, debated, or only a convention, say so.`,
+      `Explain why ${t} is true. Give the reason in the first sentence, in 30 words at most, with the deciding words in **bold**. Then show the logic as one chain with → (links of a few words each), from the cause to the statement, so that a reader can work it out instead of memorising it. Explain a step below the chain only if it is not clear by itself. Add no other effects, risk factors or exceptions. Mention doubt only if the statement itself is wrong or experts truly disagree about it.`,
   },
   {
     id: 'mechanism',
@@ -282,7 +282,7 @@ const BUILT_IN_PRESET_SPECS: readonly BuiltInPresetSpec[] = [
     label: 'Memory hook',
     group: 'exam',
     prompt: (t) =>
-      `Give one memory aid for ${t}. Use a well-known mnemonic if there is one. Otherwise make up a short, vivid phrase or rhyme, or a real word whose letters stand for the facts, and say that you made it up. It must be quick to say aloud and cover every item. Sorting the items into groups or listing their initials is not a memory aid. Then show what each part stands for, in a few words and without explaining the mechanism. Do not bend the facts to fit it.`,
+      `Give one memory aid for ${t}. Use a well-known mnemonic if there is one. Otherwise make one up, in everyday words, and say that you made it up: a picture that is easy to see, a rhyme, or a short sentence that sounds like the facts. Somebody who hears it once must be able to say the facts back. Put it on its own line in **bold**, 15 words at most. A row of numbers or initials, or capital letters inside the medical words, is not a memory aid. Then show what each part stands for, in a few words and without explaining the mechanism. Do not bend the facts to fit it.`,
   },
   {
     id: 'test_me',
@@ -443,6 +443,7 @@ const RETIRED_PROMPT_HASHES = new Set(
     '1t7edyw 194kg99 82ai2v o1utak 16g0crf 1ic4x68 1klmtic yqlpc3 1msulit 1wbynxe ' +
     '1low5l1 1pu5fki afz7si nkzr55 4jt5tq xx3y21 10omx8d 1twlqe usukxh tjiy6i ' +
     '5457vu 11ruscl 1ljve43 zh2xzo ' +
+    'i6dmmr ftwfao c3b5qb hivx14 phoj43 1r93k5w 3pdcdw wph4mx ' +
     '1l3cpnh ppn0d6 ' +
     '16d7f95 19ic9an h82pmw 11cda7x 1asqbly hacfa7 1sp50yt 1xa909o'
   ).split(' ')
