@@ -180,6 +180,12 @@ Files: `src/lib/passmed.ts` (logic), `src/components/PassmedCompare.tsx` (panel,
 
 **Idea not built yet:** adding the lesson's PassMedicine text to normal highlight threads, so any answer can include 📗 Extras.
 
+## Queued by the owner
+
+Agreed wishes, waiting until the owner says to start (December 2026). Remove each one when it is built.
+
+- **Auto as a structured lesson.** Since `e9c3129` Auto is held under 130 words, and the owner finds that wrong: it should be comprehensive and extensive, laid out like a lesson with a proper structure, with the most important things first and standing out, so that nothing gets lost in the text. Only Auto: typed questions, Why? and Clarify keep the short answer in the first line. Watch for `HIGHLIGHT_FOCUS`, which keeps the answer to the highlighted words, Brief mode, and `SIMPLE_QUESTIONS.auto_decide`. Retire the hashes of the present text and try it on the real Gemini.
+
 ## Parked for later
 
 The owner wants these kept in mind but not started (December 2026). Do them only when asked:
