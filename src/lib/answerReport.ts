@@ -1,4 +1,4 @@
-import type { AnswerOrigin, ChatMessage, ChatMessageVersion, ContextRadiusOption, RelaySessionReceipt, SendMessageOptions } from '../types';
+import type { AnswerOrigin, AnswerSetup, ChatMessage, ChatMessageVersion, ContextRadiusOption, RelaySessionReceipt, SendMessageOptions } from '../types';
 import { formatCompactModelName, formatCostUsd } from './modelCapabilities';
 import { getPresetLabels, quoteWholeAnswer, type QuestionPreset } from './presets';
 import { formatThinkingLabel, type ResolvedRoutePlan } from './smartRouter';
@@ -61,7 +61,8 @@ function pickedLabel(plan: ResolvedRoutePlan): string {
   return withThinking(`PC Relay · ${formatCompactModelName('', model)}`, plan.requestedRelayThinking);
 }
 
-export function answerOrigin({ options, newChat, bare, carried, plan, webSearch, reads, startedAt, endedAt }: {
+export function answerOrigin({ options, newChat, bare, carried, plan, webSearch, reads, startedAt, endedAt, setup }: {
+  setup?: AnswerSetup;
   options: SendMessageOptions | undefined;
   newChat: boolean;
   bare: boolean;
@@ -85,6 +86,7 @@ export function answerOrigin({ options, newChat, bare, carried, plan, webSearch,
     ...(bare ? { bare: true } : { reads }),
     ...(carried ? { carried: true } : {}),
     tookMs: endedAt - startedAt,
+    ...(setup ? { setup } : {}),
   };
 }
 
@@ -132,6 +134,7 @@ export function answerReport(
       : version.routingMode === 'manual_jump' ? 'rerun'
         : version.routingMode === 'try_next_chain' ? 'next_model' : index === 0 ? 'first' : 'rerun'
   );
+  const setup = origin?.setup;
   const labels = getPresetLabels(version.presets, presets);
   const why = relaySession?.sessionReason && SESSION_WHY[relaySession.sessionReason];
   const rows: Array<[string, string | undefined | false]> = [
@@ -142,10 +145,24 @@ export function answerReport(
       : withThinking(`${version.provider} · ${version.model}`, version.thinking)],
     ['On the way', (failoverTrail?.length ?? 0) > 1 &&
       failoverTrail!.map((s, i) => (i < failoverTrail!.length - 1 && s.reason ? `${s.label} (${s.reason})` : s.label)).join(' → ')],
-    ['Mode', version.modeName],
-    ['Preset', labels.join(', ')],
+    ['Mode', version.modeName && [version.modeName, setup?.modeEdited && 'with your own changes', setup?.modeChanged && 'changed since the answer before'].filter(Boolean).join(', ')],
+    ['Preset', labels.length > 0 && [
+      labels.join(', '),
+      setup?.presetsAs === 'short' && 'sent as a short question (Simple presets on)',
+      setup?.presetsAs === 'full' && 'sent with its full instructions',
+      setup?.editedPresets && 'with your own changes',
+    ].filter(Boolean).join(', ')],
     ['Length', version.briefMode === undefined ? undefined : version.briefMode ? 'Brief' : 'Normal'],
-    ['It read', origin?.bare ? READS_NOTHING : origin?.reads && READS[origin.reads]],
+    ['It read', origin?.bare ? READS_NOTHING : origin?.reads && [
+      READS[origin.reads],
+      setup?.pages,
+      setup?.contextChars && `${setup.contextChars.toLocaleString()} letters around the highlight`,
+      setup?.pictures && (setup.pictures === 1 ? '1 picture' : `${setup.pictures} pictures`),
+    ].filter(Boolean).join(', ')],
+    ['Topic', setup?.topic],
+    ['Earlier messages', setup?.earlier === undefined ? undefined
+      : setup.earlier === 0 ? 'None' : `${setup.earlier}${setup.earlierCut ? ', the long ones shortened' : ''}`],
+    ['Your settings', setup?.custom?.join('. ')],
     ['Web search', origin?.webSearch === undefined ? undefined : origin.webSearch ? 'On' : 'Off'],
     ['Chat', [
       origin?.newChat && 'Without the earlier messages',
@@ -153,6 +170,7 @@ export function answerReport(
       relaySession && `${SESSION[relaySession.sessionAction]}${why ? `, because ${why}` : ''}`,
     ].filter(Boolean).join('. ')],
     ['When', [formatMoment(version.createdAt), origin?.tookMs !== undefined && `took ${took(origin.tookMs)}`].filter(Boolean).join(', ')],
+    ['App version', setup?.app],
     ['Cost', !isRelay && tokens && Boolean(tokens.input || tokens.output) &&
       `${formatCostUsd(version.estimatedCostUsd, version.costTier)}. Tokens: ${tokens.input.toLocaleString()} in (${tokens.cached.toLocaleString()} reused), ${tokens.thinking.toLocaleString()} thinking, ${tokens.output.toLocaleString()} out`],
   ];

@@ -171,7 +171,13 @@ function sanitizeInlineSvg(raw: string): string | null {
  * Allowlists safe SVG geometry/text elements only (strips scripts, event handlers,
  * foreignObject, and external URLs), with interactive zoom and SVG download.
  */
-export const SvgDiagram: React.FC<SvgDiagramProps> = React.memo(({ code, onRetryDiagram }) => {
+/** Saved answers may hold a scrap of program code from Gemini's page instead of a drawing */
+const isProgramCode = (code: string) => /^\s*<svg[^>]*?=\\"/.test(code);
+
+export const SvgDiagram: React.FC<SvgDiagramProps> = React.memo((props) => (isProgramCode(props.code) ? null : <Drawing {...props} />));
+SvgDiagram.displayName = 'SvgDiagram';
+
+const Drawing: React.FC<SvgDiagramProps> = ({ code, onRetryDiagram }) => {
   const reactId = useId();
   const [isExpanded, setIsExpanded] = useState(false);
 
@@ -278,6 +284,4 @@ export const SvgDiagram: React.FC<SvgDiagramProps> = React.memo(({ code, onRetry
       )}
     </>
   );
-});
-
-SvgDiagram.displayName = 'SvgDiagram';
+};

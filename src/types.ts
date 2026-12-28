@@ -49,6 +49,32 @@ export interface AnswerOrigin {
   /** How much of the book went along */
   reads?: ContextRadiusOption;
   tookMs?: number;
+  setup?: AnswerSetup;
+}
+
+/** Everything else that can change an answer. Never any text of the book: only names, counts and fingerprints. */
+export interface AnswerSetup {
+  /** The version of the app, whose built-in prompts were used */
+  app?: string;
+  /** Fingerprint of the Mode's text, so that a changed Mode can be told from the old one of the same name */
+  modeText?: string;
+  modeEdited?: boolean;
+  /** How the presets went: as a short question (Simple presets) or with their full instructions */
+  presetsAs?: 'short' | 'full';
+  /** Built-in presets whose text the reader changed */
+  editedPresets?: string[];
+  topic?: string;
+  pages?: string;
+  contextChars?: number;
+  pictures?: number;
+  /** How many earlier messages went along or stood in the open chat */
+  earlier?: number;
+  /** Long earlier messages were shortened for a new Gemini chat */
+  earlierCut?: boolean;
+  /** The Mode differs from that of the answer before, so its text was sent again */
+  modeChanged?: boolean;
+  /** Settings that differ from the standard ones, in plain words */
+  custom?: string[];
 }
 
 export interface ChatMessageVersion {

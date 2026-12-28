@@ -11,6 +11,7 @@ npm install
 npm run dev      # local app; also serves /api and proxies Gemini calls through /gemini-api
 npm run build    # type-check and build; must pass before every commit
 npm run lint     # oxlint; add no new warnings
+node scripts/check-answers.mjs <backup.json> [since]   # measures the answers in a backup
 ```
 
 There is no automated test suite. Check changes in a real browser, at iPad landscape (1194×834) and at a narrow width.
@@ -96,6 +97,12 @@ Env vars: `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY` (public, built into t
 - Then Elaborate, Simpler and Brief (`REWORKS`): each sends a new question about the whole answer. The quote is only its first words and ends in "…", which `formatUserTurnForApi` explains to the AI.
 - Re-run asks the same question again as another version, with any model, thinking, Mode, preset, length, web search, reading range, or as a new chat. "Next stronger model" is the old Upgrade button. Anything new that can change an answer belongs here, in `ManualJumpChoice` and in `AnswerOrigin`.
 - Each version has its own `modeId`, `modeName`, `briefMode`, `presets`, `addressedLabel` and `origin`. `materializeMessageActiveVersion` copies them to the message and gives them to older versions first. A failed re-run keeps its choices in `ThreadRequestState.options`, and every retry must use them.
+
+**What made an answer** (December 2026). The owner wants everything that can change an answer in the report under it and in the backup. `AnswerSetup` in `types.ts` holds it, `answerSetup.ts` fills it, `answerReport.ts` shows it: how presets were sent (`presetsAs`), a fingerprint of the Mode's text, topic, pages, earlier messages, own settings, and the app version, whose commit leads back to the exact prompts. **Anything new that can change an answer must be added in all three.** Never book text. A backup also has `answerSettings` (a chosen list, so no keys or pairing code).
+
+**Check-up of the prompts.** After 150 new answers, or 4 weeks with at least 40, the app asks for a backup (`answersToCheck`, switch `checkUp`). When the owner sends one: run `node scripts/check-answers.mjs <backup> <date of the last check>`, read the new answers in full, compare presets sent short and in full separately, and report before changing prompts. The first check was made from the backup of 28 December 2026.
+
+**Keeping a chat together on the PC** (`relaySession.ts`). A new Gemini chat gets a transcript in which the newest messages have most room and long ones keep beginning and end; before, everything after 1,200 characters was lost. The extension only names a changed Mode, so `followUp` carries its text (`isModeChanged`), with a line not to copy the earlier answers. A page on which a new lesson begins keeps the topic of the lesson above for what stands above the heading (`topicAt` in `context.ts`).
 
 **New chat in the question box** (December 2026, reworked the same month because the owner wants no earlier context at all in it). One conversation holds a main chat and separate chats (`src/lib/sameChat.ts`).
 - Every message belongs to one chat (`ChatMessage.chat`, or `newChat` on the question that begins one). The switch stays on while the separate chat goes on. Off returns to the main chat, which leaves the separate one out.

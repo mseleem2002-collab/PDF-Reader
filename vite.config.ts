@@ -1,6 +1,7 @@
 import imageSearch from './api/image-search.ts'
 import imageResolve from './api/image-resolve.ts'
 import type { IncomingMessage, ServerResponse } from 'node:http'
+import { execSync } from 'node:child_process'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import tailwindcss from '@tailwindcss/vite'
@@ -118,8 +119,20 @@ for (const [name, value] of Object.entries(loadEnv('development', __dirname, 'VI
   process.env[name] ??= value
 }
 
+/** Which version answered, for the report under an answer. The commit leads back to the exact prompts. */
+function appVersion(): string {
+  let commit = process.env.VERCEL_GIT_COMMIT_SHA ?? ''
+  try {
+    commit ||= execSync('git rev-parse HEAD', { stdio: ['ignore', 'pipe', 'ignore'] }).toString()
+  } catch {
+    // Built without Git
+  }
+  return [new Date().toISOString().slice(0, 10), commit.trim().slice(0, 7)].filter(Boolean).join(' ')
+}
+
 export default defineConfig({
   base: './',
+  define: { __APP_VERSION__: JSON.stringify(appVersion()) },
   plugins: [localAiProxyPlugin(), react(), tailwindcss()],
   server: {
     proxy: geminiProxyConfig,

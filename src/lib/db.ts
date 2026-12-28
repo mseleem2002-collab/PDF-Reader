@@ -647,12 +647,14 @@ export interface BackupPayload {
   sideQuestions?: SideQuestionThread[];
   ink?: InkStroke[];
   bookNotes?: BookNote[];
+  /** How answers were set up at the time, only for reading. Loading a backup leaves the settings alone. */
+  answerSettings?: unknown;
 }
 
 /**
  * Exports ONLY highlight threads, chats, notes and drawings (never PDF binaries) so backups stay tiny and portable.
  */
-export async function exportAllThreadsJson(): Promise<string> {
+export async function exportAllThreadsJson(answerSettings?: unknown): Promise<string> {
   const [threads, sideQuestions, ink, bookNotes] = await Promise.all([
     getAllThreads(), getAllSideQuestions(), exportInk(), exportBookNotes(),
   ]);
@@ -664,6 +666,7 @@ export async function exportAllThreadsJson(): Promise<string> {
     ...(sideQuestions.length > 0 ? { sideQuestions } : {}),
     ...(ink.length > 0 ? { ink } : {}),
     ...(bookNotes.length > 0 ? { bookNotes } : {}),
+    ...(answerSettings ? { answerSettings } : {}),
   };
   return JSON.stringify(payload, null, 2);
 }

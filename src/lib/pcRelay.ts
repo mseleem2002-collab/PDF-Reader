@@ -26,6 +26,18 @@ const RESEND_CODES = new Set([
 ]);
 
 /**
+ * Parts of Gemini's own page that older versions of the extension took for the answer: program code that builds a
+ * drawing, and the heading above its buttons with nothing under it.
+ */
+export function withoutPageScraps(markdown: string): string {
+  const clean = markdown
+    .replace(/\n*```svg\n<svg[^>]*?=\\"[\s\S]*?```/g, '')
+    .replace(/\n+#+ To take this further:?\s*$/i, '')
+    .trim();
+  return clean || markdown;
+}
+
+/**
  * Computes a stable SHA-256 hex digest of the user's pairing token so raw tokens
  * are never stored in `bridge_jobs` or Realtime channel names.
  */
@@ -787,7 +799,7 @@ export async function executePcRelayJob(params: {
             const resolvedThinking =
               rawThinking && !/^managed by gemini$/i.test(rawThinking) ? rawThinking : undefined;
             finish(() => resolve({
-              text: md,
+              text: withoutPageScraps(md),
               resolvedModel,
               resolvedThinking,
               jobId,

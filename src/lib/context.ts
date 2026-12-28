@@ -599,6 +599,38 @@ export async function detectLessonHeading(
   return fallback;
 }
 
+const lettersOf = (text: string) => text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
+
+/**
+ * A new lesson can begin halfway down a page. What stands above its heading still belongs to the lesson before, and
+ * naming the new one made the AI argue with the passage. When the heading cannot be found, both are named.
+ */
+function topicAt(
+  found: { topic: string; source: TopicSource },
+  outline: OutlineEntry[],
+  layout: PageLayoutData,
+  top: number | undefined
+): { topic: string; source: TopicSource } {
+  if (found.source !== 'outline' || top === undefined) return found;
+  const first = outline.findIndex((e) => e.pageNumber === layout.pageNumber);
+  const before = outline[first - 1];
+  if (first < 0 || !before) return found;
+  const lines = groupItemsIntoLines(layout.items).map((l) => ({ y: l.y, size: l.maxFontSize, text: lettersOf(l.text) }));
+  let topic = before.title;
+  for (const entry of outline.slice(first)) {
+    if (entry.pageNumber !== layout.pageNumber) break;
+    const title = lettersOf(entry.title).slice(0, 24);
+    // The title may also stand small in the running header, so the largest one counts
+    const heading = title && lines
+      .filter((l) => l.text.startsWith(title) || (l.text.length >= 8 && title.startsWith(l.text)))
+      .sort((a, b) => b.size - a.size)[0];
+    if (!heading) return topic === entry.title ? found : { topic: `${topic} / ${entry.title}`, source: 'outline' };
+    if (heading.y > top + 0.005) break;
+    topic = entry.title;
+  }
+  return { topic, source: 'outline' };
+}
+
 /**
  * Builds a normalized-lowercase string from raw page text along with a character index map
  * back to the original string, collapsing whitespace and de-hyphenating line breaks.
@@ -1372,7 +1404,7 @@ export async function buildStudyContext(params: {
     .sort((a, b) => a - b)
     .slice(0, 3);
 
-  const [rawCurrLayout, rawPrevLayout, rawNextLayout, detectedHeading, extraPageLayouts] =
+  const [rawCurrLayout, rawPrevLayout, rawNextLayout, pageHeading, extraPageLayouts] =
     await Promise.all([
       getPageLayout(pdfDoc, pageNumber, cache),
       prevPageNum ? getPageLayout(pdfDoc, prevPageNum, cache).catch(() => null) : Promise.resolve(null),
@@ -1392,6 +1424,9 @@ export async function buildStudyContext(params: {
   const currLayout = withOcrLayout(rawCurrLayout, ocrPages?.get(pageNumber));
   const prevLayout = rawPrevLayout && withOcrLayout(rawPrevLayout, ocrPages?.get(rawPrevLayout.pageNumber));
   const nextLayout = rawNextLayout && withOcrLayout(rawNextLayout, ocrPages?.get(rawNextLayout.pageNumber));
+
+  const tops = [thread.spot?.y, thread.box?.y, ...thread.rects.map((r) => r.y)].filter((y) => y !== undefined);
+  const detectedHeading = topicAt(pageHeading, outline, currLayout, tops.length > 0 ? Math.min(...tops) : undefined);
 
   const geometryByPage = new Map<number, NormalizedRect[]>();
   const spotPage = thread.spot ? pageAroundSpot(currLayout, thread.spot) : null;

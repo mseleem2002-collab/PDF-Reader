@@ -3271,9 +3271,14 @@ export const PreferencesHub: React.FC<PreferencesHubProps> = ({
                 </div>
               </div>
 
+              <DeviceSwitches title="Check-up of the answers" ids={['checkUp']} />
+
               {/* Threads Backup */}
               <div className="space-y-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)] p-3 text-xs">
                 <p className="font-semibold text-[var(--text-primary)]">Copy of your chats, highlights and notes</p>
+                <p className="text-[11px] text-[var(--text-muted)]">
+                  It also tells how every answer was made: Mode, presets, model and the settings behind them. Your keys are never in it.
+                </p>
                 <div className="flex flex-wrap gap-2">
                   <button
                     type="button"

@@ -15,3 +15,6 @@ declare var pdfjsWorker: { WorkerMessageHandler: unknown } | undefined;
 declare module 'pdfjs-dist/legacy/build/pdf.worker.min.mjs' {
   export const WorkerMessageHandler: unknown;
 }
+
+/** Day and commit of this build */
+declare const __APP_VERSION__: string;

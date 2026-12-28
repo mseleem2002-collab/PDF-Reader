@@ -73,6 +73,7 @@ import type { PreferencesSectionId } from './components/PreferencesHub';
 import { SettingsModal } from './components/SettingsModal';
 import type { ManualJumpChoice } from './components/AnswerFooter';
 import { answerOrigin } from './lib/answerReport';
+import { answerSettings, answerSetup, answersToCheck, markAnswersChecked } from './lib/answerSetup';
 import { answerChat, chatFields, chatOfEach, goesBare, MAIN_CHAT, sameChat, separateChats } from './lib/sameChat';
 import { PlainHighlightBar } from './components/PlainHighlightBar';
 import { PlainHighlights } from './components/plainHighlightContext';
@@ -181,6 +182,8 @@ import {
   exportAllThreadsJson,
   getAllStoredModes,
   getAllStoredPresets,
+  getAllSideQuestions,
+  getAllThreads,
   getLastOpenedPdfFingerprint,
   getSideQuestion as dbGetSideQuestion,
   getSideQuestionsForPdf,
@@ -243,6 +246,7 @@ import {
   setActiveHighlightPalette,
 } from './lib/hierarchy';
 import {
+  BRIEF_MODE_DIRECTIVE,
   DEFAULT_MODE_ID,
   findActiveMode,
   getBuiltInModeDefault,
@@ -283,6 +287,7 @@ import {
 } from './lib/pdf';
 import { type FindHit } from './lib/findAll';
 import {
+  askPlainly,
   formatUserMessagePreview,
   getBuiltInPresetDefault,
   getPresetLabels,
@@ -4216,6 +4221,8 @@ export function App() {
 
           const replyMessageId = targetMessageId ?? generateId();
           const versionId = generateId();
+          // Read now: the reader may change the switch while the answer is written
+          const inFull = askPlainly(effectivePromptText, effectivePresets).presets.length > 0;
           const result = await dispatchAiPipeline({
             settings: curSettings,
             primaryAgentId: routePlan.effectiveAgentId,
@@ -4277,6 +4284,8 @@ export function App() {
                 prompt: relayWrapped || compiledPrompt,
                 turn: {
                   studyLens: modeNameSnapshot,
+                  mode: { id: modeIdSnapshot, text: systemPromptSnapshot },
+                  briefText: curSettings.preferences.pipeline.briefInstruction || BRIEF_MODE_DIRECTIVE,
                   briefMode: briefFlag,
                   useWebSearch,
                   threadKey: `main:${threadId}`,
@@ -4366,6 +4375,11 @@ export function App() {
             addressedLabel,
             origin: answerOrigin({
               options, newChat: asNewChat, bare: isBare, carried: carried.length > 0, plan: routePlan, webSearch: useWebSearch, reads: effectiveContextRadius, startedAt: now, endedAt: replyTs,
+              setup: answerSetup({
+                settings: curSettings, mode: resolvedMode, text: effectivePromptText, presets: effectivePresets, inFull, brief: Boolean(briefFlag), context: studyContext,
+                pictures: isBare ? 0 : Number(Boolean(resolvedCropDataUrl)) + extraCropImages.length + Number(Boolean(studyContext.fullPageFallbackDataUrl)),
+                history: historyForAi, newGeminiChat: result.relaySession?.sessionAction === 'handoff_new_chat', isRelay: isRelayReply, usesWrapper: true, bare: isBare,
+              }),
             }),
           };
 
@@ -5195,6 +5209,7 @@ export function App() {
           });
 
           const replyMessageId = targetMessageId ?? generateId();
+          const inFull = askPlainly(trimmed, chosenPresets).presets.length > 0;
           const res = await dispatchAiPipeline({
             settings: curSettings,
             primaryAgentId: sqRoutePlan.effectiveAgentId,
@@ -5237,6 +5252,8 @@ export function App() {
                 prompt: compiledPrompt,
                 turn: {
                   studyLens: resolvedMode.name,
+                  mode: { id: resolvedMode.id, text: resolvedMode.prompt },
+                  briefText: curSettings.preferences.pipeline.briefInstruction || BRIEF_MODE_DIRECTIVE,
                   briefMode: briefFlag,
                   useWebSearch,
                   threadKey: `side:${parentThread.id}:${sq.id}`,
@@ -5315,6 +5332,10 @@ export function App() {
             addressedLabel: trimmed || (presetLabels.length > 0 ? presetLabels.join(' · ') : undefined),
             origin: answerOrigin({
               options, newChat: asNewChat, bare: isBare, carried: carried.length > 0, plan: sqRoutePlan, webSearch: useWebSearch, reads: sqCtxRadius, startedAt: now, endedAt: replyTs,
+              setup: answerSetup({
+                settings: curSettings, mode: resolvedMode, text: trimmed, presets: chosenPresets, inFull, brief: Boolean(briefFlag), context: studyContext, pictures: 0,
+                history: sqHistory, newGeminiChat: res.relaySession?.sessionAction === 'handoff_new_chat', isRelay: isSqRelay, usesWrapper: false, bare: isBare,
+              }),
             }),
           };
           const modelMsg: ChatMessage = {
@@ -5598,7 +5619,7 @@ export function App() {
   }, []);
 
   const handleExportBackup = useCallback(async () => {
-    const json = await exportAllThreadsJson();
+    const json = await exportAllThreadsJson(answerSettings(settingsRef.current, modes, await getAllStoredPresets()));
     const blob = new Blob([json], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const dateStr = new Date().toISOString().slice(0, 10);
@@ -5609,8 +5630,27 @@ export function App() {
     a.click();
     a.remove();
     URL.revokeObjectURL(url);
-    showToast('Exported all threads to JSON backup.');
-  }, [showToast]);
+    markAnswersChecked();
+    showToast('Backup saved, with your chats and the settings behind the answers.');
+  }, [modes, showToast]);
+
+  // Now and then the prompts deserve a look, which needs a backup. Never while something else is being opened.
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      if (!isOn('checkUp')) return;
+      void Promise.all([getAllThreads(), getAllSideQuestions()]).then(([chats, sides]) => {
+        const count = answersToCheck([...chats, ...sides]);
+        if (count > 0) {
+          showToast(`${count} new answers since your last backup. Save one and send it to Claude to have the prompts checked.`, {
+            actionLabel: 'Save backup', onAction: () => void handleExportBackup(), durationMs: 15000,
+          });
+        }
+      }).catch(() => {});
+    }, 20_000);
+    return () => window.clearTimeout(timer);
+    // Once for each start of the app
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const handleImportBackup = useCallback(
     async (file: File): Promise<ImportSummary> => {

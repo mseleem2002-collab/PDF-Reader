@@ -8,6 +8,7 @@ const TEXTS: Record<DeviceSwitch, readonly [name: string, help: string]> = {
   fullScreen: ['Full screen button', 'On chats, notes, pictures, the threads list and PassMedicine Compare. Whiteboards always have it.'],
   halfScreen: ['Half and half button', 'On chats. Gives the chat and the book the same width. You can still drag the edge between them.'],
   openMark: ['Show whose chat is open', 'While a chat is open, its highlight is drawn in a deeper colour. The others stay as they are.'],
+  checkUp: ['Remind me to have the answers checked', 'After about 150 new answers, or every four weeks. It asks you to save a backup, which you then send to Claude.'],
   pencil: ['Pencil', 'A grey pencil with grain. Press for a darker line, or hold it at a slant to shade.'],
   stamps: ['Stamps', 'Tap to place a star, a tick, “Must know” or your own words.'],
   penHelpers: ['Straight lines and My pens', 'Both are under More in the drawing bar. My pens keeps your favourites one tap away.'],

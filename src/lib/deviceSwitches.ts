@@ -23,6 +23,8 @@ const DEFAULTS = {
   halfScreen: true,
   /** Shows on the page which highlight the open chat belongs to */
   openMark: true,
+  /** Reminds the reader now and then to save a backup, so that the prompts can be checked */
+  checkUp: true,
 } as const satisfies Record<string, boolean>;
 
 export type DeviceSwitch = keyof typeof DEFAULTS;

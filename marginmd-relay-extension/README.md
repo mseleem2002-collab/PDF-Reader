@@ -46,6 +46,8 @@ Google serves two versions of the page (1.6.5). The older one uses `<model-respo
 
 Before reading an answer, `extractFinalTurn` opens folded sections (`openFolded`), reads every tab (`readTabs`), opens Canvas documents (`readCanvases`) and looks into embedded pages (`readFrames`, through `chrome.scripting`, for `*.usercontent.goog`). Films and recordings become links or a line that says where to play them. `chrome.tabs.captureVisibleTab` needs access to every website, which the extension does not ask for, so nothing may depend on screenshots.
 
+Since 1.7.1 a drawing must begin with a proper `<svg …>` tag (`isDrawing`). Gemini's preview frame also holds program code that builds one, and that came along as a second figure.
+
 ## Working while the tab is hidden (1.7.0)
 
 Chrome draws nothing in a tab nobody sees and slows its timers to one a second, later one a minute. Gemini's page then stands still until the tab is opened, pictures most of all. While a job runs, `keepTabAwake` in `background.js` sends a beat 25 times a second. `beat.js` passes it on, and `awake.js` does what a frame would: it runs waiting frames and timers, tells observers what is on the screen and ends animations. The page is also told that it is visible.

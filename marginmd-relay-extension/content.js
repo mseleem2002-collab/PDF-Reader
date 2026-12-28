@@ -2338,6 +2338,9 @@
         child.nodeType === Node.TEXT_NODE && /^svg$/i.test(child.textContent.trim()));
   }
 
+  /** A real drawing. Gemini's preview also holds program code that only builds one, such as `<svg xmlns=\"…\"";`. */
+  const isDrawing = (svg) => /^<svg(?:\s+[\w:.-]+\s*=\s*(?:"[^"]*"|'[^']*'))*\s*>/i.test(svg);
+
   /** Every complete SVG written as code in these elements, in reading order. */
   function svgSources(elements) {
     const found = new Set();
@@ -2348,7 +2351,7 @@
         const lines = el.querySelectorAll('.cm-line, .view-line');
         raw = lines.length ? Array.from(lines, (line) => line.textContent).join('\n') : el.value || el.textContent || '';
       }
-      const source = raw.match(/<svg[\s>][\s\S]*?<\/svg>/i)?.[0];
+      const source = raw.replace(/<script\b[\s\S]*?<\/script>/gi, '').match(/<svg[\s>][\s\S]*?<\/svg>/gi)?.find(isDrawing);
       if (source) found.add(source.replace(/\u00a0/g, ' '));
     }
     return [...found];
