@@ -1671,3 +1671,9 @@ html[data-shows-note-full] [data-image-window][data-floating="true"] {
 .side-scroll[data-more-right] {
   --fade-right: 22px;
 }
+
+/* Words found by a search in the PassMedicine panel, see passmedSearch.ts */
+::highlight(passmed-found) {
+  background-color: #fcd34d;
+  color: #171b20;
+}

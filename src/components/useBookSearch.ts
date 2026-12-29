@@ -6,7 +6,8 @@ import { readInkWords } from '../lib/inkStore';
 import type { PDFDocumentProxy } from '../lib/pdf';
 import { createPdfTextSearchCache, runProgressivePdfSearch, type PdfSearchMatch, type PdfTextSearchCache } from '../lib/pdfSearch';
 import { readWords, type SearchWords } from '../lib/searchWords';
-import type { HighlightThread, OutlineEntry, SideQuestionThread } from '../types';
+import { usePassmedExtras } from './usePassmedExtras';
+import type { HighlightThread, OutlineEntry, PassmedBookConfig, SideQuestionThread } from '../types';
 
 interface Source {
   isOpen: boolean;
@@ -18,7 +19,9 @@ interface Source {
   boards: readonly BookNote[];
   linked: ReadonlyMap<string, unknown>;
   bookmarks: Bookmarks;
-  onOpen: (hit: FindHit, query: string) => void;
+  /** Which Essentials book this is, while PassMedicine Compare is on. Null leaves PassMedicine out. */
+  passmed: PassmedBookConfig | null;
+  onOpen: (hit: FindHit, query: string, words: SearchWords | null) => void;
   onPage: (page: number) => void;
 }
 
@@ -34,7 +37,7 @@ interface Scan {
 const NOTHING: Scan = { asked: null, matches: [], scannedPages: 0, truncated: false, done: false };
 
 /** Searches the book's text and everything the reader made in it. Nothing is worked out while the search is closed. */
-export function useBookSearch({ isOpen, pdf, ocrTextByPage, threads, sides, notes, boards, linked, bookmarks, onOpen, onPage }: Source) {
+export function useBookSearch({ isOpen, pdf, ocrTextByPage, threads, sides, notes, boards, linked, bookmarks, passmed, onOpen, onPage }: Source) {
   const [query, setQueryText] = useState('');
   const [filters, setFilterList] = useState<FindFilters>(NO_FILTERS);
   const [activeId, setActiveId] = useState<string | null>(null);
@@ -93,6 +96,14 @@ export function useBookSearch({ isOpen, pdf, ocrTextByPage, threads, sides, note
   const { hits, counts } = useMemo(() => findItems(items, words, filters), [items, words, filters]);
   const choices = useMemo(() => findChoices(items), [items]);
 
+  // --- What only PassMedicine has ---
+
+  const beyond = usePassmedExtras(isOpen, doc, passmed, filters.from, filters.to);
+  const { hits: extras, counts: extraCounts } = useMemo(
+    () => findItems(beyond.items, words, { ...filters, from: beyond.from, to: beyond.to }),
+    [beyond.items, beyond.from, beyond.to, words, filters]
+  );
+
   // --- The text of the book ---
 
   const numPages = pdf?.numPages ?? 0;
@@ -128,14 +139,14 @@ export function useBookSearch({ isOpen, pdf, ocrTextByPage, threads, sides, note
 
   const select = (id: string) => {
     setActiveId(id);
-    const hit = hits.find((h) => h.id === id);
-    if (hit) onOpen(hit, words ? (match === 'phrase' ? query.trim() : words.terms[0]) : '');
+    const hit = hits.find((h) => h.id === id) ?? extras.find((h) => h.id === id);
+    if (hit) onOpen(hit, words ? (match === 'phrase' ? query.trim() : words.terms[0]) : '', words);
     else {
       const place = pdfMatches.find((m) => m.id === id);
       if (place) onPage(place.pageNumber);
     }
   };
-  const order = useMemo(() => [...hits.map((h) => h.id), ...pdfMatches.map((m) => m.id)], [hits, pdfMatches]);
+  const order = useMemo(() => [...hits.map((h) => h.id), ...extras.map((h) => h.id), ...pdfMatches.map((m) => m.id)], [hits, extras, pdfMatches]);
   const activeIndex = activeId ? order.indexOf(activeId) : -1;
   const step = (by: -1 | 1) => {
     if (order.length === 0) return;
@@ -156,6 +167,8 @@ export function useBookSearch({ isOpen, pdf, ocrTextByPage, threads, sides, note
     isAsking: Boolean(words) || canBrowse(filters),
     hasWords: Boolean(words),
     hits, counts, choices, pdfMatches,
+    extras, extraCount: extraCounts.get('passmed') ?? 0,
+    passmed: { isOffered: beyond.isOffered, hasFailed: beyond.hasFailed },
     isScanning: Boolean(asked) && !now.done,
     scannedPages: now.scannedPages,
     pagesToScan: Math.max(0, to - from + 1),

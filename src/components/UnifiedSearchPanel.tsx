@@ -3,7 +3,7 @@ import { FullButton } from './FullButton';
 import { useFullPanel } from '../lib/fullPanel';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Bookmark, ChevronDown, ChevronUp, FileText, Heading, Highlighter, Image as ImageIcon, Loader2, MessageSquare, MessageSquareText, NotebookPen, PenLine,
+  BookPlus, Bookmark, ChevronDown, ChevronUp, FileText, Heading, Highlighter, Image as ImageIcon, Loader2, MessageSquare, MessageSquareText, NotebookPen, PenLine,
   Search, SlidersHorizontal, SquarePen, X, type LucideIcon,
 } from 'lucide-react';
 import { NOTE_MARKS } from '../lib/bookNotes';
@@ -11,10 +11,10 @@ import { FIND_HAS, FIND_KINDS, filtersOn, NO_FILTERS, sectionsAt, type FindHit, 
 import { useNoteLook } from '../lib/noteLook';
 import type { PdfSearchMatch } from '../lib/pdfSearch';
 import { colorName } from '../lib/plainHighlights';
-import type { Snippet } from '../lib/searchWords';
 import { formatMoment } from '../lib/time';
 import type { OutlineEntry } from '../types';
 import { BoardPreview } from './BoardPreview';
+import { Marked } from './Marked';
 import { SideScroll } from './SideScroll';
 import { PreviewImage } from './ThreadImages';
 import type { BookSearch } from './useBookSearch';
@@ -30,16 +30,7 @@ const KIND: Record<FindItem['kind'], readonly [label: string, icon: LucideIcon]>
   board: ['Whiteboard', SquarePen],
   picture: ['Picture', ImageIcon],
   ink: ['Drawing', PenLine],
-};
-
-const Marked: React.FC<{ snippet: Snippet }> = ({ snippet: { text, marks } }) => {
-  const parts: React.ReactNode[] = [];
-  let from = 0;
-  for (const [at, length] of marks) {
-    parts.push(text.slice(from, at), <mark key={at} className="rounded-[2px] bg-amber-300/75 px-0.5 text-[var(--text-primary)] dark:bg-amber-400/35 dark:text-amber-100">{text.slice(at, at + length)}</mark>);
-    from = at + length;
-  }
-  return <>{parts}{text.slice(from)}</>;
+  passmed: ['PassMedicine', BookPlus],
 };
 
 /** Words of a note that lie under tape are not given away by the search */
@@ -78,9 +69,9 @@ const HitRow: React.FC<{ hit: FindHit; isActive: boolean; onSelect: () => void }
           {hit.kind === 'note' && hit.note ? <NoteSnippet hit={hit} /> : <Marked snippet={hit.snippet} />}
         </span>
         <span className="mt-0.5 block truncate text-[11px] text-[var(--text-secondary)]">
-          p. {hit.page} · {label}{hit.inSide && ' · side chat'}{hit.at ? ` · ${formatMoment(hit.at)}` : ''}
+          {hit.lesson && '📘 '}p. {hit.page} · {label}{hit.inSide && ' · side chat'}{hit.at ? ` · ${formatMoment(hit.at)}` : ''}
         </span>
-        {hit.about && <span className="block truncate text-[11px] text-[var(--text-muted)]">{hit.kind === 'highlight' ? 'Topic' : 'About'}: {hit.about}</span>}
+        {hit.about && <span className="block truncate text-[11px] text-[var(--text-muted)]">{hit.kind === 'highlight' ? 'Topic' : hit.lesson ? 'Beside' : 'About'}: {hit.about}</span>}
       </span>
     </button>
   );
@@ -209,15 +200,17 @@ export const UnifiedSearchPanel: React.FC<{
   totalPages: number;
   outline: readonly OutlineEntry[];
   colorNames: Record<string, string>;
+  /** Searches all of PassMedicine for the same words, in its own panel */
+  onSearchPassmed: (query: string) => void;
   onClose: () => void;
-}> = ({ search, inputRef, currentPage, totalPages, outline, colorNames, onClose }) => {
-  const { query, setQuery, filters, setFilters, isAsking, hits, pdfMatches, activeId, activeIndex, total, isScanning, isTruncated } = search;
+}> = ({ search, inputRef, currentPage, totalPages, outline, colorNames, onSearchPassmed, onClose }) => {
+  const { query, setQuery, filters, setFilters, isAsking, hits, extras, pdfMatches, activeId, activeIndex, total, isScanning, isTruncated } = search;
   const isFull = useFullPanel() === 'search';
   useScreenSign('book-full', isFull);
   const [isListShown, setIsListOpen] = useState(true);
   const isListOpen = isListShown || isFull;
   const [isFiltering, setIsFiltering] = useState(false);
-  const [most, setMost] = useState({ of: '', hits: BATCH, pages: BATCH });
+  const [most, setMost] = useState({ of: '', hits: BATCH, extras: BATCH, pages: BATCH });
   const list = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -226,9 +219,11 @@ export const UnifiedSearchPanel: React.FC<{
 
   // A new search starts with a short list again. The arrows can go beyond what is listed.
   const asked = `${query}\n${JSON.stringify(filters)}`;
-  const limits = most.of === asked ? most : { of: asked, hits: BATCH, pages: BATCH };
+  const limits = most.of === asked ? most : { of: asked, hits: BATCH, extras: BATCH, pages: BATCH };
   const shownHits = Math.max(limits.hits, activeIndex < hits.length ? activeIndex + 1 : 0);
-  const shownPages = Math.max(limits.pages, activeIndex - hits.length + 1);
+  const extraIndex = activeIndex - hits.length;
+  const shownExtras = Math.max(limits.extras, extraIndex < extras.length ? extraIndex + 1 : 0);
+  const shownPages = Math.max(limits.pages, extraIndex - extras.length + 1);
 
   useEffect(() => {
     if (!activeId || !isListOpen) return;
@@ -249,7 +244,7 @@ export const UnifiedSearchPanel: React.FC<{
   const onePage = filters.from !== null && filters.from === filters.to ? filters.from : null;
   const pageButton = (isOn: boolean) => `inline-flex min-h-9 shrink-0 touch-manipulation items-center gap-1 rounded-lg px-2 ${isOn ? 'bg-[var(--accent-soft)] font-semibold text-[var(--accent)]' : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'}`;
   const filterCount = filtersOn(filters);
-  const countOf = (kind: FindKind) => (kind === 'book' ? pdfMatches.length : (search.counts.get(kind) ?? 0));
+  const countOf = (kind: FindKind) => (kind === 'book' ? pdfMatches.length : kind === 'passmed' ? search.extraCount : (search.counts.get(kind) ?? 0));
   const iconButton = 'grid size-9 shrink-0 touch-manipulation place-items-center rounded-lg text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)] disabled:opacity-35';
   const more = (left: number, onClick: () => void) => left > 0 && (
     <button type="button" data-search-more onClick={onClick} className="min-h-10 w-full rounded-lg text-xs font-semibold text-[var(--accent)] hover:bg-[var(--bg-subtle)]">Show more ({left})</button>
@@ -317,7 +312,7 @@ export const UnifiedSearchPanel: React.FC<{
       <div className="full-fit flex shrink-0 px-3 pb-2">
       <SideScroll>
         <Chip id="kind-all" isOn={filters.kinds.length === 0} onClick={() => setFilters({ kinds: [] })}>Everything</Chip>
-        {FIND_KINDS.map(([id, label]) => {
+        {FIND_KINDS.filter(([id]) => id !== 'passmed' || search.passmed.isOffered).map(([id, label]) => {
           const count = isAsking ? countOf(id) : 0;
           return (
             <Chip key={id} id={`kind-${id}`} isOn={filters.kinds.includes(id)} onClick={() => setFilters({ kinds: toggled(filters.kinds, id) })}>
@@ -386,6 +381,23 @@ export const UnifiedSearchPanel: React.FC<{
               {hits.slice(0, shownHits).map((hit) => <HitRow key={hit.id} hit={hit} isActive={hit.id === activeId} onSelect={() => select(hit.id)} />)}
               {more(hits.length - shownHits, () => setMost({ ...limits, hits: shownHits + BATCH }))}
             </>
+          )}
+          {extras.length > 0 && (
+            <>
+              {heading('📗 PassMedicine, not in your book', extras.length)}
+              {extras.slice(0, shownExtras).map((hit) => <HitRow key={hit.id} hit={hit} isActive={hit.id === activeId} onSelect={() => select(hit.id)} />)}
+              {more(extras.length - shownExtras, () => setMost({ ...limits, extras: shownExtras + BATCH }))}
+            </>
+          )}
+          {search.passmed.hasFailed && (filters.kinds.length === 0 || filters.kinds.includes('passmed')) && (
+            <p className="px-2 py-1.5 text-[11px] text-[var(--text-secondary)]">PassMedicine could not be searched. It needs a connection.</p>
+          )}
+          {search.passmed.isOffered && search.hasWords && (filters.kinds.length === 0 || filters.kinds.includes('passmed')) && (
+            <button type="button" id="search-all-passmed" onClick={() => onSearchPassmed(query.trim())}
+              className="flex min-h-10 w-full touch-manipulation items-center gap-2 rounded-lg px-2.5 text-left text-xs font-semibold text-[var(--accent)] hover:bg-[var(--bg-subtle)]">
+              <Search className="h-3.5 w-3.5 shrink-0" />
+              Search all of PassMedicine, in its own panel
+            </button>
           )}
           {pdfMatches.length > 0 && (
             <>

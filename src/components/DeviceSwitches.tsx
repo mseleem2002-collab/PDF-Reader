@@ -12,6 +12,7 @@ const TEXTS: Record<DeviceSwitch, readonly [name: string, help: string]> = {
   tidyReworks: ['Keep Elaborate, Simpler and Brief in their buttons', 'The button turns green and shows its answer in place of the first one. Turn this off to see them as messages in the chat. The AI gets them either way.'],
   zoomTables: ['Zoom out wide tables', 'Every wide table is made smaller as a whole until it fits. You can also choose this above each wide table.'],
   fitTables: ['Fit the columns of wide tables', 'Every wide table gets narrower columns, so the letters stay larger. Turning this on turns off zooming out.'],
+  passmedSearch: ['PassMedicine in the main search', 'Also finds what PassMedicine has and your book does not. All of PassMedicine is searched in its own panel.'],
   checkUp: ['Remind me to have the answers checked', 'After about 150 new answers, or every four weeks. It asks you to save a backup, which you then send to Claude.'],
   pencil: ['Pencil', 'A grey pencil with grain. Press for a darker line, or hold it at a slant to shade.'],
   stamps: ['Stamps', 'Tap to place a star, a tick, “Must know” or your own words.'],

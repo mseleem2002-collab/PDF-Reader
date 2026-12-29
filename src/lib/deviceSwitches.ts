@@ -29,6 +29,8 @@ const DEFAULTS = {
   /** Wide tables in answers are zoomed out as a whole, or get narrower columns, instead of scrolling. One at most is on. Each table also has its own buttons. */
   zoomTables: false,
   fitTables: false,
+  /** What only PassMedicine has, in the main search */
+  passmedSearch: true,
   /** Reminds the reader now and then to save a backup, so that the prompts can be checked */
   checkUp: true,
 } as const satisfies Record<string, boolean>;

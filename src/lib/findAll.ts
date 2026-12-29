@@ -10,10 +10,11 @@ import { cleanPdfExcerptPreview } from './textCleanup';
 import type { ChatMessage, HighlightThread, ImageLibrary, OutlineEntry, SideQuestionThread } from '../types';
 
 /** What a result is. `book` is the text of the book, which `runProgressivePdfSearch` goes through. */
-export type FindKind = 'book' | 'heading' | 'highlight' | 'question' | 'answer' | 'answer-picture' | 'side' | 'note' | 'board' | 'picture' | 'ink';
+export type FindKind = 'book' | 'heading' | 'highlight' | 'question' | 'answer' | 'answer-picture' | 'side' | 'note' | 'board' | 'picture' | 'ink' | 'passmed';
 
 export const FIND_KINDS: ReadonlyArray<readonly [id: FindKind, label: string]> = [
   ['book', 'Book text'],
+  ['passmed', 'PassMedicine'],
   ['heading', 'Headings'],
   ['highlight', 'Highlights'],
   ['question', 'My questions'],
@@ -104,6 +105,8 @@ export interface FindItem {
   /** What keeps the picture */
   holderId?: string;
   picture?: NotePicture;
+  /** Set on what only PassMedicine has. `page` is then the number printed in the book. */
+  lesson?: { lessonId: number; part: string };
 }
 
 /** What was typed or drawn, read from the device when the search opens */
@@ -292,6 +295,8 @@ function noteHas(note: BookNote | undefined, isLinked: boolean): Set<FindHas> {
 
 export interface FindHit extends FindItem {
   snippet: Snippet;
+  /** Where the found words begin in the text */
+  foundAt: number;
 }
 
 const DAY = 86_400_000;
@@ -317,6 +322,7 @@ export function findItems(items: readonly FindItem[], words: SearchWords | null,
   if (!words && !canBrowse(filters)) return { hits, counts };
   for (const item of items) {
     if (!passes(item, filters, since)) continue;
+    let start = 0;
     let snippet: Snippet = { text: item.text.length > 180 ? `${item.text.slice(0, 180)}…` : item.text, marks: [] };
     if (words) {
       let folded = foldedTexts.get(item);
@@ -324,12 +330,13 @@ export function findItems(items: readonly FindItem[], words: SearchWords | null,
       const found = findTerms(folded, words);
       const best = bestPlace(folded, found, words);
       if (best === -1) continue;
-      snippet = snippetAt(item.text, folded, found[best][0], words);
+      start = found[best][0];
+      snippet = snippetAt(item.text, folded, start, words);
     }
     counts.set(item.kind, (counts.get(item.kind) ?? 0) + 1);
     if (item.inSide) counts.set('side', (counts.get('side') ?? 0) + 1);
     if (item.shows) counts.set('answer-picture', (counts.get('answer-picture') ?? 0) + 1);
-    if (isKind(item, filters.kinds)) hits.push({ ...item, snippet });
+    if (isKind(item, filters.kinds)) hits.push({ ...item, snippet, foundAt: start });
   }
   hits.sort(filters.newestFirst ? (a, b) => (b.at ?? 0) - (a.at ?? 0) : (a, b) => a.page - b.page);
   return { hits, counts };

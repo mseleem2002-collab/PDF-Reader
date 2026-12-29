@@ -3201,6 +3201,7 @@ export const PreferencesHub: React.FC<PreferencesHubProps> = ({
               <PassmedImport
                 onImported={() => updatePrefs({ passmed: { ...prefs.passmed, enabled: true } })}
               />
+              {prefs.passmed.enabled && <DeviceSwitches title="Search" ids={['passmedSearch']} />}
               {prefs.passmed.enabled && passmedPdf && (
                 <div className="space-y-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)] p-3">
                   <p className="truncate text-xs font-semibold text-[var(--text-primary)]">{passmedPdf.name}</p>

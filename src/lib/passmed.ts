@@ -33,6 +33,8 @@ export interface LessonSummary {
   match: 'high' | 'check' | 'none';
   passmedicine_sections: { title: string; pages: string }[];
   nearby_passmedicine: NearbyCard[];
+  /** Text of the nearby sections that are compared with this lesson, see `SAME_TOPIC` */
+  same_topic_text?: string;
 }
 
 export interface LessonText {
@@ -65,6 +67,8 @@ const cleanText = (text: string): string =>
     .replace(/[\p{Co}\p{Cn}\uFFFD]/gu, '')
     .replace(/[ \t]+$/gm, '')
     .trim();
+
+const sectionText = (card: NearbyCard) => `## ${card.title} (p. ${card.pages})\n${card.text}`;
 
 /** Raised when the comparison rules change, so notes made with older rules can be spotted. */
 const NOTE_RULES = 2;
@@ -261,6 +265,7 @@ export async function loadVolumeLessons(volume: number): Promise<LessonSummary[]
         match: lesson.match === 'none' && merged.length > 0 ? 'high' : lesson.match,
         passmedicine_sections: [...lesson.passmedicine_sections, ...merged],
         nearby_passmedicine,
+        same_topic_text: merged.map(sectionText).join('\n\n'),
       };
     });
   })();
@@ -315,6 +320,7 @@ export async function importLessons(
     onProgress(Math.min(i + IMPORT_BATCH, lessons.length), lessons.length);
   }
   volumeCache.clear();
+  textCache = null;
   return lessons.length;
 }
 
@@ -327,13 +333,50 @@ export async function loadLessonText(lessonId: number): Promise<LessonText> {
     .single();
   if (error) throw explain(error);
   const row = data as LessonText & Pick<LessonSummary, 'nearby_passmedicine'>;
-  const merged = row.nearby_passmedicine
-    .filter(isSameTopic)
-    .map((card) => `## ${card.title} (p. ${card.pages})\n${card.text}`);
+  const merged = row.nearby_passmedicine.filter(isSameTopic).map(sectionText);
   return {
     essentials_text: cleanText(row.essentials_text),
     passmedicine_text: cleanText([row.passmedicine_text, ...merged].filter(Boolean).join('\n\n')),
   };
+}
+
+const ROWS = 1000; // Supabase sends no more at once
+
+let textCache: { userId: string; texts: Promise<Map<number, string>> } | null = null;
+
+/** The PassMedicine text of every lesson, exactly as `loadLessonText` gives it. Several megabytes, so only for a search of all of it. */
+export async function loadPassmedTexts(): Promise<Map<number, string>> {
+  const { supabase, userId } = await requireUser();
+  if (textCache?.userId === userId) return textCache.texts;
+  const texts = (async () => {
+    const merged = new Map((await loadVolumeLessons(COMBINED)).map((l) => [l.id, l.same_topic_text ?? '']));
+    const all = new Map<number, string>();
+    for (let from = 0; ; from += ROWS) {
+      const { data, error } = await supabase.from('lessons').select('id,passmedicine_text').order('id').range(from, from + ROWS - 1);
+      if (error) throw explain(error);
+      const rows = data as { id: number; passmedicine_text: string }[];
+      for (const row of rows) all.set(row.id, cleanText([row.passmedicine_text, merged.get(row.id)].filter(Boolean).join('\n\n')));
+      if (rows.length < ROWS) return all;
+    }
+  })();
+  const mine = { userId, texts };
+  textCache = mine;
+  texts.catch(() => {
+    if (textCache === mine) textCache = null;
+  });
+  return texts;
+}
+
+/** Every finished comparison, by lesson. Asked for anew each time, because the other device makes them too. */
+export async function loadAllNotes(): Promise<Map<number, string>> {
+  const { supabase } = await requireUser();
+  const notes = new Map<number, string>();
+  for (let from = 0; ; from += ROWS) {
+    const { data, error } = await supabase.from('lesson_notes').select('lesson_id,markdown').order('lesson_id').range(from, from + ROWS - 1);
+    if (error) throw explain(error);
+    for (const row of data ?? []) notes.set(row.lesson_id as number, row.markdown as string);
+    if ((data ?? []).length < ROWS) return notes;
+  }
 }
 
 export async function loadLessonNote(lessonId: number): Promise<LessonNote | null> {

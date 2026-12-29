@@ -129,6 +129,7 @@ import type { InkTool } from './lib/ink';
 import { useInkTools } from './lib/inkTools';
 import { UnifiedSearchPanel } from './components/UnifiedSearchPanel';
 import { useBookSearch } from './components/useBookSearch';
+import type { LessonFind } from './lib/passmedSearch';
 import { ArrangeBadgesBanner } from './components/ArrangeBadgesBanner';
 import {
   AiPipelineError,
@@ -2986,6 +2987,9 @@ export function App() {
     },
     [setActiveThreadId, clearUnread, revealHighlight, showPlain, openNoteFromList, openPicture]
   );
+  /** What the PassMedicine panel should show, asked for by the main search */
+  const [lessonFind, setLessonFind] = useState<LessonFind | null>(null);
+  const passmedBook = pdfState && switches.passmedSearch && settings.preferences.passmed.enabled ? (settings.preferences.passmed.books[pdfState.fingerprint] ?? null) : null;
   const search = useBookSearch({
     isOpen: isSearchOpen,
     pdf: pdfState,
@@ -2996,7 +3000,15 @@ export function App() {
     boards,
     linked,
     bookmarks: settings.preferences.bookmarks,
-    onOpen: openFound,
+    passmed: passmedBook,
+    onOpen: (hit, query, words) => {
+      if (!hit.lesson) {
+        openFound(hit, query);
+        return;
+      }
+      if (fullPanel() === 'search') setFullPanel(null);
+      setLessonFind({ place: hit.lesson, query, words, from: hit.text.slice(hit.foundAt), movesBook: true, nonce: Date.now() });
+    },
     onPage: (page) => viewerRef.current?.scrollToPage(page),
   });
 
@@ -7342,6 +7354,11 @@ export function App() {
                 totalPages={pdfState.numPages}
                 outline={pdfState.outline}
                 colorNames={settings.preferences.plainColorNames}
+                onSearchPassmed={(query) => {
+                  setFullPanel(null);
+                  setIsSearchOpen(false);
+                  setLessonFind({ query, words: null, from: '', nonce: Date.now() });
+                }}
                 onClose={handleCloseSearch}
               />
             )}
@@ -7380,6 +7397,8 @@ export function App() {
                 activeThreadId={activeThreadId}
                 focusThread={lessonFocus}
                 onFocusDone={clearLessonFocus}
+                mainFind={lessonFind}
+                onGoToPage={(page) => viewerRef.current?.scrollToPage(page)}
                 isAppendMode={Boolean(appendTargetThreadId)}
                 onOpenThread={handleOpenThread}
                 onCreateThread={handleCreateLessonThread}

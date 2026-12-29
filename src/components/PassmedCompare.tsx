@@ -1,6 +1,6 @@
 import { useScreenSign } from '../lib/screenSigns';
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { ArrowLeft, Highlighter, Loader2, RefreshCw, Sparkles, X } from 'lucide-react';
+import { ArrowLeft, Highlighter, Loader2, RefreshCw, Search, Sparkles, X } from 'lucide-react';
 import type { PDFDocumentProxy } from 'pdfjs-dist';
 import { FullButton } from './FullButton';
 import { useFullPanel, useTakesOverFull } from '../lib/fullPanel';
@@ -50,6 +50,9 @@ import type {
 } from '../types';
 import type { AnchorBox } from './PdfPage';
 import { MemoizedMarkdownBody } from './ChatMessageBubble';
+import { PassmedSearch } from './PassmedSearch';
+import { findPdfPage, showFound, type LessonFind } from '../lib/passmedSearch';
+import { readWords } from '../lib/searchWords';
 
 const messageOf = (err: unknown): string => (err instanceof Error ? err.message : 'Something went wrong.');
 const noop = () => {};
@@ -192,6 +195,8 @@ interface LessonHighlights {
   /** Thread to scroll to, set when it is opened from outside the panel */
   focus: HighlightThread | null;
   onFocusDone: () => void;
+  /** Words to show, found by a search */
+  find: LessonFind | null;
   onOpen: (thread: HighlightThread, anchor: AnchorBox) => void;
 }
 
@@ -205,7 +210,7 @@ const HighlightableText: React.FC<{
   children: React.ReactNode;
 }> = ({ lesson, part, highlights, onFocusMissing, className, children }) => {
   const root = useRef<HTMLDivElement | null>(null);
-  const { threads, activeThreadId, focus, onFocusDone, onOpen } = highlights;
+  const { threads, activeThreadId, focus, onFocusDone, find, onOpen } = highlights;
   const mine = useMemo(
     () => threads.filter((t) => t.lessonAnchor?.lessonId === lesson.id && t.lessonAnchor.part === part),
     [threads, lesson.id, part]
@@ -226,6 +231,16 @@ const HighlightableText: React.FC<{
     if (flashInlineHighlightMarks(el, focus.id) || !onFocusMissing) onFocusDone();
     else onFocusMissing();
   }, [mine, focus, onFocusDone, onFocusMissing]);
+
+  // After the marks above, which change the pieces the text is in
+  const isFoundHere = find?.place?.lessonId === lesson.id && find.place.part === part;
+  useLayoutEffect(() => {
+    const el = root.current;
+    if (!el || !find || !isFoundHere) return;
+    const card = el.closest('details');
+    if (card) card.open = true;
+    return showFound(el, find);
+  }, [mine, activeThreadId, find, isFoundHere]);
 
   const openMark = (target: EventTarget): boolean => {
     const mark = target instanceof Element ? target.closest('mark[data-side-highlight-id]') : null;
@@ -441,11 +456,16 @@ const LessonView: React.FC<LessonViewProps> = ({ lesson, settings, relayPresence
   const [status, setStatus] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [showSource, setShowSource] = useState(false);
-  const { focus } = highlights;
+  const { focus, find } = highlights;
   const [seenFocus, setSeenFocus] = useState<HighlightThread | null>(null);
   if (focus !== seenFocus) {
     setSeenFocus(focus);
     if (focus?.lessonAnchor?.part === 'source') setShowSource(true);
+  }
+  const [seenFind, setSeenFind] = useState<LessonFind | null>(null);
+  if (find !== seenFind) {
+    setSeenFind(find);
+    if (find?.place?.part === 'source' && find.place.lessonId === lesson.id) setShowSource(true);
   }
   const controller = useRef<AbortController | null>(null);
   const [extras, setExtras] = useState(() => readStored(EXTRAS_KEY) === '1');
@@ -670,6 +690,9 @@ interface PassmedCompareProps {
   activeThreadId: string | null;
   focusThread: HighlightThread | null;
   onFocusDone: () => void;
+  /** What the main search wants shown here */
+  mainFind: LessonFind | null;
+  onGoToPage: (page: number) => void;
   isAppendMode: boolean;
   onOpenThread: (thread: HighlightThread, anchor: AnchorBox) => void;
   onCreateThread: (
@@ -697,6 +720,8 @@ export const PassmedCompare: React.FC<PassmedCompareProps> = ({
   activeThreadId,
   focusThread,
   onFocusDone,
+  mainFind,
+  onGoToPage,
   isAppendMode,
   onOpenThread,
   onCreateThread,
@@ -709,7 +734,7 @@ export const PassmedCompare: React.FC<PassmedCompareProps> = ({
   const [open, setOpen] = useState(false);
   useScreenSign('book-full', open && isFull);
   useTakesOverFull('passmed', open);
-  const [view, setView] = useState<'page' | 'cards' | 'setup'>('page');
+  const [view, setView] = useState<'page' | 'cards' | 'search' | 'setup'>('page');
   const [selected, setSelected] = useState<LessonSummary | null>(null);
   const [hideDone, setHideDone] = useState(true);
   const [lessons, setLessons] = useState<LessonSummary[] | null>(null);
@@ -782,15 +807,57 @@ export const PassmedCompare: React.FC<PassmedCompareProps> = ({
     }
   }
 
+  const [query, setQuery] = useState('');
+  const [find, setFind] = useState<LessonFind | null>(null);
+  const showFind = (next: LessonFind) => {
+    const lesson = lessons?.find((l) => l.id === next.place?.lessonId);
+    setOpen(true);
+    if (!next.place) {
+      setQuery(next.query);
+      setView('search');
+      setSelected(null);
+    } else if (lesson) {
+      setOpenedOnPage(currentPage);
+      setSelected(lesson);
+      setFind(next);
+    }
+  };
+  // One from before this panel was there has been shown already
+  const [seenFind, setSeenFind] = useState<LessonFind | null>(mainFind);
+  if (lessons && mainFind !== seenFind) {
+    setSeenFind(mainFind);
+    if (mainFind) showFind(mainFind);
+  }
+
+  // Highlights made in a found lesson belong to its page, and the main search takes the book there too.
+  useEffect(() => {
+    const lesson = lessons?.find((l) => l.id === find?.place?.lessonId);
+    if (!find || !lesson || !config || !lessons) return;
+    let live = true;
+    findPdfPage(doc, config, lesson.page, lessons)
+      .catch(() => null)
+      .then((page) => {
+        if (!live || page === null) return;
+        setOpenedOnPage(page);
+        if (find.movesBook) onGoToPage(page);
+      });
+    return () => {
+      live = false;
+    };
+    // Only for a new search: the reader may have moved on since
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [find]);
+
   const highlights = useMemo<LessonHighlights>(
     () => ({
       threads: threads.filter((t) => t.lessonAnchor && !t.isHidden),
       activeThreadId,
       focus: focusThread,
       onFocusDone,
+      find,
       onOpen: onOpenThread,
     }),
-    [threads, activeThreadId, focusThread, onFocusDone, onOpenThread]
+    [threads, activeThreadId, focusThread, onFocusDone, find, onOpenThread]
   );
 
   // PDFs that are not an Essentials book never show anything.
@@ -919,8 +986,11 @@ export const PassmedCompare: React.FC<PassmedCompareProps> = ({
         {selected && (
           <button
             type="button"
-            aria-label="Back to the lessons on this page"
-            onClick={() => setSelected(null)}
+            aria-label={view === 'search' ? 'Back to the search' : 'Back to the lessons on this page'}
+            onClick={() => {
+              setSelected(null);
+              setFind(null);
+            }}
             className="grid size-9 shrink-0 touch-manipulation place-items-center rounded-lg hover:bg-[var(--bg-subtle)]"
           >
             <ArrowLeft className="h-4 w-4" />
@@ -969,6 +1039,19 @@ export const PassmedCompare: React.FC<PassmedCompareProps> = ({
               {label}
             </button>
           ))}
+          <button
+            type="button"
+            id="passmed-search-btn"
+            aria-pressed={activeView === 'search'}
+            aria-label="Search all of PassMedicine"
+            title="Search all of PassMedicine"
+            onClick={() => setView('search')}
+            className={`ml-auto grid size-9 shrink-0 touch-manipulation place-items-center rounded-lg ${
+              activeView === 'search' ? 'bg-[var(--accent-soft)] text-[var(--accent)]' : 'text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)]'
+            }`}
+          >
+            <Search className="h-4 w-4" />
+          </button>
         </nav>
       )}
 
@@ -1029,6 +1112,7 @@ export const PassmedCompare: React.FC<PassmedCompareProps> = ({
                       key={lesson.id}
                       type="button"
                       onClick={() => {
+                        setFind(null);
                         setOpenedOnPage(currentPage);
                         setSelected(lesson);
                       }}
@@ -1048,6 +1132,23 @@ export const PassmedCompare: React.FC<PassmedCompareProps> = ({
                   </div>
                 )}
               </>
+            )}
+
+            {activeView === 'search' && lessons && (
+              <PassmedSearch
+                lessons={lessons}
+                query={query}
+                onQuery={setQuery}
+                onOpen={({ section, at }) =>
+                  showFind({
+                    place: { lessonId: section.lesson.id, part: section.part },
+                    query,
+                    words: readWords(query, 'all', false),
+                    from: section.text.slice(at),
+                    nonce: Date.now(),
+                  })
+                }
+              />
             )}
 
             {activeView === 'cards' && !error && (
