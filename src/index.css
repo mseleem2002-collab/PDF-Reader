@@ -559,14 +559,8 @@ mark.ai-inline-highlight[data-plain]:hover {
 }
 
 .open-highlight-frame {
-  border: 2px solid var(--open-highlight);
-  border-radius: 4px;
-  box-sizing: border-box;
-}
-.open-highlight-frame > .open-highlight-glow {
-  /* Measured from inside the border */
-  margin: -2px;
-  border-radius: 4px;
+  fill: none;
+  stroke: var(--open-highlight);
 }
 
 .open-highlight-glow {
@@ -576,9 +570,8 @@ mark.ai-inline-highlight[data-plain]:hover {
   overflow: hidden;
   animation: openHighlightGlow 2.6s ease-in-out infinite;
 }
-.open-highlight-glow rect[data-line] {
+.open-highlight-glow > g {
   /* It lies over the words, so it must stay light enough to read them */
-  fill: var(--glow);
   fill-opacity: 0.22;
 }
 @keyframes openHighlightGlow {
