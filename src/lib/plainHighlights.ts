@@ -15,6 +15,12 @@ export const colorName = (color: string, names: Record<string, string>): string 
 
 export type HighlighterKind = 'ai' | 'plain';
 
+/** Which highlights are on the screen. Hiding one kind shows the other alone where both lie on the same words. */
+export type ShownHighlights = 'all' | HighlighterKind | 'none';
+
+export const isShown = (thread: Pick<HighlightThread, 'plain'>, shown: ShownHighlights): boolean =>
+  shown === 'all' || shown === (thread.plain ? 'plain' : 'ai');
+
 export interface Highlighter {
   /** What a swipe or a text box makes */
   kind: HighlighterKind;

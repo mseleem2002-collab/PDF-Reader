@@ -1,9 +1,9 @@
-import React from 'react';
+import React, { useId } from 'react';
 import { mergeSameLineRects } from '../lib/hierarchy';
 import type { NormalizedRect } from '../types';
 
-/** Room between the words and the frame, in pixels */
-const PAD = 4;
+/** Room round the highlight for the frame, in pixels: as much as its line is thick, so it lies right against the colour */
+const PAD = 2;
 
 interface Block extends NormalizedRect {
   lines: NormalizedRect[];
@@ -35,18 +35,22 @@ function blocksOf(rects: readonly NormalizedRect[]): Block[] {
 
 /**
  * Shows which highlight is open: a frame in a colour no highlighter has, and a glow that comes and goes. Each has its
- * own switch. Only the opacity of small layers is animated, so the page itself is never painted again.
+ * own switch. The glow stays inside the frame and off the other highlights (`others`), so their colours stay true.
+ * Only the opacity of small layers is animated, so the page itself is never painted again.
  */
 export const OpenHighlight: React.FC<{
   textRects: readonly NormalizedRect[];
   boxes: readonly NormalizedRect[];
+  others: readonly NormalizedRect[];
   width: number;
   height: number;
   color: string;
   frame: boolean;
   glow: boolean;
   isDarkPage: boolean;
-}> = ({ textRects, boxes, width, height, color, frame, glow, isDarkPage }) => (
+}> = ({ textRects, boxes, others, width, height, color, frame, glow, isDarkPage }) => {
+  const maskId = `open-glow-${useId().replace(/[^a-zA-Z0-9_-]/g, '_')}`;
+  return (
   <div aria-hidden="true" data-open-highlight data-dark-page={isDarkPage || undefined} className="pointer-events-none absolute inset-0 z-[27]">
     {[...blocksOf(textRects), ...boxes.map((box) => ({ ...box, lines: [box] }))].map((block, i) => (
       <div
@@ -61,21 +65,26 @@ export const OpenHighlight: React.FC<{
       >
         {glow && (
           <div className="open-highlight-glow absolute" style={{ '--glow': color, inset: 0 } as React.CSSProperties}>
-            {block.lines.map((line, k) => (
-              <span
-                key={k}
-                className="absolute block"
-                style={{
-                  left: (line.x - block.x) * width + PAD,
-                  top: (line.y - block.y) * height + PAD,
-                  width: line.width * width,
-                  height: line.height * height,
-                }}
-              />
-            ))}
+            <svg
+              className="block h-full w-full"
+              viewBox={`${block.x * width - PAD} ${block.y * height - PAD} ${block.width * width + PAD * 2} ${block.height * height + PAD * 2}`}
+            >
+              <mask id={`${maskId}-${i}`} maskUnits="userSpaceOnUse" x={0} y={0} width={width} height={height}>
+                <rect width={width} height={height} fill="white" />
+                {others.map((r, k) => (
+                  <rect key={k} x={r.x * width} y={r.y * height} width={r.width * width} height={r.height * height} rx={2.5} fill="black" />
+                ))}
+              </mask>
+              <g mask={`url(#${maskId}-${i})`}>
+                {block.lines.map((r, k) => (
+                  <rect key={k} data-line x={r.x * width} y={r.y * height} width={r.width * width} height={r.height * height} rx={2} />
+                ))}
+              </g>
+            </svg>
           </div>
         )}
       </div>
     ))}
   </div>
-);
+  );
+};

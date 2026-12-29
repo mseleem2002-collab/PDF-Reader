@@ -724,6 +724,7 @@ const HighlightOverlaysLayer: React.FC<HighlightOverlaysLayerProps> = React.memo
           <OpenHighlight
             textRects={getThreadTextRectsOnPage(openThread, pageNumber)}
             boxes={getThreadBoxRectsOnPage(openThread, pageNumber)}
+            others={preparedTextHighlights.find((item) => item.thread.id === openThread.id)?.punchOutRects ?? []}
             width={displayWidth}
             height={displayHeight}
             color={styleOf(openThread, resolveThreadDepth(openThread), highlightPalette).color.solidFill}

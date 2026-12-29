@@ -235,11 +235,13 @@ import {
 } from './lib/inkStore';
 import { liveNotes, putNote, takeNoteDrafts } from './lib/notes';
 import {
+  isShown,
   readHighlighter,
   writeHighlighter,
   type Highlighter as HighlighterChoice,
   type HighlighterKind,
   type ReplyPassage,
+  type ShownHighlights,
   ownText,
 } from './lib/plainHighlights';
 import {
@@ -394,7 +396,6 @@ function smallNoteOf(threads: readonly HighlightThread[], note: BookNote) {
   return thread && small ? { thread, small } : null;
 }
 
-const NO_THREADS: HighlightThread[] = [];
 /** The box around a highlight's marks in an answer, a note or the PassMedicine panel */
 function locateHighlight(id: string): AnchorBox | null {
   const boxes = [...document.querySelectorAll(`mark[data-side-highlight-id="${CSS.escape(id)}"]`)].map((mark) =>
@@ -547,7 +548,8 @@ export function App() {
   const [isPresetManagerOpen, setIsPresetManagerOpen] = useState(false);
   const [isArranging, setIsArranging] = useState(false);
   const topBarRef = useBarPops<HTMLElement>('top');
-  const [hideAllHighlights, setHideAllHighlights] = useState(false);
+  /** Not remembered, so a book always opens with every highlight */
+  const [shownHighlights, setShownHighlights] = useState<ShownHighlights>('all');
   const [isEyeMenuOpen, setIsEyeMenuOpen] = useState(false);
   const [isToolsMenuOpen, setIsToolsMenuOpen] = useState(false);
   const [isOverviewOpen, setIsOverviewOpen] = useState(false);
@@ -2509,8 +2511,15 @@ export function App() {
     [showToast, tidyAreas]
   );
 
+  /** A highlight just made or looked for must not stay hidden */
+  const showKindOf = useCallback(
+    (thread: HighlightThread) => setShownHighlights((shown) => (isShown(thread, shown) ? shown : 'all')),
+    []
+  );
+
   const addNewTextThread = useCallback(
     async (newThread: HighlightThread, anchor: AnchorBox | null) => {
+      showKindOf(newThread);
       threadsRef.current = [...threadsRef.current, newThread];
       setThreads((prev) => [...prev, newThread]);
       if (!newThread.plain && settingsRef.current.preferences.autoOpenSidebarOnHighlight) {
@@ -2529,6 +2538,7 @@ export function App() {
       }
     },
     [
+      showKindOf,
       setActiveThreadId,
       refreshSavedPdfs,
       settings.autoSendOnNewHighlight,
@@ -2679,6 +2689,7 @@ export function App() {
         updatedAt: now,
         messages: [],
       };
+      showKindOf(newThread);
       threadsRef.current = [...threadsRef.current, newThread];
       setThreads((prev) => [...prev, newThread]);
       if (settingsRef.current.preferences.autoOpenSidebarOnHighlight) {
@@ -2706,6 +2717,7 @@ export function App() {
       }
     },
     [
+      showKindOf,
       setActiveThreadId,
       pdfState,
       handleAppendAreaToThread,
@@ -2781,6 +2793,7 @@ export function App() {
   /** Goes to a plain highlight, on the page or inside the chat that holds it, and opens its bar. */
   const showPlain = useCallback(
     (thread: HighlightThread, noteId?: string) => {
+      showKindOf(thread);
       const inside = thread.replyAnchor;
       const parent = inside && threadsRef.current.find((t) => t.id === inside.threadId);
       if (inside && parent && !parent.plain) {
@@ -2801,7 +2814,7 @@ export function App() {
       }
       setPlainBar({ id: thread.id, noteId });
     },
-    [revealHighlight, setActiveThreadId]
+    [revealHighlight, showKindOf, setActiveThreadId]
   );
 
   /** Opens a thread at one of its messages or notes, or at the highlight itself when neither is given. */
@@ -3107,12 +3120,14 @@ export function App() {
     (threadId: string) => {
       const thread = threadsRef.current.find((t) => t.id === threadId);
       if (!thread || thread.messages.length > 0) return;
-      saveThread({ ...thread, plain: { color: highlighterRef.current.color }, updatedAt: Date.now() });
+      const plain: HighlightThread = { ...thread, plain: { color: highlighterRef.current.color }, updatedAt: Date.now() };
+      saveThread(plain);
+      showKindOf(plain);
       setActiveThreadId(null);
       setAppendTargetThreadId(null);
       setPopupAnchor(null);
     },
-    [saveThread, setActiveThreadId]
+    [saveThread, showKindOf, setActiveThreadId]
   );
 
   /** Plain highlight inside a chat or a note */
@@ -3146,8 +3161,13 @@ export function App() {
 
   const openPlain = useCallback((id: string) => setPlainBar({ id }), []);
 
+  const shownThreads = useMemo(
+    () => (shownHighlights === 'all' ? threads : threads.filter((t) => isShown(t, shownHighlights))),
+    [threads, shownHighlights]
+  );
+
   // Kept the same object until a mark really changes, so open answers are not marked again on every reply
-  const replyMarks = hideAllHighlights ? NO_THREADS : threads.filter((t) => t.plain && t.replyAnchor && !t.isHidden);
+  const replyMarks = threads.filter((t) => t.plain && t.replyAnchor && !t.isHidden && isShown(t, shownHighlights));
   const replyMarksKey = replyMarks.map((t) => `${t.id}:${t.plain?.color}`).join();
   const plainContext = useMemo(
     () => ({ marks: replyMarks, create: handleCreateReplyMark, open: openPlain }),
@@ -3634,7 +3654,7 @@ export function App() {
     setAppendTargetThreadId(null);
     setIsErasing(false);
     setIsDrawing(false);
-    setHideAllHighlights(false);
+    setShownHighlights('all');
     setFullPanel(null);
     if (window.innerWidth < 1100) setIsSidebarOpen(false);
     placeNote({ chat: true });
@@ -6362,8 +6382,8 @@ export function App() {
     <InkToolbar
       ink={ink}
       touch={detectTouchDevice()}
-      showHighlights={!hideAllHighlights}
-      onShowHighlights={(show) => setHideAllHighlights(!show)}
+      showHighlights={shownHighlights !== 'none'}
+      onShowHighlights={(show) => setShownHighlights(show ? 'all' : 'none')}
       onPickTool={pickInkTool}
       onUndo={() => stepInk(undoInk)}
       onRedo={() => stepInk(redoInk)}
@@ -6431,14 +6451,14 @@ export function App() {
         onClick={() => setIsEyeMenuOpen((v) => !v)}
         title="Show or hide highlights, drawings and badges"
         className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border px-2 py-1 text-xs font-medium ${
-          hideAllHighlights
+          shownHighlights !== 'all'
             ? 'border-amber-500/50 bg-amber-500/15 text-amber-800 dark:text-amber-200'
             : settings.preferences.showAiContextOnPage
               ? 'border-sky-500/50 bg-sky-500/12 text-sky-700 dark:text-sky-300'
               : 'border-[var(--border-subtle)] bg-[var(--bg-subtle)] text-[var(--text-secondary)]'
         }`}
       >
-        {hideAllHighlights || !ink.showInk ? (
+        {shownHighlights !== 'all' || !ink.showInk ? (
           <EyeOff className="h-3.5 w-3.5 shrink-0" />
         ) : (
           <Eye className="h-3.5 w-3.5 shrink-0" />
@@ -6450,15 +6470,36 @@ export function App() {
         <>
           <div className="fixed inset-0 z-40" onClick={() => setIsEyeMenuOpen(false)} />
           <div className="bar-pop animate-popup-in absolute top-full right-0 z-50 mt-1.5 w-60 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-1.5 shadow-xl text-xs">
-            <label className="flex cursor-pointer items-center justify-between rounded-lg px-2.5 py-1.5 hover:bg-[var(--bg-subtle)]">
-              <span>Show highlights</span>
-              <input
-                type="checkbox"
-                checked={!hideAllHighlights}
-                onChange={(e) => setHideAllHighlights(!e.target.checked)}
-                className="accent-[#0f766e]"
-              />
-            </label>
+            <div className="space-y-1.5 px-2 py-1">
+              <span className="block">Show highlights</span>
+              <div role="group" aria-label="Show highlights" className="grid grid-cols-4 rounded-lg bg-[var(--bg-subtle)] p-0.5">
+                {(
+                  [
+                    ['all', 'All', 'All highlights'],
+                    ['ai', 'AI', 'Only highlights with an AI chat'],
+                    ['plain', 'Plain', 'Only plain highlights'],
+                    ['none', 'None', 'No highlights'],
+                  ] as const
+                ).map(([id, label, title]) => (
+                  <button
+                    key={id}
+                    type="button"
+                    id={`eye-highlights-${id}`}
+                    title={title}
+                    aria-label={title}
+                    aria-pressed={shownHighlights === id}
+                    onClick={() => setShownHighlights(id)}
+                    className={`min-h-9 rounded-md text-center font-medium ${
+                      shownHighlights === id
+                        ? 'bg-[var(--bg-surface)] text-[var(--accent)] shadow-xs'
+                        : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            </div>
             <label className="flex cursor-pointer items-center justify-between rounded-lg px-2.5 py-1.5 hover:bg-[var(--bg-subtle)]">
               <span>Show drawings</span>
               <input
@@ -7257,7 +7298,7 @@ export function App() {
               showAiContextOnPage={settings.preferences.showAiContextOnPage}
               isAppendMode={Boolean(appendTargetThreadId)}
               threads={threads}
-              hideAllHighlights={hideAllHighlights}
+              shownHighlights={shownHighlights}
               activeThreadId={plainBar?.id ?? activeThreadId}
               pendingThreadIds={pendingThreadIds}
               unreadThreadIds={unreadThreadIds}
@@ -7335,7 +7376,7 @@ export function App() {
                 side={sidebarOnLeft ? 'right' : 'left'}
                 onConfigure={handleConfigurePassmedBook}
                 onNotify={showToast}
-                threads={hideAllHighlights ? NO_THREADS : threads}
+                threads={shownThreads}
                 activeThreadId={activeThreadId}
                 focusThread={lessonFocus}
                 onFocusDone={clearLessonFocus}

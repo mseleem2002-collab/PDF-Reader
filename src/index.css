@@ -313,6 +313,42 @@ header,
   hyphens: none;
 }
 
+/* A wide table made to fit, see ChatTable.tsx */
+.chat-table-scroll[data-fit] table {
+  width: 100%;
+  line-height: 1.4;
+}
+.chat-table-scroll[data-fit] :is(th, td) {
+  min-width: 0;
+  max-width: none;
+  padding: 6px 7px;
+}
+.chat-table-scroll[data-fit='any'] :is(th, td) {
+  overflow-wrap: anywhere;
+  hyphens: auto;
+}
+.chat-table-fit {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 36px;
+  margin: 0.4em 0 -0.4em auto;
+  padding: 0 8px;
+  border-radius: 8px;
+  font-size: 0.75rem;
+  color: var(--accent);
+}
+.chat-table-fit:hover {
+  background: var(--bg-subtle);
+}
+.chat-table-fit svg {
+  width: 14px;
+  height: 14px;
+}
+.chat-table-fit::after {
+  content: attr(data-label);
+}
+
 .chat-markdown thead tr:first-child th {
   border-top: none;
 }
@@ -523,24 +559,26 @@ mark.ai-inline-highlight[data-plain]:hover {
 
 .open-highlight-frame {
   border: 2px solid var(--open-highlight);
-  border-radius: 6px;
+  border-radius: 4px;
   box-sizing: border-box;
 }
 .open-highlight-frame > .open-highlight-glow {
   /* Measured from inside the border */
   margin: -2px;
+  border-radius: 4px;
 }
 
 .open-highlight-glow {
   opacity: 0.75;
   will-change: opacity;
+  /* Never past the frame, or it colours what is printed beside the highlight */
+  overflow: hidden;
   animation: openHighlightGlow 2.6s ease-in-out infinite;
 }
-.open-highlight-glow > span {
-  border-radius: 4px;
+.open-highlight-glow rect[data-line] {
   /* It lies over the words, so it must stay light enough to read them */
-  background: color-mix(in srgb, var(--glow) 18%, transparent);
-  box-shadow: 0 0 11px 3px color-mix(in srgb, var(--glow) 50%, transparent);
+  fill: var(--glow);
+  fill-opacity: 0.22;
 }
 @keyframes openHighlightGlow {
   0%, 100% { opacity: 0.05; }

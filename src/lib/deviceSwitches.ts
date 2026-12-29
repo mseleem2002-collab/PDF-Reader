@@ -26,6 +26,8 @@ const DEFAULTS = {
   openGlow: true,
   /** Elaborate, Simpler and Brief turn green instead of adding messages to the chat */
   tidyReworks: true,
+  /** Wide tables in answers are fitted to the chat instead of scrolling sideways. Each table also has its own button. */
+  fitTables: false,
   /** Reminds the reader now and then to save a backup, so that the prompts can be checked */
   checkUp: true,
 } as const satisfies Record<string, boolean>;

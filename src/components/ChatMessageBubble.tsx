@@ -46,6 +46,7 @@ import type {
 } from '../types';
 import { LinkedRow, LinkMessageButton } from './LinkedThings';
 import { AnswerFooter, type ManualJumpChoice } from './AnswerFooter';
+import { ChatTable } from './ChatTable';
 import { OwnWords } from './OwnWords';
 import { usePlainHighlights } from './plainHighlightContext';
 import { MermaidDiagram } from './MermaidDiagram';
@@ -257,11 +258,7 @@ export const MemoizedMarkdownBody: React.FC<MemoizedMarkdownBodyProps> = React.m
           );
         },
         table({ children, ...rest }) {
-          return (
-            <div className="chat-table-scroll" role="region" aria-label="Comparison table">
-              <table {...rest}>{children}</table>
-            </div>
-          );
+          return <ChatTable {...rest}>{children}</ChatTable>;
         },
         pre({ children }) {
           const onlyChild = React.Children.only(children) as React.ReactElement<{

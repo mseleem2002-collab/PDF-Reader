@@ -35,7 +35,7 @@ import {
 import type { NoteBadgePrefs } from './NotePageLayer';
 import type { SearchWords } from '../lib/searchWords';
 import { SelectionActionBar } from './SelectionActionBar';
-import type { HighlighterKind } from '../lib/plainHighlights';
+import { isShown, type HighlighterKind, type ShownHighlights } from '../lib/plainHighlights';
 import { pagesInRow, rowOfPage, type PageView } from '../lib/pageView';
 import { setTurn, turnOf, turnRect, useBookTurns } from '../lib/pageTurns';
 import { setFullPanel } from '../lib/fullPanel';
@@ -83,7 +83,7 @@ interface PdfViewerProps {
   showAiContextOnPage?: boolean;
   isAppendMode?: boolean;
   threads: HighlightThread[];
-  hideAllHighlights: boolean;
+  shownHighlights: ShownHighlights;
   activeThreadId: string | null;
   pendingThreadIds: ReadonlySet<string>;
   unreadThreadIds: ReadonlySet<string>;
@@ -196,7 +196,7 @@ export const PdfViewer = React.forwardRef<PdfViewerHandle, PdfViewerProps>(
       showAiContextOnPage = false,
       isAppendMode = false,
       threads,
-      hideAllHighlights,
+      shownHighlights,
       activeThreadId,
       pendingThreadIds,
       unreadThreadIds,
@@ -387,11 +387,12 @@ export const PdfViewer = React.forwardRef<PdfViewerHandle, PdfViewerProps>(
       }
     }, [selectionMode]);
 
+    /** With one kind hidden, the chat that is open still shows its highlight */
+    const openAnyway = shownHighlights === 'plain' ? activeThreadId : null;
     const threadsByPage = useMemo(() => {
       const map = new Map<number, HighlightThread[]>();
-      if (hideAllHighlights) return map;
       for (const t of threads) {
-        if (t.isHidden) continue;
+        if (t.isHidden || !(isShown(t, shownHighlights) || t.id === openAnyway)) continue;
         const touchedPages = new Set<number>([t.pageNumber]);
         if (Array.isArray(t.extraAreas)) {
           for (const area of t.extraAreas) {
@@ -407,7 +408,7 @@ export const PdfViewer = React.forwardRef<PdfViewerHandle, PdfViewerProps>(
         }
       }
       return map;
-    }, [threads, hideAllHighlights]);
+    }, [threads, shownHighlights, openAnyway]);
 
     const aiContextRectsByPage = useMemo(() => {
       const map = new Map<number, NormalizedRect[]>();
