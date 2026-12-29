@@ -9,6 +9,7 @@ const TEXTS: Record<DeviceSwitch, readonly [name: string, help: string]> = {
   halfScreen: ['Half and half button', 'On chats. Gives the chat and the book the same width. You can still drag the edge between them.'],
   openFrame: ['Frame', 'A magenta frame round the highlight you have open.'],
   openGlow: ['Glow', 'The highlight you have open slowly glows and fades. It stays still if your device is set to reduce motion.'],
+  tidyReworks: ['Keep Elaborate, Simpler and Brief in their buttons', 'The button turns green and shows its answer in place of the first one. Turn this off to see them as messages in the chat. The AI gets them either way.'],
   checkUp: ['Remind me to have the answers checked', 'After about 150 new answers, or every four weeks. It asks you to save a backup, which you then send to Claude.'],
   pencil: ['Pencil', 'A grey pencil with grain. Press for a darker line, or hold it at a slant to shade.'],
   stamps: ['Stamps', 'Tap to place a star, a tick, “Must know” or your own words.'],

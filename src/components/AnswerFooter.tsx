@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowUpCircle, Check, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, RefreshCw, RotateCcw, Trash2 } from 'lucide-react';
-import { answerReport, READS, READS_NOTHING, REWORKS, type Rework } from '../lib/answerReport';
+import { ArrowUpCircle, Check, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Loader2, RefreshCw, RotateCcw, Trash2 } from 'lucide-react';
+import { answerReport, READS, READS_NOTHING, REWORKS } from '../lib/answerReport';
+import { showBeginning, showRework, type AnswerReworks, type Rework } from '../lib/reworks';
 import { getModelCapabilities } from '../lib/modelCapabilities';
 import type { QuestionPreset } from '../lib/presets';
 import {
@@ -59,6 +60,8 @@ export interface AnswerFooterProps {
   upgradeLadderEnabled?: boolean;
   relayEnabled?: boolean;
   agentOptions?: readonly UnifiedAgentOption[];
+  /** Elaborate, Simpler and Brief versions that are kept in their buttons */
+  reworks?: AnswerReworks;
   onRework: (rework: Rework, msg: ChatMessage) => void;
   onSwitchVersion?: (messageId: string, index: number) => void;
   onKeepOnlyVersion?: (messageId: string) => void;
@@ -88,7 +91,7 @@ const panel = 'mt-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--
  * the ways to rework it, and running the question again with something changed.
  */
 export const AnswerFooter: React.FC<AnswerFooterProps> = (props) => {
-  const { msg, modelLabel, isSending, prefs, linkEnd, foldButton, onRework, onSwitchVersion, onManualJump, onRetryOriginal, onDelete } = props;
+  const { msg, modelLabel, isSending, prefs, linkEnd, foldButton, reworks, onRework, onSwitchVersion, onManualJump, onRetryOriginal, onDelete } = props;
   const [open, setOpen] = useState<'answers' | 'rerun' | null>(null);
   const versions = getMessageVersions(msg);
   const activeIdx = getActiveVersionIndex(msg);
@@ -98,6 +101,14 @@ export const AnswerFooter: React.FC<AnswerFooterProps> = (props) => {
     if (open) opened.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
   }, [open]);
   const toggle = (what: 'answers' | 'rerun') => setOpen((now) => (now === what ? null : what));
+
+  const showVersion = (as: Rework | null, from: Element) => {
+    if (!reworks) return;
+    setOpen(null);
+    const bubble = from.closest('[data-assistant-bubble]');
+    showRework(reworks.original.id, as);
+    requestAnimationFrame(() => showBeginning(bubble));
+  };
 
   const fellBack = msg.fallbackTriggered && activeIdx === 0;
   const info = [
@@ -145,11 +156,32 @@ export const AnswerFooter: React.FC<AnswerFooterProps> = (props) => {
         </div>
 
         <div className="ml-auto flex flex-wrap items-center gap-1 max-sm:ml-0 max-sm:w-full">
-          {(Object.keys(REWORKS) as Rework[]).map((id) => (
-            <button key={id} type="button" data-rework={id} disabled={isSending} title={REWORKS[id].title} onClick={() => onRework(id, msg)} className={`${button} ${quiet}`}>
-              {REWORKS[id].label}
+          {reworks?.shown && (
+            <button type="button" data-rework="original" title="Back to the first answer" onClick={(e) => showVersion(null, e.currentTarget)} className={`${button} ${quiet}`}>
+              <ChevronLeft className="h-3 w-3" />
+              First answer
             </button>
-          ))}
+          )}
+          {(Object.keys(REWORKS) as Rework[]).map((id) => {
+            const isMade = Boolean(reworks?.made[id]);
+            const isShown = reworks?.shown === id;
+            return (
+              <button
+                key={id}
+                type="button"
+                data-rework={id}
+                data-state={isShown ? 'shown' : isMade ? 'made' : undefined}
+                aria-pressed={isMade ? isShown : undefined}
+                disabled={isSending && !isMade}
+                title={isShown ? 'Back to the first answer' : isMade ? `Show: ${REWORKS[id].title.toLowerCase()}` : REWORKS[id].title}
+                onClick={(e) => (isMade ? showVersion(isShown ? null : id, e.currentTarget) : onRework(id, reworks?.original ?? msg))}
+                className={`${button} ${isShown ? 'border-[#0f766e] bg-[#0f766e] text-white' : isMade ? chosen : quiet}`}
+              >
+                {reworks?.pending === id ? <Loader2 className="h-3 w-3 animate-spin" /> : isMade && <Check className="h-3 w-3" />}
+                {REWORKS[id].label}
+              </button>
+            );
+          })}
           {onManualJump && (
             <button type="button" data-rerun-btn={msg.id} aria-expanded={open === 'rerun'} disabled={isSending} onClick={() => toggle('rerun')}
               title="Ask the same question again, with another model, Mode or preset" className={`${button} ${open === 'rerun' ? chosen : quiet}`}>

@@ -29,7 +29,8 @@ import {
   sortPresetsChronologically,
   type QuestionPreset,
 } from '../lib/presets';
-import type { Rework } from '../lib/answerReport';
+import { REWORKS } from '../lib/answerReport';
+import type { AnswerReworks, Rework } from '../lib/reworks';
 import { rehypeSafeLineBreaks, remarkSafeLineBreaks } from '../lib/rehypeSafeBreaks';
 import { getActiveMessageVersion, getActiveVersionIndex } from '../lib/smartRouter';
 import { formatMoment } from '../lib/time';
@@ -83,6 +84,7 @@ interface ChatMessageBubbleProps {
     | 'footerShowBrief'
   >;
   /** Not given while an answer is still being written */
+  reworks?: AnswerReworks;
   onRework?: (rework: Rework, msg: ChatMessage) => void;
   modes?: readonly StudyMode[];
   /** Folds the message to one line, or unfolds it */
@@ -367,6 +369,7 @@ export const ChatMessageBubble: React.FC<ChatMessageBubbleProps> = React.memo(
     sideQuestions: allSideQuestions,
     activeSideQuestionId = null,
     displayPrefs,
+    reworks,
     onRework,
     modes,
     onFold,
@@ -743,7 +746,14 @@ export const ChatMessageBubble: React.FC<ChatMessageBubbleProps> = React.memo(
           }`}
         >
           {/* Sticky "Addressing" Header (pinned flush at top while scrolling long replies) */}
-          {addressingInfo && (
+          {addressingInfo && reworks?.shown ? (
+            <div
+              data-addressing-header={msg.id}
+              className="sticky top-0 z-[5] -mx-3.5 mb-2.5 rounded-t-[11px] border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3.5 py-1.5 text-[11px] font-semibold text-[var(--accent)] select-none"
+            >
+              {REWORKS[reworks.shown].shownAs}
+            </div>
+          ) : addressingInfo && (
             <div
               data-addressing-header={msg.id}
               className="sticky top-0 z-[5] -mx-3.5 mb-2.5 flex items-start justify-between gap-2 rounded-t-[11px] border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3.5 py-1.5 text-[11px] select-none"
@@ -821,7 +831,9 @@ export const ChatMessageBubble: React.FC<ChatMessageBubbleProps> = React.memo(
             onMouseLeave={handleMarkdownMouseLeave}
             className={`chat-markdown ${addressingInfo ? '' : 'pt-2.5'}`}
           >
+            {/* A reworked answer takes this place. Highlights have moved the words of the first one, so it is drawn anew. */}
             <MemoizedMarkdownBody
+              key={msg.id}
               sanitizedText={sanitizedText}
               theme={theme}
               deferDiagrams={deferDiagrams}
@@ -908,6 +920,7 @@ export const ChatMessageBubble: React.FC<ChatMessageBubbleProps> = React.memo(
               upgradeLadderEnabled={upgradeLadderEnabled}
               relayEnabled={relayEnabled}
               agentOptions={agentOptions}
+              reworks={reworks}
               onRework={onRework}
               onSwitchVersion={onSwitchVersion}
               onKeepOnlyVersion={onKeepOnlyVersion}

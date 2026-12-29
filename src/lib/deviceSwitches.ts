@@ -24,6 +24,8 @@ const DEFAULTS = {
   /** How the highlight that is open now stands out: a frame round it, a glow that comes and goes, or both */
   openFrame: true,
   openGlow: true,
+  /** Elaborate, Simpler and Brief turn green instead of adding messages to the chat */
+  tidyReworks: true,
   /** Reminds the reader now and then to save a backup, so that the prompts can be checked */
   checkUp: true,
 } as const satisfies Record<string, boolean>;

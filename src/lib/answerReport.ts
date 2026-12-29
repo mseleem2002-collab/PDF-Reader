@@ -2,21 +2,22 @@ import type { AnswerOrigin, AnswerSetup, ChatMessage, ChatMessageVersion, Contex
 import { formatCompactModelName, formatCostUsd } from './modelCapabilities';
 import { getPresetLabels, quoteWholeAnswer, type QuestionPreset } from './presets';
 import { formatThinkingLabel, type ResolvedRoutePlan } from './smartRouter';
+import type { Rework } from './reworks';
 import { formatMoment } from './time';
 
-/** The three ways to have an answer reworked. Each is a new question under it, about the whole answer. */
-export type Rework = 'elaborate' | 'simpler' | 'brief';
-
-export const REWORKS: Record<Rework, { label: string; title: string; text: string; presets: string[]; brief: boolean }> = {
+/** The three ways to have an answer reworked. Each is a new question about the whole answer. */
+export const REWORKS: Record<Rework, { label: string; title: string; shownAs: string; text: string; presets: string[]; brief: boolean }> = {
   elaborate: {
     label: 'Elaborate',
+    shownAs: 'This answer, elaborated',
     title: 'More information and a clearer explanation, without filler',
-    text: 'Elaborate on this answer: add what it leaves out and clear up what is hard to follow, without filler.',
+    text: 'Elaborate on this answer: clear up what is hard to follow and add what I still need to know, without filler.',
     presets: ['elaborate'],
     brief: false,
   },
   simpler: {
     label: 'Simpler',
+    shownAs: 'This answer in simpler words',
     title: 'The same answer in simpler, plain English',
     text: 'Re-explain this in simpler, plain English.',
     presets: ['simplify'],
@@ -24,8 +25,9 @@ export const REWORKS: Record<Rework, { label: string; title: string; text: strin
   },
   brief: {
     label: 'Brief',
+    shownAs: 'This answer in brief',
     title: 'A short version of this answer',
-    text: 'Give me a brief version of this answer. Keep only what matters most.',
+    text: 'Give me a brief version of this answer: only what matters most, in one or two short sentences of 40 words at most together. No list.',
     presets: [],
     brief: true,
   },
@@ -35,7 +37,7 @@ export const reworkRequest = (rework: Rework, msg: ChatMessage): { text: string;
   const { text, presets, brief } = REWORKS[rework];
   return {
     text,
-    options: { presets, briefMode: brief, modeId: msg.modeId, quotedText: quoteWholeAnswer(msg.text) || undefined, quotedMessageId: msg.id },
+    options: { presets, briefMode: brief, modeId: msg.modeId, quotedText: quoteWholeAnswer(msg.text) || undefined, quotedMessageId: msg.id, rework: { of: msg.id, as: rework } },
   };
 };
 
