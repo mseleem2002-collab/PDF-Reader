@@ -296,18 +296,18 @@ header,
   table-layout: auto;
   border-collapse: collapse;
   margin: 0;
-  font-size: 0.84rem;
+  font-size: calc(0.84rem * var(--zoom, 1));
   line-height: 1.48;
 }
 
 .chat-markdown th,
 .chat-markdown td {
   border: 1px solid var(--border-subtle);
-  padding: 8px 12px;
+  padding: calc(8px * var(--zoom, 1)) calc(12px * var(--zoom, 1));
   text-align: left;
   vertical-align: top;
-  min-width: 110px;
-  max-width: 340px;
+  min-width: calc(110px * var(--zoom, 1));
+  max-width: calc(340px * var(--zoom, 1));
   word-break: normal;
   overflow-wrap: break-word;
   hyphens: none;
@@ -327,25 +327,26 @@ header,
   overflow-wrap: anywhere;
   hyphens: auto;
 }
-.chat-table-fit {
+.chat-table-looks {
   display: flex;
-  align-items: center;
-  gap: 6px;
-  min-height: 36px;
-  margin: 0.4em 0 -0.4em auto;
-  padding: 0 8px;
+  width: fit-content;
+  margin: 0.4em 0 -0.3em auto;
+  padding: 2px;
   border-radius: 8px;
-  font-size: 0.75rem;
-  color: var(--accent);
-}
-.chat-table-fit:hover {
   background: var(--bg-subtle);
 }
-.chat-table-fit svg {
-  width: 14px;
-  height: 14px;
+.chat-table-looks button {
+  min-height: 36px;
+  padding: 0 10px;
+  border-radius: 6px;
+  font-size: 0.75rem;
+  color: var(--text-secondary);
 }
-.chat-table-fit::after {
+.chat-table-looks button[aria-pressed='true'] {
+  background: var(--bg-surface);
+  color: var(--accent);
+}
+.chat-table-looks button::after {
   content: attr(data-label);
 }
 

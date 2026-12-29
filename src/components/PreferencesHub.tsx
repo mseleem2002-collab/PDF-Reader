@@ -764,7 +764,7 @@ export const PreferencesHub: React.FC<PreferencesHubProps> = ({
           {effectiveSection === 'answers' && (
             <div className="space-y-4">
               {renderSectionHeader('Answers', 'How long, how deep, and how much of the page the AI gets to see.', 'answers')}
-              <DeviceSwitches title="In the chat" ids={['tidyReworks', 'fitTables']} />
+              <DeviceSwitches title="In the chat" ids={['tidyReworks', 'zoomTables', 'fitTables']} />
 
               {/* Pipeline Controls */}
               <div className="space-y-3">

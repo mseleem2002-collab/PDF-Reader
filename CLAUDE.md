@@ -119,7 +119,7 @@ Env vars: `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY` (public, built into t
 
 **Showing one kind of highlight** (December 2026). The eye menu has All, AI, Plain and None (`ShownHighlights`, `isShown` in `plainHighlights.ts`). It is not remembered, so a book opens with all. With only Plain shown, the chat that is open still shows its highlight. Anything that makes or looks for a highlight must call `showKindOf`, or it could stay hidden.
 
-**Wide tables in answers** (`ChatTable.tsx`, December 2026). A table that is too wide has a button, Fit table or Full size, for that table alone; the switch `fitTables` (off by default) fits all. Fitting narrows the columns, then the letters down to 0.68rem, and only then divides long words. The button's words come from CSS, because text inside an answer is counted to find highlights again.
+**Wide tables in answers** (`ChatTable.tsx`, December 2026). Above a table that is too wide stand Full size, Zoom out and Fit columns, for that table alone. The owner asked for both ways: Zoom out shrinks the whole table evenly (`--zoom`), however small the letters get; Fit columns narrows the columns, then the letters down to 0.68rem, and only then divides long words. The switches `zoomTables` and `fitTables` (both off by default, never both on) do it for all. The words on the buttons come from CSS, because text inside an answer is counted to find highlights again.
 
 **Settings** has four groups: Reading, Chat, AI models, Your data. Use plain words there. Page layout is per device, the rest syncs.
 

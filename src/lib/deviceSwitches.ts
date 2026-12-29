@@ -26,7 +26,8 @@ const DEFAULTS = {
   openGlow: true,
   /** Elaborate, Simpler and Brief turn green instead of adding messages to the chat */
   tidyReworks: true,
-  /** Wide tables in answers are fitted to the chat instead of scrolling sideways. Each table also has its own button. */
+  /** Wide tables in answers are zoomed out as a whole, or get narrower columns, instead of scrolling. One at most is on. Each table also has its own buttons. */
+  zoomTables: false,
   fitTables: false,
   /** Reminds the reader now and then to save a backup, so that the prompts can be checked */
   checkUp: true,
@@ -55,6 +56,8 @@ export const isOn = (id: DeviceSwitch) => switches[id];
 
 export function setSwitch(id: DeviceSwitch, on: boolean): void {
   switches = { ...switches, [id]: on };
+  if (on && id === 'zoomTables') switches.fitTables = false;
+  if (on && id === 'fitTables') switches.zoomTables = false;
   try {
     localStorage.setItem(KEY, JSON.stringify(switches));
   } catch {
