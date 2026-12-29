@@ -125,6 +125,8 @@ Models: the chat-bar pick always runs, and Auto thinking never changes the model
 
 **The answer in the first line** (`ANSWER_FIRST` in `promptFocus.ts`, December 2026). The owner had to read whole answers to find what they had asked: 48 of 59 were a long first sentence and a row of equal bullets, because the Modes asked for "short bullets with a bold label" whatever the question was. Now every typed question asks for the answer in 30 words, then one form that fits (table, steps, a → chain, sentences), then at most one "Also:" line. **No Mode or preset may ask for bullets in general again.** Exam points are meant to be rare. A Mode says who the answer is for, never how it is laid out.
 
+**Auto is the exception: a whole lesson** (December 2026). The owner wants it comprehensive, with a proper structure and the most important things first: "In short:", then four to seven parts under headings, then "Finer points". It keeps this with Simple presets on too.
+
 **Going back to the prompts before that.** The owner may ask for it. The old texts are in commit `c7cd141`, and `e9c3129` is the only commit that changed them: `promptFocus.ts`, all Modes, and the presets Auto, Why?, Clarify and Memory hook. Put those texts back (all or only some), keep every retired hash, and add the hashes of the texts being replaced, or devices that saved a copy keep the newer wording. The app version under each answer tells which prompts made it, so compare both sets with `check-answers.mjs` first.
 
 **Testing prompts on the real Gemini** (done for all presets, December 2026). gemini.google.com answers signed out in the pre-installed Chromium. Google serves an older page, which could not connect there, or a newer one, which works: use a new browser context until the newer one comes, then load `/app` again for each prompt. Build the prompts from the app's own modules through Vite, with a test PDF of invented text, and read the answer through the "Copy response" button. Send one at a time. Which page comes is chance: when none of 14 new contexts gets the newer one (`[data-lexical-editor]`), wait and try again. Length limits in a preset work well; without them Management ran to 1,300 words.
@@ -179,12 +181,6 @@ Files: `src/lib/passmed.ts` (logic), `src/components/PassmedCompare.tsx` (panel,
 - The lesson list is not stored on the device, so the feature needs a connection.
 
 **Idea not built yet:** adding the lesson's PassMedicine text to normal highlight threads, so any answer can include 📗 Extras.
-
-## Queued by the owner
-
-Agreed wishes, waiting until the owner says to start (December 2026). Remove each one when it is built.
-
-- **Auto as a structured lesson.** Since `e9c3129` Auto is held under 130 words, and the owner finds that wrong: it should be comprehensive and extensive, laid out like a lesson with a proper structure, with the most important things first and standing out, so that nothing gets lost in the text. Only Auto: typed questions, Why? and Clarify keep the short answer in the first line. Watch for `HIGHLIGHT_FOCUS`, which keeps the answer to the highlighted words, Brief mode, and `SIMPLE_QUESTIONS.auto_decide`. Retire the hashes of the present text and try it on the real Gemini.
 
 ## Parked for later
 

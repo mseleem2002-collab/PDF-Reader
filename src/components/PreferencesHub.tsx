@@ -2296,7 +2296,7 @@ export const PreferencesHub: React.FC<PreferencesHubProps> = ({
                     <span className="block text-xs font-semibold text-[var(--text-primary)]">Simple presets</span>
                     <span className="text-[11px] text-[var(--text-muted)]">
                       Sends a short question, such as “Why is this so?”, as if you had typed it. Off sends detailed
-                      instructions. Drawings, Organize text, Test me and presets you wrote or edited stay as they are.
+                      instructions. Auto, drawings, Organize text, Test me and presets you wrote or edited stay as they are.
                     </span>
                   </span>
                   <input

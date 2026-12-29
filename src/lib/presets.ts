@@ -135,7 +135,16 @@ const BUILT_IN_PRESET_SPECS: readonly BuiltInPresetSpec[] = [
     group: 'understand',
     isAuto: true,
     prompt: (t) =>
-      `Explain ${t} to a reader who has read it and not quite understood it. Begin with one or two short sentences that say in plain words what it comes down to, with the deciding words in **bold**. Then explain the one thing in it that is hardest to understand, such as why it happens or how it differs from a look-alike, as a chain with → (at most five links of a few words each) or in a few short sentences, and no deeper into molecules than the passage goes. Do not say what readers find hard or which part you chose. Keep it under 130 words, and do not add a further topic, such as treatment, when the passage is about something else.`,
+      [
+        `Teach ${t} as a complete, well-ordered lesson, so thorough that the reader needs no other source for it. Go beyond the passage wherever it leaves out something that matters.`,
+        '- Open without a heading: two short sentences, 40 words at most together, that start with "**In short:**" and say in plain words what the reader must remember if they read nothing else. Keep receptors, molecules and exceptions for later.',
+        '- Then four to seven parts under ### headings, the most important part first. Name each heading after what it teaches. Choose only the parts that fit the subject, such as what it is, why it happens, how it shows itself, how it is found, how to tell it from its look-alikes, and what is done about it.',
+        '- Begin each part with the one sentence that matters most in it. Then give the detail in the form that fits: a table to compare things, numbered steps for an order, a chain with → for cause and effect, and full sentences for a reason. Use a list only for things that really are a list.',
+        '- Put rare exceptions and finer detail in a last part, "### Finer points", so that they never stand between the important facts.',
+        '- Use **bold** sparingly: one phrase in each part, the fact to remember from it, and nothing else. Never put a name in bold only because it is a drug, a disease or a molecule. If everything is bold, nothing stands out.',
+        '- Say nothing twice, and end without a summary.',
+        'Cover everything the passage names. A single term usually needs 400 to 500 words, and a disease, a drug class or a whole mechanism 600 to 900.',
+      ].join('\n'),
   },
   {
     id: 'what_is_this',
@@ -443,7 +452,7 @@ const RETIRED_PROMPT_HASHES = new Set(
     '1t7edyw 194kg99 82ai2v o1utak 16g0crf 1ic4x68 1klmtic yqlpc3 1msulit 1wbynxe ' +
     '1low5l1 1pu5fki afz7si nkzr55 4jt5tq xx3y21 10omx8d 1twlqe usukxh tjiy6i ' +
     '5457vu 11ruscl 1ljve43 zh2xzo ' +
-    'i6dmmr ftwfao c3b5qb hivx14 phoj43 1r93k5w 3pdcdw wph4mx ' +
+    '1u8dodp qitat6 i6dmmr ftwfao c3b5qb hivx14 phoj43 1r93k5w 3pdcdw wph4mx ' +
     '1l3cpnh ppn0d6 ' +
     '16d7f95 19ic9an h82pmw 11cda7x 1asqbly hacfa7 1sp50yt 1xa909o'
   ).split(' ')
@@ -699,11 +708,10 @@ export function presetsToApply<T extends readonly string[] | undefined>(presets:
 
 /**
  * "Simple presets" (Settings, Presets & Modes): each of these is sent as this short question, exactly as if the reader
- * had typed it. The others keep their full prompt, because the app needs their layout: the drawings, Organize text, and
- * Test me, which hides its answers.
+ * had typed it. The others keep their full prompt, because the app needs their layout (the drawings, Organize
+ * text, and Test me, which hides its answers), or because it is a whole lesson (Auto).
  */
 const SIMPLE_QUESTIONS: Partial<Record<string, string>> = {
-  auto_decide: 'Explain this.',
   what_is_this: 'What is this?',
   simple_meaning: 'What does this mean in simple words?',
   clarify: 'What exactly is this saying?',
