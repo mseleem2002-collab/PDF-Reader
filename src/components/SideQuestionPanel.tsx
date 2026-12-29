@@ -70,6 +70,8 @@ import { usePlainHighlights } from './plainHighlightContext';
 import { toPassage, useReplySelection, type ReplyTextSelection } from './useReplySelection';
 import { ChatMessageBubble } from './ChatMessageBubble';
 import { reworkRequest } from '../lib/answerReport';
+import { useSwitches } from '../lib/deviceSwitches';
+import { useReworks } from '../lib/reworks';
 import type { ManualJumpChoice } from './AnswerFooter';
 
 interface SideQuestionPanelProps {
@@ -253,6 +255,8 @@ export const SideQuestionPanel: React.FC<SideQuestionPanelProps> = ({
   );
 
   const isSending = requestState?.status === 'pending';
+  const tidyChat = useReworks(sideQuestion.messages, isSending, useSwitches().tidyReworks);
+  const visibleMessages = useMemo(() => sideQuestion.messages.filter((m) => !tidyChat.isHidden(m.id)), [sideQuestion.messages, tidyChat]);
   const streamingText = requestState?.streamingText || '';
 
   const usedPresetIds = useMemo(() => {
@@ -384,6 +388,42 @@ export const SideQuestionPanel: React.FC<SideQuestionPanelProps> = ({
           briefMode: requestState?.briefMode,
         }
       : null;
+  const liveReply = (
+    <>
+      {streamingPreviewMsg && (
+        <ChatMessageBubble
+          msg={streamingPreviewMsg}
+          activeModel={requestState?.model || settings.selectedModel}
+          theme={settings.theme}
+          isSending={true}
+          isStreaming={true}
+          presets={presets}
+          displayPrefs={prefs}
+          onRetryDiagram={() => {}}
+          onDeleteMessage={() => {}}
+        />
+      )}
+
+      {isSending && (
+        <div className="flex items-center justify-between gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-3 py-2 text-xs text-[var(--text-secondary)]">
+          <span className="flex min-w-0 items-center gap-2">
+            <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[var(--accent)]" />
+            <span className="truncate">
+              {requestState?.statusNotice || `Thinking with ${requestState?.model || 'AI'}…`}
+            </span>
+          </span>
+          <button
+            type="button"
+            onClick={() => onCancelRequest(sideQuestion.id)}
+            className="flex shrink-0 items-center gap-1 rounded px-2 py-0.5 text-[11px] font-medium hover:bg-black/5 dark:hover:bg-white/10"
+          >
+            <Square className="h-2.5 w-2.5 fill-current" />
+            Stop
+          </button>
+        </div>
+      )}
+    </>
+  );
 
   const content = (
     <div
@@ -752,7 +792,7 @@ export const SideQuestionPanel: React.FC<SideQuestionPanelProps> = ({
           ) : (
             <ChatParts
               all={sideQuestion.messages}
-              shown={sideQuestion.messages}
+              shown={visibleMessages}
               isSending={isSending}
               onGoOn={(chat) => {
                 chatChoice.choose(chat);
@@ -762,12 +802,14 @@ export const SideQuestionPanel: React.FC<SideQuestionPanelProps> = ({
                 onUpdateReply(sideQuestion.id, { ...chat.holder, carry: { on, at: Date.now() } });
                 if (on) chatChoice.choose(MAIN_CHAT);
               }}
-              render={(msg, idx) => {
-              let prevUser: ChatMessage | undefined;
-              if (msg.role === 'model') {
+              render={(first, idx) => {
+              const reworked = tidyChat.of(first);
+              const msg = reworked?.msg ?? first;
+              let prevUser = reworked?.question;
+              if (msg.role === 'model' && !prevUser) {
                 for (let j = idx - 1; j >= 0; j--) {
-                  if (sideQuestion.messages[j].role === 'user') {
-                    prevUser = sideQuestion.messages[j];
+                  if (visibleMessages[j].role === 'user') {
+                    prevUser = visibleMessages[j];
                     break;
                   }
                 }
@@ -808,8 +850,8 @@ export const SideQuestionPanel: React.FC<SideQuestionPanelProps> = ({
                 );
               };
               return (
+                <React.Fragment key={first.id}>
                 <ChatMessageBubble
-                  key={msg.id}
                   linkChat="side"
                   linkChatId={sideQuestion.id}
                   upgradeLadder={prefs.smartRouter?.upgradeLadder}
@@ -852,6 +894,7 @@ export const SideQuestionPanel: React.FC<SideQuestionPanelProps> = ({
                   displayPrefs={prefs}
                   modes={modes}
                   onFold={(_id, on) => onUpdateReply(sideQuestion.id, { ...msg, fold: { on, at: Date.now() } })}
+                  reworks={reworked?.reworks}
                   onRework={(rework, answer) => {
                     const { text, options } = reworkRequest(rework, answer);
                     onSendMessage(sideQuestion.id, text, false, options);
@@ -882,43 +925,14 @@ export const SideQuestionPanel: React.FC<SideQuestionPanelProps> = ({
                   }
                   onDeleteMessage={(msgId) => onDeleteMessage(sideQuestion.id, msgId)}
                 />
+                {tidyChat.pendingFor === first.id && liveReply}
+                </React.Fragment>
               );
               }}
             />
           )}
 
-          {streamingPreviewMsg && (
-            <ChatMessageBubble
-              msg={streamingPreviewMsg}
-              activeModel={requestState?.model || settings.selectedModel}
-              theme={settings.theme}
-              isSending={true}
-              isStreaming={true}
-              presets={presets}
-              displayPrefs={prefs}
-              onRetryDiagram={() => {}}
-              onDeleteMessage={() => {}}
-            />
-          )}
-
-          {isSending && (
-            <div className="flex items-center justify-between gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-3 py-2 text-xs text-[var(--text-secondary)]">
-              <span className="flex min-w-0 items-center gap-2">
-                <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[var(--accent)]" />
-                <span className="truncate">
-                  {requestState?.statusNotice || `Thinking with ${requestState?.model || 'AI'}…`}
-                </span>
-              </span>
-              <button
-                type="button"
-                onClick={() => onCancelRequest(sideQuestion.id)}
-                className="flex shrink-0 items-center gap-1 rounded px-2 py-0.5 text-[11px] font-medium hover:bg-black/5 dark:hover:bg-white/10"
-              >
-                <Square className="h-2.5 w-2.5 fill-current" />
-                Stop
-              </button>
-            </div>
-          )}
+          {tidyChat.pendingFor === undefined && liveReply}
 
           {requestState?.status === 'error' && (
             <div className="rounded-lg border border-amber-300 bg-amber-50 p-2.5 text-xs text-amber-950 dark:border-amber-700 dark:bg-amber-950/50 dark:text-amber-100">

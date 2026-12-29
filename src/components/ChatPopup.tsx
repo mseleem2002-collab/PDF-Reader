@@ -117,7 +117,9 @@ import { useChatChoice } from './useChatChoice';
 import { ChatComposer, type ChatComposerHandle } from './ChatComposer';
 import { ChatMessageBubble, type QuoteJumpPayload } from './ChatMessageBubble';
 import type { ManualJumpChoice } from './AnswerFooter';
-import { reworkRequest, type Rework } from '../lib/answerReport';
+import { reworkRequest } from '../lib/answerReport';
+import { useSwitches } from '../lib/deviceSwitches';
+import { revealMessage, showBeginning, useReworks, type Rework } from '../lib/reworks';
 import type { AnchorBox } from './PdfPage';
 import { useBoards } from '../lib/bookNoteStore';
 import { useLinkedItems } from './linkContext';
@@ -762,12 +764,18 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
 
     return {
       matchesByAnchor,
-      visibleMessages,
+      shownByFilter: visibleMessages,
       totalReplies,
       matchingReplies,
       hasPinnedNewTurn,
     };
   }, [chatTurns, isFiltering, activeModeFilters, activeModelFilters, pinnedAfterTimestamp]);
+
+  // While a filter is on, every message that passes it is shown as it is
+  const isTidy = useSwitches().tidyReworks && !isFiltering;
+  const tidyChat = useReworks(thread.messages, isSending, isTidy);
+  const { shownByFilter } = turnVisibility;
+  const visibleMessages = useMemo(() => shownByFilter.filter((m) => !tidyChat.isHidden(m.id)), [shownByFilter, tidyChat]);
 
   const activeFilterSummaryLabel = useMemo(() => {
     if (!isFiltering) return '';
@@ -910,7 +918,9 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
     if (lastMsg.role === 'user') {
       const rafId = requestAnimationFrame(() => {
         setDeliveredMessageId(null);
-        messagesEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
+        const pendingLine = isTidy && lastMsg.rework ? document.getElementById('popup-pending-indicator') : null;
+        if (pendingLine) pendingLine.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        else messagesEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
       });
       return () => cancelAnimationFrame(rafId);
     }
@@ -927,6 +937,12 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
         `[data-assistant-bubble="${CSS.escape(targetId)}"]`
       ) as HTMLElement | null;
 
+      if (isTidy && lastMsg.rework && bubbleEl) {
+        // It stands where the first answer was, so it is only announced when that is off the screen
+        setDeliveredMessageId(showBeginning(bubbleEl) ? null : targetId);
+        return;
+      }
+
       if (!wasNearBottom && prefs.newReplyScrollBehavior !== 'auto_scroll') {
         setDeliveredMessageId(targetId);
         return;
@@ -941,7 +957,7 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
       setDeliveredMessageId(null);
     });
     return () => cancelAnimationFrame(rafId);
-  }, [thread.messages, prefs.newReplyScrollBehavior]);
+  }, [thread.messages, prefs.newReplyScrollBehavior, isTidy]);
 
   const scrollToDeliveredReply = useCallback(() => {
     const targetId = deliveredMessageId;
@@ -1098,6 +1114,7 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
       setIsChatLogOpen(false);
       const isShown = messagesContainerRef.current?.querySelector(`[data-message-id="${CSS.escape(messageId)}"]`);
       if (!isShown) setView('all');
+      messageId = revealMessage(messageId);
       if (clearFiltersFirst) {
         setSelectedModeFilters([]);
         setSelectedModelFilters([]);
@@ -1162,7 +1179,7 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
         if (!messageId) return;
         // The panel appears once its messages have been read from storage
         const bubble = document.querySelector<HTMLElement>(
-          `[data-side-question-panel="${CSS.escape(sideQuestionId)}"] [data-message-id="${CSS.escape(messageId)}"]`
+          `[data-side-question-panel="${CSS.escape(sideQuestionId)}"] [data-message-id="${CSS.escape(revealMessage(messageId))}"]`
         );
         const words = mark?.exact ?? query?.trim() ?? '';
         if (!bubble) {
@@ -1227,7 +1244,7 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
       }
 
       const isHiddenByFilter =
-        isFiltering && !turnVisibility.visibleMessages.some((m) => m.id === targetMsg!.id);
+        isFiltering && !shownByFilter.some((m) => m.id === targetMsg!.id);
 
       if (isHiddenByFilter) {
         onNotify('Quoted message is hidden by active filters.', {
@@ -1255,7 +1272,7 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
         endOffset: payload.endOffset,
       });
     },
-    [thread.messages, isFiltering, turnVisibility.visibleMessages, jumpToMessage, onNotify]
+    [thread.messages, isFiltering, shownByFilter, jumpToMessage, onNotify]
   );
 
   const jumpToSideSource = () => {
@@ -1277,6 +1294,7 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
     }
     setActiveSideQuestionId(parent.id);
     requestAnimationFrame(() => {
+      flushSync(() => void revealMessage(sq.parentMessageId));
       const bubble = document.querySelector<HTMLElement>(
         `[data-side-question-panel="${CSS.escape(parent.id)}"] [data-assistant-bubble="${CSS.escape(sq.parentMessageId)}"]`
       );
@@ -1519,7 +1537,7 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
   const notesInChat = view === 'all' && !isFiltering ? notes : [];
   const notesBefore = new Map<string, ThreadNote[]>();
   let placed = 0;
-  turnVisibility.visibleMessages.forEach((msg, idx, all) => {
+  visibleMessages.forEach((msg, idx, all) => {
     if (msg.role === 'model' && all[idx - 1]?.role === 'user') return;
     const from = placed;
     while (placed < notesInChat.length && notesInChat[placed].createdAt < msg.timestamp) placed++;
@@ -1619,6 +1637,50 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
           briefMode: requestState?.briefMode,
         }
       : null;
+
+  // The answer while it is written, and the line that says so. Reworking an answer shows both right below that answer.
+  const isLiveInPlace = tidyChat.pendingFor !== undefined;
+  const liveReply = (
+    <>
+      {view !== 'notes' && streamingPreviewMsg && (
+        <ChatMessageBubble
+          msg={streamingPreviewMsg}
+          activeModel={requestState?.model || activeModel}
+          theme={settings.theme}
+          isSending={true}
+          isStreaming={true}
+          presets={presets}
+          displayPrefs={prefs}
+          onRetryDiagram={() => {}}
+          onDeleteMessage={() => {}}
+        />
+      )}
+
+      {isSending && (
+        <div
+          id="popup-pending-indicator"
+          className="flex items-center justify-between gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-3.5 py-2.5 text-xs text-[var(--text-secondary)]"
+        >
+          <span className="flex min-w-0 items-center gap-2">
+            <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[var(--accent)]" />
+            <span className="truncate">
+              {requestState?.statusNotice ||
+                `Thinking with ${requestState?.model || activeModel}… (safe to close)`}
+            </span>
+          </span>
+          <button
+            type="button"
+            id="popup-stop-btn"
+            onClick={() => onCancelRequest(thread.id)}
+            className="flex shrink-0 items-center gap-1 rounded px-2 py-0.5 text-[11px] font-medium text-[var(--text-secondary)] hover:bg-black/5 hover:text-[var(--text-primary)] dark:hover:bg-white/10"
+          >
+            <Square className="h-2.5 w-2.5 fill-current" />
+            Stop
+          </button>
+        </div>
+      )}
+    </>
+  );
 
   const isTransientApiError =
     errorState &&
@@ -2758,7 +2820,7 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
                         </button>
                       )}
                     </div>
-                  ) : turnVisibility.visibleMessages.length === 0 && !streamingPreviewMsg ? (
+                  ) : visibleMessages.length === 0 && !streamingPreviewMsg ? (
                     <div className="rounded-xl border border-dashed border-[var(--border-subtle)] px-4 py-8 text-center">
                       <p className="text-xs font-medium text-[var(--text-secondary)]">
                         No replies match the active Mode &amp; Model filters.
@@ -2774,7 +2836,7 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
                   ) : (
                     <ChatParts
                       all={thread.messages}
-                      shown={turnVisibility.visibleMessages}
+                      shown={visibleMessages}
                       isSending={isSending}
                       onGoOn={(chat) => {
                         chatChoice.choose(chat);
@@ -2784,19 +2846,21 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
                         onCarryChat(thread.id, chat.holder.id, on);
                         if (on) chatChoice.choose(MAIN_CHAT);
                       }}
-                      render={(msg, idx) => {
-                      let previousUserMsg: ChatMessage | undefined;
-                      if (msg.role === 'model') {
+                      render={(first, idx) => {
+                      const reworked = tidyChat.of(first);
+                      const msg = reworked?.msg ?? first;
+                      let previousUserMsg = reworked?.question;
+                      if (msg.role === 'model' && !previousUserMsg) {
                         for (let j = idx - 1; j >= 0; j--) {
-                          if (turnVisibility.visibleMessages[j].role === 'user') {
-                            previousUserMsg = turnVisibility.visibleMessages[j];
+                          if (visibleMessages[j].role === 'user') {
+                            previousUserMsg = visibleMessages[j];
                             break;
                           }
                         }
                       }
                       return (
-                        <React.Fragment key={msg.id}>
-                        {notesBefore.get(msg.id)?.map(renderNote)}
+                        <React.Fragment key={first.id}>
+                        {notesBefore.get(first.id)?.map(renderNote)}
                         <ChatMessageBubble
                           msg={msg}
                           linkChat="thread"
@@ -2812,6 +2876,7 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
                           }
                           activeSideQuestionId={activeSideQuestionId}
                           displayPrefs={prefs}
+                          reworks={reworked?.reworks}
                           onRework={handleRework}
                           modes={modes}
                           onFold={handleFold}
@@ -2830,50 +2895,14 @@ export const ChatPopup: React.FC<ChatPopupProps> = ({
                           onManualJump={messageActions.onManualJump}
                           hasEarlier={hasAnswerBefore(thread.messages, msg)}
                         />
+                        {tidyChat.pendingFor === first.id && liveReply}
                         </React.Fragment>
                       );
                       }}
                     />
                   )}
 
-                  {/* Isolated Live Streaming Bubble (never re-renders completed messages!) */}
-                  {view !== 'notes' && streamingPreviewMsg && (
-                    <ChatMessageBubble
-                      msg={streamingPreviewMsg}
-                      activeModel={requestState?.model || activeModel}
-                      theme={settings.theme}
-                      isSending={true}
-                      isStreaming={true}
-                      presets={presets}
-                      displayPrefs={prefs}
-                      onRetryDiagram={() => {}}
-                      onDeleteMessage={() => {}}
-                    />
-                  )}
-
-                  {isSending && (
-                    <div
-                      id="popup-pending-indicator"
-                      className="flex items-center justify-between gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-3.5 py-2.5 text-xs text-[var(--text-secondary)]"
-                    >
-                      <span className="flex min-w-0 items-center gap-2">
-                        <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[var(--accent)]" />
-                        <span className="truncate">
-                          {requestState?.statusNotice ||
-                            `Thinking with ${requestState?.model || activeModel}… (safe to close)`}
-                        </span>
-                      </span>
-                      <button
-                        type="button"
-                        id="popup-stop-btn"
-                        onClick={() => onCancelRequest(thread.id)}
-                        className="flex shrink-0 items-center gap-1 rounded px-2 py-0.5 text-[11px] font-medium text-[var(--text-secondary)] hover:bg-black/5 hover:text-[var(--text-primary)] dark:hover:bg-white/10"
-                      >
-                        <Square className="h-2.5 w-2.5 fill-current" />
-                        Stop
-                      </button>
-                    </div>
-                  )}
+                  {!isLiveInPlace && liveReply}
 
                   {notesAtEnd.map(renderNote)}
 

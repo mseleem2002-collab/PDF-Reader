@@ -75,6 +75,7 @@ import type { ManualJumpChoice } from './components/AnswerFooter';
 import { answerOrigin } from './lib/answerReport';
 import { answerSettings, answerSetup, answersToCheck, markAnswersChecked } from './lib/answerSetup';
 import { answerChat, chatFields, chatOfEach, goesBare, MAIN_CHAT, sameChat, separateChats } from './lib/sameChat';
+import { questionOfRework } from './lib/reworks';
 import { PlainHighlightBar } from './components/PlainHighlightBar';
 import { PlainHighlights } from './components/plainHighlightContext';
 import { Links } from './components/linkContext';
@@ -3327,14 +3328,24 @@ export function App() {
         id: `message:${messageId}`, kind: 'message', title: deletedMsg.text, book: target.pdfName, page: target.pageNumber,
         message: { threadId, message: deletedMsg },
       });
+      // The question behind a green button cannot be seen, so it goes with its answer
+      const question = questionOfRework(target.messages, deletedMsg);
+      if (question) {
+        void putInBin({
+          id: `message:${question.id}`, kind: 'message', title: question.text, book: target.pdfName, page: target.pageNumber,
+          message: { threadId, message: question },
+        });
+      }
+      const gone = question ? [question, deletedMsg] : [deletedMsg];
+      const goneIds = gone.map((m) => m.id);
       const now = Date.now();
       const nextDeletedIds = Array.from(
-        new Set([...(target.deletedMessageIds ?? []), messageId])
+        new Set([...(target.deletedMessageIds ?? []), ...goneIds])
       );
       const updatedThread: HighlightThread = {
         ...target,
         updatedAt: now,
-        messages: target.messages.filter((m) => m.id !== messageId),
+        messages: target.messages.filter((m) => !goneIds.includes(m.id)),
         deletedMessageIds: nextDeletedIds,
       };
 
@@ -3360,11 +3371,11 @@ export function App() {
             if (latest.messages.some((m) => m.id === deletedMsg.id)) return;
 
             const restoredMessages = [...latest.messages];
-            const insertAt = Math.max(0, Math.min(msgIndex, restoredMessages.length));
-            restoredMessages.splice(insertAt, 0, deletedMsg);
+            const insertAt = Math.max(0, Math.min(msgIndex + 1 - gone.length, restoredMessages.length));
+            restoredMessages.splice(insertAt, 0, ...gone);
 
             const remainingDeletedIds = (latest.deletedMessageIds ?? []).filter(
-              (id) => id !== deletedMsg.id
+              (id) => !goneIds.includes(id)
             );
             const restoredThread: HighlightThread = {
               ...latest,
@@ -3908,6 +3919,7 @@ export function App() {
           text: trimmed,
           timestamp: now,
           ...chatFields(targetThread.messages, options ?? {}),
+          ...(options?.rework ? { rework: options.rework } : {}),
           ...(quotedText ? { quotedText } : {}),
           ...(options?.quotedMessageId ? { quotedMessageId: options.quotedMessageId } : {}),
           ...(options?.quotedPrefix ? { quotedPrefix: options.quotedPrefix } : {}),
@@ -5110,6 +5122,7 @@ export function App() {
         ...(unanswered
           ? { newChat: unanswered.newChat, chat: unanswered.chat, bare: unanswered.bare, carried: unanswered.carried }
           : chatFields(savedSq.messages, options ?? {})),
+        ...((unanswered ?? options)?.rework ? { rework: (unanswered ?? options)?.rework } : {}),
         ...(quotedText ? { quotedText, quotedMessageId: options?.quotedMessageId } : {}),
         ...(chosenPresets.length > 0 ? { presets: chosenPresets } : {}),
       };
@@ -5469,11 +5482,20 @@ export function App() {
         id: `message:${messageId}`, kind: 'message', title: deleted.text, book: bookOf(sq.parentThreadId), page: sq.pageNumber,
         message: { threadId: sq.parentThreadId, sideId: sqId, message: deleted },
       });
+      const question = questionOfRework(sq.messages, deleted);
+      if (question) {
+        void putInBin({
+          id: `message:${question.id}`, kind: 'message', title: question.text, book: bookOf(sq.parentThreadId), page: sq.pageNumber,
+          message: { threadId: sq.parentThreadId, sideId: sqId, message: question },
+        });
+      }
+      const gone = question ? [question, deleted] : [deleted];
+      const goneIds = gone.map((m) => m.id);
       const updated: SideQuestionThread = {
         ...sq,
         updatedAt: Date.now(),
-        messages: sq.messages.filter((m) => m.id !== messageId),
-        deletedMessageIds: Array.from(new Set([...(sq.deletedMessageIds ?? []), messageId])),
+        messages: sq.messages.filter((m) => !goneIds.includes(m.id)),
+        deletedMessageIds: Array.from(new Set([...(sq.deletedMessageIds ?? []), ...goneIds])),
       };
       setActiveSideQuestions((prev) => prev.map((s) => (s.id === sqId ? updated : s)));
       void dbSaveSideQuestion(updated).then(() => void pushSideQuestionToCloud(updated));
@@ -5485,12 +5507,12 @@ export function App() {
           void (async () => {
             const latest = (await dbGetSideQuestion(sqId)) ?? updated;
             const restored = [...latest.messages];
-            restored.splice(Math.min(idx, restored.length), 0, deleted);
+            restored.splice(Math.min(idx + 1 - gone.length, restored.length), 0, ...gone);
             const nextSq: SideQuestionThread = {
               ...latest,
               updatedAt: Date.now(),
               messages: restored,
-              deletedMessageIds: (latest.deletedMessageIds ?? []).filter((id) => id !== deleted.id),
+              deletedMessageIds: (latest.deletedMessageIds ?? []).filter((id) => !goneIds.includes(id)),
             };
             await dbSaveSideQuestion(nextSq);
             void pushSideQuestionToCloud(nextSq);
@@ -5527,12 +5549,14 @@ export function App() {
       const now = Date.now();
       // Its own separate chats stay separate, and its main chat joins the main one
       const newIds = sq.messages.map(() => generateId());
+      const newOf = (id: string) => newIds[sq.messages.findIndex((s) => s.id === id)] as string | undefined;
       const chats = chatOfEach(sq.messages);
       const needsChat = separateChats([...parent.messages, ...sq.messages]).length > 0;
       const cloned: ChatMessage[] = sq.messages.map((m, i) => ({
         ...m,
         id: newIds[i],
         carried: undefined,
+        rework: m.rework && newOf(m.rework.of) ? { ...m.rework, of: newOf(m.rework.of)! } : undefined,
         ...(needsChat ? { chat: newIds[sq.messages.findIndex((s) => s.id === chats[i])] ?? MAIN_CHAT } : {}),
         timestamp: now + i,
         ...(m.role === 'user' && i === 0

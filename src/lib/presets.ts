@@ -163,7 +163,7 @@ const BUILT_IN_PRESET_SPECS: readonly BuiltInPresetSpec[] = [
     label: 'Elaborate',
     group: 'understand',
     prompt: (t) =>
-      `Elaborate on ${t}: first make it clear, then add to it. Begin with what it means, in one to three full sentences, with every abbreviation spelled out and any step the author skipped filled in. Then give what the text leaves out and a reader needs for a full understanding of this point: the reason behind it, the conditions or exceptions that change it, the numbers or thresholds that belong to it, and one short concrete example. Include only those that apply, each as a short bullet that starts with a **bold label**. If ${t} makes several claims, do this for each in turn. Every sentence must add a fact or clear something up: no introduction, no repetition, no remark on how important it is, and no summary. Stay on this point and do not turn it into an overview of the whole topic. Use about 250 words at most.`,
+      `Elaborate on ${t}: make it clear, then add to it, so that the reader understands this point fully. Begin with what it means, in two or three short plain sentences, with every abbreviation spelled out and any step the author skipped filled in. Then add what a reader still needs, the most important first and only what applies: the reason behind it, the conditions or exceptions that change it, the numbers or thresholds that belong to it, and one short concrete example. Give each the form that fits: a chain with → for a reason of several steps, a small table when things are compared or several numbers belong together, otherwise one or two plain sentences that start with a **bold label**. Do not write a row of bullets that all look equally important. Where ${t} makes several claims, give most room to the one that matters most. Write about the subject itself, never about the text, an earlier answer or what either left out, and do not repeat what was already said. No introduction, no remark on how important it is, and no summary. Stay on this point and do not turn it into an overview of the whole topic. Use about 250 words at most.`,
   },
   {
     id: 'simplify',
@@ -443,7 +443,7 @@ const RETIRED_PROMPT_HASHES = new Set(
     '1t7edyw 194kg99 82ai2v o1utak 16g0crf 1ic4x68 1klmtic yqlpc3 1msulit 1wbynxe ' +
     '1low5l1 1pu5fki afz7si nkzr55 4jt5tq xx3y21 10omx8d 1twlqe usukxh tjiy6i ' +
     '5457vu 11ruscl 1ljve43 zh2xzo ' +
-    'i6dmmr ftwfao c3b5qb hivx14 phoj43 1r93k5w 3pdcdw wph4mx ' +
+    'lmqctd 29nyic i6dmmr ftwfao c3b5qb hivx14 phoj43 1r93k5w 3pdcdw wph4mx ' +
     '1l3cpnh ppn0d6 ' +
     '16d7f95 19ic9an h82pmw 11cda7x 1asqbly hacfa7 1sp50yt 1xa909o'
   ).split(' ')

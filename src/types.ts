@@ -146,6 +146,8 @@ export interface ChatMessage {
   carry?: { on: boolean; at: number };
   /** Folded to one line by the reader, or unfolded again. The newest wins between devices. */
   fold?: { on: boolean; at: number };
+  /** Elaborate, Simpler or Brief: the answer it was made from (`of`), on the question and on its answer. See `reworks.ts`. */
+  rework?: { of: string; as: 'elaborate' | 'simpler' | 'brief' };
   presets?: string[];
   addressedLabel?: string;
   presetsUsed?: string[];
@@ -1041,6 +1043,7 @@ export interface SendMessageOptions {
   quotedMessageId?: string;
   quotedPrefix?: string;
   quotedSuffix?: string;
+  rework?: ChatMessage['rework'];
   briefMode?: boolean;
   modeId?: string;
   modelId?: string;

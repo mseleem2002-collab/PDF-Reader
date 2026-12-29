@@ -102,10 +102,10 @@ export function chatFields(
   return { chat, ...(carried.length > 0 ? { carried } : {}) };
 }
 
-/** An answer stays in the chat of its question, also when that question is deleted */
-export const answerChat = (question: ChatMessage | undefined): Pick<ChatMessage, 'chat'> => {
+/** An answer stays in the chat of its question, also when that question is deleted, and answers the same button */
+export const answerChat = (question: ChatMessage | undefined): Pick<ChatMessage, 'chat' | 'rework'> => {
   const chat = question?.newChat ? question.id : question?.chat;
-  return chat ? { chat } : {};
+  return { ...(chat ? { chat } : {}), ...(question?.rework ? { rework: question.rework } : {}) };
 };
 
 /** Whether the AI was given an earlier answer along with the question of this one */
