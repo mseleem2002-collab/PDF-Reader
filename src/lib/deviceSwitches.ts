@@ -21,8 +21,9 @@ const DEFAULTS = {
   fullScreen: true,
   /** The button that gives the chat and the book the same width */
   halfScreen: true,
-  /** Shows on the page which highlight the open chat belongs to */
-  openMark: true,
+  /** How the highlight that is open now stands out: a frame round it, a glow that comes and goes, or both */
+  openFrame: true,
+  openGlow: true,
   /** Reminds the reader now and then to save a backup, so that the prompts can be checked */
   checkUp: true,
 } as const satisfies Record<string, boolean>;

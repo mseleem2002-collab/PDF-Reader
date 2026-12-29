@@ -2555,7 +2555,7 @@ export const PreferencesHub: React.FC<PreferencesHubProps> = ({
                 <PageViewPicker />
               </div>
 
-              <DeviceSwitches title="Pages" ids={['pageOverview', 'pageTurn', 'pageChats', 'fullScreen', 'halfScreen', 'openMark', 'backgroundPdf']} />
+              <DeviceSwitches title="Pages" ids={['pageOverview', 'pageTurn', 'pageChats', 'fullScreen', 'halfScreen', 'backgroundPdf']} />
 
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <label className="space-y-1 text-xs">
@@ -2701,6 +2701,8 @@ export const PreferencesHub: React.FC<PreferencesHubProps> = ({
                 palette={prefs.palette}
                 onChange={(palette) => updatePrefs({ palette })}
               />
+
+              <DeviceSwitches title="The highlight you have open" ids={['openFrame', 'openGlow']} />
 
               <HighlightLooks prefs={prefs} onChange={(highlightLooks) => updatePrefs({ highlightLooks })}
                 onNames={(plainColorNames) => updatePrefs({ plainColorNames })} />

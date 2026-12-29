@@ -214,6 +214,7 @@ import {
 } from './lib/externalBridge';
 import { computePdfFingerprint } from './lib/fingerprint';
 import { isOn, useSwitches } from './lib/deviceSwitches';
+import { useScreenSign } from './lib/screenSigns';
 import {
   BOARD_PAGE,
   clearInkSelection,
@@ -550,6 +551,8 @@ export function App() {
   const [isToolsMenuOpen, setIsToolsMenuOpen] = useState(false);
   const [isOverviewOpen, setIsOverviewOpen] = useState(false);
   const switches = useSwitches();
+  useScreenSign('open-frame', switches.openFrame);
+  useScreenSign('open-glow', switches.openGlow);
 
   // Unified Search (PDF / Annotations / Both)
   const [isSearchOpen, setIsSearchOpen] = useState(false);

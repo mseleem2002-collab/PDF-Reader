@@ -113,7 +113,7 @@ Env vars: `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY` (public, built into t
 
 **Hidden messages** (December 2026). `ChatMessage.fold` folds a message to one line; the newest `at` wins between devices. The AI still gets them. A jump opens a folded message.
 
-**Whose chat is open** (`openMark` in `deviceSwitches.ts`). The highlight of the open chat is drawn deeper (`DEEPER` in `PdfPage.tsx`), together with the smaller highlights inside it. A bar at the edge of the page and fading the others were tried, and the owner had both removed: a faded highlight inside the open one looked left out of it. Never a line round the words.
+**Whose highlight is open** (`OpenHighlight.tsx`, December 2026). The owner asked for a frame in a colour of its own (`--open-highlight`, magenta, which no highlighter may use) and a glow that comes and goes, each with its own switch (`openFrame`, `openGlow`) under Settings, Highlights. It goes round whole blocks of lines, never each line. Marks in answers, notes and PassMedicine Compare get the same from `index.css`. Only the opacity of small layers may be animated, or the iPad paints the page again all the time. Earlier tries that the owner turned down: a deeper colour, a bar at the edge of the page, and fading the others.
 
 **Settings** has four groups: Reading, Chat, AI models, Your data. Use plain words there. Page layout is per device, the rest syncs.
 

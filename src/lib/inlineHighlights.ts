@@ -618,6 +618,11 @@ function wrapResolvedSpanWithMarks(
   }
 
   createdMarks.reverse();
+  if (options?.isActive) {
+    // The frame is closed only at both ends, not between the pieces
+    createdMarks[0]?.setAttribute('data-first', '');
+    createdMarks.at(-1)?.setAttribute('data-last', '');
+  }
   return createdMarks;
 }
 

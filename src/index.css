@@ -506,6 +506,79 @@ mark.ai-inline-highlight[data-plain]:hover {
   border-bottom-width: 2.5px;
 }
 
+/* The highlight that is open now. Its colour belongs to no highlighter. */
+:root {
+  --open-highlight: #c026d3;
+}
+:root.dark {
+  --open-highlight: #e879f9;
+}
+/* A page stays white in dark mode, unless the page itself is turned dark */
+[data-open-highlight] {
+  --open-highlight: #c026d3;
+}
+[data-open-highlight][data-dark-page] {
+  --open-highlight: #e879f9;
+}
+
+.open-highlight-frame {
+  border: 2px solid var(--open-highlight);
+  border-radius: 6px;
+  box-sizing: border-box;
+}
+.open-highlight-frame > .open-highlight-glow {
+  /* Measured from inside the border */
+  margin: -2px;
+}
+
+.open-highlight-glow {
+  opacity: 0.75;
+  will-change: opacity;
+  animation: openHighlightGlow 2.6s ease-in-out infinite;
+}
+.open-highlight-glow > span {
+  border-radius: 4px;
+  /* It lies over the words, so it must stay light enough to read them */
+  background: color-mix(in srgb, var(--glow) 18%, transparent);
+  box-shadow: 0 0 11px 3px color-mix(in srgb, var(--glow) 50%, transparent);
+}
+@keyframes openHighlightGlow {
+  0%, 100% { opacity: 0.05; }
+  50% { opacity: 1; }
+}
+
+:root[data-shows-open-frame] mark.ai-inline-highlight[data-side-highlight-active='true'] {
+  -webkit-box-decoration-break: slice;
+  box-decoration-break: slice;
+  border-radius: 0;
+  --top: 0 -2px 0 var(--open-highlight), 0 2px 0 var(--open-highlight);
+  --left: -2px 0 0 var(--open-highlight), -2px -2px 0 var(--open-highlight), -2px 2px 0 var(--open-highlight);
+  --right: 2px 0 0 var(--open-highlight), 2px -2px 0 var(--open-highlight), 2px 2px 0 var(--open-highlight);
+  box-shadow: var(--top);
+}
+:root[data-shows-open-frame] mark.ai-inline-highlight[data-side-highlight-active='true'][data-first] {
+  box-shadow: var(--top), var(--left);
+}
+:root[data-shows-open-frame] mark.ai-inline-highlight[data-side-highlight-active='true'][data-last] {
+  box-shadow: var(--top), var(--right);
+}
+:root[data-shows-open-frame] mark.ai-inline-highlight[data-side-highlight-active='true'][data-first][data-last] {
+  box-shadow: var(--top), var(--left), var(--right);
+}
+:root[data-shows-open-glow] mark.ai-inline-highlight[data-side-highlight-active='true']:not(.ai-inline-highlight-pulse) {
+  animation: openMarkGlow 2.6s ease-in-out infinite;
+}
+@keyframes openMarkGlow {
+  50% { background-color: color-mix(in srgb, var(--mark, var(--accent)) 45%, transparent); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .open-highlight-glow,
+  :root[data-shows-open-glow] mark.ai-inline-highlight[data-side-highlight-active='true'] {
+    animation: none;
+  }
+}
+
 @keyframes aiInlineHighlightPulse {
   0%,
   100% {

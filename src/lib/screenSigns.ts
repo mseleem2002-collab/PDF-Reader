@@ -5,7 +5,7 @@ import { useInsertionEffect } from 'react';
  * `body:has(…)` for this: the browser then looks at the whole screen again after every change, which made scrolling
  * with the threads list open thirty times heavier.
  */
-type Sign = 'dock' | 'note-dock' | 'note-search' | 'floating-images' | 'threads-list' | 'note-full' | 'book-full';
+type Sign = 'dock' | 'note-dock' | 'note-search' | 'floating-images' | 'threads-list' | 'note-full' | 'book-full' | 'open-frame' | 'open-glow';
 
 const count = new Map<Sign, number>();
 

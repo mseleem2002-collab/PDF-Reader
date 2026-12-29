@@ -31,6 +31,7 @@ import {
   type PdfPageLinkAnnotation,
 } from '../lib/pdf';
 import type { ThreadErase } from '../lib/eraseHighlight';
+import { OpenHighlight } from './OpenHighlight';
 import { useSwitches } from '../lib/deviceSwitches';
 import { liveNotes } from '../lib/notes';
 import { lookBand, type HighlighterKind } from '../lib/plainHighlights';
@@ -397,9 +398,6 @@ const shareWords = (a: NormalizedRect, b: NormalizedRect) =>
   Math.min(a.x + a.width, b.x + b.width) - Math.max(a.x, b.x) > 0.004 &&
   Math.min(a.y + a.height, b.y + b.height) - Math.max(a.y, b.y) > Math.min(a.height, b.height) * 0.5;
 
-/** How much deeper the highlight whose chat is open is drawn. The others keep their normal strength. */
-const DEEPER = 0.22;
-
 interface PreparedSvgHighlight {
   thread: HighlightThread;
   depth: number;
@@ -538,17 +536,8 @@ const HighlightOverlaysLayer: React.FC<HighlightOverlaysLayerProps> = React.memo
       return list;
     }, [sortedForRender, pageNumber]);
 
-    const { openMark } = useSwitches();
-    // The open chat's highlight, with the smaller ones that lie wholly in it, so that no part of it looks left out
-    const openIds = useMemo(() => {
-      const at = openMark ? preparedTextHighlights.findIndex((h) => h.thread.id === activeThreadId) : -1;
-      if (at < 0) return new Set<string>();
-      const open = preparedTextHighlights[at];
-      const inside = preparedTextHighlights
-        .slice(at + 1)
-        .filter((h) => h.mergedRects.every((r) => open.mergedRects.some((o) => rectsIntersect(o, r))));
-      return new Set([open, ...inside].map((h) => h.thread.id));
-    }, [openMark, preparedTextHighlights, activeThreadId]);
+    const { openFrame, openGlow } = useSwitches();
+    const openThread = openFrame || openGlow ? sortedForRender.find((t) => t.id === activeThreadId) : undefined;
 
     if (sortedForRender.length === 0) return null;
 
@@ -614,13 +603,10 @@ const HighlightOverlaysLayer: React.FC<HighlightOverlaysLayerProps> = React.memo
               const isPulsing = thread.id === pulsingThreadId;
               const isOverlapping = overlappingIds.has(thread.id);
               const isPending = pendingThreadIds.has(thread.id);
-              const usual =
+              const groupOpacity =
                 isActive || isHovered || isPulsing
                   ? color.activeGroupOpacity
                   : color.groupOpacity;
-              const groupOpacity = openIds.has(thread.id)
-                ? Math.max(usual, Math.min(0.8, color.groupOpacity + DEEPER))
-                : usual;
               const cornerRadius = depth >= 1 ? 2.5 : 2;
 
               return (
@@ -732,6 +718,19 @@ const HighlightOverlaysLayer: React.FC<HighlightOverlaysLayerProps> = React.memo
               );
             })}
           </svg>
+        )}
+
+        {openThread && (
+          <OpenHighlight
+            textRects={getThreadTextRectsOnPage(openThread, pageNumber)}
+            boxes={getThreadBoxRectsOnPage(openThread, pageNumber)}
+            width={displayWidth}
+            height={displayHeight}
+            color={styleOf(openThread, resolveThreadDepth(openThread), highlightPalette).color.solidFill}
+            frame={openFrame}
+            glow={openGlow}
+            isDarkPage={isSmartDark}
+          />
         )}
 
         {/* Box Regions, Margin Connector Lines & Docked Thread Badges (z-28, above capture layers) */}
